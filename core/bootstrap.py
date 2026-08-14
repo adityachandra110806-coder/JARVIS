@@ -75,7 +75,7 @@ class Runtime:
             "autonomy_is_observe": level is AutonomyLevel.OBSERVE,
             "workspace_writable": os.access(self.workspace, os.W_OK),
             "data_writable": os.access(self.data, os.W_OK),
-            "running_as_root": os.geteuid() == 0,
+            "running_as_root": hasattr(os, "geteuid") and os.geteuid() == 0,
         }
         blockers = []
         if not checks["kill_switch_os_enforced"]:
