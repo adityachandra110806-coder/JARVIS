@@ -1,0 +1,281 @@
+"""Tests for sequence steps 2-5 as specified by the ordering document."""
+
+import os
+import tempfile
+import textwrap
+
+import pytest
+
+from core.autonomy import AutonomyDial, AutonomyLevel, AutonomyViolation
+from core.recovery_authorization import (
+    BlastRadius, RecoveryAuthorizer, RecoveryVerdict,
+)
+from core.safety import KillSwitch, SystemHalted
+from tools.interpreter_trace import Severity, scan_file, scan_repo
+
+T0 = 1_700_000_000.0
+
+
+@pytest.fixture
+def tmp():
+    return tempfile.mkdtemp()
+
+
+def _write(root, rel, code):
+    path = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(textwrap.dedent(code))
+    return path
+
+
+# ==================================================== STEP 2: kill switch
+# The ordering document adds requirements the previous plan did not state:
+# the switch must work without LLM, network, UI, database, or JARVIS's
+# cooperation, and a woken daemon must perform ZERO autonomous actions.
+
+def test_works_with_no_database_at_all(tmp):
+    """'without database' is only satisfiable by fail-closed semantics."""
+    db = os.path.join(tmp, "s.db")
+    ks = KillSwitch(db, os.path.join(tmp, "HALT"))
+    ks.trip("halted")
+    os.remove(db)                      # database destroyed
+    fresh = KillSwitch(db, os.path.join(tmp, "HALT"))
+    fresh._latched = False             # simulate a clean process start
+    fresh._latch_reason = ""
+    open(os.path.join(tmp, "HALT"), "w").close()
+    assert fresh.status().halted, "halt file must work with no usable database"
+
+
+def test_works_with_no_network_or_llm(tmp):
+    """Nothing in the halt path performs I/O beyond the local filesystem."""
+    import core.safety as safety_mod
+    src = open(safety_mod.__file__).read()
+    for forbidden in ("requests", "urllib", "http.client", "socket", "openai", "ollama"):
+        assert forbidden not in src, f"kill switch must not depend on {forbidden}"
+
+
+def test_daemon_loop_performs_zero_actions_when_halted(tmp):
+    """The document's acceptance test, executed."""
+    halt = os.path.join(tmp, "HALT")
+    ks = KillSwitch(os.path.join(tmp, "s.db"), halt)
+    open(halt, "w").close()
+
+    actions = []
+
+    def daemon_tick():
+        if not ks.permits_new_work():
+            return "halted"
+        actions.append("autonomous_action")
+        return "worked"
+
+    for _ in range(10):
+        assert daemon_tick() == "halted"
+    assert actions == [], "a halted daemon performed autonomous actions"
+
+
+def test_dispatch_gate_raises_not_returns(tmp):
+    """A gate that returns False can be ignored by a caller that forgets to check."""
+    halt = os.path.join(tmp, "HALT")
+    ks = KillSwitch(os.path.join(tmp, "s.db"), halt)
+    open(halt, "w").close()
+    with pytest.raises(SystemHalted):
+        ks.assert_running("task dispatch")
+
+
+# =============================================== STEP 3: interpreter trace
+
+def test_detects_shell_true(tmp):
+    p = _write(tmp, "tools/terminal.py", """
+        import subprocess
+        def run(command):
+            return subprocess.run(command, shell=True)
+    """)
+    findings, _ = scan_file(p)
+    assert any(f.severity == Severity.CRITICAL.value for f in findings)
+
+
+def test_detects_payload_to_os_system(tmp):
+    p = _write(tmp, "exec.py", """
+        import os
+        def execute(payload):
+            cmd = payload["command"]
+            os.system(cmd)
+    """)
+    findings, _ = scan_file(p)
+    crit = [f for f in findings if f.severity == Severity.CRITICAL.value]
+    assert crit, "payload -> variable -> os.system must be traced"
+    assert "command" in crit[0].tainted_by
+
+
+def test_traces_through_reassignment(tmp):
+    """Grep on 'command' would miss this; the tracer follows the rename."""
+    p = _write(tmp, "exec.py", """
+        import subprocess
+        def execute(input_payload):
+            a = input_payload.get("cmd")
+            b = a
+            c = f"bash -c {b}"
+            subprocess.Popen(c, shell=True)
+    """)
+    findings, _ = scan_file(p)
+    assert any(f.severity == Severity.CRITICAL.value for f in findings)
+
+
+def test_detects_eval_and_pickle(tmp):
+    p = _write(tmp, "bad.py", """
+        import pickle
+        def a(code): return eval(code)
+        def b(body): return pickle.loads(body)
+    """)
+    findings, _ = scan_file(p)
+    sinks = {f.sink for f in findings}
+    assert "eval" in sinks and "pickle.loads" in sinks
+
+
+def test_yaml_safe_loader_is_not_flagged(tmp):
+    p = _write(tmp, "ok.py", """
+        import yaml
+        def load(body):
+            return yaml.load(body, Loader=yaml.SafeLoader)
+    """)
+    findings, _ = scan_file(p)
+    assert not [f for f in findings if f.sink == "yaml.load"]
+
+
+def test_parameterized_sql_is_not_flagged(tmp):
+    p = _write(tmp, "ok.py", """
+        def q(conn, query):
+            return conn.execute("SELECT * FROM t WHERE x = ?", (query,))
+    """)
+    findings, _ = scan_file(p)
+    assert not [f for f in findings if f.sink == "execute"]
+
+
+def test_typed_constrained_executor_is_clean(tmp):
+    """The architecture the document asks for should produce no findings."""
+    p = _write(tmp, "good.py", """
+        ALLOWED = {"restart": ["systemctl", "restart"], "status": ["systemctl", "status"]}
+        import subprocess
+        def execute(action, unit):
+            if action not in ALLOWED:
+                raise ValueError("unknown action")
+            if not unit.isalnum():
+                raise ValueError("bad unit")
+            return subprocess.run(ALLOWED[action] + [unit], shell=False)
+    """)
+    findings, _ = scan_file(p)
+    assert not [f for f in findings if f.severity == Severity.CRITICAL.value]
+
+
+def test_repo_scan_skips_tests_and_sorts_by_severity(tmp):
+    _write(tmp, "app/exec.py", "import os\ndef r(command):\n    os.system(command)\n")
+    _write(tmp, "app/net.py", "import requests\ndef g(url):\n    requests.get(url)\n")
+    _write(tmp, "tests/test_x.py", "import os\ndef t(command):\n    os.system(command)\n")
+    findings = scan_repo(tmp)
+    assert all("tests" not in f.file for f in findings)
+    assert findings[0].severity == Severity.CRITICAL.value
+
+
+def test_unparsable_file_is_reported_not_skipped_silently(tmp):
+    p = _write(tmp, "broken.py", "def f(:\n")
+    findings, _ = scan_file(p)
+    assert findings and findings[0].severity == Severity.INFO.value
+
+
+# ============================================ STEP 5: recovery authorization
+
+def test_unlisted_service_requires_approval():
+    a = RecoveryAuthorizer(pre_authorized={"demo"}, clock=lambda: T0)
+    d = a.authorize("nginx")
+    assert d.verdict is RecoveryVerdict.REQUIRES_APPROVAL
+    assert d.risk_tier == 3
+
+
+def test_pre_authorized_service_is_tier_2():
+    a = RecoveryAuthorizer(pre_authorized={"demo"}, clock=lambda: T0)
+    d = a.authorize("demo")
+    assert d.verdict is RecoveryVerdict.AUTO_APPROVED
+    assert d.risk_tier == 2 and d.may_act_unattended
+
+
+def test_permanent_deny_cannot_be_configured_around():
+    """Even explicitly pre-authorized, the audit log must never be auto-restarted."""
+    a = RecoveryAuthorizer(pre_authorized={"audit", "postgres"}, clock=lambda: T0)
+    for svc in ("audit", "postgres"):
+        assert a.authorize(svc).verdict is RecoveryVerdict.FORBIDDEN
+
+
+def test_jarvis_cannot_auto_recover_itself():
+    a = RecoveryAuthorizer(pre_authorized={"jarvis"}, clock=lambda: T0)
+    assert a.authorize("jarvis").verdict is RecoveryVerdict.FORBIDDEN
+
+
+def test_width_limit_stops_a_multi_service_incident():
+    """Three services failing at once is an incident, not three restart jobs."""
+    now = [T0]
+    a = RecoveryAuthorizer(
+        pre_authorized={"a", "b", "c"},
+        radius=BlastRadius(max_distinct_services_per_window=2),
+        clock=lambda: now[0],
+    )
+    a.record_recovery("a")
+    a.record_recovery("b")
+    assert a.authorize("c").verdict is RecoveryVerdict.REQUIRES_APPROVAL
+    assert a.authorize("a").verdict is RecoveryVerdict.AUTO_APPROVED  # already counted
+
+
+def test_total_limit_stops_a_restart_storm():
+    a = RecoveryAuthorizer(
+        pre_authorized={"a"},
+        radius=BlastRadius(max_distinct_services_per_window=5,
+                           max_total_recoveries_per_window=3),
+        clock=lambda: T0,
+    )
+    for _ in range(3):
+        a.record_recovery("a")
+    assert a.authorize("a").verdict is RecoveryVerdict.REQUIRES_APPROVAL
+
+
+def test_failed_attempts_still_consume_blast_radius():
+    a = RecoveryAuthorizer(
+        pre_authorized={"a", "b"},
+        radius=BlastRadius(max_distinct_services_per_window=1),
+        clock=lambda: T0,
+    )
+    a.record_recovery("a")   # this attempt failed; it still perturbed the system
+    assert a.authorize("b").verdict is RecoveryVerdict.REQUIRES_APPROVAL
+
+
+def test_window_expiry_restores_budget():
+    now = [T0]
+    a = RecoveryAuthorizer(
+        pre_authorized={"a", "b"},
+        radius=BlastRadius(max_distinct_services_per_window=1, window_seconds=3600),
+        clock=lambda: now[0],
+    )
+    a.record_recovery("a")
+    assert a.authorize("b").verdict is RecoveryVerdict.REQUIRES_APPROVAL
+    now[0] = T0 + 4000
+    assert a.authorize("b").verdict is RecoveryVerdict.AUTO_APPROVED
+
+
+def test_config_requires_explicit_opt_in():
+    """Absence is not consent."""
+    cfg = [
+        {"service": "demo", "auto_recover": True},
+        {"service": "nginx"},
+        {"service": "api", "auto_recover": False},
+    ]
+    a = RecoveryAuthorizer.from_config(cfg, clock=lambda: T0)
+    assert a.pre_authorized == {"demo"}
+
+
+def test_tier_3_denial_is_unattended_nowhere(tmp):
+    """The two subsystems must agree: authorizer says Tier 3, dial refuses Tier 3."""
+    auth = RecoveryAuthorizer(pre_authorized=set(), clock=lambda: T0)
+    decision = auth.authorize("nginx")
+    dial = AutonomyDial(os.path.join(tmp, "s.db"))
+    dial.set_level(AutonomyLevel.ACT_AND_REPORT, "operator", operator=True)
+    with pytest.raises(AutonomyViolation):
+        dial.check_execution(decision.risk_tier, "recover nginx")

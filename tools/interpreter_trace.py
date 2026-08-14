@@ -1,0 +1,431 @@
+"""
+Interpreter passthrough tracer.  Sequence step 3 (E-2), executable form.
+
+The ordering document is right that grep is not enough:
+
+    "But don't stop at grep. You need to trace:
+     LLM output -> plan -> tool registry -> tool arguments -> executor -> interpreter"
+
+A name-based grep answers "does the word `command` appear". The question that
+matters is "can a value the model chose reach an interpreter". Those differ in
+both directions: a parameter called `payload` can reach `subprocess`, and a
+parameter called `command` can be a harmless enum.
+
+This module does an AST taint trace instead. It is deliberately noisy in the
+safe direction — it reports candidates for human confirmation. A clean run is
+evidence, not proof, and `main()` says so in its output.
+
+    python -m tools.interpreter_trace /path/to/jarvis-repo
+    python -m tools.interpreter_trace /path/to/repo --json > trace.json
+
+Exit codes:  0 = no CRITICAL findings   1 = CRITICAL findings   2 = usage error
+
+WHAT IT MISSES (stated so a clean report is not over-read):
+  * dynamic dispatch: getattr(mod, name)(...) where name is computed
+  * taint through instance attributes across methods (self.cmd = payload["x"])
+  * taint through module-level globals
+  * anything resolved at runtime from config or the database
+Those need a human read of the executor. This tool narrows where to look.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+import sys
+from dataclasses import dataclass, asdict
+from enum import Enum
+from typing import Dict, List, Optional, Sequence, Set, Tuple
+
+
+class Severity(str, Enum):
+    CRITICAL = "CRITICAL"   # arbitrary code/command execution
+    HIGH = "HIGH"           # arbitrary filesystem, SQL, or deserialization
+    MEDIUM = "MEDIUM"       # arbitrary network target (SSRF), arbitrary import
+    INFO = "INFO"
+
+
+# Parameter / key names that plausibly carry model- or user-chosen values.
+# From the ordering document's list, plus the ones its list omits.
+TAINT_NAMES: Set[str] = {
+    "command", "cmd", "script", "shell", "exec", "eval", "code", "args",
+    "url", "path", "filename", "query", "body", "sql", "statement",
+    "payload", "input_payload", "effective_input_payload", "arguments",
+    "params", "expression", "template", "target", "destination", "src",
+    "objective", "prompt", "plan", "step", "action_input", "tool_input",
+}
+
+# Containers whose subscripts are model-controlled.
+TAINT_CONTAINERS: Set[str] = {
+    "payload", "input_payload", "effective_input_payload", "arguments",
+    "args", "params", "plan", "step", "action", "tool_input", "kwargs",
+}
+
+# Receivers that make a bare .execute() call an actual SQL sink. Without this
+# constraint every method named execute() is reported HIGH, which is the fastest
+# way to teach someone to ignore the tool's output.
+DB_RECEIVERS: Set[str] = {
+    "conn", "connection", "cursor", "cur", "db", "database", "session",
+    "engine", "tx", "txn", "sqlite", "sqlite3", "c", "handle",
+}
+RECEIVER_CONSTRAINED: Dict[str, Set[str]] = {
+    "execute": DB_RECEIVERS,
+    "executescript": DB_RECEIVERS,
+    "executemany": DB_RECEIVERS,
+}
+
+# (dotted callee, severity, note). Matched on the tail of the attribute chain.
+SINKS: Sequence[Tuple[str, Severity, str]] = (
+    ("os.system",              Severity.CRITICAL, "shell execution"),
+    ("os.popen",               Severity.CRITICAL, "shell execution"),
+    ("os.execv",               Severity.CRITICAL, "process replacement"),
+    ("os.execve",              Severity.CRITICAL, "process replacement"),
+    ("os.spawnv",              Severity.CRITICAL, "process spawn"),
+    ("subprocess.run",         Severity.HIGH,     "subprocess (CRITICAL if shell=True)"),
+    ("subprocess.Popen",       Severity.HIGH,     "subprocess (CRITICAL if shell=True)"),
+    ("subprocess.call",        Severity.HIGH,     "subprocess (CRITICAL if shell=True)"),
+    ("subprocess.check_call",  Severity.HIGH,     "subprocess (CRITICAL if shell=True)"),
+    ("subprocess.check_output", Severity.HIGH,    "subprocess (CRITICAL if shell=True)"),
+    ("eval",                   Severity.CRITICAL, "python evaluation"),
+    ("exec",                   Severity.CRITICAL, "python execution"),
+    ("compile",                Severity.CRITICAL, "python compilation"),
+    ("__import__",             Severity.MEDIUM,   "dynamic import"),
+    ("importlib.import_module", Severity.MEDIUM,  "dynamic import"),
+    ("pickle.loads",           Severity.CRITICAL, "deserialization RCE"),
+    ("pickle.load",            Severity.CRITICAL, "deserialization RCE"),
+    ("yaml.load",              Severity.CRITICAL, "yaml.load without SafeLoader is RCE"),
+    ("marshal.loads",          Severity.CRITICAL, "deserialization"),
+    ("open",                   Severity.HIGH,     "arbitrary file access"),
+    ("shutil.rmtree",          Severity.HIGH,     "recursive delete"),
+    ("shutil.move",            Severity.HIGH,     "arbitrary move"),
+    ("os.remove",              Severity.HIGH,     "arbitrary delete"),
+    ("unlink",                 Severity.HIGH,     "arbitrary delete"),
+    ("os.rename",              Severity.HIGH,     "arbitrary rename"),
+    ("os.chmod",               Severity.HIGH,     "permission change"),
+    ("os.chown",               Severity.HIGH,     "ownership change"),
+    ("write_text",             Severity.HIGH,     "arbitrary write"),
+    ("write_bytes",            Severity.HIGH,     "arbitrary write"),
+    ("execute",                Severity.HIGH,     "SQL execution (HIGH if not parameterized)"),
+    ("executescript",          Severity.CRITICAL, "multi-statement SQL"),
+    ("requests.get",           Severity.MEDIUM,   "outbound request (SSRF)"),
+    ("requests.post",          Severity.MEDIUM,   "outbound request (SSRF)"),
+    ("urlopen",                Severity.MEDIUM,   "outbound request (SSRF)"),
+    ("page.goto",              Severity.HIGH,     "browser navigation"),
+    ("page.evaluate",          Severity.CRITICAL, "javascript execution in page"),
+    ("adb",                    Severity.HIGH,     "android command"),
+)
+
+
+@dataclass
+class Finding:
+    severity: str
+    file: str
+    line: int
+    function: str
+    sink: str
+    note: str
+    tainted_by: str
+    snippet: str
+    indirect: bool = False
+
+
+def _dotted(node: ast.AST) -> str:
+    """Render a call target as a dotted string, best effort."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _dotted(node.value)
+        return f"{base}.{node.attr}" if base else node.attr
+    if isinstance(node, ast.Call):
+        return _dotted(node.func)
+    return ""
+
+
+def _match_sink(dotted: str) -> Optional[Tuple[str, Severity, str]]:
+    """Match a call target against the sink table.
+
+    Rewritten: the original mixed `or`/`and` without parentheses across three
+    overlapping conditions, which made it both unreadable and wrong at the
+    edges (`p.write_text(...)` was missed while any `.execute()` matched).
+    Two explicit rules instead.
+
+      dotted pattern ("os.system")  -> exact match, or a suffix on a "." boundary
+      bare pattern   ("eval")       -> exact match, or the final attribute name
+
+    Bare patterns listed in RECEIVER_CONSTRAINED additionally require a
+    plausible receiver, so a template renderer's execute() is not reported as
+    SQL execution.
+    """
+    if not dotted:
+        return None
+    parts = dotted.split(".")
+    last = parts[-1]
+    receiver = parts[-2] if len(parts) >= 2 else ""
+
+    for pattern, sev, note in SINKS:
+        if "." in pattern:
+            matched = dotted == pattern or dotted.endswith("." + pattern)
+        else:
+            matched = dotted == pattern or last == pattern
+            if matched and pattern in RECEIVER_CONSTRAINED:
+                if receiver and receiver.lower() not in RECEIVER_CONSTRAINED[pattern]:
+                    matched = False
+        if matched:
+            return (pattern, sev, note)
+    return None
+
+
+class FunctionTracer(ast.NodeVisitor):
+    """Intra-function taint propagation for one function body."""
+
+    def __init__(self, path: str, func: ast.AST, source_lines: List[str], qualname: str):
+        self.path = path
+        self.func = func
+        self.lines = source_lines
+        self.qualname = qualname
+        self.tainted: Dict[str, str] = {}   # name -> why
+        self.findings: List[Finding] = []
+        self.calls_with_taint: List[Tuple[str, str, int]] = []  # (callee, why, line)
+
+        for arg in self._all_args(func):
+            if arg.arg.lower() in TAINT_NAMES:
+                self.tainted[arg.arg] = f"parameter {arg.arg!r}"
+
+    @staticmethod
+    def _all_args(func) -> List[ast.arg]:
+        a = getattr(func, "args", None)
+        if a is None:
+            return []
+        return list(a.posonlyargs) + list(a.args) + list(a.kwonlyargs) + (
+            [a.vararg] if a.vararg else []
+        ) + ([a.kwarg] if a.kwarg else [])
+
+    # ------------------------------------------------------------ taint check
+
+    def _taint_reason(self, node: ast.AST) -> Optional[str]:
+        """Why is this expression tainted, if it is?"""
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and sub.id in self.tainted:
+                return self.tainted[sub.id]
+            if isinstance(sub, ast.Subscript):
+                base = _dotted(sub.value).split(".")[0]
+                if base in TAINT_CONTAINERS or base in self.tainted:
+                    key = ""
+                    if isinstance(sub.slice, ast.Constant):
+                        key = str(sub.slice.value)
+                    return f"{base}[{key!r}]" if key else f"{base}[...]"
+            if isinstance(sub, ast.Call):
+                callee = _dotted(sub.func)
+                if callee.endswith(".get"):
+                    base = callee.rsplit(".", 1)[0].split(".")[0]
+                    if base in TAINT_CONTAINERS or base in self.tainted:
+                        key = ""
+                        if sub.args and isinstance(sub.args[0], ast.Constant):
+                            key = str(sub.args[0].value)
+                        return f"{base}.get({key!r})"
+            if isinstance(sub, ast.Attribute):
+                base = _dotted(sub).split(".")[0]
+                if base in self.tainted:
+                    return self.tainted[base]
+        return None
+
+    def _snippet(self, lineno: int) -> str:
+        idx = lineno - 1
+        return self.lines[idx].strip() if 0 <= idx < len(self.lines) else ""
+
+    # ---------------------------------------------------------------- visitors
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        why = self._taint_reason(node.value)
+        if why:
+            for tgt in node.targets:
+                for sub in ast.walk(tgt):
+                    if isinstance(sub, ast.Name):
+                        self.tainted[sub.id] = why
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if node.value:
+            why = self._taint_reason(node.value)
+            if why and isinstance(node.target, ast.Name):
+                self.tainted[node.target.id] = why
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        dotted = _dotted(node.func)
+        sink = _match_sink(dotted)
+
+        shell_true = any(
+            kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+            for kw in node.keywords
+        )
+
+        if sink:
+            pattern, sev, note = sink
+            why = None
+            for arg in list(node.args) + [kw.value for kw in node.keywords]:
+                why = self._taint_reason(arg)
+                if why:
+                    break
+
+            # yaml.load with an explicit safe Loader is not a sink.
+            if pattern == "yaml.load" and any(
+                kw.arg == "Loader" and "Safe" in _dotted(kw.value) for kw in node.keywords
+            ):
+                sink = None
+            # open() in read mode is far less interesting than write mode.
+            elif pattern == "open" and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
+                if "w" not in str(node.args[1].value) and "a" not in str(node.args[1].value):
+                    sev = Severity.MEDIUM
+                    note = "file read with model-influenced path"
+            # SQL built from a constant is fine; f-string or concat is not.
+            if sink and pattern in ("execute", "executescript"):
+                if node.args and isinstance(node.args[0], ast.Constant):
+                    if len(node.args) > 1:
+                        sink = None  # parameterized query with a constant template
+                    else:
+                        sink = None
+
+            if sink and shell_true:
+                sev = Severity.CRITICAL
+                note = "subprocess with shell=True"
+
+            if sink and (why or shell_true):
+                self.findings.append(
+                    Finding(
+                        severity=sev.value,
+                        file=self.path,
+                        line=node.lineno,
+                        function=self.qualname,
+                        sink=pattern,
+                        note=note,
+                        tainted_by=why or "shell=True (any argument reaches a shell)",
+                        snippet=self._snippet(node.lineno),
+                    )
+                )
+        else:
+            # Tainted value passed into a local helper: record for one-hop propagation.
+            for arg in list(node.args) + [kw.value for kw in node.keywords]:
+                why = self._taint_reason(arg)
+                if why and dotted:
+                    self.calls_with_taint.append((dotted.split(".")[-1], why, node.lineno))
+                    break
+
+        self.generic_visit(node)
+
+
+def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, int]]]]:
+    try:
+        src = open(path, "r", encoding="utf-8").read()
+        tree = ast.parse(src, filename=path)
+    except (SyntaxError, UnicodeDecodeError, OSError) as exc:
+        return ([Finding(Severity.INFO.value, path, 0, "-", "-", f"unparsed: {exc}", "-", "")], {})
+
+    lines = src.splitlines()
+    findings: List[Finding] = []
+    taint_calls: Dict[str, List[Tuple[str, str, int]]] = {}
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            tracer = FunctionTracer(path, node, lines, node.name)
+            for stmt in node.body:
+                tracer.visit(stmt)
+            findings.extend(tracer.findings)
+            if tracer.calls_with_taint:
+                taint_calls.setdefault(node.name, []).extend(tracer.calls_with_taint)
+
+    return findings, taint_calls
+
+
+def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
+    findings: List[Finding] = []
+    sink_functions: Set[str] = set()
+    all_taint_calls: List[Tuple[str, str, str, int]] = []  # (file, callee, why, line)
+
+    py_files: List[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in {".git", "__pycache__", "node_modules", ".venv", "venv", "build", "dist"}
+        ]
+        for fn in filenames:
+            if fn.endswith(".py"):
+                full = os.path.join(dirpath, fn)
+                if skip_tests and ("test_" in fn or os.sep + "tests" + os.sep in full):
+                    continue
+                py_files.append(full)
+
+    for path in py_files:
+        f, taint_calls = scan_file(path)
+        findings.extend(f)
+        for fn_name, calls in taint_calls.items():
+            for callee, why, line in calls:
+                all_taint_calls.append((path, callee, why, line))
+        for finding in f:
+            if finding.severity in (Severity.CRITICAL.value, Severity.HIGH.value):
+                # Qualify by file. Matching bare names repo-wide meant one
+                # dangerous execute() made every unrelated execute() call a
+                # finding.
+                sink_functions.add(f"{finding.file}::{finding.function}")
+
+    # One-hop indirect: tainted value handed to a function that itself reaches a sink.
+    for path, callee, why, line in all_taint_calls:
+        if f"{path}::{callee}" in sink_functions:
+            findings.append(
+                Finding(
+                    severity=Severity.HIGH.value, file=path, line=line, function="(caller)",
+                    sink=f"-> {callee}()", note="tainted value passed to a function that reaches a sink",
+                    tainted_by=why, snippet="", indirect=True,
+                )
+            )
+
+    order = {Severity.CRITICAL.value: 0, Severity.HIGH.value: 1,
+             Severity.MEDIUM.value: 2, Severity.INFO.value: 3}
+    findings.sort(key=lambda f: (order.get(f.severity, 9), f.file, f.line))
+    return findings
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    p = argparse.ArgumentParser(description="Trace model-controlled data to interpreter sinks.")
+    p.add_argument("root", help="repository root to scan")
+    p.add_argument("--json", action="store_true", help="emit JSON")
+    p.add_argument("--include-tests", action="store_true")
+    a = p.parse_args(argv)
+
+    if not os.path.isdir(a.root):
+        print(f"not a directory: {a.root}", file=sys.stderr)
+        return 2
+
+    findings = scan_repo(a.root, skip_tests=not a.include_tests)
+    critical = [f for f in findings if f.severity == Severity.CRITICAL.value]
+    high = [f for f in findings if f.severity == Severity.HIGH.value]
+
+    if a.json:
+        print(json.dumps([asdict(f) for f in findings], indent=2))
+    else:
+        if not findings:
+            print("No candidate interpreter paths found.")
+        for f in findings:
+            tag = " (indirect)" if f.indirect else ""
+            print(f"[{f.severity}]{tag} {f.file}:{f.line} in {f.function}()")
+            print(f"    sink:     {f.sink}  ({f.note})")
+            print(f"    tainted:  {f.tainted_by}")
+            if f.snippet:
+                print(f"    source:   {f.snippet}")
+            print()
+        print("-" * 68)
+        print(f"CRITICAL: {len(critical)}   HIGH: {len(high)}   total: {len(findings)}")
+        if critical:
+            print("\nSTOP. The ordering document is explicit: if an unconstrained")
+            print("interpreter path exists, halt the rest of the remediation and fix it.")
+        else:
+            print("\nNo CRITICAL findings. This is EVIDENCE, NOT PROOF: the tracer")
+            print("cannot follow dynamic dispatch, taint through self attributes, or")
+            print("values resolved from config at runtime. Read the executor by hand.")
+    return 1 if critical else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

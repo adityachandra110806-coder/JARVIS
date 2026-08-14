@@ -1,0 +1,252 @@
+"""
+Recovery guards for the JARVIS Phase 3 infrastructure monitor.
+
+The Phase 3 design recovers on a single failed health check and bounds
+retries with a per-service max_recovery_attempts. That leaves four ways to
+cause an outage rather than fix one:
+
+1. A flapping probe restarts a service that was fine two seconds later.
+2. A BROKEN probe (command not found, permission denied, timeout) is
+   indistinguishable from an unhealthy service, so JARVIS restarts a
+   perfectly healthy service because someone renamed a binary.
+3. max_recovery_attempts scoped per incident resets when the incident
+   "ends", so restart -> brief healthy blip -> restart is unbounded over
+   a day even though each incident is bounded.
+4. Two daemon ticks overlap and issue concurrent restarts.
+
+This module is the gate that must return ALLOW before any restart command
+reaches the Trust Engine. Pure stdlib, injectable clock, no I/O.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Callable, Deque, Dict, Optional, Tuple
+from collections import deque
+
+
+class ProbeOutcome(str, Enum):
+    HEALTHY = "healthy"
+    UNHEALTHY = "unhealthy"
+    PROBE_ERROR = "probe_error"  # we do not know the service state
+
+
+class Verdict(str, Enum):
+    ALLOW = "allow"
+    DENY = "deny"
+
+
+class BreakerState(str, Enum):
+    CLOSED = "closed"
+    OPEN = "open"
+    HALF_OPEN = "half_open"
+
+
+@dataclass(frozen=True)
+class Decision:
+    verdict: Verdict
+    reason: str
+    breaker: BreakerState
+
+    @property
+    def allowed(self) -> bool:
+        return self.verdict is Verdict.ALLOW
+
+
+def classify_probe(
+    return_code: Optional[int],
+    timed_out: bool = False,
+    stderr: str = "",
+    healthy_codes: Tuple[int, ...] = (0,),
+) -> ProbeOutcome:
+    """Separate 'service is down' from 'we could not tell'.
+
+    127 = command not found, 126 = not executable, timeout = probe hung.
+    None of those are evidence about the service.
+    """
+    if timed_out or return_code is None:
+        return ProbeOutcome.PROBE_ERROR
+    if return_code in (126, 127):
+        return ProbeOutcome.PROBE_ERROR
+    low = stderr.lower()
+    for marker in ("command not found", "permission denied", "no such file or directory"):
+        if marker in low:
+            return ProbeOutcome.PROBE_ERROR
+    return ProbeOutcome.HEALTHY if return_code in healthy_codes else ProbeOutcome.UNHEALTHY
+
+
+@dataclass
+class GuardPolicy:
+    consecutive_unhealthy_required: int = 3   # debounce: no restart on one bad probe
+    cooldown_seconds: float = 120.0           # min gap between recovery attempts
+    window_seconds: float = 3600.0            # rolling budget window
+    max_attempts_per_window: int = 3
+    open_after_consecutive_failures: int = 3  # failed recoveries -> breaker opens
+    half_open_after_seconds: float = 1800.0
+    require_dependencies_healthy: bool = True
+
+
+@dataclass
+class RecoveryGuard:
+    """One instance per registered service. Persist via to_dict()/from_dict()."""
+
+    service: str
+    policy: GuardPolicy = field(default_factory=GuardPolicy)
+    clock: Callable[[], float] = time.time
+
+    consecutive_unhealthy: int = 0
+    consecutive_failed_recoveries: int = 0
+    last_attempt_at: float = 0.0
+    breaker: BreakerState = BreakerState.CLOSED
+    breaker_opened_at: float = 0.0
+    _attempts: Deque[float] = field(default_factory=deque)
+    _locked: bool = False
+
+    # ------------------------------------------------------------- observing
+
+    def observe(self, outcome: ProbeOutcome) -> None:
+        if outcome is ProbeOutcome.UNHEALTHY:
+            self.consecutive_unhealthy += 1
+        elif outcome is ProbeOutcome.HEALTHY:
+            self.consecutive_unhealthy = 0
+            self.consecutive_failed_recoveries = 0
+        # PROBE_ERROR deliberately changes nothing: it is not evidence.
+
+    # -------------------------------------------------------------- deciding
+
+    def may_recover(self, dependencies_healthy: bool = True) -> Decision:
+        now = self.clock()
+        self._refresh_breaker(now)
+
+        if self._locked:
+            return Decision(Verdict.DENY, "recovery already in flight", self.breaker)
+
+        if self.breaker is BreakerState.OPEN:
+            return Decision(
+                Verdict.DENY,
+                "circuit breaker open; escalate to operator",
+                self.breaker,
+            )
+
+        if self.consecutive_unhealthy < self.policy.consecutive_unhealthy_required:
+            return Decision(
+                Verdict.DENY,
+                f"debounce: {self.consecutive_unhealthy}/"
+                f"{self.policy.consecutive_unhealthy_required} consecutive unhealthy",
+                self.breaker,
+            )
+
+        if self.policy.require_dependencies_healthy and not dependencies_healthy:
+            return Decision(Verdict.DENY, "upstream dependency unhealthy", self.breaker)
+
+        if self.last_attempt_at and (now - self.last_attempt_at) < self.policy.cooldown_seconds:
+            remaining = self.policy.cooldown_seconds - (now - self.last_attempt_at)
+            return Decision(Verdict.DENY, f"cooldown {remaining:.0f}s remaining", self.breaker)
+
+        self._trim_window(now)
+        if len(self._attempts) >= self.policy.max_attempts_per_window:
+            return Decision(
+                Verdict.DENY,
+                f"rolling budget exhausted "
+                f"({self.policy.max_attempts_per_window}/{self.policy.window_seconds:.0f}s)",
+                self.breaker,
+            )
+
+        return Decision(Verdict.ALLOW, "recovery permitted", self.breaker)
+
+    # ------------------------------------------------------------- attempting
+
+    def begin_attempt(self) -> None:
+        if self._locked:
+            raise RuntimeError(f"recovery already in flight for {self.service}")
+        now = self.clock()
+        self._locked = True
+        self.last_attempt_at = now
+        self._attempts.append(now)
+
+    def end_attempt(self, recovered: bool) -> None:
+        """Call with the result of the POST-restart health check, not the restart command."""
+        self._locked = False
+        if recovered:
+            self.consecutive_failed_recoveries = 0
+            self.consecutive_unhealthy = 0
+            if self.breaker is BreakerState.HALF_OPEN:
+                self.breaker = BreakerState.CLOSED
+        else:
+            self.consecutive_failed_recoveries += 1
+            if self.breaker is BreakerState.HALF_OPEN:
+                self._open(self.clock())
+            elif self.consecutive_failed_recoveries >= self.policy.open_after_consecutive_failures:
+                self._open(self.clock())
+
+    def reset_breaker(self) -> None:
+        """Operator action only. Do not call this from the daemon."""
+        self.breaker = BreakerState.CLOSED
+        self.breaker_opened_at = 0.0
+        self.consecutive_failed_recoveries = 0
+
+    # --------------------------------------------------------------- internal
+
+    def _open(self, now: float) -> None:
+        self.breaker = BreakerState.OPEN
+        self.breaker_opened_at = now
+
+    def _refresh_breaker(self, now: float) -> None:
+        if (
+            self.breaker is BreakerState.OPEN
+            and self.policy.half_open_after_seconds > 0
+            and (now - self.breaker_opened_at) >= self.policy.half_open_after_seconds
+        ):
+            self.breaker = BreakerState.HALF_OPEN
+
+    def _trim_window(self, now: float) -> None:
+        cutoff = now - self.policy.window_seconds
+        while self._attempts and self._attempts[0] < cutoff:
+            self._attempts.popleft()
+
+    # ---------------------------------------------------------- serialization
+
+    def to_dict(self) -> Dict:
+        return {
+            "service": self.service,
+            "policy": vars(self.policy).copy(),
+            "consecutive_unhealthy": self.consecutive_unhealthy,
+            "consecutive_failed_recoveries": self.consecutive_failed_recoveries,
+            "last_attempt_at": self.last_attempt_at,
+            "breaker": self.breaker.value,
+            "breaker_opened_at": self.breaker_opened_at,
+            "attempts": list(self._attempts),
+        }
+
+    @classmethod
+    def from_dict(cls, d: Dict, clock: Callable[[], float] = time.time) -> "RecoveryGuard":
+        g = cls(service=d["service"], policy=GuardPolicy(**d.get("policy", {})), clock=clock)
+        g.consecutive_unhealthy = d.get("consecutive_unhealthy", 0)
+        g.consecutive_failed_recoveries = d.get("consecutive_failed_recoveries", 0)
+        g.last_attempt_at = d.get("last_attempt_at", 0.0)
+        g.breaker = BreakerState(d.get("breaker", "closed"))
+        g.breaker_opened_at = d.get("breaker_opened_at", 0.0)
+        g._attempts = deque(d.get("attempts", []))
+        return g
+
+
+def recovery_evidence_arm(
+    outcome_before: ProbeOutcome,
+    outcome_after: ProbeOutcome,
+    seconds_between: float,
+    self_heal_grace_seconds: float = 10.0,
+) -> Optional[bool]:
+    """Decide whether a recovery result is admissible evidence for learning.
+
+    Returns True (strategy worked), False (it did not), or None (do not
+    record). None matters: if the service came back within the grace window
+    it may simply have self-healed, and crediting restart_service for that
+    is exactly the confidence-inflation bug from Phase 2.
+    """
+    if outcome_before is ProbeOutcome.PROBE_ERROR or outcome_after is ProbeOutcome.PROBE_ERROR:
+        return None
+    if outcome_after is ProbeOutcome.HEALTHY and seconds_between < self_heal_grace_seconds:
+        return None
+    return outcome_after is ProbeOutcome.HEALTHY

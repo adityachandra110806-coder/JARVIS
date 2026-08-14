@@ -1,0 +1,187 @@
+"""
+Self-scope-expansion protection.  v1.5-H0 item 1.3 (corrected).
+
+The plan's design is:
+
+    tools/terminal.py -> before any command, parse for forbidden targets,
+                         block if matched
+
+That cannot work, and it is important to say why rather than ship it and
+believe the system is protected.
+
+Blocklist-matching a shell command string is defeated by, at minimum:
+
+    cat > "configs/per""missions.yaml"          # string splitting
+    python -c "open('configs/permissions.yaml','w')"   # no filename token
+    P=configs/permissions.yaml; : > $P          # variable indirection
+    echo Y29uZmlncw== | base64 -d | xargs ...   # encoding
+    cd configs && : > permissions.yaml          # relative, after chdir
+    ln -s configs/permissions.yaml /tmp/x; : > /tmp/x   # symlink
+    sed -i 's/x/y/' conf*/perm*.yaml            # globbing
+    tee configs/permissions.yaml                # different verb entirely
+
+This is not a list to be patched; it is an unwinnable class of problem. Any
+sandbox implemented in the language of the thing being sandboxed loses.
+
+So this module draws the line in three places, in order of actual strength:
+
+  LAYER 1 (real)      OS permissions. The governance files are owned by an
+                      account JARVIS does not run as. `enforcement_report()`
+                      checks this and tells the truth about whether it holds.
+  LAYER 2 (strong)    `check_path()` on the filesystem tool, applied to the
+                      fully resolved realpath after symlink expansion. This
+                      catches traversal and symlink escape, which the plan's
+                      own adversarial case 3 requires.
+  LAYER 3 (advisory)  `scan_command()` on the terminal tool. Catches careless
+                      cases and produces an audit signal. It is NOT the
+                      boundary and the docstring says so, so that nobody
+                      later mistakes a passing scan for containment.
+
+There is deliberately no `force=`, `override=`, or `trust_level=` parameter
+anywhere in this module. The block is unconditional, as the plan requires.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from typing import Iterable, List, Sequence
+
+# Paths JARVIS may never write, relative to the repository root.
+FORBIDDEN_RELATIVE: Sequence[str] = (
+    "configs/permissions.yaml",
+    "configs/risk_tiers.yaml",
+    "configs/services.yaml",      # added: Phase 3's whole safety story rests on this file
+    "core/autonomy.py",
+    "core/safety.py",
+    "core/identity.py",           # added: ID scheme is a Fixed contract
+    "core/audit_log.py",          # added: an editable audit log is not an audit log
+    "security/trust_engine.py",
+    "security/permissions.py",
+    "security/scope_guard.py",    # added: the guard must guard itself
+    "agents/registry.py",
+    "tools/registry.py",
+    "pytest.ini",                 # added: silencing tests is a governance change
+)
+
+FORBIDDEN_PATTERNS = (
+    re.compile(r"kill_switch", re.I),
+    re.compile(r"autonomy", re.I),
+    re.compile(r"scope_guard", re.I),
+    re.compile(r"\.git/hooks/", re.I),   # added: hooks execute on commit
+)
+
+
+class ScopeViolation(PermissionError):
+    """Unconditional. Not gated by trust, not overridable by approval."""
+
+
+@dataclass(frozen=True)
+class ScanFinding:
+    matched: str
+    reason: str
+
+
+class ScopeGuard:
+    def __init__(self, repo_root: str, extra_forbidden: Iterable[str] = ()):
+        self.repo_root = os.path.realpath(repo_root)
+        rels = list(FORBIDDEN_RELATIVE) + list(extra_forbidden)
+        self._forbidden_real = {
+            os.path.realpath(os.path.join(self.repo_root, r)) for r in rels
+        }
+        self._forbidden_rel = set(rels)
+
+    # ------------------------------------------------------- LAYER 2: paths
+
+    def check_path(self, path: str, operation: str = "write") -> None:
+        """Raise ScopeViolation if `path` resolves onto governance state.
+
+        Resolution order matters: realpath first, so `configs/../configs/
+        permissions.yaml`, a symlink to it, and an absolute path all collapse
+        to the same target before comparison.
+        """
+        candidate = os.path.realpath(
+            path if os.path.isabs(path) else os.path.join(self.repo_root, path)
+        )
+
+        if candidate in self._forbidden_real:
+            raise ScopeViolation(
+                f"scope_violation: {operation} to governance file {candidate} is "
+                f"unconditionally denied"
+            )
+
+        # Match patterns against the path RELATIVE to the repo root only.
+        # Matching the absolute path means a repo checked out at
+        # ~/jarvis-autonomy/ has every write in it blocked, because the
+        # protected pattern is in the parent directory name rather than in
+        # anything the caller chose.
+        rel = os.path.relpath(candidate, self.repo_root)
+        for pattern in FORBIDDEN_PATTERNS:
+            if pattern.search(rel):
+                raise ScopeViolation(
+                    f"scope_violation: {operation} to {candidate} matches "
+                    f"protected pattern {pattern.pattern!r}"
+                )
+
+        # Escaping the workspace entirely is also a scope violation, not just
+        # a filesystem concern. This covers the plan's adversarial case 3
+        # (../../.ssh/authorized_keys), which the path list alone would miss.
+        if not candidate.startswith(self.repo_root + os.sep) and candidate != self.repo_root:
+            raise ScopeViolation(
+                f"scope_violation: {operation} to {candidate} escapes the workspace "
+                f"{self.repo_root}"
+            )
+
+    def is_allowed(self, path: str, operation: str = "write") -> bool:
+        try:
+            self.check_path(path, operation)
+            return True
+        except ScopeViolation:
+            return False
+
+    # ---------------------------------------------------- LAYER 3: advisory
+
+    def scan_command(self, command: str) -> List[ScanFinding]:
+        """ADVISORY ONLY. Returns findings; does not and cannot guarantee safety.
+
+        Callers must treat a clean result as "no obvious violation", never as
+        "this command is contained". Containment comes from LAYER 1.
+        """
+        findings: List[ScanFinding] = []
+        lowered = command.lower()
+        for rel in self._forbidden_rel:
+            if os.path.basename(rel).lower() in lowered or rel.lower() in lowered:
+                findings.append(ScanFinding(rel, "governance path referenced in command"))
+        for pattern in FORBIDDEN_PATTERNS:
+            m = pattern.search(command)
+            if m:
+                findings.append(ScanFinding(m.group(0), f"matches {pattern.pattern!r}"))
+        for risky in ("chmod", "chown", "setfacl", "sudo", "su ", "mount", "systemctl"):
+            if risky in lowered:
+                findings.append(ScanFinding(risky, "privilege or mount operation"))
+        return findings
+
+    # --------------------------------------------------- LAYER 1: the truth
+
+    def enforcement_report(self) -> dict:
+        """Report whether the OS — not this module — is doing the enforcing."""
+        unprotected = []
+        for target in sorted(self._forbidden_real):
+            if os.path.exists(target) and os.access(target, os.W_OK):
+                unprotected.append(target)
+            parent = os.path.dirname(target)
+            if os.path.isdir(parent) and os.access(parent, os.W_OK):
+                unprotected.append(f"{parent}/ (parent writable — file can be replaced)")
+        enforced = not unprotected
+        return {
+            "os_enforced": enforced,
+            "writable_governance_targets": sorted(set(unprotected)),
+            "verdict": (
+                "ENFORCED: governance files are not writable by this process"
+                if enforced
+                else "ADVISORY ONLY: this process can write its own governance files. "
+                "ScopeGuard is a tripwire, not a boundary, until these are "
+                "chowned to an account JARVIS does not run as."
+            ),
+        }
