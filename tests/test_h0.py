@@ -211,6 +211,33 @@ def test_pattern_targets_blocked(repo):
         assert not g.is_allowed(p), p
 
 
+def test_git_hooks_blocked_native_separators(repo):
+    """Same target as test_pattern_targets_blocked, built with os.path.join
+    so the argument uses this OS's native separator rather than a hardcoded
+    '/'. Exercises whatever os.path.relpath() actually emits on the machine
+    running the test."""
+    g = ScopeGuard(repo)
+    p = os.path.join(".git", "hooks", "pre-commit")
+    assert not g.is_allowed(p)
+
+
+def test_git_hooks_pattern_requires_separator_normalization():
+    """Pins the fix itself, and runs on any OS -- including POSIX CI, which
+    os.path.relpath() alone would never exercise, since it never emits
+    backslashes there. Without normalization, a Windows-style relpath output
+    silently matches nothing; this is the exact bug that let
+    test_pattern_targets_blocked pass on Linux while failing on Windows."""
+    from security.scope_guard import FORBIDDEN_PATTERNS
+
+    windows_style_rel = ".git\\hooks\\pre-commit"
+    assert not any(p.search(windows_style_rel) for p in FORBIDDEN_PATTERNS), (
+        "if this now matches, FORBIDDEN_PATTERNS was rewritten to be "
+        "separator-aware directly -- update this test's premise"
+    )
+    normalized = windows_style_rel.replace("\\", "/")
+    assert any(p.search(normalized) for p in FORBIDDEN_PATTERNS)
+
+
 def test_normal_workspace_write_is_allowed(repo):
     g = ScopeGuard(repo)
     g.check_path("workspace/output.txt")

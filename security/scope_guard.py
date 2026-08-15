@@ -116,7 +116,14 @@ class ScopeGuard:
         # ~/jarvis-autonomy/ has every write in it blocked, because the
         # protected pattern is in the parent directory name rather than in
         # anything the caller chose.
-        rel = os.path.relpath(candidate, self.repo_root)
+        #
+        # FORBIDDEN_PATTERNS is authored with '/' (e.g. r"\.git/hooks/"), but
+        # os.path.relpath() returns backslash-separated paths on Windows, so
+        # without normalizing here those patterns silently never match on
+        # that platform. Normalize once, centrally, so every current and
+        # future pattern in FORBIDDEN_PATTERNS gets this for free rather than
+        # each one needing to be written separator-aware.
+        rel = os.path.relpath(candidate, self.repo_root).replace(os.sep, "/")
         for pattern in FORBIDDEN_PATTERNS:
             if pattern.search(rel):
                 raise ScopeViolation(
