@@ -24,15 +24,26 @@ Two things the plan leaves out, both of which the canonical document requires.
 Canonical Part 2's "Important seam" makes this schema Fixed from day one. It
 is written here so it can be ratified as Volume I Ch.4 rather than discovered
 later from whatever the code happened to do.
+
+The SQLite chain is independently witnessed by a second, append-only checkpoint
+file.  In production that file must be owned and protected by the host so the
+unprivileged JARVIS service account can append but cannot rewrite or truncate
+it.  This detects application-level deletion, replacement, or rollback of the
+SQLite history by a compromised, buggy, or malicious daemon.  It does not
+protect against an attacker with sufficient host/root privilege to defeat that
+OS enforcement (for example by changing ownership or removing an append-only
+attribute).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, Optional
@@ -93,14 +104,41 @@ class Reconstruction:
 
 
 class AuditLog:
-    def __init__(self, db_path: str = "jarvis_audit.db"):
+    def __init__(
+        self, db_path: str = "jarvis_audit.db",
+        checkpoint_path: Optional[str] = None,
+    ):
         self.db_path = db_path
+        self.checkpoint_path = checkpoint_path or f"{db_path}.checkpoint"
+        self._checkpoint_lock_path = f"{self.checkpoint_path}.lock"
+        self._append_lock = threading.Lock()
         # A single shared connection raises ProgrammingError the moment the
         # daemon and a mission thread both log, and the writes are lost. One
         # connection per thread instead.
         self._local = threading.local()
-        c = self._connect()
-        c.executescript(SCHEMA)
+        c = self._connect_with_retry()
+        self._retry_on_lock(lambda: c.executescript(SCHEMA))
+
+    @staticmethod
+    def _retry_on_lock(fn):
+        """Retry `fn` through `sqlite3.OperationalError: database is locked`.
+
+        Two `AuditLog(...)` instances racing to initialize the same,
+        never-before-created db_path can each hit this — both on
+        `_connect()`'s own `PRAGMA journal_mode=WAL` (WAL-mode setup
+        contention on a fresh file) and on `executescript(SCHEMA)` right
+        after. Same class of error `_append()` already retries for
+        `BEGIN IMMEDIATE`; `CREATE TABLE IF NOT EXISTS` is idempotent, so
+        retrying the schema script is safe even if a concurrent instance's
+        script partially landed first.
+        """
+        for attempt in range(6):
+            try:
+                return fn()
+            except sqlite3.OperationalError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
 
     def _connect(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.db_path, isolation_level=None, timeout=30.0)
@@ -109,9 +147,12 @@ class AuditLog:
         self._local.conn = c
         return c
 
+    def _connect_with_retry(self) -> sqlite3.Connection:
+        return self._retry_on_lock(self._connect)
+
     def _conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
-        return c if c is not None else self._connect()
+        return c if c is not None else self._connect_with_retry()
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -150,50 +191,236 @@ class AuditLog:
             "recorded_at": f["recorded_at"],
         }
 
-    def _append(self, **f: Any) -> str:
-        """Read the tip, link to it, and advance the watermark atomically.
+    @staticmethod
+    def _checkpoint_fields(seq: int, row_hash: str, recorded_at: float) -> Dict[str, Any]:
+        return {
+            "seq": seq,
+            "row_hash": row_hash,
+            "recorded_at": recorded_at,
+        }
 
-        Reading the tip outside a transaction lets two concurrent writers link
-        to the same predecessor, forking the chain and making verify_chain()
-        report tampering that never happened. BEGIN IMMEDIATE serializes them.
-        """
-        conn = self._conn()
-        f.setdefault("recorded_at", time.time())
-        canon = self._canonical(f)
-        for attempt in range(6):
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError:
-                time.sleep(0.05 * (attempt + 1))
-                continue
-            try:
-                prev = self._tip(conn)
-                row_hash = self._hash(prev, canon)
-                conn.execute(
-                    "INSERT INTO audit_log (correlation_id, phase, actor, tool, "
-                    "payload_json, decision, reason, risk_tier, recorded_at, "
-                    "prev_hash, row_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    (
-                        f["correlation_id"], f["phase"], f["actor"], f.get("tool"),
-                        f["payload_json"], f.get("decision"), f.get("reason"),
-                        f.get("risk_tier"), f["recorded_at"], prev, row_hash,
-                    ),
-                )
-                n = conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
-                conn.execute(
-                    "INSERT INTO chain_head (id, rows, tip) VALUES (1,?,?) "
-                    "ON CONFLICT(id) DO UPDATE SET rows=excluded.rows, tip=excluded.tip",
-                    (n, row_hash),
-                )
-                conn.execute("COMMIT")
-                return row_hash
-            except Exception:
+    def _read_checkpoints(self) -> list[Dict[str, Any]]:
+        entries = []
+        prev = GENESIS
+        with open(self.checkpoint_path, "r", encoding="utf-8") as checkpoint:
+            for line_number, line in enumerate(checkpoint, 1):
                 try:
-                    conn.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass
-                raise
-        raise sqlite3.OperationalError("audit log busy; refusing to proceed unlogged")
+                    entry = json.loads(line)
+                    if set(entry) != {
+                        "seq", "row_hash", "checkpoint_prev_hash",
+                        "checkpoint_hash", "recorded_at",
+                    }:
+                        raise ValueError("unexpected fields")
+                    seq = entry["seq"]
+                    row_hash = entry["row_hash"]
+                    recorded_at = entry["recorded_at"]
+                    if type(seq) is not int or seq != line_number:
+                        raise ValueError("non-contiguous sequence")
+                    if not isinstance(row_hash, str) or len(row_hash) != 64:
+                        raise ValueError("invalid row hash")
+                    if not isinstance(recorded_at, (int, float)):
+                        raise ValueError("invalid recorded_at")
+                    if entry["checkpoint_prev_hash"] != prev:
+                        raise RuntimeError(
+                            f"checkpoint tampered at seq {seq}: previous hash mismatch"
+                        )
+                    fields = self._checkpoint_fields(seq, row_hash, recorded_at)
+                    expected = self._hash(prev, fields)
+                    if entry["checkpoint_hash"] != expected:
+                        raise RuntimeError(
+                            f"checkpoint tampered at seq {seq}: contents/hash mismatch"
+                        )
+                except RuntimeError:
+                    raise
+                except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                    raise ValueError(
+                        f"malformed checkpoint record at line {line_number}: {exc}"
+                    ) from exc
+                entries.append(entry)
+                prev = entry["checkpoint_hash"]
+        return entries
+
+    def _append_checkpoint(self, seq: int, row_hash: str, recorded_at: float) -> None:
+        try:
+            entries = self._read_checkpoints()
+        except FileNotFoundError:
+            entries = []
+        expected_seq = len(entries) + 1
+        if seq != expected_seq:
+            raise RuntimeError(
+                f"checkpoint append refused: database seq {seq} does not follow "
+                f"checkpoint seq {expected_seq - 1}"
+            )
+        prev = entries[-1]["checkpoint_hash"] if entries else GENESIS
+        fields = self._checkpoint_fields(seq, row_hash, recorded_at)
+        entry = {
+            **fields,
+            "checkpoint_prev_hash": prev,
+            "checkpoint_hash": self._hash(prev, fields),
+        }
+        encoded = json.dumps(entry, sort_keys=True, separators=(",", ":")) + "\n"
+        with open(self.checkpoint_path, "a", encoding="utf-8", newline="\n") as checkpoint:
+            checkpoint.write(encoded)
+            checkpoint.flush()
+            os.fsync(checkpoint.fileno())
+
+    @staticmethod
+    def _checkpoint_orphans(
+        db_rows: list[tuple[int, str]], checkpoints: list[Dict[str, Any]],
+    ) -> list[int]:
+        """Return pending checkpoint orphans, rejecting inconsistencies.
+
+        Checkpoints are written before their DB rows.  One missing DB sequence
+        can therefore be an interrupted append; once a later row commits, that
+        sequence remains as a resolved interior orphan.  Only missing sequences
+        at or beyond the current DB tail are pending and count toward the
+        single-orphan recovery limit.  Every committed row must still match the
+        checkpoint written for that exact sequence.
+        """
+        checkpoint_count = len(checkpoints)
+        db_by_seq = {seq: row_hash for seq, row_hash in db_rows}
+        last_db_seq = db_rows[-1][0] if db_rows else 0
+
+        if last_db_seq > checkpoint_count:
+            raise RuntimeError(
+                f"checkpoint truncation detected: database ends at seq "
+                f"{last_db_seq} but checkpoint ends at seq {checkpoint_count}"
+            )
+
+        for seq, row_hash in db_rows:
+            checkpoint_hash = checkpoints[seq - 1]["row_hash"]
+            if checkpoint_hash != row_hash:
+                raise RuntimeError(
+                    f"audit replacement detected: row hash at seq {seq} "
+                    "does not match checkpoint"
+                )
+
+        pending_orphans = [
+            checkpoint["seq"]
+            for checkpoint in checkpoints
+            if (
+                checkpoint["seq"] not in db_by_seq
+                and checkpoint["seq"] >= last_db_seq
+            )
+        ]
+        if len(pending_orphans) > 1:
+            raise RuntimeError(
+                f"audit rollback detected: checkpoints witness "
+                f"{len(pending_orphans)} "
+                "sequences with no database rows"
+            )
+        return pending_orphans
+
+    @contextmanager
+    def _checkpoint_lock(self, timeout: float = 30.0):
+        """Serialize DB admission plus checkpoint append across processes.
+
+        Kernel byte-range/file locks are released automatically when a process
+        exits, so a crashed holder cannot leave a stale lock that wedges later
+        writers. Acquisition is nevertheless bounded so a live stuck holder
+        fails closed instead of blocking the daemon indefinitely.
+        """
+        deadline = time.monotonic() + timeout
+        lock_file = open(self._checkpoint_lock_path, "a+b")
+        locked = False
+        try:
+            while not locked:
+                try:
+                    lock_file.seek(0)
+                    if os.name == "nt":
+                        import msvcrt
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                except OSError as exc:
+                    if time.monotonic() >= deadline:
+                        raise sqlite3.OperationalError(
+                            "checkpoint lock busy; refusing to proceed unlogged"
+                        ) from exc
+                    time.sleep(0.01)
+            yield
+        finally:
+            if locked:
+                lock_file.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            lock_file.close()
+
+    def _append(self, **f: Any) -> str:
+        """Durably checkpoint a row before committing it to SQLite.
+
+        The cross-process checkpoint lock serializes the tip read, checkpoint,
+        and DB commit.  If execution stops after fsync but before COMMIT, the
+        checkpoint is an orphan.  The next append skips that sequence and can
+        restore a verified state without ever rewriting checkpoint history.
+        """
+        with self._append_lock, self._checkpoint_lock():
+            conn = self._conn()
+            f.setdefault("recorded_at", time.time())
+            canon = self._canonical(f)
+
+            try:
+                checkpoints = self._read_checkpoints()
+            except FileNotFoundError:
+                checkpoints = []
+            db_rows = conn.execute(
+                "SELECT seq, row_hash FROM audit_log ORDER BY seq"
+            ).fetchall()
+            pending_orphans = self._checkpoint_orphans(db_rows, checkpoints)
+            last_db_seq = db_rows[-1][0] if db_rows else 0
+            checkpoint_count = len(checkpoints)
+            if checkpoint_count > last_db_seq and not (
+                checkpoint_count == last_db_seq + 1
+                and pending_orphans == [checkpoint_count]
+            ):
+                raise RuntimeError(
+                    f"checkpoint append refused: checkpoint seq {checkpoint_count} "
+                    f"does not follow database seq {last_db_seq}"
+                )
+
+            prev = db_rows[-1][1] if db_rows else GENESIS
+            row_hash = self._hash(prev, canon)
+            seq = checkpoint_count + 1
+            self._append_checkpoint(seq, row_hash, f["recorded_at"])
+
+            for attempt in range(6):
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError:
+                    time.sleep(0.05 * (attempt + 1))
+                    continue
+                try:
+                    conn.execute(
+                        "INSERT INTO audit_log (seq, correlation_id, phase, actor, tool, "
+                        "payload_json, decision, reason, risk_tier, recorded_at, "
+                        "prev_hash, row_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            seq, f["correlation_id"], f["phase"], f["actor"], f.get("tool"),
+                            f["payload_json"], f.get("decision"), f.get("reason"),
+                            f.get("risk_tier"), f["recorded_at"], prev, row_hash,
+                        ),
+                    )
+                    n = conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
+                    conn.execute(
+                        "INSERT INTO chain_head (id, rows, tip) VALUES (1,?,?) "
+                        "ON CONFLICT(id) DO UPDATE SET rows=excluded.rows, tip=excluded.tip",
+                        (n, row_hash),
+                    )
+                    conn.execute("COMMIT")
+                except Exception:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
+                    raise
+                return row_hash
+            raise sqlite3.OperationalError("audit log busy; refusing to proceed unlogged")
 
     # ---------------------------------------------------- the three writes
 
@@ -272,7 +499,15 @@ class AuditLog:
     # -------------------------------------------------------- tamper check
 
     def verify_chain(self) -> Dict[str, Any]:
-        """Detect any insertion, deletion, or edit. Run this in CI."""
+        """Verify the SQLite and independently OS-protected checkpoint chains.
+
+        The checkpoint must be protected outside Python so the service account
+        can append but cannot rewrite/truncate it. This detects a compromised
+        daemon rolling back or replacing SQLite history; host/root compromise
+        that can defeat the OS append-only policy is outside this boundary.
+        Timestamps are hashed forensic data only and are never compared or used
+        as a pass/fail clock signal.
+        """
         conn = self._conn()
         head = conn.execute("SELECT rows, tip FROM chain_head WHERE id = 1").fetchone()
         rows = conn.execute(
@@ -308,6 +543,52 @@ class AuditLog:
         if head is not None and prev != head[1]:
             return {"intact": False, "broken_at_seq": None,
                     "reason": "tip does not match watermark"}
+
+        try:
+            checkpoints = self._read_checkpoints()
+        except FileNotFoundError:
+            if rows:
+                return {"intact": False, "broken_at_seq": None,
+                        "reason": "checkpoint unavailable: checkpoint file is missing"}
+            checkpoints = []
+        except OSError as exc:
+            return {"intact": False, "broken_at_seq": None,
+                    "reason": f"checkpoint unavailable: {exc}"}
+        except ValueError as exc:
+            return {"intact": False, "broken_at_seq": None,
+                    "reason": f"checkpoint corrupt: {exc}"}
+        except RuntimeError as exc:
+            return {"intact": False, "broken_at_seq": None, "reason": str(exc)}
+
+        if not checkpoints:
+            if rows:
+                return {"intact": False, "broken_at_seq": None,
+                        "reason": "checkpoint unavailable: no checkpoints for existing records"}
+            return {"intact": True, "rows": 0, "tip": GENESIS}
+
+        last_checkpoint = checkpoints[-1]
+        last_db_seq = rows[-1][0] if rows else 0
+        db_checkpoint_rows = [(row[0], row[11]) for row in rows]
+        try:
+            pending_orphans = self._checkpoint_orphans(
+                db_checkpoint_rows, checkpoints
+            )
+        except RuntimeError as exc:
+            return {
+                "intact": False, "broken_at_seq": None, "reason": str(exc),
+            }
+
+        if last_checkpoint["seq"] > last_db_seq:
+            return {
+                "intact": False, "broken_at_seq": last_checkpoint["seq"],
+                "reason": f"uncommitted checkpoint at seq {last_checkpoint['seq']}: "
+                          f"database ends at seq {last_db_seq}",
+            }
+        if pending_orphans and pending_orphans[0] >= last_db_seq:
+            return {
+                "intact": False, "broken_at_seq": pending_orphans[0],
+                "reason": f"unresolved checkpoint orphan at seq {pending_orphans[0]}",
+            }
         return {"intact": True, "rows": len(rows), "tip": prev}
 
     def close(self) -> None:

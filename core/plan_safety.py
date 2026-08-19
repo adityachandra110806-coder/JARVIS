@@ -87,6 +87,14 @@ def validate_plan_graph(
                 raise PlanRejected(f"step {i}: backward edge {key}={target} not permitted")
             edges[i].append(target)
 
+        if i + 1 < n:
+            if budget.fallthrough_on_unhandled_branch:
+                falls_through = step.get("next") is None
+            else:
+                falls_through = not edges[i]
+            if falls_through and i + 1 not in edges[i]:
+                edges[i].append(i + 1)
+
     risky = [i for i, s in enumerate(steps) if s.get("action") in high_risk]
     if len(risky) > budget.max_high_risk_steps:
         raise PlanRejected(

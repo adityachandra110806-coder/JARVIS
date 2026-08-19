@@ -67,8 +67,9 @@ sudo mkdir -p /etc/jarvis
 sudo chown root:root /etc/jarvis
 sudo chmod 755 /etc/jarvis
 
-# Workspace: jarvis owns this and only this.
-sudo mkdir -p /srv/jarvis/workspace /srv/jarvis/data /srv/jarvis/backups
+# Data and backups. Workspace is created under /srv/jarvis/app in Stage 3,
+# not here — see the note there for why.
+sudo mkdir -p /srv/jarvis/data /srv/jarvis/backups
 sudo chown -R jarvis:jarvis /srv/jarvis
 sudo chmod 750 /srv/jarvis
 
@@ -99,7 +100,34 @@ sudo mkdir -p /srv/jarvis/app
 sudo chown jarvis:jarvis /srv/jarvis/app
 # copy your repo contents into /srv/jarvis/app, then unzip jarvis-v1.5-H0.zip
 # over it so core/, security/, tools/, infrastructure/, tests/ merge in.
+
+# Workspace lives INSIDE the app tree, not beside it — see the topology note
+# below before you change this.
+sudo mkdir -p /srv/jarvis/app/workspace
+sudo chown jarvis:jarvis /srv/jarvis/app/workspace
 ```
+
+> **Topology invariant — `JARVIS_WORKSPACE` must be a strict subtree of
+> `JARVIS_APP`, not a sibling.** `Runtime.preflight()`
+> (`core/bootstrap.py`) fails closed (`go=False`) if it isn't, and
+> `ScopeGuard.check_path()` (`security/scope_guard.py`) has always
+> unconditionally rejected any write outside `JARVIS_APP` as a "workspace
+> escape" — a sibling `/srv/jarvis/workspace` was never actually writable
+> through the guard even before `preflight()` learned to say so out loud.
+> This is why the layout above nests workspace under `app` instead of
+> putting it beside it under `/srv/jarvis` directly. Do not "fix" this by
+> moving workspace back out — see `ORCHESTRATION_BOUNDARY.md` §4c for the
+> considered and rejected alternatives (rooting the guard at the workspace,
+> or at `/srv/jarvis` itself — both proven unsafe).
+>
+> Two consequences of nesting workspace under app, both handled below:
+> 1. A redeploy (`unzip ... over it`, `git pull`, or an rsync-based update)
+>    must never delete or overwrite `/srv/jarvis/app/workspace` — do not use
+>    `rsync --delete` or any "clean" step against `/srv/jarvis/app` without
+>    excluding `workspace/`.
+> 2. If `/srv/jarvis/app` is a git checkout, add `workspace/` to that
+>    checkout's `.gitignore` (or a local `.git/info/exclude`) so `git pull`
+>    and `git clean` never touch runtime state.
 
 Now lock the governance files to root. **JARVIS must not be able to rewrite the
 rules it runs under:**
@@ -152,7 +180,7 @@ halt file):
 ```ini
 JARVIS_HOME=/srv/jarvis
 JARVIS_APP=/srv/jarvis/app
-JARVIS_WORKSPACE=/srv/jarvis/workspace
+JARVIS_WORKSPACE=/srv/jarvis/app/workspace
 JARVIS_DATA=/srv/jarvis/data
 
 JARVIS_HALT_FILE=/etc/jarvis/HALT
@@ -273,7 +301,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/srv/jarvis/workspace /srv/jarvis/data /srv/jarvis/backups
+ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

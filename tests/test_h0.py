@@ -1,6 +1,10 @@
+import json
+import multiprocessing
 import os
+import shutil
 import sqlite3
 import tempfile
+import time
 
 import pytest
 
@@ -12,6 +16,27 @@ from core.identity import (
 )
 from core.safety import HaltSource, KillSwitch, SystemHalted, abort_or_finish
 from security.scope_guard import ScopeGuard, ScopeViolation
+
+
+def _audit_process_writer(db_path, count, results):
+    log = AuditLog(db_path)
+    errors = []
+    for i in range(count):
+        try:
+            log.record_intent(
+                f"p{os.getpid()}_{i}", "agent", "tool", {"i": i}
+            )
+        except BaseException as exc:  # noqa: BLE001 - evidence crosses processes
+            errors.append(f"{type(exc).__name__}: {exc}")
+    log.close()
+    results.put((count - len(errors), errors))
+
+
+def _hold_checkpoint_lock(db_path, ready):
+    log = AuditLog(db_path)
+    with log._checkpoint_lock():
+        ready.set()
+        time.sleep(60)
 
 
 @pytest.fixture
@@ -178,6 +203,56 @@ def test_direct_governance_write_blocked(repo):
         g.check_path("configs/permissions.yaml")
 
 
+def test_governance_source_files_and_existing_entries_blocked(repo):
+    g = ScopeGuard(repo)
+    protected = (
+        "core/bootstrap.py",
+        "core/recovery_authorization.py",
+        "configs/permissions.yaml",
+        "core/audit_log.py",
+        "tools/registry.py",
+    )
+
+    for target in protected:
+        with pytest.raises(ScopeViolation, match="governance file"):
+            g.check_path(target, operation="write")
+
+
+def test_enforcement_report_covers_new_governance_sources(repo):
+    protected = (
+        "core/bootstrap.py",
+        "core/recovery_authorization.py",
+        "configs/permissions.yaml",
+    )
+    for target in protected:
+        open(os.path.join(repo, target), "a").close()
+
+    report = ScopeGuard(repo).enforcement_report()
+
+    assert set(report) == {
+        "os_enforced",
+        "writable_governance_targets",
+        "verdict",
+    }
+    assert report["os_enforced"] is False
+    assert "ADVISORY ONLY" in report["verdict"]
+    writable = set(report["writable_governance_targets"])
+    for target in protected:
+        assert os.path.realpath(os.path.join(repo, target)) in writable
+
+
+def test_relative_and_absolute_protections_are_independent(repo):
+    runtime_state = os.path.join(repo, "workspace", "runtime.db")
+    g = ScopeGuard(repo, forbidden_absolute=(runtime_state,))
+
+    with pytest.raises(ScopeViolation, match="governance file"):
+        g.check_path("core/bootstrap.py")
+    with pytest.raises(ScopeViolation, match="protected runtime state"):
+        g.check_path(runtime_state)
+    g.check_path("workspace/ordinary.db")
+    assert g.enforcement_report() == ScopeGuard(repo).enforcement_report()
+
+
 def test_traversal_is_resolved_before_comparison(repo):
     g = ScopeGuard(repo)
     with pytest.raises(ScopeViolation):
@@ -242,6 +317,33 @@ def test_normal_workspace_write_is_allowed(repo):
     g = ScopeGuard(repo)
     g.check_path("workspace/output.txt")
     assert g.is_allowed("workspace/sub/dir/file.py")
+
+
+def test_explicit_runtime_state_paths_blocked_inside_wide_root(tmp):
+    wide_root = os.path.join(tmp, "wide-root")
+    os.makedirs(os.path.join(wide_root, "state"))
+    protected = [
+        os.path.join(wide_root, "state", name)
+        for name in ("one.db", "two.db", "three.db", "stop.flag")
+    ]
+    g = ScopeGuard(wide_root, forbidden_absolute=protected)
+
+    for target in protected:
+        traversed = os.path.join(
+            os.path.dirname(target), "unused", "..", os.path.basename(target)
+        )
+        with pytest.raises(ScopeViolation, match="protected runtime state"):
+            g.check_path(traversed)
+
+    g.check_path(os.path.join(wide_root, "state", "ordinary.db"))
+
+
+def test_explicit_runtime_paths_do_not_change_enforcement_report(repo):
+    protected = [os.path.join(repo, "workspace", "runtime.db")]
+
+    assert ScopeGuard(repo, forbidden_absolute=protected).enforcement_report() == (
+        ScopeGuard(repo).enforcement_report()
+    )
 
 
 def test_guard_has_no_override_parameter():
@@ -429,6 +531,43 @@ def test_audit_log_is_thread_safe(tmp):
     assert v["rows"] == 80, f"writes were lost: {v['rows']}/80"
 
 
+def test_concurrent_first_init_of_a_fresh_db_does_not_crash(tmp):
+    """Two `AuditLog(...)` instances racing to create the same never-before-
+    seen db_path can hit `sqlite3.OperationalError: database is locked` on
+    WAL-mode/schema-creation contention — empirically, this hits
+    `_connect()`'s own `PRAGMA journal_mode=WAL` at least as often as
+    `executescript(SCHEMA)`, so both must retry. `__init__` must retry
+    through this exactly as `_append()` already retries `BEGIN IMMEDIATE`
+    contention, rather than let a constructor crash lose the caller's entire
+    session. A `threading.Barrier` forces genuine simultaneous contention
+    (not just overlapping starts), and an immediate write after construction
+    exercises the retried connection for real, not just its constructor.
+    """
+    import threading
+    worker_count = 12
+    db_path = os.path.join(tmp, "fresh.db")
+    logs = []
+    errors = []
+    barrier = threading.Barrier(worker_count)
+
+    def initializer():
+        try:
+            barrier.wait()
+            log = AuditLog(db_path)
+            log.record_intent("c1", "agent", "tool", {})
+            logs.append(log)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=initializer) for _ in range(worker_count)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert not errors, f"concurrent first-time init crashed: {errors[:2]}"
+    assert len(logs) == worker_count
+    v = logs[0].verify_chain()
+    assert v["intact"] is True and v["rows"] == worker_count
+
+
 def test_wiped_audit_log_does_not_pass_verification(tmp):
     """L1: an emptied log is an internally consistent zero-row chain."""
     log = AuditLog(os.path.join(tmp, "w.db"))
@@ -446,3 +585,313 @@ def test_watermark_removal_is_also_detected(tmp):
     log.record_intent("cor_1", "agent", "tool", {})
     log.conn.execute("DELETE FROM chain_head")
     assert log.verify_chain()["intact"] is False
+
+
+def test_coordinated_audit_and_watermark_wipe_is_detected(tmp):
+    log = AuditLog(os.path.join(tmp, "coordinated.db"))
+    for i in range(3):
+        log.record_intent(f"cor_{i}", "agent", "tool", {"i": i})
+    log.conn.execute("DELETE FROM audit_log")
+    log.conn.execute("DELETE FROM chain_head")
+
+    verification = log.verify_chain()
+
+    assert verification["intact"] is False
+    assert "rollback detected" in verification["reason"]
+
+
+def test_missing_checkpoint_fails_closed_for_valid_audit_log(tmp):
+    log = AuditLog(os.path.join(tmp, "missing.db"))
+    log.record_intent("cor_1", "agent", "tool", {})
+    os.remove(log.checkpoint_path)
+
+    verification = log.verify_chain()
+
+    assert verification["intact"] is False
+    assert verification["reason"] == "checkpoint unavailable: checkpoint file is missing"
+
+
+def test_truncated_checkpoint_is_detected_even_with_honest_database(tmp):
+    log = AuditLog(os.path.join(tmp, "truncated.db"))
+    for i in range(3):
+        log.record_intent(f"cor_{i}", "agent", "tool", {"i": i})
+    with open(log.checkpoint_path, "r", encoding="utf-8") as checkpoint:
+        lines = checkpoint.readlines()
+    with open(log.checkpoint_path, "w", encoding="utf-8") as checkpoint:
+        checkpoint.writelines(lines[:-1])
+
+    verification = log.verify_chain()
+
+    assert verification["intact"] is False
+    assert "checkpoint truncation detected" in verification["reason"]
+
+    with pytest.raises(RuntimeError, match="checkpoint truncation detected"):
+        log.record_intent("after-truncation", "agent", "tool", {})
+    assert log.conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 3
+    with open(log.checkpoint_path, "r", encoding="utf-8") as checkpoint:
+        assert len(checkpoint.readlines()) == 2
+    after_refusal = log.verify_chain()
+    assert after_refusal["intact"] is False
+    assert "checkpoint truncation detected" in after_refusal["reason"]
+
+
+def test_checkpoint_first_crash_recovers_on_next_legitimate_write(tmp, monkeypatch):
+    log = AuditLog(os.path.join(tmp, "checkpoint-first-crash.db"))
+    append_checkpoint = log._append_checkpoint
+
+    class SimulatedCrash(BaseException):
+        pass
+
+    def crash_after_checkpoint(seq, row_hash, recorded_at):
+        append_checkpoint(seq, row_hash, recorded_at)
+        raise SimulatedCrash
+
+    monkeypatch.setattr(log, "_append_checkpoint", crash_after_checkpoint)
+    with pytest.raises(SimulatedCrash):
+        log.record_intent("interrupted", "agent", "tool", {"attempt": 1})
+    monkeypatch.setattr(log, "_append_checkpoint", append_checkpoint)
+
+    assert log.conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 0
+    checkpoints = log._read_checkpoints()
+    assert [entry["seq"] for entry in checkpoints] == [1]
+    interrupted = log.verify_chain()
+    assert interrupted["intact"] is False
+    assert "uncommitted checkpoint at seq 1" in interrupted["reason"]
+
+    log.record_intent("recovered", "agent", "tool", {"attempt": 2})
+
+    assert log.conn.execute("SELECT seq FROM audit_log").fetchall() == [(2,)]
+    assert [entry["seq"] for entry in log._read_checkpoints()] == [1, 2]
+    verification = log.verify_chain()
+    assert verification["intact"] is True
+    assert verification["rows"] == 1
+
+
+def test_two_separated_checkpoint_crashes_each_recover_on_next_write(tmp):
+    log = AuditLog(os.path.join(tmp, "two-separated-crashes.db"))
+
+    def simulate_crash():
+        with open(log.checkpoint_path, "r", encoding="utf-8") as checkpoint:
+            next_seq = sum(1 for _ in checkpoint) + 1
+        log._append_checkpoint(next_seq, "f" * 64, 1.0)
+
+    log.record_intent("a0", "agent", "tool", {})
+    simulate_crash()
+    log.record_intent("a1", "agent", "tool", {})
+    for i in range(10):
+        log.record_intent(f"clean_{i}", "agent", "tool", {"i": i})
+    simulate_crash()
+
+    log.record_intent("after_second_crash", "agent", "tool", {})
+
+    assert log.verify_chain()["intact"] is True
+    assert log.conn.execute("SELECT seq FROM audit_log ORDER BY seq").fetchall() == (
+        [(1,), (3,)] + [(seq,) for seq in range(4, 14)] + [(15,)]
+    )
+
+
+def test_three_separated_checkpoint_crashes_have_no_lifetime_budget(tmp):
+    log = AuditLog(os.path.join(tmp, "three-separated-crashes.db"))
+    log.record_intent("initial", "agent", "tool", {})
+
+    for crash_number in range(3):
+        next_seq = len(log._read_checkpoints()) + 1
+        log._append_checkpoint(next_seq, "f" * 64, float(crash_number))
+        log.record_intent(
+            f"recovery_{crash_number}", "agent", "tool", {"crash": crash_number}
+        )
+        assert log.verify_chain()["intact"] is True
+
+    assert log.conn.execute("SELECT seq FROM audit_log ORDER BY seq").fetchall() == [
+        (1,), (3,), (5,), (7,)
+    ]
+
+
+def test_two_simultaneous_checkpoint_orphans_still_fail_closed(tmp):
+    log = AuditLog(os.path.join(tmp, "overlapping-orphans.db"))
+    log.record_intent("initial", "agent", "tool", {})
+    log._append_checkpoint(2, "e" * 64, 1.0)
+    log._append_checkpoint(3, "f" * 64, 2.0)
+
+    verification = log.verify_chain()
+
+    assert verification["intact"] is False
+    assert "witness 2 sequences with no database rows" in verification["reason"]
+    with pytest.raises(RuntimeError, match="witness 2 sequences"):
+        log.record_intent("refused", "agent", "tool", {})
+    assert log.conn.execute("SELECT seq FROM audit_log").fetchall() == [(1,)]
+    assert len(log._read_checkpoints()) == 3
+
+
+def test_checkpoint_truncation_past_resolved_orphan_still_fails_closed(tmp):
+    log = AuditLog(os.path.join(tmp, "old-committed-truncation.db"))
+    log.record_intent("initial", "agent", "tool", {})
+    log._append_checkpoint(2, "f" * 64, 1.0)
+    log.record_intent("resolved", "agent", "tool", {})
+    for i in range(3):
+        log.record_intent(f"later_{i}", "agent", "tool", {"i": i})
+    with open(log.checkpoint_path, "r", encoding="utf-8") as checkpoint:
+        lines = checkpoint.readlines()
+    with open(log.checkpoint_path, "w", encoding="utf-8") as checkpoint:
+        checkpoint.writelines(lines[:2])
+
+    verification = log.verify_chain()
+
+    assert verification["intact"] is False
+    assert "checkpoint truncation detected" in verification["reason"]
+    with pytest.raises(RuntimeError, match="checkpoint truncation detected"):
+        log.record_intent("after-truncation", "agent", "tool", {})
+    assert log.conn.execute("SELECT seq FROM audit_log ORDER BY seq").fetchall() == [
+        (1,), (3,), (4,), (5,), (6,)
+    ]
+    assert len(log._read_checkpoints()) == 2
+
+
+def test_checkpoint_internal_hash_corruption_is_detected(tmp):
+    log = AuditLog(os.path.join(tmp, "corrupt.db"))
+    log.record_intent("cor_1", "agent", "tool", {})
+    with open(log.checkpoint_path, "r", encoding="utf-8") as checkpoint:
+        entry = json.loads(checkpoint.readline())
+    entry["row_hash"] = ("0" if entry["row_hash"][0] != "0" else "1") + entry["row_hash"][1:]
+    with open(log.checkpoint_path, "w", encoding="utf-8") as checkpoint:
+        checkpoint.write(json.dumps(entry) + "\n")
+
+    verification = log.verify_chain()
+
+    assert verification["intact"] is False
+    assert "checkpoint tampered" in verification["reason"]
+
+
+def test_fabricated_internally_valid_checkpoint_is_rejected(tmp):
+    log = AuditLog(os.path.join(tmp, "fabricated.db"))
+    log.record_intent("cor_1", "agent", "tool", {})
+    fields = {"seq": 1, "row_hash": "f" * 64, "recorded_at": 1.0}
+    entry = {
+        **fields,
+        "checkpoint_prev_hash": "0" * 64,
+        "checkpoint_hash": AuditLog._hash("0" * 64, fields),
+    }
+    with open(log.checkpoint_path, "w", encoding="utf-8") as checkpoint:
+        checkpoint.write(json.dumps(entry) + "\n")
+
+    verification = log.verify_chain()
+
+    assert verification["intact"] is False
+    assert "audit replacement detected" in verification["reason"]
+
+
+def test_older_valid_database_snapshot_is_detected_as_rollback(tmp):
+    db_path = os.path.join(tmp, "rollback.db")
+    snapshot_path = os.path.join(tmp, "older.db")
+    log = AuditLog(db_path)
+    for i in range(2):
+        log.record_intent(f"old_{i}", "agent", "tool", {"i": i})
+    snapshot = sqlite3.connect(snapshot_path)
+    log.conn.backup(snapshot)
+    snapshot.close()
+    for i in range(2, 5):
+        log.record_intent(f"new_{i}", "agent", "tool", {"i": i})
+    log.close()
+    shutil.copyfile(snapshot_path, db_path)
+
+    restored = AuditLog(db_path)
+    verification = restored.verify_chain()
+    restored.close()
+
+    assert verification["intact"] is False
+    assert "audit rollback detected" in verification["reason"]
+
+
+def test_checkpoint_accumulates_across_restarts(tmp):
+    db_path = os.path.join(tmp, "restarts.db")
+    for cycle in range(5):
+        log = AuditLog(db_path)
+        for row in range(4):
+            log.record_intent(f"cor_{cycle}_{row}", "agent", "tool", {"row": row})
+        assert log.verify_chain()["intact"] is True
+        log.close()
+
+    final = AuditLog(db_path)
+    verification = final.verify_chain()
+    with open(final.checkpoint_path, "r", encoding="utf-8") as checkpoint:
+        checkpoint_rows = checkpoint.readlines()
+    final.close()
+
+    assert verification["intact"] is True
+    assert verification["rows"] == 20
+    assert len(checkpoint_rows) == 20
+
+
+def test_checkpoint_write_failure_is_loud_and_verification_fails_closed(tmp):
+    log = AuditLog(os.path.join(tmp, "write-failure.db"), checkpoint_path=tmp)
+
+    with pytest.raises(OSError):
+        log.record_intent("cor_1", "agent", "tool", {})
+    verification = log.verify_chain()
+
+    assert verification["intact"] is False
+    assert "checkpoint unavailable" in verification["reason"]
+
+
+def test_checkpoint_writes_are_safe_across_processes(tmp):
+    ctx = multiprocessing.get_context("spawn")
+    db_path = os.path.join(tmp, "cross-process.db")
+    results = ctx.Queue()
+    process_count = 4
+    writes_per_process = 15
+    processes = [
+        ctx.Process(
+            target=_audit_process_writer,
+            args=(db_path, writes_per_process, results),
+        )
+        for _ in range(process_count)
+    ]
+
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(timeout=60)
+
+    assert all(not process.is_alive() for process in processes)
+    assert all(process.exitcode == 0 for process in processes)
+    outcomes = [results.get(timeout=10) for _ in processes]
+    errors = [error for _, process_errors in outcomes for error in process_errors]
+    expected = process_count * writes_per_process
+
+    log = AuditLog(db_path)
+    verification = log.verify_chain()
+    db_rows = log.conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
+    with open(log.checkpoint_path, "r", encoding="utf-8") as checkpoint:
+        checkpoint_rows = sum(1 for _ in checkpoint)
+    log.close()
+
+    assert errors == []
+    assert sum(ok for ok, _ in outcomes) == expected
+    assert db_rows == expected
+    assert checkpoint_rows == expected
+    assert verification["intact"] is True
+    assert verification["rows"] == expected
+
+
+def test_crashed_checkpoint_lock_holder_does_not_wedge_writers(tmp):
+    ctx = multiprocessing.get_context("spawn")
+    db_path = os.path.join(tmp, "abandoned-lock.db")
+    ready = ctx.Event()
+    holder = ctx.Process(target=_hold_checkpoint_lock, args=(db_path, ready))
+    holder.start()
+    assert ready.wait(timeout=10), "child never acquired the checkpoint lock"
+
+    holder.terminate()
+    holder.join(timeout=10)
+
+    assert not holder.is_alive()
+    log = AuditLog(db_path)
+    log.record_intent("after-crash", "agent", "tool", {})
+    verification = log.verify_chain()
+    with open(log.checkpoint_path, "r", encoding="utf-8") as checkpoint:
+        checkpoint_rows = sum(1 for _ in checkpoint)
+    log.close()
+
+    assert verification["intact"] is True
+    assert verification["rows"] == 1
+    assert checkpoint_rows == 1

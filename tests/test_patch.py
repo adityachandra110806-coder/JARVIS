@@ -1,6 +1,9 @@
 import os
+import multiprocessing
 import random
+import sqlite3
 import tempfile
+import threading
 
 import pytest
 
@@ -14,12 +17,52 @@ from core.plan_safety import (
     prompt_fingerprint, render_lessons_block, sanitize_lessons, validate_plan_graph,
 )
 from infrastructure.guards import (
-    BreakerState, GuardPolicy, ProbeOutcome, RecoveryGuard, classify_probe,
-    recovery_evidence_arm,
+    BreakerState, GuardPolicy, ProbeOutcome, RecoveryGuard, RecoveryInFlight,
+    classify_probe, recovery_evidence_arm,
 )
 
 T0 = 1_700_000_000.0
 DAY = 86400.0
+
+
+def _guard_claim_worker(db_path, service, barrier, release, results):
+    """Spawn-safe worker for the real-process recovery-admission race."""
+    try:
+        guard = RecoveryGuard(
+            service,
+            GuardPolicy(consecutive_unhealthy_required=1),
+            reservation_db_path=db_path,
+            lease_seconds=60.0,
+        )
+        guard.observe(ProbeOutcome.UNHEALTHY)
+        decision = guard.may_recover()
+        barrier.wait(timeout=20)
+        try:
+            guard.begin_attempt()
+        except RecoveryInFlight as exc:
+            results.put(("denied", decision.allowed, type(exc).__name__))
+            return
+        results.put(("winner", decision.allowed, None))
+        if not release.wait(timeout=20):
+            raise RuntimeError("test did not release winning recovery lease")
+        guard.end_attempt(recovered=True)
+    except BaseException as exc:
+        results.put(("error", False, f"{type(exc).__name__}: {exc}"))
+
+
+def _abandoned_guard_worker(db_path, acquired, stop):
+    """Acquire a lease and wait to be terminated without calling end_attempt()."""
+    guard = RecoveryGuard(
+        "abandoned-service",
+        GuardPolicy(consecutive_unhealthy_required=1),
+        clock=lambda: 100.0,
+        reservation_db_path=db_path,
+        lease_seconds=10.0,
+    )
+    guard.observe(ProbeOutcome.UNHEALTHY)
+    guard.begin_attempt()
+    acquired.put("acquired")
+    stop.wait(timeout=60)
 
 
 # ------------------------------------------------------------------ evidence
@@ -207,6 +250,102 @@ def test_concurrent_recovery_is_locked_out():
         g.begin_attempt()
 
 
+def test_processes_get_exactly_one_shared_recovery_admission(tmp_path):
+    """Four independent processes contend in each of twelve controlled trials."""
+    ctx = multiprocessing.get_context("spawn")
+    db_path = str(tmp_path / "recovery-reservations.db")
+    competitors = 4
+    trials = 12
+
+    for trial in range(trials):
+        barrier = ctx.Barrier(competitors)
+        release = ctx.Event()
+        results = ctx.Queue()
+        processes = [
+            ctx.Process(
+                target=_guard_claim_worker,
+                args=(db_path, "identical-service", barrier, release, results),
+            )
+            for _ in range(competitors)
+        ]
+        for process in processes:
+            process.start()
+
+        outcomes = [results.get(timeout=30) for _ in range(competitors)]
+        release.set()
+        for process in processes:
+            process.join(timeout=30)
+            assert not process.is_alive(), f"trial {trial}: child did not exit"
+            assert process.exitcode == 0, f"trial {trial}: child exit {process.exitcode}"
+
+        assert [item[0] for item in outcomes].count("winner") == 1, (trial, outcomes)
+        assert [item[0] for item in outcomes].count("denied") == competitors - 1, (
+            trial,
+            outcomes,
+        )
+        assert all(item[0] != "error" for item in outcomes), (trial, outcomes)
+        assert all(item[1] for item in outcomes), (
+            trial,
+            "every contender must pass may_recover before the atomic claim",
+            outcomes,
+        )
+        assert all(
+            item[2] == "RecoveryInFlight" for item in outcomes if item[0] == "denied"
+        )
+
+        with sqlite3.connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT owner_token, lease_expires_at FROM recovery_reservation "
+                "WHERE service=?",
+                ("identical-service",),
+            ).fetchone()
+        assert row == (None, 0.0), f"trial {trial}: reservation was lost or torn: {row}"
+
+
+def test_abandoned_process_lease_blocks_then_expires(tmp_path):
+    """A killed holder blocks before expiry and can be replaced after expiry."""
+    ctx = multiprocessing.get_context("spawn")
+    db_path = str(tmp_path / "abandoned-reservation.db")
+    acquired = ctx.Queue()
+    stop = ctx.Event()
+    holder = ctx.Process(
+        target=_abandoned_guard_worker,
+        args=(db_path, acquired, stop),
+    )
+    holder.start()
+    assert acquired.get(timeout=30) == "acquired"
+    holder.terminate()
+    holder.join(timeout=30)
+    assert not holder.is_alive()
+
+    now = [105.0]
+    contender = RecoveryGuard(
+        "abandoned-service",
+        GuardPolicy(consecutive_unhealthy_required=1),
+        clock=lambda: now[0],
+        reservation_db_path=db_path,
+        lease_seconds=10.0,
+    )
+    contender.observe(ProbeOutcome.UNHEALTHY)
+
+    assert not contender.may_recover().allowed
+    with pytest.raises(RecoveryInFlight):
+        contender.begin_attempt()
+
+    now[0] = 111.0
+    assert contender.may_recover().allowed
+    contender.begin_attempt()
+    contender.end_attempt(recovered=True)
+
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT owner_token, lease_expires_at FROM recovery_reservation "
+            "WHERE service=?",
+            ("abandoned-service",),
+        ).fetchone()
+    assert row == (None, 0.0)
+
+
 def test_breaker_opens_and_half_opens():
     now = [T0]
     g = RecoveryGuard(
@@ -262,6 +401,17 @@ def test_valid_linear_plan_passes():
     validate_plan_graph([_step(), _step(), _step()])
 
 
+def test_implicit_fallthrough_plan_at_depth_budget_passes():
+    budget = PlanBudget(max_depth=15)
+    validate_plan_graph([_step() for _ in range(budget.max_depth)], budget)
+
+
+def test_implicit_fallthrough_plan_over_depth_budget_is_rejected():
+    budget = PlanBudget(max_depth=15)
+    with pytest.raises(PlanRejected, match="plan depth 16 exceeds budget 15"):
+        validate_plan_graph([_step() for _ in range(budget.max_depth + 1)], budget)
+
+
 def test_cycle_is_rejected():
     steps = [_step(on_success=1), _step(on_success=2), _step(on_success=1)]
     with pytest.raises(PlanRejected, match="backward edge|cycle"):
@@ -272,6 +422,29 @@ def test_cycle_detected_when_backward_edges_allowed():
     steps = [_step(on_success=1), _step(on_success=2), _step(on_success=1)]
     with pytest.raises(PlanRejected, match="cycle"):
         validate_plan_graph(steps, PlanBudget(allow_backward_edges=True))
+
+
+def test_implicit_fallthrough_cycle_is_rejected_when_backward_edges_allowed():
+    steps = [_step(), _step(), _step(on_failure=0)]
+    with pytest.raises(PlanRejected, match=r"cycle: 0 -> 1 -> 2 -> 0"):
+        validate_plan_graph(steps, PlanBudget(allow_backward_edges=True))
+
+
+def test_acyclic_backward_edge_is_allowed_when_enabled():
+    steps = [
+        _step(on_success=2),
+        _step(next=3),
+        _step(on_success=1),
+        _step(),
+    ]
+    validate_plan_graph(steps, PlanBudget(allow_backward_edges=True))
+
+
+def test_mixed_explicit_and_fallthrough_plan_at_depth_budget_passes():
+    budget = PlanBudget(max_depth=15)
+    steps = [_step(on_success=1, on_failure=2)]
+    steps.extend(_step() for _ in range(budget.max_depth - 1))
+    validate_plan_graph(steps, budget)
 
 
 def test_self_loop_rejected():
@@ -447,11 +620,242 @@ def test_payload_change_creates_a_new_key(ledger):
     assert ledger.resume_action("m1", "s1", {"x": 2}) is ResumeAction.RUN
 
 
+def test_concurrent_begin_has_one_fresh_admission_and_coherent_state(ledger):
+    worker_count = 8
+    trial_count = 25
+    db_path = ledger.conn.execute("PRAGMA database_list").fetchone()[2]
+    barrier = threading.Barrier(worker_count)
+    setup_lock = threading.Lock()
+    attempts = [[None] * worker_count for _ in range(trial_count)]
+    errors = []
+
+    def contend(worker_index):
+        local = None
+        try:
+            # Connection setup is not part of the race under test. Each worker
+            # still owns a distinct connection when begin() calls contend.
+            with setup_lock:
+                local = IdempotencyLedger(db_path)
+            for trial in range(trial_count):
+                barrier.wait()
+                record = local.begin("race", f"step-{trial}", {"same": "payload"})
+                attempts[trial][worker_index] = record.attempt
+                barrier.wait()
+        except BaseException as exc:  # surface worker failures in the test thread
+            errors.append(exc)
+            barrier.abort()
+        finally:
+            if local is not None:
+                local.close()
+
+    threads = [threading.Thread(target=contend, args=(i,)) for i in range(worker_count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert not errors
+    assert all(not thread.is_alive() for thread in threads)
+    assert all(sorted(trial) == list(range(1, worker_count + 1)) for trial in attempts)
+
+    persisted = ledger.conn.execute(
+        "SELECT step_id, state, attempt, COUNT(*) FROM execution_intent "
+        "WHERE mission_id = 'race' GROUP BY step_id, state, attempt"
+    ).fetchall()
+    assert len(persisted) == trial_count
+    assert all(row[1:] == ("in_flight", worker_count, 1) for row in persisted)
+
+
+@pytest.mark.parametrize("side_effect_free", [False, True])
+def test_fresh_begin_persists_declared_side_effect_free(ledger, side_effect_free):
+    payload = {"fresh": side_effect_free}
+    ledger.begin("m1", "fresh", payload, side_effect_free=side_effect_free)
+
+    assert ledger.lookup("m1", "fresh", payload).side_effect_free is side_effect_free
+
+
+def test_begin_redeclaration_true_to_false_persists_false(ledger):
+    payload = {"direction": "true-to-false"}
+    ledger.begin("m1", "redeclare", payload, side_effect_free=True)
+    ledger.begin("m1", "redeclare", payload, side_effect_free=False)
+
+    assert ledger.lookup("m1", "redeclare", payload).side_effect_free is False
+
+
+def test_begin_redeclaration_false_to_true_persists_true(ledger):
+    payload = {"direction": "false-to-true"}
+    ledger.begin("m1", "redeclare", payload, side_effect_free=False)
+    ledger.begin("m1", "redeclare", payload, side_effect_free=True)
+
+    assert ledger.lookup("m1", "redeclare", payload).side_effect_free is True
+
+
+def test_failed_resume_uses_persisted_redeclaration_on_next_check(ledger):
+    payload = {"operation": "send"}
+    first = ledger.begin("m1", "failed-redeclare", payload, side_effect_free=True)
+    ledger.fail(first.intent_key)
+    second = ledger.begin("m1", "failed-redeclare", payload, side_effect_free=False)
+    ledger.fail(second.intent_key)
+
+    persisted = ledger.lookup("m1", "failed-redeclare", payload)
+    assert persisted.side_effect_free is False
+    assert ledger.resume_action(
+        "m1", "failed-redeclare", payload,
+        side_effect_free=persisted.side_effect_free,
+    ) is ResumeAction.ESCALATE
+
+
+@pytest.mark.parametrize(
+    ("initial", "redeclared", "expected"),
+    [
+        (True, False, ResumeAction.ESCALATE),
+        (False, True, ResumeAction.RUN),
+    ],
+)
+def test_in_flight_resume_uses_persisted_redeclaration(
+    ledger, initial, redeclared, expected
+):
+    payload = {"direction": f"{initial}-to-{redeclared}"}
+    ledger.begin("m1", "in-flight-redeclare", payload, side_effect_free=initial)
+    ledger.begin("m1", "in-flight-redeclare", payload, side_effect_free=redeclared)
+
+    persisted = ledger.lookup("m1", "in-flight-redeclare", payload)
+    assert persisted.side_effect_free is redeclared
+    assert ledger.resume_action(
+        "m1", "in-flight-redeclare", payload,
+        side_effect_free=persisted.side_effect_free,
+    ) is expected
+
+
+def test_redeclaration_preserves_other_conflict_update_semantics(ledger, monkeypatch):
+    times = iter([100.0, 150.0, 200.0])
+    monkeypatch.setattr("core.idempotency.time.time", lambda: next(times))
+    payload = {"metadata": "regression"}
+
+    first = ledger.begin(
+        "m1", "metadata", payload,
+        side_effect_free=True, correlation_id="original-correlation",
+    )
+    ledger.complete(first.intent_key, {"result": "recorded"})
+    completed = ledger.conn.execute(
+        "SELECT state, attempt, started_at, finished_at, result_hash, correlation_id "
+        "FROM execution_intent WHERE intent_key = ?",
+        (first.intent_key,),
+    ).fetchone()
+    assert completed[0:4] == ("completed", 1, 100.0, 150.0)
+    assert completed[4] is not None
+    assert completed[5] == "original-correlation"
+
+    second = ledger.begin(
+        "m1", "metadata", payload,
+        side_effect_free=False, correlation_id="new-correlation",
+    )
+    updated = ledger.conn.execute(
+        "SELECT state, attempt, side_effect_free, started_at, finished_at, result_hash, "
+        "correlation_id FROM execution_intent WHERE intent_key = ?",
+        (first.intent_key,),
+    ).fetchone()
+
+    assert second.attempt == 2
+    assert updated == ("in_flight", 2, 0, 200.0, None, None, "original-correlation")
+
+
 def test_failed_step_retries_then_escalates(ledger):
     for _ in range(3):
         rec = ledger.begin("m1", "s1", {"x": 1})
         ledger.fail(rec.intent_key)
     assert ledger.resume_action("m1", "s1", {"x": 1}, max_attempts=3) is ResumeAction.ESCALATE
+
+
+def test_failed_side_effectful_step_without_verifier_escalates(ledger):
+    rec = ledger.begin("m1", "send_whatsapp", {"to": "x"}, side_effect_free=False)
+    ledger.fail(rec.intent_key)
+    assert ledger.resume_action(
+        "m1", "send_whatsapp", {"to": "x"}, side_effect_free=False
+    ) is ResumeAction.ESCALATE
+
+
+def test_failed_side_effect_free_step_retries_below_attempt_limit(ledger):
+    rec = ledger.begin("m1", "fetch", {"url": "u"}, side_effect_free=True)
+    ledger.fail(rec.intent_key)
+    assert ledger.resume_action(
+        "m1", "fetch", {"url": "u"}, side_effect_free=True
+    ) is ResumeAction.RUN
+
+
+def test_failed_resume_uses_fresh_side_effect_free_argument(ledger):
+    rec = ledger.begin("m1", "fetch", {"url": "u"}, side_effect_free=True)
+    ledger.fail(rec.intent_key)
+    assert ledger.lookup("m1", "fetch", {"url": "u"}).side_effect_free is True
+    assert ledger.resume_action(
+        "m1", "fetch", {"url": "u"}, side_effect_free=False
+    ) is ResumeAction.ESCALATE
+
+
+def test_failed_side_effectful_step_with_verifier_verifies_first(ledger):
+    rec = ledger.begin("m1", "push", {"sha": "abc"}, side_effect_free=False)
+    ledger.fail(rec.intent_key)
+    assert ledger.resume_action(
+        "m1", "push", {"sha": "abc"},
+        side_effect_free=False, has_verifier=True,
+    ) is ResumeAction.VERIFY_FIRST
+
+
+@pytest.mark.parametrize(
+    ("side_effect_free", "has_verifier"),
+    [(True, False), (False, True)],
+)
+def test_failed_safe_paths_still_escalate_at_attempt_limit(
+    ledger, side_effect_free, has_verifier
+):
+    for _ in range(3):
+        rec = ledger.begin("m1", "limited", {"x": 1}, side_effect_free=side_effect_free)
+        ledger.fail(rec.intent_key)
+    assert ledger.resume_action(
+        "m1", "limited", {"x": 1},
+        side_effect_free=side_effect_free, has_verifier=has_verifier,
+        max_attempts=3,
+    ) is ResumeAction.ESCALATE
+
+
+@pytest.mark.parametrize(
+    ("side_effect_free", "has_verifier", "expected"),
+    [
+        (False, False, ResumeAction.ESCALATE),
+        (False, True, ResumeAction.VERIFY_FIRST),
+        (True, False, ResumeAction.RUN),
+    ],
+)
+def test_in_flight_resume_policy_is_unchanged(
+    ledger, side_effect_free, has_verifier, expected
+):
+    ledger.begin("m1", "unchanged", {"x": 1}, side_effect_free=side_effect_free)
+    assert ledger.resume_action(
+        "m1", "unchanged", {"x": 1},
+        side_effect_free=side_effect_free, has_verifier=has_verifier,
+    ) is expected
+
+
+@pytest.mark.parametrize(
+    ("side_effect_free", "has_verifier", "expected"),
+    [
+        (True, False, ResumeAction.RUN),
+        (False, True, ResumeAction.VERIFY_FIRST),
+    ],
+)
+def test_in_flight_safe_paths_have_no_attempt_ceiling(
+    ledger, side_effect_free, has_verifier, expected
+):
+    for _ in range(3):
+        record = ledger.begin(
+            "m1", "unlimited", {"x": 1}, side_effect_free=side_effect_free
+        )
+    assert record.attempt == 3
+    assert ledger.resume_action(
+        "m1", "unlimited", {"x": 1},
+        side_effect_free=side_effect_free, has_verifier=has_verifier,
+        max_attempts=3,
+    ) is expected
 
 
 def test_attempt_count_increments(ledger):

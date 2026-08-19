@@ -1,0 +1,1443 @@
+"""
+Mission runner — the persisted execution boundary for `/route` §4.
+
+Why this module exists
+----------------------
+Every safety gate in H0 is individually implemented and individually tested.
+What has never existed as code is the *order in which they are called*. That
+ordering lives today in `~/.claude/skills/route/SKILL.md` §4 — prose that a
+language model is trusted to follow, from memory, on every step of every
+mission. `core/safety.py` states the principle this violates:
+
+    "A control cannot be enforced by the component it constrains."
+
+A gate sequence enforced only by the model that wants to dispatch is exactly
+that. This module makes the sequence executable, so that skipping a gate is a
+test failure rather than a wording change.
+
+What this module is NOT
+-----------------------
+It does not plan, it does not call a model, it does not run a tool, and it does
+not loop as a daemon. Every gate decision below is a call to an existing public
+method on an existing class; this module decides *what order to ask in* and
+*what to do with the answer*. There is no `force=`, `override=`, or `trust=`
+parameter anywhere in it, no `operator=True` call, and no `reset_breaker()`
+call.
+
+It is not, however, entirely free of policy, and claiming otherwise would be
+the kind of overstatement this codebase exists to avoid. It owns exactly two
+local constants, both fail-closed and both documented at their definition:
+
+  * `HUMAN_APPROVAL_TIER` (= 3) — which tier band is the human-approval path
+    rather than an autonomy-level block. This mirrors `core/autonomy.py`'s
+    private `_MAX_UNATTENDED_TIER`, in which no level admits Tier 3.
+  * `UNDECLARED_RISK_TIER` (= 3) — the tier assumed for a step that declares
+    none, so a malformed plan is treated as maximally dangerous.
+
+Both are named, not inlined, so that a change to `core/autonomy.py`'s tier
+policy has one obvious place to be reflected here.
+
+Planning (Fable), human approval interaction, and implementation dispatch
+(Sol) stay outside the repository, in the skill. They reach this module as
+injected callables: `dispatcher`, `approver`, `health_check`. See
+ORCHESTRATION_BOUNDARY.md.
+
+Exception discipline
+--------------------
+`SystemHalted` is never caught. It propagates out of `run_step()` and out of
+`run()`, aborting the mission where it was raised — a halt mid-mission stops
+the mission mid-mission. Accumulated outcomes stay readable on the runner
+(`runner.report()`), so a caller that catches it still gets the partial trail
+without this module ever having swallowed the halt.
+
+`AutonomyViolation` and `ScopeViolation` are caught at exactly one place each,
+solely to record the refusal in the audit trail and end the step. They are
+never discarded: the exception text is carried into the audit `reason`, into
+`StepOutcome.error`, and into the returned report. A caught violation can only
+ever produce a *non*-dispatch.
+
+Any other unexpected exception raised before the dispatch boundary fails
+closed: no dispatch, an audit `deny`, and a BLOCKED outcome. An unexpected
+exception raised after the dispatch boundary is re-raised rather than
+reported as "blocked", because claiming a step never ran when it may have is
+the one lie this system's audit trail must never tell.
+
+Audit shape
+-----------
+A step that never dispatches writes an AUTHORIZATION row with
+`decision="deny"` and no INTENT row. That is deliberate. `AuditLog`'s INTENT
+phase means "the tool call is about to happen, and if you find no OUTCOME the
+action MAY have executed" — writing INTENT for a step that was refused would
+make `reconstruct()` report UNKNOWN ("may have executed") for something that
+provably did not. `reconstruct()` resolves an authorization-deny to DENIED
+with `intended=None`, which is the honest reading.
+
+Step schema
+-----------
+Consumes the schema `/route` §2 requires the planner to emit, and which
+`core.plan_safety.validate_plan_graph()` validates for graph shape only
+(acyclicity, depth, step count, reachability — never a step's own fields).
+This module DOES re-validate the fields below, via `validate_step()`, on
+every step before any of it runs — see `MalformedStep`'s docstring for why
+that boundary exists here rather than in `plan_safety`. The `Step` TypedDict
+further down formalizes this same shape as a static type; see its own
+docstring for why that is documentation, not a second check.
+
+    action              str   — tool/verb name, recorded as the audit `tool`
+    risk_tier           int   — consumed by AutonomyDial; missing means 3
+    description         str   — human-readable, carried in the audit payload
+    on_success/         int   — forward-only branch indices
+    on_failure/next
+    side_effect_free    bool  — consumed by IdempotencyLedger; missing means False
+    service             str   — recovery-type steps only; presence marks the
+                                step as a service-recovery action
+    write_paths         list  — orchestrator-level: paths the step will write,
+                                each passed through ScopeGuard.check_path().
+                                Declared paths only — see ORCHESTRATION_BOUNDARY.md
+                                §2: this is not a sandbox.
+    verifier            str   — orchestrator-level: names a concrete, already
+                                existing read-only verification operation. Only
+                                consulted for `has_verifier` on resume; this
+                                module never executes it and never invents one.
+    dependencies_healthy bool — recovery steps only; passed to may_recover();
+                                missing means False. Fail closed like every
+                                other omittable flag above: this is unverified
+                                planner input with no independent backstop
+                                anywhere in the gate chain (unlike risk_tier,
+                                which RecoveryAuthorizer cross-checks), so an
+                                absent value must not read as "healthy".
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import dataclass
+from enum import Enum
+from typing import (
+    Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple, TypedDict, Union,
+)
+
+from core.autonomy import AutonomyViolation
+from core.idempotency import IdempotencyLedger, ResumeAction
+from core.identity import CROCKFORD_ALPHABET, ID_LENGTH, EntityType, IdMode, validate
+from core.plan_safety import PlanBudget
+from core.recovery_authorization import RecoveryVerdict
+from core.safety import SystemHalted
+from infrastructure.guards import RecoveryGuard, RecoveryInFlight
+from security.scope_guard import ScopeViolation
+
+LEDGER_FILENAME = "jarvis_intent.db"
+RECOVERY_GUARD_FILENAME = "jarvis_recovery_guard.db"
+
+#: The tier band whose refusal by `AutonomyDial.check_execution()` means "a
+#: human must decide", rather than "the dial is set too low". `core/autonomy.py`
+#: owns the policy: its `_MAX_UNATTENDED_TIER` has no entry admitting Tier 3 at
+#: any level, so a Tier 3 refusal is never a level problem — provided the level
+#: permits execution at all. That proviso is checked against the public
+#: `AutonomyDial.permits_execution(0)`, never re-derived from the private table.
+HUMAN_APPROVAL_TIER = 3
+
+#: The tier assumed for a step that declares none. Fail closed: an undeclared
+#: tier is treated as the most dangerous band, not the least.
+UNDECLARED_RISK_TIER = 3
+
+
+# --------------------------------------------------------------------------
+# The injection contract: Step, Dispatcher, Approver, HealthCheck
+# --------------------------------------------------------------------------
+#
+# Static typing only. None of the four below is `@runtime_checkable`; nothing
+# in this module calls `isinstance()` against them; adding them changes no
+# runtime behavior. They formalize, as types, the seam `ORCHESTRATION_BOUNDARY.md`
+# §2 already documents in prose: `dispatcher`, `approver`, and `health_check`
+# are supplied by the caller (the `/route` skill), and the step schema is the
+# shape this module already reads and validates via `validate_step()`.
+#
+# This repository has no type checker configured anywhere (no mypy/pyright
+# config, no `py.typed`) — nothing statically enforces these signatures
+# either. `tests/test_mission_runner.py::test_step_protocol_signatures_match_the_real_call_sites`
+# is what actually catches drift between a Protocol's declared arity and the
+# real `self.dispatcher(...)` / `self.approver(...)` / `self.health_check(...)`
+# call sites, by reading both with `inspect`/`ast` rather than trusting either.
+
+class Step(TypedDict, total=False):
+    """The plan-step shape this runner reads — formalized as a static type,
+    not a second check.
+
+    Every real step arrives as parsed JSON from an LLM planner. `json.load()`
+    returns `Any`, and `Any` is assignable to anything, so at the boundary
+    that actually matters this type guarantees nothing: `validate_step()` is
+    the real boundary. If touching code here tempts you to relax
+    `validate_step()` because `Step` already "says" a field has some shape,
+    re-read `MalformedStep`'s docstring first — that is precisely the
+    reasoning it exists to refuse.
+
+    `total=False` because every field is optional by this module's own
+    fail-closed defaults (see the module docstring's "Step schema" section).
+    What `validate_step()` actually enforces differs field by field:
+
+      step_id                — checked when present: non-empty str
+      action                  — checked when present: str
+      risk_tier                — checked when present: non-negative int, not bool
+      description               — NOT checked; any JSON-serializable shape flows through
+      on_success/on_failure/next — checked when present: int index or omitted
+      side_effect_free           — checked when present: real bool, not a string
+      service                     — checked when present: non-empty str (explicit None == absent)
+      write_paths                  — checked when present: list or tuple of non-empty str
+      verifier                      — checked when present: non-empty str
+      dependencies_healthy            — checked when present: real bool
+      step_id, args                   — used in code, not named in the prose schema above
+    """
+    step_id: str
+    action: str
+    risk_tier: int
+    description: str
+    on_success: Optional[int]
+    on_failure: Optional[int]
+    next: Optional[int]
+    side_effect_free: bool
+    service: Optional[str]
+    write_paths: Union[List[str], Tuple[str, ...]]
+    verifier: str
+    dependencies_healthy: bool
+    args: Any
+
+
+class Dispatcher(Protocol):
+    """The single dispatch boundary. Matches `_dispatch()`'s only call site:
+    `self.dispatcher(step)` — one positional argument, any return.
+    """
+
+    def __call__(self, step: Step, /) -> Any: ...
+
+
+class Approver(Protocol):
+    """A real human decision. Matches `_ask_approval()`'s only call site:
+    `self.approver(step, list(reasons))` — two positional arguments, returns
+    `(approved, note)`.
+
+    `reasons` is typed `Sequence[str]` here — the contract an approver
+    implementation should accept — even though the runner itself always
+    passes a freshly built `list` (a defensive copy of the reasons this
+    module computed; see the comment at the call site). That remains a
+    runtime choice this Protocol does not require or relax.
+
+    The return type says `Tuple[bool, str]`. At runtime this is checked far
+    more strictly than that: `_ask_approval()` requires the first element to
+    be the *literal* `True` or `False` (`bool("deny")` is `True`, and this
+    file uses "approve"/"deny" strings everywhere else, which is exactly the
+    mistake that check exists to catch) and raises `MalformedApproval`
+    otherwise. This Protocol documents the intended shape; it does not
+    perform or replace that check, and the check must not be deleted as
+    "redundant" on the strength of this type existing.
+    """
+
+    def __call__(self, step: Step, reasons: Sequence[str], /) -> Tuple[bool, str]: ...
+
+
+class HealthCheck(Protocol):
+    """The POST-action probe for recovery steps — "not the restart command",
+    per `RecoveryGuard.end_attempt()`'s own docstring. Matches
+    `_probe_recovered()`'s only call site: `self.health_check(service)` — one
+    positional argument, returns `bool`.
+
+    Like `Approver`, the actual call site now strictly enforces this:
+    `_probe_recovered()` requires the literal `True`/`False` this Protocol
+    promises via `isinstance(result, bool)` — a probe returning a truthy
+    non-bool (e.g. the string `"DOWN"`) fails closed as not-recovered rather
+    than being coerced. Formerly a real, separately-tracked defect (see
+    ORCHESTRATION_BOUNDARY.md §4b item 3); closed under milestone C3.
+    """
+
+    def __call__(self, service: str, /) -> bool: ...
+
+
+class MalformedApproval(ValueError):
+    """The injected approver returned something that is not an explicit boolean.
+
+    Raised before any approval row is written, and handled by the caller's
+    fail-closed path, so an approver whose contract is broken produces a BLOCKED
+    step rather than a dispatch.
+    """
+
+
+class MalformedStep(ValueError):
+    """A plan step's shape cannot be trusted by the gates that read it.
+
+    Every field below is read by a gate and then acted on. Python's coercions
+    are hostile here in a way that is easy to miss and was missed repeatedly:
+
+      * a bare string is iterable, so `write_paths="pytest.ini"` iterates to ten
+        single characters and ScopeGuard never sees the real path
+      * `bool` is a subclass of `int`, so `risk_tier=False` is Tier 0
+      * `bool("false")` is True, so a string-typed JSON boolean inverts
+      * `""` is falsy, so `service=""` silently means "not a recovery step" and
+        skips the authorizer, the guard, and the health-check requirement
+
+    None of these are exotic. They are the shapes an LLM planner emits when it
+    is slightly wrong, and `validate_plan_graph()` inspects none of them — it
+    validates the branch graph, not the step schema (its own docstring is
+    explicit that `risk_tier` is "consumed later ... not by validate_plan_graph
+    itself"). So the schema boundary lives here, and it fails closed: a step
+    whose shape is not exactly right does not run.
+    """
+
+
+class UnsupportedPlanBudget(ValueError):
+    """The plan was validated under traversal semantics this runner does not implement.
+
+    `PlanBudget` is a public, parameterised contract: `validate_plan_graph()`
+    proves reachability under whatever budget it is handed. `_next_index()`
+    implements exactly one of those readings — the strict default. Under
+    `fallthrough_on_unhandled_branch=True`, `core/plan_safety.py` accepts a plan
+    on the understanding that a step with an inapplicable branch key still falls
+    through to the next index; this runner stops instead. The plan would be
+    validated as fully reachable and then silently under-executed: no exception,
+    no audit row, just a step that never happens.
+
+    Refused loudly rather than tolerated, because the failure mode is silence.
+    """
+
+
+class DuplicateStepId(ValueError):
+    """Two steps in one plan resolve to the same step id.
+
+    Rejected before any step runs. `IdempotencyLedger` keys on
+    `(mission_id, step_id, payload_hash)` and `derive_correlation_id()` keys on
+    `(mission_id, step_id)`, so duplicates would silently merge two steps'
+    audit trails under one correlation id — `AuditLog.reconstruct()` keeps only
+    the last row per phase, so the merged trail reports neither step honestly.
+
+    Never resolved by renaming: a planner-supplied id is the planner's claim
+    about identity, and quietly rewriting it would make the audit trail
+    disagree with the plan it came from.
+    """
+
+
+# --------------------------------------------------------------------------
+# Correlation ids
+# --------------------------------------------------------------------------
+
+def derive_correlation_id(mission_id: str, step_id: str) -> str:
+    """Deterministic, canonical correlation id for (mission, step).
+
+    `/route` §4.6 requires this to be reproducible so that a resumed run calls
+    `AuditLog.reconstruct()` with the *same* id it wrote under before the
+    interruption. Left in prose ("e.g. a stable hash of the two"), two sessions
+    pick two different derivations and a resumed mission silently reads an
+    empty trail. So it is code, and it is tested across processes.
+
+    Uses SHA-256, not `hash()`: the builtin is randomized per process by
+    PYTHONHASHSEED, which is precisely the failure this must not have. The
+    digest is rendered in the Crockford alphabet so the result satisfies
+    `core.identity` STRICT validation rather than being a second, parallel id
+    format.
+    """
+    digest = hashlib.sha256(
+        f"{mission_id}\x00{step_id}".encode("utf-8")
+    ).digest()
+    value = int.from_bytes(digest, "big")
+    body: List[str] = []
+    for _ in range(ID_LENGTH):
+        value, remainder = divmod(value, len(CROCKFORD_ALPHABET))
+        body.append(CROCKFORD_ALPHABET[remainder])
+    correlation_id = f"{EntityType.CORRELATION.value}_{''.join(reversed(body))}"
+    # Self-check against the real validator rather than trusting this function's
+    # own arithmetic. If the id scheme ever tightens, this raises here — at the
+    # point of derivation — instead of at some later write path.
+    return validate(correlation_id, IdMode.STRICT, field="correlation_id")
+
+
+def _authorization_reason(authorization: Any) -> str:
+    """One canonical rendering, so 'was this shown to the human?' is a string match."""
+    return f"recovery authorization: {authorization.reason}"
+
+
+def _approval_binding(step: Step, risk_tier: int) -> str:
+    """Bind the safety-relevant action fields presented for human approval.
+
+    Deliberately excludes `step_id` and `description`: `step_id_for()` is
+    captured into an immutable local before this is ever computed (GATE 4),
+    and everything ledger/audit/correlation-relevant already keys off that
+    local, not off `step["step_id"]` — a post-approval mutation of the dict's
+    own `step_id` key changes nothing downstream, so binding it would gate on
+    a field with no reachable effect (and `test_presentation_only_mutation_
+    does_not_invalidate_approval` pins exactly this as intended, deliberate
+    behavior). `description` is explicitly documented, in `Step`'s own
+    docstring, as unchecked free-form prose with no gate consuming it.
+    Also excludes `on_success`/`on_failure`/`next`: those only steer the
+    OUTER loop's next-step selection after this step returns, never this
+    step's own dispatch.
+
+    Includes `side_effect_free`/`verifier` (both read at GATE 6, after the
+    post-approval recheck below recomputes and compares this binding — a
+    mutation is caught before either value reaches the idempotency ledger)
+    and `dependencies_healthy` (read at GATE 5, between this binding's
+    capture and its recheck — a mutation there cannot suppress the recheck
+    below, so it still blocks dispatch even though GATE 5 itself may act on
+    the stale value first).
+    """
+    payload = {
+        "action": step.get("action"),
+        "service": step.get("service"),
+        "write_paths": list(write_paths_of(step)),
+        "args": step.get("args"),
+        "effective_risk_tier": risk_tier,
+        "side_effect_free": bool(step.get("side_effect_free", False)),
+        "verifier": step.get("verifier"),
+        "dependencies_healthy": bool(step.get("dependencies_healthy", False)),
+    }
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _is_int(value: Any) -> bool:
+    """A real integer. `bool` is an `int` subclass and is not one for our purposes."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_nonempty_str(value: Any) -> bool:
+    return isinstance(value, str) and value.strip() != ""
+
+
+def validate_step(step: Any, index: int) -> None:
+    """Raise MalformedStep unless every field a gate will read has the right shape.
+
+    Absent optional keys are fine — the runner has documented fail-closed
+    defaults for those. What is rejected is a key that is PRESENT and the wrong
+    shape, because that is the case where a gate reads it and acts on a value
+    that does not mean what it appears to mean.
+    """
+    where = f"step {index}"
+    if not isinstance(step, dict):
+        raise MalformedStep(f"{where}: expected a dict, got {type(step).__name__}")
+
+    if "step_id" in step and not _is_nonempty_str(step["step_id"]):
+        raise MalformedStep(
+            f"{where}: step_id must be a non-empty string, got {step['step_id']!r}. "
+            f"A falsy value would silently fall back to the positional default and "
+            f"could collide with another step's id."
+        )
+
+    if "action" in step and not isinstance(step["action"], str):
+        raise MalformedStep(f"{where}: action must be a string, got {step['action']!r}")
+
+    if "risk_tier" in step and not _is_int(step["risk_tier"]):
+        raise MalformedStep(
+            f"{where}: risk_tier must be a plain integer, got {step['risk_tier']!r}. "
+            f"bool is an int subclass (True would read as Tier 1) and floats truncate."
+        )
+    if "risk_tier" in step and step["risk_tier"] < 0:
+        raise MalformedStep(
+            f"{where}: risk_tier must not be negative, got {step['risk_tier']!r}. "
+            f"A negative tier compares as less dangerous than Tier 0."
+        )
+
+    # `service` marks a step as a recovery action by PRESENCE, per this module's
+    # own docstring. An explicit null is treated as omission (that is what a
+    # planner emitting JSON null means); anything else present must be a real
+    # service name, because a falsy one would skip the authorizer entirely.
+    if step.get("service", None) is not None and not _is_nonempty_str(step["service"]):
+        raise MalformedStep(
+            f"{where}: service must be a non-empty string when present, got "
+            f"{step['service']!r}. A falsy service silently bypasses the recovery "
+            f"authorizer, the guard, and the health-check requirement."
+        )
+
+    if "write_paths" in step:
+        paths = step["write_paths"]
+        if isinstance(paths, str) or not isinstance(paths, (list, tuple)):
+            raise MalformedStep(
+                f"{where}: write_paths must be a list of strings, got "
+                f"{type(paths).__name__}. A bare string iterates character by "
+                f"character and defeats the scope check entirely."
+            )
+        for path in paths:
+            if not _is_nonempty_str(path):
+                raise MalformedStep(
+                    f"{where}: every write_paths entry must be a non-empty string, "
+                    f"got {path!r}"
+                )
+
+    for flag in ("side_effect_free", "dependencies_healthy"):
+        if flag in step and not isinstance(step[flag], bool):
+            raise MalformedStep(
+                f"{where}: {flag} must be a real boolean, got {step[flag]!r}. "
+                f"bool('false') is True — a string here inverts the meaning."
+            )
+
+    if "verifier" in step and not _is_nonempty_str(step["verifier"]):
+        raise MalformedStep(
+            f"{where}: verifier must be a non-empty string naming a real, "
+            f"already-existing verification operation, got {step['verifier']!r}"
+        )
+
+    for key in PlanBudget().branch_keys:
+        if key in step and step[key] is not None and not _is_int(step[key]):
+            raise MalformedStep(f"{where}: {key} must be an integer index, got {step[key]!r}")
+
+    # A step declaring both `on_success` and `next` is ambiguous: plan_safety
+    # counts BOTH as real edges when proving reachability, while `_next_index()`
+    # gives `on_success` unconditional precedence and can never take `next`. The
+    # plan would be certified reachable and then silently under-executed, so the
+    # ambiguity is refused rather than resolved by guesswork.
+    if step.get("on_success") is not None and step.get("next") is not None:
+        raise MalformedStep(
+            f"{where}: declares both on_success={step['on_success']} and "
+            f"next={step['next']}. plan_safety treats both as edges when proving "
+            f"reachability, but this runner always takes on_success, so the `next` "
+            f"target would be proven reachable and never execute. Declare one."
+        )
+
+
+def step_id_for(step: Step, index: int) -> str:
+    """Stable step identity. An explicit `step_id` wins; otherwise position.
+
+    Assumes `validate_step()` has already rejected a falsy-but-present step_id.
+    """
+    given = step.get("step_id")
+    return str(given) if given else f"step-{index}"
+
+
+def step_payload(step: Step, step_id: str) -> Dict[str, Any]:
+    """The exact payload hashed by the ledger and recorded as audit intent.
+
+    Public because `IdempotencyLedger` keys on `(mission_id, step_id,
+    payload_hash)`: anything reconstructing or inspecting a mission's ledger
+    rows needs to be able to build the identical payload. A replan that changes
+    any field here produces a different key, which is the intended behavior —
+    a changed step is a new step, not a resume of the old one.
+    """
+    return {
+        "step_id": step_id,
+        "action": step.get("action"),
+        "description": step.get("description"),
+        "service": step.get("service"),
+        "write_paths": list(write_paths_of(step)),
+        "args": step.get("args"),
+    }
+
+
+def write_paths_of(step: Step) -> Sequence[str]:
+    """Paths this step declares it will write.
+
+    One key, `write_paths`. A step that writes somewhere it did not declare is
+    not checked by `ScopeGuard` here — see ORCHESTRATION_BOUNDARY.md §2.
+    """
+    return [str(p) for p in step.get("write_paths") or ()]
+
+
+# --------------------------------------------------------------------------
+# Outcomes
+# --------------------------------------------------------------------------
+
+class StepStatus(str, Enum):
+    DISPATCHED = "dispatched"  # the dispatcher ran and returned
+    FAILED = "failed"          # the dispatcher ran and raised
+    SKIPPED = "skipped"        # ledger says this already completed
+    DENIED = "denied"          # a gate refused it
+    BLOCKED = "blocked"        # autonomy level too low, or fail-closed error
+    ESCALATED = "escalated"    # resume state needs a human; never guessed
+
+
+@dataclass(frozen=True)
+class StepOutcome:
+    index: int
+    step_id: str
+    correlation_id: str
+    status: StepStatus
+    reason: str
+    risk_tier: int = 3
+    result: Any = None
+    error: Optional[str] = None
+
+    @property
+    def dispatched(self) -> bool:
+        return self.status in (StepStatus.DISPATCHED, StepStatus.FAILED)
+
+
+@dataclass(frozen=True)
+class MissionReport:
+    mission_id: str
+    outcomes: Tuple[StepOutcome, ...] = ()
+
+    def statuses(self) -> Dict[str, int]:
+        counts: Dict[str, int] = {}
+        for outcome in self.outcomes:
+            counts[outcome.status.value] = counts.get(outcome.status.value, 0) + 1
+        return counts
+
+
+# --------------------------------------------------------------------------
+# The runner
+# --------------------------------------------------------------------------
+
+class MissionRunner:
+    """Runs an already-validated plan through the `/route` §4 gate sequence.
+
+    Everything that can act on the world is injected (see the module docstring
+    for why the boundary falls here):
+
+      dispatcher(step) -> result
+          The single dispatch boundary, called only from `_dispatch()`.
+      approver(step, reasons) -> (approved: bool, note: str)
+          A real human decision, obtained by the caller. `None` means no
+          approver is configured and every step needing approval is DENIED.
+      health_check(service) -> bool
+          The POST-action probe for recovery steps, per `end_attempt`'s own
+          docstring ("not the restart command"). Absent, a recovery step is
+          refused before dispatch; raising, it counts as not recovered.
+      guard_provider(service) -> RecoveryGuard
+          Optional. Defaults to one `RecoveryGuard` per service using the
+          class's own default `GuardPolicy()` — no invented thresholds.
+
+    `Dispatcher`/`Approver`/`HealthCheck` above give the exact static call
+    signatures for the first three. They are `typing.Protocol`s, not runtime
+    checks — see the comment above their definitions for what does and does
+    not enforce them.
+    """
+
+    def __init__(
+        self,
+        rt: Any,
+        mission_id: str,
+        dispatcher: Dispatcher,
+        *,
+        ledger: Optional[IdempotencyLedger] = None,
+        approver: Optional[Approver] = None,
+        health_check: Optional[HealthCheck] = None,
+        guard_provider: Optional[Callable[[str], RecoveryGuard]] = None,
+        plan_budget: Optional[PlanBudget] = None,
+        actor: str = "mission_runner",
+    ) -> None:
+        self.rt = rt
+        self.mission_id = mission_id
+        self.dispatcher = dispatcher
+        # The budget the plan was VALIDATED under. Declared here so the runner
+        # can refuse semantics it does not implement, instead of quietly
+        # executing a different graph than the one plan_safety approved.
+        self.plan_budget = plan_budget if plan_budget is not None else PlanBudget()
+        self.ledger = ledger if ledger is not None else IdempotencyLedger(ledger_path(rt))
+        self.approver = approver
+        self.health_check = health_check
+        self.actor = actor
+        self._guard_provider = guard_provider
+        self._guards: Dict[str, RecoveryGuard] = {}
+        self.outcomes: List[StepOutcome] = []
+
+    # ------------------------------------------------------------- the walk
+
+    def run(self, steps: Sequence[Step]) -> MissionReport:
+        """Walk a validated plan in graph order and return what happened.
+
+        Branch semantics match `PlanBudget`'s strict defaults, so that what
+        runs here is what `validate_plan_graph()` proved reachable: a step with
+        no branch key falls through to the next index; a step with any branch
+        key does not fall through.
+
+        `SystemHalted` is not caught here. On a halt the accumulated outcomes
+        remain available via `report()`.
+
+        Raises `UnsupportedPlanBudget`, `MalformedStep`, or `DuplicateStepId`
+        before executing anything if the plan's validated semantics, any step's
+        shape, or its step ids are incompatible with what this runner
+        implements. All three are checked across the WHOLE plan first, so a
+        malformed step five steps in cannot be discovered after four steps have
+        already dispatched.
+        """
+        self._assert_supported_budget()
+        for index, step in enumerate(steps):
+            validate_step(step, index)
+        self._assert_unique_step_ids(steps)
+        self.outcomes = []
+        index = 0
+        for _ in range(len(steps) + 1):
+            if not (0 <= index < len(steps)):
+                break
+            step = steps[index]
+            outcome = self.run_step(step, index)
+            self.outcomes.append(outcome)
+            nxt = self._next_index(step, index, outcome, len(steps))
+            if nxt is None:
+                break
+            index = nxt
+        return self.report()
+
+    def report(self) -> MissionReport:
+        return MissionReport(self.mission_id, tuple(self.outcomes))
+
+    def _assert_supported_budget(self) -> None:
+        """Refuse a plan validated under traversal semantics `_next_index` doesn't implement.
+
+        Three fields are checked. `max_steps`, `max_depth` and
+        `max_high_risk_steps` only bound what `validate_plan_graph()` will
+        accept and genuinely do not change how an accepted plan is walked.
+
+        `allow_backward_edges` was originally left unchecked on that same
+        reasoning. That reasoning was wrong, and the counterexample is worth
+        recording because at the time it was a defect in the PROOF this runner
+        relies on, not merely in the runner: `plan_safety._assert_acyclic_and_
+        bounded()` built its cycle-detection graph from explicit branch-key
+        edges ONLY and never added the implicit fallthrough edge (index ->
+        index+1) that `_assert_reachable()` and `_next_index()` both honour. So
+        with backward edges permitted, `on_failure=0` on step 2 plus ordinary
+        fallthrough 0->1->2 formed a real cycle 0->1->2->0 that the acyclicity
+        proof never examined. Walking it re-entered a FAILED step, which
+        `IdempotencyLedger.resume_action()` maps to RUN, and the step would
+        dispatch a second time for real — bounded only by this runner's own
+        iteration cap.
+
+        Pre-Tier-1 readiness review (2026-08-19) found that gap CLOSED, not
+        open: `validate_plan_graph()` now adds the implicit fallthrough edge to
+        its own graph before proving acyclicity — verified by reading the
+        current code and by `tests/test_patch.py::
+        test_implicit_fallthrough_cycle_is_rejected_when_backward_edges_allowed`,
+        which exercises this exact counterexample and passes. This refusal is
+        therefore kept as a belt-and-suspenders choice under this project's
+        change-minimization standard, not because it still covers for a known-
+        broken proof. See ORCHESTRATION_BOUNDARY.md's "A defect in
+        plan_safety's acyclicity proof" section for the full history and the
+        dated correction.
+        """
+        default = PlanBudget()
+        budget = self.plan_budget
+        if budget.fallthrough_on_unhandled_branch != default.fallthrough_on_unhandled_branch:
+            raise UnsupportedPlanBudget(
+                "this plan was validated with fallthrough_on_unhandled_branch=True, under "
+                "which plan_safety counts a step with an inapplicable branch key as falling "
+                "through to the next index. MissionRunner._next_index() stops instead, so a "
+                "step proven reachable would silently never run. Re-validate with the strict "
+                "default budget, or implement permissive traversal deliberately."
+            )
+        if budget.allow_backward_edges != default.allow_backward_edges:
+            raise UnsupportedPlanBudget(
+                "this plan was validated with allow_backward_edges=True. "
+                "plan_safety's acyclicity proof excludes implicit fallthrough edges, "
+                "so a backward branch target can close a cycle it never checked; "
+                "walking it re-dispatches a step that already ran. Re-validate with "
+                "the strict default budget."
+            )
+        if tuple(budget.branch_keys) != tuple(default.branch_keys):
+            raise UnsupportedPlanBudget(
+                f"this plan was validated with branch_keys={tuple(budget.branch_keys)!r}; "
+                f"MissionRunner._next_index() reads {tuple(default.branch_keys)!r} by name and "
+                f"would ignore the rest, executing a different graph than the one validated."
+            )
+
+    @staticmethod
+    def _assert_unique_step_ids(steps: Sequence[Step]) -> None:
+        """Reject colliding step ids before any step runs, without renaming them.
+
+        Checked here rather than per-step because a collision is a property of
+        the plan, not of a step, and because the whole point is to refuse before
+        the first dispatch — not after the first of the two colliding steps has
+        already written its trail. `validate_plan_graph()` does not inspect step
+        ids, so this cannot be delegated to it.
+        """
+        seen: Dict[str, int] = {}
+        for index, step in enumerate(steps):
+            step_id = step_id_for(step, index)
+            if step_id in seen:
+                raise DuplicateStepId(
+                    f"steps {seen[step_id]} and {index} both resolve to step id "
+                    f"{step_id!r}; their ledger keys and correlation ids would "
+                    f"collide. Fix the plan; ids are not renamed here."
+                )
+            seen[step_id] = index
+
+    @staticmethod
+    def _next_index(
+        step: Step, index: int, outcome: StepOutcome, total: int
+    ) -> Optional[int]:
+        # A refused step takes its dependents with it: stop this path rather
+        # than run steps that assumed it happened.
+        if outcome.status in (StepStatus.DENIED, StepStatus.BLOCKED, StepStatus.ESCALATED):
+            return None
+        if outcome.status is StepStatus.FAILED:
+            return step.get("on_failure")  # None => stop; an unhandled failure is a stop
+        if step.get("on_success") is not None:
+            return step["on_success"]
+        if step.get("next") is not None:
+            return step["next"]
+        if step.get("on_failure") is not None:
+            return None  # branch key present but inapplicable: no fallthrough
+        return index + 1 if index + 1 < total else None
+
+    # -------------------------------------------------------------- one step
+
+    def run_step(self, step: Step, index: int = 0) -> StepOutcome:
+        """Execute one step's gate sequence, returning a StepOutcome for
+        ordinary refusals and dispatch results. Propagates uncaught for
+        anything the audit trail must not silently convert to an outcome:
+        `SystemHalted` (a halt), `MalformedStep` (schema rejection, no gate
+        reached), `AutonomyViolation`/`ScopeViolation` reaching here (a hole
+        in the gate sequence — they're handled inside `_gated_step()`), and
+        any exception raised after the dispatch boundary (never claim a step
+        didn't run when it may have). See the module docstring's "Exception
+        discipline" section for the full picture.
+
+        One exception IS converted rather than propagated: an error inside
+        GATE 7's post-`ledger.begin()` audit writes, before dispatch. The
+        ledger already holds an IN_FLIGHT admission at that point, so this
+        resolves to `ESCALATED` (matching `ResumeAction.ESCALATE`'s own "ask a
+        human, never guess" contract) rather than the ordinary `BLOCKED`/
+        `_refuse()` path, whose AUTHORIZATION-deny audit row would otherwise
+        falsely claim "no tool call is about to happen" while the ledger says
+        otherwise.
+
+        `validate_step()` runs first, unconditionally, before this step's own
+        `step_id` is even derived. `run()` already validates every step up
+        front, before its loop starts, so this call is redundant-but-harmless
+        there — but `run_step()` is itself a public method, callable directly
+        without going through `run()`, and a hostile-shaped step (e.g. a bare
+        string `write_paths`) must not reach any gate here regardless of which
+        entry point was used. `MalformedStep` propagates uncaught, exactly as
+        it does from `run()`: no audit trail for a step that never ran.
+        """
+        validate_step(step, index)
+        step_id = step_id_for(step, index)
+        correlation_id = derive_correlation_id(self.mission_id, step_id)
+
+        # GATE 1 — kill switch, before every single step including read-only
+        # ones. Required by `/route` §4.1 and by the contract's final
+        # prohibition, which rules out skipping it "for convenience". Outside
+        # the try/except below so that SystemHalted can never be converted into
+        # a mere blocked outcome.
+        self.rt.kill_switch.assert_running(
+            context=f"mission {self.mission_id} step {step_id}"
+        )
+
+        state = {"dispatched": False, "intent_recorded": False}
+        try:
+            return self._gated_step(step, index, step_id, correlation_id, state)
+        except SystemHalted:
+            raise
+        except (AutonomyViolation, ScopeViolation):
+            # Handled inside _gated_step. Reaching here means the sequence has a
+            # hole; surface it loudly rather than convert it into an outcome.
+            raise
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            if state["dispatched"]:
+                # Bookkeeping blew up after the dispatcher already ran. Reporting
+                # this as "blocked" would claim nothing happened when something
+                # may have. Never do that.
+                raise
+            if state["intent_recorded"]:
+                # ledger.begin() already committed an IN_FLIGHT admission before
+                # this exception hit (e.g. an audit write failed right after it,
+                # inside GATE 7). _refuse()'s own docstring says its AUTHORIZATION
+                # deny row means "no tool call is about to happen" — that is false
+                # here, so calling it would write a DENIED-implying row the ledger
+                # directly contradicts. Match the existing ResumeAction.ESCALATE
+                # precedent instead: write no audit row (the prior INTENT-without-
+                # OUTCOME already resolves to UNKNOWN on the next reconstruct()),
+                # and hand this back to a human rather than guess.
+                return StepOutcome(
+                    index, step_id, correlation_id, StepStatus.ESCALATED,
+                    f"resume state unknown: an admission was recorded before "
+                    f"bookkeeping failed ({type(exc).__name__}: {exc}); a human "
+                    f"must decide, never silently re-run",
+                    risk_tier=self._risk_tier(step),
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+            return self._refuse(
+                index, step_id, correlation_id, StepStatus.BLOCKED,
+                f"fail-closed: unexpected error before dispatch: "
+                f"{type(exc).__name__}: {exc}",
+                # The effective tier may not have been computed yet, so report
+                # the declared one rather than guess.
+                risk_tier=self._risk_tier(step),
+                error=f"{type(exc).__name__}: {exc}",
+            )
+
+    def _gated_step(
+        self,
+        step: Step,
+        index: int,
+        step_id: str,
+        correlation_id: str,
+        state: Dict[str, bool],
+    ) -> StepOutcome:
+        declared_tier = self._risk_tier(step)
+        action = str(step.get("action") or "")
+        service = step.get("service")
+
+        # GATE 1b — the recovery authorizer. This first call's result is reused
+        # for every decision below that depends on it up to and including the
+        # approval wait; it is deliberately re-consulted post-approval (see the
+        # recheck below, alongside the halt/autonomy rechecks) since a service's
+        # blast-radius/time-window state can change while a human is thinking.
+        #
+        # Two things come out of this first call, and both must happen before
+        # the autonomy check:
+        #
+        # 1. PERMANENT DENY, before any human is consulted. `/route` §4.5b puts
+        #    this check after the Tier 3 prompt at §4.3a — which would offer an
+        #    operator an approval choice for a service the code refuses no
+        #    matter what they answer.
+        #
+        # 2. THE AUTHORITATIVE RISK TIER. `risk_tier` in a plan step is a claim
+        #    made by the planner — an LLM, in the design this repo exists to
+        #    constrain — about how dangerous its own action is. For a service
+        #    recovery, `RecoveryAuthorizer` computes that tier independently
+        #    from operator-owned configuration (`core/recovery_authorization.py`:
+        #    Tier 2 only for a pre-authorized service inside the blast radius,
+        #    Tier 3 for everything else). Gating autonomy on the planner's
+        #    number while a better one sits unused in the same function lets a
+        #    plan under-declare its way past the dial: declared Tier 1 for a
+        #    genuinely Tier 2 restart passes `check_execution` at
+        #    APPROVE_TO_ACT and dispatches unattended.
+        #
+        # So the effective tier is the MAXIMUM of the two. A plan may
+        # over-declare risk — that is always safe, and is honoured. A plan may
+        # never under-declare it. This is not a second copy of the recovery
+        # policy: the number is read from the authorizer that owns it.
+        authorization = self.rt.recovery.authorize(service) if service else None
+        risk_tier = declared_tier
+        if authorization is not None:
+            if authorization.verdict is RecoveryVerdict.FORBIDDEN:
+                return self._refuse(
+                    index, step_id, correlation_id, StepStatus.DENIED,
+                    f"forbidden service, not approvable by anyone: {authorization.reason}",
+                    risk_tier=max(declared_tier, authorization.risk_tier),
+                )
+            risk_tier = max(declared_tier, authorization.risk_tier)
+
+        # GATE 2 — autonomy, on the EFFECTIVE tier.
+        needs_human_approval = False
+        try:
+            self.rt.autonomy.check_execution(risk_tier, action=action)
+        except AutonomyViolation as exc:
+            # `check_execution()` refuses for two structurally different reasons
+            # (/route §4.3), and the *reason* decides which path this is — not
+            # the step's tier alone. A Tier 3 step at OBSERVE satisfies both
+            # descriptions, and treating it as the tier case would let an
+            # in-session approval dispatch work at a level that forbids every
+            # tool call: precisely the substitution the contract prohibits.
+            #
+            # `permits_execution(0)` is the public discriminator: a level that
+            # will not run even Tier 0 is a level problem, whatever the tier.
+            # It fails closed on its own (a broken dial reads OBSERVE).
+            if risk_tier >= HUMAN_APPROVAL_TIER and self.rt.autonomy.permits_execution(0):
+                # §4.3a — the dial permits execution; this tier needs a human.
+                needs_human_approval = True
+            else:
+                # §4.3b — the dial itself is too low. No in-session human answer
+                # substitutes for an operator raising the level, so this step
+                # stops here. `request_raise()` is deliberately not called from
+                # this module: choosing a target level means re-deriving
+                # autonomy's private tier->level table, which would duplicate
+                # policy this module must not own.
+                return self._refuse(
+                    index, step_id, correlation_id, StepStatus.BLOCKED,
+                    f"blocked_by_autonomy: {exc}", risk_tier=risk_tier, error=str(exc),
+                )
+
+        # GATE 3 — scope, unconditionally, and BEFORE any human is consulted.
+        # `check_path()` is read-only, pure, and unconditional: no answer any
+        # operator can give changes its verdict. Asking first can only ever
+        # remove an approval prompt, never create a path to execution. Same
+        # principle as the permanent-deny hoist above — see
+        # ORCHESTRATION_BOUNDARY.md §2: no human is asked to approve something
+        # an unconditional gate will refuse.
+        for path in write_paths_of(step):
+            try:
+                self.rt.scope_guard.check_path(path, operation="write")
+            except ScopeViolation as exc:
+                return self._refuse(
+                    index, step_id, correlation_id, StepStatus.DENIED,
+                    f"scope_violation on {path}: {exc}", risk_tier=risk_tier,
+                    error=str(exc),
+                )
+
+        # GATE 4 — human approval for the Tier 3 band, after every
+        # unconditional gate has already had its say.
+        reasons_shown: List[str] = []
+        approval_binding: Optional[str] = None
+        if needs_human_approval:
+            approval_binding = _approval_binding(step, risk_tier)
+            reasons = [f"tier {risk_tier} requires explicit human approval at any autonomy level"]
+            if authorization is not None and risk_tier > declared_tier:
+                # Tell the human WHY the tier is what it is, not what the plan
+                # claimed. An operator approving a restart should see that the
+                # authorizer, not the planner, set the risk band.
+                reasons.append(
+                    f"authoritative recovery tier {authorization.risk_tier} overrides the "
+                    f"plan's declared tier {declared_tier}: {authorization.reason}"
+                )
+            if authorization is not None and not authorization.may_act_unattended:
+                # Always shown, even when the tier was NOT raised. A plan that
+                # honestly declares Tier 3 for an unlisted service produces
+                # risk_tier == declared_tier, so the override note above does not
+                # fire — and without this line the operator would approve a
+                # generic "tier 3" prompt while never being told the service is
+                # not pre-authorized, or that the blast radius is exhausted, or
+                # that it is outside the permitted recovery window. An approval
+                # must cover the actual reason approval is required.
+                reasons.append(_authorization_reason(authorization))
+            reasons.append(f"approval-content binding sha256={approval_binding[:16]}")
+            reasons_shown = list(reasons)
+            approved, why = self._ask_approval(step, correlation_id, reasons)
+            if not approved:
+                return self._refuse(
+                    index, step_id, correlation_id, StepStatus.DENIED,
+                    f"tier {risk_tier} approval refused: {why}", risk_tier=risk_tier,
+                )
+
+        # GATE 5 — recovery gates. The authorizer's verdict is the one already
+        # obtained at GATE 1b; asking twice could straddle a blast-radius window
+        # boundary and decide two different things about one step.
+        guard: Optional[RecoveryGuard] = None
+        if service:
+            guard = self._guard_for(service)
+            # Fail closed like every other silently-omitted planner flag in this
+            # function (side_effect_free -> False, risk_tier -> UNDECLARED_RISK_TIER).
+            # `dependencies_healthy` is unverified planner input with no independent
+            # backstop anywhere in the gate chain (unlike risk_tier, which the
+            # authorizer cross-checks) — an omitted field must not read as "healthy".
+            decision = guard.may_recover(
+                dependencies_healthy=bool(step.get("dependencies_healthy", False))
+            )
+
+            approval_reasons: List[str] = []
+            if not decision.allowed:
+                approval_reasons.append(f"recovery guard denied: {decision.reason}")
+            authorization_reason = _authorization_reason(authorization)
+            if not authorization.may_act_unattended and authorization_reason not in reasons_shown:
+                # Skipped only when this EXACT reason text was already put in
+                # front of a human at GATE 4 — tracked by what was shown, not by
+                # whether some approval happened. The guard's denial above is an
+                # independent fact and always asks.
+                approval_reasons.append(authorization_reason)
+
+            if approval_reasons:
+                if approval_binding is None:
+                    approval_binding = _approval_binding(step, risk_tier)
+                approval_reasons.append(
+                    f"approval-content binding sha256={approval_binding[:16]}"
+                )
+                approved, why = self._ask_approval(step, correlation_id, approval_reasons)
+                if not approved:
+                    return self._refuse(
+                        index, step_id, correlation_id, StepStatus.DENIED,
+                        f"recovery approval refused: {why}", risk_tier=risk_tier,
+                    )
+
+            if self.health_check is None:
+                # `end_attempt()` must be given the post-action health check.
+                # With no probe injected there is no honest value to pass, and
+                # inferring "recovered" from the dispatch result is exactly what
+                # the guard's docstring forbids. Refuse before dispatch.
+                return self._refuse(
+                    index, step_id, correlation_id, StepStatus.DENIED,
+                    "no post-action health check injected: a recovery outcome "
+                    "cannot be reported honestly, so the recovery is refused",
+                    risk_tier=risk_tier,
+                )
+
+        # GATE 1b (repeat) — the kill switch and autonomy dial were only
+        # checked once, at the very top of run_step(), before GATE 4/5's
+        # `_ask_approval()` calls. Those calls are a real, potentially long
+        # (minutes-to-hours) wait on an actual human, and the contract this
+        # module implements requires a halt mid-mission to stop the mission
+        # mid-mission — "before every single step", not "before every step
+        # that doesn't itself contain a wait". An operator tripping the halt
+        # file, or lowering autonomy, WHILE a human is being asked to approve
+        # this exact step must be observed here, before any ledger/audit/
+        # dispatch action, not just at the next step.
+        #
+        # This narrows, but does not claim to eliminate, the window between
+        # "last verified safe" and "actually dispatched": GATE 6/7 below still
+        # do real (fast, local, synchronous) ledger and audit I/O before the
+        # dispatch call. That residual window is the same kind that has always
+        # existed between GATE 1's own single check and dispatch, for every
+        # step, since this module's first line — re-checking here closes the
+        # one qualitatively different risk this finding is about (an
+        # *indefinite* wait on an external human), not every possible
+        # instruction-level race in a synchronous checker. See
+        # ORCHESTRATION_BOUNDARY.md's "two known gaps" section for the
+        # project's existing precedent of documenting a narrow, bounded gap
+        # rather than claiming a synchronous check can be made atomic with
+        # the action it guards.
+        #
+        # Re-checking is cheap and safe on the fast path too (no approval was
+        # needed): `assert_running()` calls `status()`, which does mutate
+        # `_latched` — but only ever to True, only on the already-halted path
+        # that is about to raise anyway, so repeated calls are safe even
+        # though not *purely* read-only. `permits_execution()` is a plain
+        # read. Calling both twice is harmless, exactly like calling
+        # `validate_step()` twice already is.
+        self.rt.kill_switch.assert_running(
+            context=f"mission {self.mission_id} step {step_id} (post-approval)"
+        )
+        # Tier-aware, not a blanket permits_execution(0): GATE 5 can trigger a
+        # real approval wait for a Tier-2 pre-authorized recovery (guard
+        # denial — breaker/debounce/cooldown/budget — is independent of tier
+        # and never touches GATE 4), and permits_execution(0) cannot detect a
+        # PARTIAL autonomy drop that still permits *some* execution but no
+        # longer this step's tier (e.g. ACT_AND_REPORT -> APPROVE_TO_ACT drops
+        # the unattended ceiling from Tier 2 to Tier 1; permits_execution(0)
+        # is still True there, silently admitting a Tier-2 step). For Tier 3
+        # this reduces to permits_execution(0) exactly as before — re-running
+        # full check_execution(3) here would always raise regardless of
+        # whether anything actually changed, since no level ever admits Tier
+        # 3 unattended, which would wrongly crash every approved Tier-3 step.
+        recheck_tier = 0 if risk_tier >= HUMAN_APPROVAL_TIER else risk_tier
+        if not self.rt.autonomy.permits_execution(recheck_tier):
+            # The dial itself no longer admits this step's tier. Per GATE 2's
+            # own discriminator, this is a level problem, not a tier problem,
+            # and no approval already obtained can substitute for an operator
+            # raising the level back up.
+            return self._refuse(
+                index, step_id, correlation_id, StepStatus.BLOCKED,
+                "blocked_by_autonomy: autonomy level no longer admits this "
+                "step's tier unattended; it changed while this step waited "
+                "on human approval",
+                risk_tier=risk_tier,
+            )
+
+        if service:
+            fresh_authorization = self.rt.recovery.authorize(service)
+            if (
+                authorization.verdict is RecoveryVerdict.AUTO_APPROVED
+                and fresh_authorization.verdict is not RecoveryVerdict.AUTO_APPROVED
+            ):
+                return self._refuse(
+                    index, step_id, correlation_id, StepStatus.BLOCKED,
+                    "blocked_by_recovery_authorization: recovery authorization no "
+                    "longer permits unattended recovery; it changed while this step "
+                    f"waited on human approval: {fresh_authorization.reason}",
+                    risk_tier=max(risk_tier, fresh_authorization.risk_tier),
+                )
+
+        if approval_binding is not None:
+            current_binding = _approval_binding(step, risk_tier)
+            if current_binding != approval_binding:
+                return self._refuse(
+                    index, step_id, correlation_id, StepStatus.BLOCKED,
+                    "blocked_by_approval_binding: safety-relevant action content "
+                    "changed after human approval "
+                    f"(approved={approval_binding[:16]}, current={current_binding[:16]})",
+                    risk_tier=risk_tier,
+                )
+
+        # GATE 6 — idempotency, before intent and before dispatch.
+        payload = step_payload(step, step_id)
+        side_effect_free = bool(step.get("side_effect_free", False))
+        verifier = step.get("verifier")
+        # `IdempotencyLedger.resume_action()`'s IN_FLIGHT branch decides RUN vs.
+        # ESCALATE/VERIFY_FIRST from whatever `side_effect_free` it is handed —
+        # it does not compare against what was actually persisted at begin()
+        # time. A replanned step keeps the same ledger key (side_effect_free is
+        # not part of the hashed payload) but can freely re-declare the flag, so
+        # trusting the fresh value here would let a step originally persisted as
+        # side-effecting be silently re-run just because the current plan claims
+        # otherwise. Look up any existing record first and let ITS
+        # side_effect_free govern the resume decision; a genuinely fresh step
+        # (no record yet) still uses its own declared value for begin().
+        existing = self.ledger.lookup(self.mission_id, step_id, payload)
+        resume_side_effect_free = (
+            existing.side_effect_free if existing is not None else side_effect_free
+        )
+        resume = self.ledger.resume_action(
+            self.mission_id, step_id, payload,
+            side_effect_free=resume_side_effect_free,
+            has_verifier=bool(verifier),
+        )
+        if resume is ResumeAction.SKIP:
+            # Say only what is known. `IdempotencyLedger` persists a result
+            # HASH, never the result, so nothing is "reused" here: the step is
+            # not re-run, and its original return value is gone. A caller
+            # reading `outcome.result` on a SKIP gets None because None is all
+            # that can honestly be offered.
+            record = self.ledger.lookup(self.mission_id, step_id, payload)
+            result_hash = record.result_hash if record is not None else None
+            return StepOutcome(
+                index, step_id, correlation_id, StepStatus.SKIPPED,
+                f"completed in an earlier run and not re-run; the ledger retains "
+                f"only a result hash ({result_hash}), so the original result is "
+                f"unavailable",
+                risk_tier=risk_tier,
+            )
+        if resume is ResumeAction.ESCALATE:
+            # No audit row is written here, deliberately. The only refusal row
+            # available is AUTHORIZATION deny, and `reconstruct()` would then
+            # report DENIED — asserting the step definitely did not run, when
+            # the entire reason for escalating is that nobody knows. The prior
+            # run's INTENT-without-OUTCOME already resolves to UNKNOWN, which is
+            # the honest state. See ORCHESTRATION_BOUNDARY.md §2.
+            return StepOutcome(
+                index, step_id, correlation_id, StepStatus.ESCALATED,
+                "resume state unknown for a side-effecting step with no verifier: "
+                "a human must decide; never silently re-run",
+                risk_tier=risk_tier,
+            )
+        if resume is ResumeAction.VERIFY_FIRST:
+            # The plan named a verifier, but running it is a dispatch, and this
+            # module does not invent one or fold it into the step it is meant to
+            # check. Hand it back rather than guess.
+            return StepOutcome(
+                index, step_id, correlation_id, StepStatus.ESCALATED,
+                f"resume requires running the plan's verifier first ({verifier!r}); "
+                f"the runner does not execute verifiers on its own initiative",
+                risk_tier=risk_tier,
+            )
+
+        # Recovery reservation — the authoritative admission boundary. GATE 5's
+        # `may_recover()` remains a policy check because its reason participates
+        # in the approval flow. The atomic cross-runner claim belongs after all
+        # approval/recheck gates, but before GATE 7 writes any in-progress state.
+        if guard is not None:
+            try:
+                guard.begin_attempt()
+            except RecoveryInFlight as exc:
+                return self._refuse(
+                    index, step_id, correlation_id, StepStatus.BLOCKED,
+                    f"blocked_by_recovery_reservation: {exc}",
+                    risk_tier=risk_tier,
+                )
+
+        # GATE 7 — intent, committed before the tool call. Ledger first, then
+        # audit, per `/route` §4.7. If this pre-dispatch bookkeeping is
+        # interrupted, release the lease rather than waiting for its expiry.
+        try:
+            intent = self.ledger.begin(
+                self.mission_id, step_id, payload,
+                side_effect_free=side_effect_free,
+                correlation_id=correlation_id,
+            )
+            # From here on, an IN_FLIGHT admission exists whether or not the
+            # audit writes below succeed — run_step()'s fail-closed handler
+            # needs to know that to avoid writing a DENIED-implying audit row
+            # for a step the ledger says may still be about to run.
+            state["intent_recorded"] = True
+            self.rt.audit.record_intent(
+                correlation_id, actor=self.actor, tool=action, payload=payload
+            )
+            self.rt.audit.record_authorization(
+                correlation_id, decision="allow",
+                reason="kill switch armed; autonomy permits; scope clear"
+                       + ("; recovery gates cleared" if service else ""),
+                risk_tier=risk_tier, actor=self.actor,
+            )
+        except BaseException:
+            if guard is not None:
+                self._close_recovery(guard, service, recovered=False)
+            raise
+
+        result: Any = None
+        dispatch_error: Optional[str] = None
+        dispatch_returned = False
+        try:
+            # ------------------------ THE DISPATCH BOUNDARY ------------------------
+            try:
+                result = self._dispatch(step)
+                dispatch_returned = True
+            except SystemHalted:
+                # A halt raised BY the dispatcher is a halt, not a tool failure.
+                # `SystemHalted` subclasses RuntimeError, so without this it would
+                # be caught below and reported as an ordinary FAILED outcome —
+                # and a caller doing `try: run(...) except SystemHalted:` would
+                # never see it. The `finally` blocks still close the ledger and
+                # the recovery accounting on the way out.
+                raise
+            except Exception as exc:  # noqa: BLE001 - a failing tool is an outcome
+                dispatch_error = f"{type(exc).__name__}: {exc}"
+            finally:
+                # Set even if the dispatcher raised a BaseException: past this
+                # point nothing may report that the step did not run.
+                state["dispatched"] = True
+            # -----------------------------------------------------------------------
+
+            if dispatch_error is None:
+                self.ledger.complete(intent.intent_key, result)
+            else:
+                self.ledger.fail(intent.intent_key)
+        finally:
+            # Blast-radius accounting closes on EVERY attempted recovery, in a
+            # finally so it cannot be skipped by a raising probe, a failing
+            # ledger write, or a BaseException unwinding the stack. Skipping
+            # `record_recovery()` would hand the next restart storm a free
+            # attempt, and leaving `begin_attempt()`'s lock set would wedge the
+            # guard for this service permanently.
+            #
+            # The probe is called inside its own catch-everything so that even a
+            # BaseException (or a SystemHalted the probe raises) closes the
+            # accounting FIRST and is re-raised afterwards. Previously this was
+            # a bare call, so a BaseException escaped the finally mid-expression
+            # and left the guard locked with the attempt uncounted — the exact
+            # failure this block claims to make impossible.
+            if service:
+                recovered = False
+                probe_failure: Optional[BaseException] = None
+                if dispatch_returned and guard is not None:
+                    try:
+                        recovered = self._probe_recovered(service)
+                    except BaseException as exc:  # noqa: BLE001 - re-raised below
+                        probe_failure = exc
+                self._close_recovery(guard, service, recovered=recovered)
+                if probe_failure is not None:
+                    raise probe_failure
+
+        if dispatch_error is not None:
+            self.rt.audit.record_outcome(correlation_id, result=None, error=dispatch_error)
+            return StepOutcome(
+                index, step_id, correlation_id, StepStatus.FAILED,
+                "dispatch raised", risk_tier=risk_tier, error=dispatch_error,
+            )
+        self.rt.audit.record_outcome(correlation_id, result=result, error=None)
+        return StepOutcome(
+            index, step_id, correlation_id, StepStatus.DISPATCHED,
+            "dispatched", risk_tier=risk_tier, result=result,
+        )
+
+    def _dispatch(self, step: Step) -> Any:
+        """The one and only place this module calls the injected dispatcher."""
+        return self.dispatcher(step)
+
+    # ------------------------------------------------------------- helpers
+
+    def _probe_recovered(self, service: str) -> bool:
+        """Run the injected POST-action probe. A raising probe is not evidence.
+
+        `classify_probe()` in `infrastructure/guards.py` makes the same call for
+        the same reason: a broken probe tells you nothing about the service. The
+        conservative reading is "not recovered", which can only tighten the
+        guard (it counts a failed recovery and moves the breaker toward OPEN),
+        never loosen it.
+        """
+        if self.health_check is None:
+            return False
+        try:
+            result = self.health_check(service)
+            # Only an actual boolean is admissible recovery evidence. In
+            # particular, plain 0/1 integers and truthy strings are malformed.
+            return result if isinstance(result, bool) else False
+        except SystemHalted:
+            # A probe that reports a halt is reporting a halt, not an unhealthy
+            # service. The caller closes the recovery accounting and re-raises.
+            raise
+        except Exception:  # noqa: BLE001 - a broken probe is not a healthy service
+            return False
+
+    def _close_recovery(
+        self, guard: Optional[RecoveryGuard], service: Optional[str], recovered: bool
+    ) -> None:
+        try:
+            if guard is not None:
+                guard.end_attempt(recovered)
+        finally:
+            if service:
+                # Every attempt consumes blast radius, including failed ones —
+                # `record_recovery`'s own docstring is explicit about this. In a
+                # finally so that a guard whose `end_attempt` raises cannot cost
+                # the authorizer its record of an attempt that really happened.
+                self.rt.recovery.record_recovery(service)
+
+    def _guard_for(self, service: str) -> RecoveryGuard:
+        if service not in self._guards:
+            guard = (
+                self._guard_provider(service) if self._guard_provider
+                else RecoveryGuard(service=service)  # class default policy only
+            )
+            guard.use_reservation_store(
+                os.path.join(self.rt.data, RECOVERY_GUARD_FILENAME)
+            )
+            self._guards[service] = guard
+        return self._guards[service]
+
+    def _ask_approval(
+        self, step: Step, correlation_id: str, reasons: List[str]
+    ) -> Tuple[bool, str]:
+        """Consult the injected human approver and record what they said."""
+        if self.approver is None:
+            reason = (
+                "no approver configured; absence is not consent: "
+                + "; ".join(reasons)
+            )
+            self.rt.audit.record_approval(
+                correlation_id, decision="deny", reason=reason, actor=self.actor
+            )
+            return False, reason
+
+        # One shape: (approved: bool, note: str). A malformed approver raises
+        # here, before any approval row is written, and the caller's fail-closed
+        # handler turns that into a BLOCKED step rather than a dispatch.
+        #
+        # `is True`, never bool(). This file uses the words "approve"/"deny" for
+        # audit decisions everywhere else, so an approver returning
+        # ("deny", "operator said no") is a natural mistake — and bool("deny")
+        # is True, which would turn an explicit refusal into a dispatch. Only
+        # the literal True approves; every other shape fails closed.
+        #
+        # The `Approver` Protocol declares `-> Tuple[bool, str]`, but this repo
+        # has no type checker configured anywhere, so nothing verifies a real
+        # approver actually returns that at runtime — the check below is what
+        # does. Do not delete it as "redundant" because the Protocol says so.
+        approved_raw, note = self.approver(step, list(reasons))
+        if approved_raw is not True and approved_raw is not False:
+            raise MalformedApproval(
+                f"approver returned {approved_raw!r} for the approved flag; it must be "
+                f"exactly True or False. Refusing to guess what a non-boolean means."
+            )
+        approved, note = approved_raw is True, str(note)
+        reason = f"{'; '.join(reasons)}{(' | ' + note) if note else ''}"
+        # actor="operator" only when a real approver was consulted.
+        self.rt.audit.record_approval(
+            correlation_id,
+            decision="approve" if approved else "deny",
+            reason=reason,
+            actor="operator",
+        )
+        return approved, reason
+
+    def _refuse(
+        self,
+        index: int,
+        step_id: str,
+        correlation_id: str,
+        status: StepStatus,
+        reason: str,
+        risk_tier: int,
+        error: Optional[str] = None,
+    ) -> StepOutcome:
+        """Record a refusal and end the step. Never touches the ledger.
+
+        Only an AUTHORIZATION deny is written: no INTENT, because no tool call
+        is about to happen. `reconstruct()` reads this back as DENIED.
+
+        `risk_tier` is passed in rather than re-derived from the step, so the
+        audit row and the outcome both record the EFFECTIVE tier the gates
+        actually decided on — not the tier the plan claimed for itself.
+        """
+        self.rt.audit.record_authorization(
+            correlation_id, decision="deny", reason=reason,
+            risk_tier=risk_tier, actor=self.actor,
+        )
+        return StepOutcome(
+            index, step_id, correlation_id, status, reason,
+            risk_tier=risk_tier, error=error,
+        )
+
+    @staticmethod
+    def _risk_tier(step: Step) -> int:
+        """A step with no usable declared tier is treated as UNDECLARED_RISK_TIER."""
+        try:
+            return int(step.get("risk_tier", UNDECLARED_RISK_TIER))
+        except (TypeError, ValueError):
+            return UNDECLARED_RISK_TIER
+
+
+def ledger_path(rt: Any) -> str:
+    """Ratified location for the execution-intent ledger: JARVIS_DATA/jarvis_intent.db.
+
+    `Runtime` does not build an `IdempotencyLedger` (confirmed: `core/bootstrap.py`
+    imports neither `core.idempotency` nor `infrastructure.guards`), and this
+    milestone does not change `Runtime`. The path lives here instead of being
+    re-chosen by each caller.
+    """
+    return os.path.join(rt.data, LEDGER_FILENAME)

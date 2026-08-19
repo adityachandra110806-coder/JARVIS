@@ -38,18 +38,20 @@ class Runtime:
         self.workspace = env("JARVIS_WORKSPACE", os.path.join(self.home, "workspace"))
         self.data = env("JARVIS_DATA", os.path.join(self.home, "data"))
         self.halt_file = env("JARVIS_HALT_FILE", "/etc/jarvis/HALT")
+        safety_db = env("JARVIS_SAFETY_DB", os.path.join(self.data, "jarvis_safety.db"))
+        autonomy_db = env("JARVIS_AUTONOMY_DB", os.path.join(self.data, "jarvis_safety.db"))
+        audit_db = env("JARVIS_AUDIT_DB", os.path.join(self.data, "jarvis_audit.db"))
 
         self.kill_switch = KillSwitch(
-            db_path=env("JARVIS_SAFETY_DB", os.path.join(self.data, "jarvis_safety.db")),
+            db_path=safety_db,
             halt_file=self.halt_file,
         )
-        self.autonomy = AutonomyDial(
-            db_path=env("JARVIS_AUTONOMY_DB", os.path.join(self.data, "jarvis_safety.db"))
+        self.autonomy = AutonomyDial(db_path=autonomy_db)
+        self.scope_guard = ScopeGuard(
+            repo_root=self.app,
+            forbidden_absolute=(safety_db, audit_db, autonomy_db, self.halt_file),
         )
-        self.scope_guard = ScopeGuard(repo_root=self.app)
-        self.audit = AuditLog(
-            db_path=env("JARVIS_AUDIT_DB", os.path.join(self.data, "jarvis_audit.db"))
-        )
+        self.audit = AuditLog(db_path=audit_db)
         self.recovery = RecoveryAuthorizer(
             pre_authorized=set(
                 s.strip() for s in env("JARVIS_AUTORECOVER_SERVICES", "").split(",") if s.strip()
@@ -67,17 +69,30 @@ class Runtime:
         sg = self.scope_guard.enforcement_report()
         chain = self.audit.verify_chain()
         level = self.autonomy.current()
+        status = self.kill_switch.status()
+        real_app = os.path.realpath(self.app)
+        real_workspace = os.path.realpath(self.workspace)
+        try:
+            workspace_nested_under_app = (
+                real_workspace != real_app
+                and os.path.commonpath((real_app, real_workspace)) == real_app
+            )
+        except ValueError:
+            workspace_nested_under_app = False
 
         checks = {
             "kill_switch_os_enforced": ks["os_enforced"],
             "scope_guard_os_enforced": sg["os_enforced"],
             "audit_chain_intact": chain.get("intact", False),
             "autonomy_is_observe": level is AutonomyLevel.OBSERVE,
+            "workspace_nested_under_app": workspace_nested_under_app,
             "workspace_writable": os.access(self.workspace, os.W_OK),
             "data_writable": os.access(self.data, os.W_OK),
             "running_as_root": hasattr(os, "geteuid") and os.geteuid() == 0,
         }
         blockers = []
+        if status.halted:
+            blockers.append(f"kill switch halted: {status.detail}")
         if not checks["kill_switch_os_enforced"]:
             blockers.append(f"kill switch is advisory: {ks['verdict']}")
         if not checks["scope_guard_os_enforced"]:
@@ -89,15 +104,22 @@ class Runtime:
                 "running as root: every file permission control above is void. "
                 "Run as an unprivileged service user."
             )
+        if not checks["workspace_nested_under_app"]:
+            blockers.append(
+                f"workspace not nested under app: {self.workspace} must be a strict "
+                f"subtree of {self.app}"
+            )
         if not checks["workspace_writable"]:
             blockers.append(f"workspace not writable: {self.workspace}")
+        if not checks["data_writable"]:
+            blockers.append(f"data not writable: {self.data}")
 
         return {
             "go": not blockers,
             "checks": checks,
             "blockers": blockers,
             "autonomy": level.name,
-            "halted": self.kill_switch.status().halted,
+            "halted": status.halted,
             "kill_switch": ks,
             "scope_guard": sg,
         }

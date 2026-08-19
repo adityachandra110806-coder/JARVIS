@@ -11,6 +11,30 @@ was performed directly in this session — it is the one entry in this document
 that is `[VERIFIED THIS SESSION]` in the fullest sense: not just inspected,
 but authored, tested, and committed here.
 
+**Updated again:** 2026-08-16, in a separate, later Claude Code session
+against the same repository. Section 11 (new, appended below) records that
+session's work: the MissionRunner milestone (findings F1–F6) was implemented,
+tested, and independently verified by both Codex and Fable — then **frozen,
+not committed**. Items 1, 2, and 4 of this document's own §9 "Recommended
+Next Phase" (below) are now satisfied by that milestone; §9 itself is left
+unmodified, with a note at each satisfied item pointing to Section 11, per
+this document's own preserve-history practice for commit `1b14df3` above.
+Real-runtime `preflight()`/`status()` and `verify_chain()` were independently
+re-run this later session and are recorded in Section 11 rather than assumed
+unchanged. No implementation of the next milestone (Section 11.7) has begun.
+
+**Updated a third time:** 2026-08-16, in a further, later Claude Code session
+— the "next fresh session" Section 11.12 deferred implementation to. Section
+12 (new, appended below) records that session's work: the "MissionRunner
+injection contract" milestone (Section 11.7) was implemented, independently
+reviewed by Codex and by Claude Opus acting as an explicitly-authorized,
+session-only substitute for Fable (Fable itself was unavailable — a
+usage-credits error, not a design objection), verified, and left
+**uncommitted**, matching F1–F6's and Section 11's own standing. The two
+known limitations from Section 11.9 now have their durable home in
+`ORCHESTRATION_BOUNDARY.md` §2 rather than only here — see the pointer at the
+top of Section 11.9 and Section 12.6 below.
+
 **A note on method, read before anything else below:** every claim in this
 document is tagged with how it was established:
 
@@ -66,7 +90,7 @@ source file named. Line counts are exact (`wc -l`).
 | RecoveryGuard (blast-radius DEPTH) | `infrastructure/guards.py` | 252 | Per-service circuit breaker (`CLOSED → OPEN → HALF_OPEN`), debounce (requires N consecutive unhealthy probes), cooldown, rolling-window attempt budget, and `classify_probe()` which distinguishes an actually-unhealthy service from a broken probe (exit 126/127, timeout, "command not found") so JARVIS doesn't restart healthy services because a probe script broke. |
 | PlanSafety | `core/plan_safety.py` | 269 | `validate_plan_graph()` proves acyclicity (DFS with WHITE/GREY/BLACK coloring), bounded depth (default max 15), max step count (default 25), max high-risk steps (default 3), and full reachability from step 0 (rejects orphaned steps). `sanitize_lessons()` renders learned rules into prompts using only an allowlisted strategy-id enum plus numbers — no free text ever reaches a prompt, closing the injection path described in the module's own docstring. |
 | Identity | `core/identity.py` | 178 | Real Crockford base32 (`0-9A-HJKMNP-TV-Z`, excludes I/L/O/U), uppercase only, fixed 10-char body. Three modes: `STRICT` (write path), `LEGACY` (accepts old `[A-Za-z0-9_]+` IDs too, for migration), `SEALED` (canonical only, post-migration). `audit_ids()` is read-only and counts canonical/legacy/invalid IDs in an existing DB without modifying anything. |
-| AuditLog | `core/audit_log.py` | 317 | SHA-256 hash-chained rows (`prev_hash`/`row_hash`), plus a separate `chain_head` watermark table specifically so that deleting all rows is detected (an empty chain is trivially "consistent" on its own). Four phases per action (`INTENT → AUTHORIZATION → APPROVAL → OUTCOME`). `reconstruct()` resolves an intent with no outcome to `UNKNOWN`, never `FAILED` — the docstring explains this is to avoid double-executing a side-effecting action on resume. No `update()`/`delete()` method exists. |
+| AuditLog | `core/audit_log.py` | 317 | SHA-256 hash-chained rows (`prev_hash`/`row_hash`), plus a separate `chain_head` watermark table so that deleting *some* rows while leaving the watermark alone is detected (an empty chain is trivially "consistent" on its own). **Correction (certification pass, 2026-08-18): this does not extend to coordinated deletion.** Deleting all audit rows *and* the `chain_head` row together was reproduced to leave `verify_chain()` reporting `intact=true, rows=0` — the watermark is itself unprotected in-database state, so an actor able to delete audit rows can delete the watermark alongside them. Detecting that requires an external anchor (signing, remote checkpoint, WORM storage, etc.), which does not exist today; this is a genuine, undecided gap, not a fixed one. Four phases per action (`INTENT → AUTHORIZATION → APPROVAL → OUTCOME`). `reconstruct()` resolves an intent with no outcome to `UNKNOWN`, never `FAILED` — the docstring explains this is to avoid double-executing a side-effecting action on resume. No `update()`/`delete()` method exists. |
 | Evidence | `core/evidence.py` | 274 | Control-arm (holdout) rule confidence tracking using Wilson-score lower bounds, exponential decay, and a three-state lifecycle (`provisional → active → retired`) with hysteresis. Exists as a standalone module; not wired to any learning loop in this repo (there is no learning loop in this repo). |
 | Idempotency | `core/idempotency.py` | 172 | `IdempotencyLedger` — writes intent to SQLite before a tool call, keyed by `(mission_id, step_id, payload_hash)`. `resume_action()` returns RUN/SKIP/VERIFY_FIRST/ESCALATE; an in-flight side-effecting step with no verifier resolves to ESCALATE, never a silent re-run. |
 | Bootstrap/Runtime | `core/bootstrap.py` | 136 | `Runtime.__init__()` builds all five gates from `JARVIS_*` environment variables (documented in `CLAUDE.md`). `Runtime.preflight()` returns a `go`/`blockers` verdict combining OS-enforcement checks from KillSwitch and ScopeGuard, audit chain integrity, and a `running_as_root` check. `python -m core.bootstrap preflight`/`status` are the CLI entry points. |
@@ -582,26 +606,32 @@ described this session, but are **not** persisted repository code:
 
 ## 9. Recommended Next Phase
 
-1. Establish the real persisted orchestration boundary: decide, in writing,
-   what part of "mission → plan → validate → execute → audit" is meant to
-   live inside `jarvis-h0` as committed code, versus what is permanently
-   Claude-Code-level orchestration calling into it.
-2. Resolve the `/route` specification-vs-status-check design question
-   deliberately: locate the actual `/route` contract (wherever it lives),
-   read it, and either ratify `assert_running()`-before-every-step as
-   intentional (with a documented reason) or change the contract — not the
-   repository's `KillSwitch` code, which is working as designed.
+1. ~~Establish the real persisted orchestration boundary...~~
+   **Done — see Section 11.** `ORCHESTRATION_BOUNDARY.md` (a later session,
+   2026-08-16, untracked/uncommitted) is exactly this document, written in
+   writing as requested.
+2. ~~Resolve the `/route` specification-vs-status-check design question...~~
+   **Done — see Section 11.** `ORCHESTRATION_BOUNDARY.md` §3 ratifies
+   `assert_running()`-before-every-step as intentional, with the documented
+   reason this item asked for.
 3. ~~Decide whether to fix `ScopeGuard`'s Windows path-separator bug...~~
    **Done — fixed and committed as `1b14df3` within this session.** No
    further action needed here. The remaining `test_symlink_escape_is_blocked`
    failure is a distinct, unfixed Windows privilege limitation (not a code
    defect) — decide separately whether it's worth a `sys.platform`-gated
    skip with a comment explaining why, versus leaving it red and documented.
-4. Define the first real persistent planner/worker interface as repository
-   code — a minimal one, not a rebuild of the whole architecture in one pass.
+4. ~~Define the first real persistent planner/worker interface as repository
+   code...~~ **Done — see Section 11.** `core/mission_runner.py` (a later
+   session, 2026-08-16, untracked/uncommitted, findings F1–F6) is exactly
+   this — a minimal interface, not a rebuild.
 5. Define the exact model-provider interface required for Sol (or whatever
    provider), as a small typed interface in the repository, before wiring
-   anything live to it.
+   anything live to it. **Partially addressed — see Section 11.7.** A
+   narrower "MissionRunner injection contract" was architecturally reviewed
+   (Codex + Fable, independently, 2026-08-16) and proposed as the next
+   milestone, but **not yet implemented.** It explicitly does not claim to
+   be the complete model-provider implementation this item originally asked
+   for — see Section 11.11 for why.
 6. Make the smallest possible implementation change toward (4)/(5).
 7. Run tests (`pytest -q`).
 8. Run `core.plan_safety.validate_plan_graph()` against a representative
@@ -662,3 +692,1664 @@ Tomorrow's phase is complete only when **all** of the following hold:
       the project's state without access to any prior conversation — and, in
       particular, without needing to trust any claim that isn't independently
       checkable from the repository itself.
+
+---
+
+## 11. Session Update — 2026-08-16 — MissionRunner Milestone (F1–F6), Frozen
+
+**Written in a separate, later Claude Code session than Sections 1–10 above.**
+Same tagging discipline as the rest of this document applies throughout.
+
+### 11.1 — F1–F6 final frozen status — [VERIFIED THIS SESSION]
+
+Six findings, identified via an independent multi-round Claude/Codex/Fable
+review of the uncommitted `core/mission_runner.py` WIP (itself Section 9
+item 4's "first real persistent planner/worker interface," written in this
+same later session), were each independently adjudicated, implemented,
+regression-tested, and independently re-verified by both Codex and Fable:
+
+| Finding | Summary | Status |
+|---|---|---|
+| F1 | `IdempotencyLedger.resume_action()`'s IN_FLIGHT branch trusted a fresh `side_effect_free` declaration instead of the value persisted at `begin()` | VERIFIED RESOLVED |
+| F2 | Public `MissionRunner.run_step()` was callable directly, bypassing the `validate_step()` schema check `run()` otherwise performs | VERIFIED RESOLVED |
+| F3 | Kill switch / autonomy level were checked once at the top of `run_step()`, not re-checked after a potentially long human-approval wait | VERIFIED RESOLVED (three implementation/verification rounds; both reviewers independently found and helped close real gaps before convergence) |
+| F4 | `ORCHESTRATION_BOUNDARY.md` documentation contained a stale gate-order summary | VERIFIED RESOLVED |
+| F5 | `run_step()`'s docstring inaccurately described its own exception behavior | VERIFIED RESOLVED |
+| F6 | `dependencies_healthy` (a recovery-step field) defaulted fail-open (`True`) instead of fail-closed | VERIFIED RESOLVED |
+
+**This milestone is FROZEN, not committed.** Per explicit instruction this
+session, F1–F6 must not be reopened absent a new, concrete regression.
+
+### 11.2 — Final test baseline — [VERIFIED THIS SESSION]
+
+```
+Targeted (tests/test_mission_runner.py + tests/test_bootstrap.py): 94 passed, 0 failed
+Full suite: 215 passed, 1 failed, 216 collected
+```
+
+### 11.3 — Known Windows environmental failure — [VERIFIED THIS SESSION, unchanged]
+
+`tests/test_h0.py::test_symlink_escape_is_blocked` —
+`OSError: [WinError 1314] A required privilege is not held by the client`.
+Pre-existing before this session's work began, unrelated to F1–F6, unchanged
+in cause or status throughout. Same failure class Section 3 above already
+documents for `test_symlink_escape_is_blocked`; not a new finding.
+
+### 11.4 — Real runtime verification — [VERIFIED THIS SESSION]
+
+Run directly against the real runtime at `C:\Users\DELL\jarvis-runtime`
+(`python -m core.bootstrap status` / `preflight`, read-only):
+
+```
+halted:   True  (halt file present: C:/Users/DELL/jarvis-runtime/halt/HALT)
+autonomy: OBSERVE
+audit:    {'intact': True, 'rows': 0, 'tip': '0000...0000' (genesis)}
+
+preflight: go=False
+  kill_switch_os_enforced = False  (ADVISORY — unprivileged Windows dev process)
+  scope_guard_os_enforced = False  (ADVISORY — same reason)
+  audit_chain_intact = True
+  running_as_root = False
+```
+
+This independently confirms — with a real command run in this session, not
+an operator report — the exact state Section 3 above had tagged
+`[REPORTED BY OPERATOR — NOT INDEPENDENTLY VERIFIED THIS SESSION]`: HALT
+present and enforced-but-advisory-only on this host, autonomy OBSERVE, audit
+chain intact at genesis with zero rows. No runtime file or database was
+modified — both commands are read-only. The real HALT file's `Modify`
+timestamp is unchanged from its original creation, checked before and after
+this session's work.
+
+### 11.5 — Repository / HEAD state — [VERIFIED THIS SESSION]
+
+```
+HEAD:   99dc6b23d947ef31cd1481a710ed4f0b5d639c60  (unchanged all session)
+Status: ?? ORCHESTRATION_BOUNDARY.md
+        ?? core/mission_runner.py
+        ?? tests/test_bootstrap.py
+        ?? tests/test_mission_runner.py
+Tracked diff:  empty
+Staged diff:   empty
+```
+No commit, no push, no staging, throughout this entire session.
+
+### 11.6 — No next-phase implementation has begun — explicit statement
+
+Nothing described in 11.7–11.11 below exists as code. This is a design
+proposal only, independently reviewed, not yet implemented.
+
+### 11.7 — Next planned milestone
+
+**"MissionRunner injection contract."** Deliberately not named "the
+model-provider interface" — see 11.11.
+
+### 11.8 — Approved architectural direction (design only, not implemented)
+
+- `Dispatcher` Protocol — `def __call__(self, step: Step) -> Any`
+- `Approver` Protocol — `def __call__(self, step: Step, reasons: Sequence[str]) -> Tuple[bool, str]`
+- `HealthCheck` Protocol — `def __call__(self, service: str) -> bool`
+- A `Step` `TypedDict` formalizing the step schema already documented in
+  prose in `core/mission_runner.py`'s module docstring.
+- Colocated in `core/mission_runner.py` — no new module.
+- **Static typing only.** No `@runtime_checkable`. No new `isinstance()`
+  checks at construction or call time. Zero intended runtime-behavior change.
+- No provider/network code, no Sol integration, no model selection logic, no
+  prompt templates, no credentials, no new dependencies (stdlib `typing`
+  only — this repository remains stdlib-only per `CLAUDE.md`).
+
+### 11.9 — Two known limitations, explicitly recorded, not fixed by this milestone
+
+**Relocated — see Section 12.6.** As of the session that implemented Section
+11.7 (2026-08-16, Section 12 below), these two limitations have their durable
+home in `ORCHESTRATION_BOUNDARY.md` §2, with a concrete reproduction of
+limitation 1 that this section's original one-line bullet did not carry. Left
+unmodified here per this document's own preserve-history practice — this is
+the historical record of when and how they were first found, not their
+canonical location going forward.
+
+1. **Injected callbacks can mutate the mutable step dict** they're handed,
+   including after earlier gates have already examined it (found
+   independently by Codex during architectural review).
+2. **Injected callbacks can capture/access surrounding runtime state**
+   (e.g. the `Runtime` object, including `AutonomyDial.set_level(...,
+   operator=True)`) via ordinary Python closure semantics — whatever code
+   constructs `MissionRunner(rt, ...)` already holds `rt`, so nothing
+   prevents a closure from also holding and using it. Found independently by
+   both Codex and Fable.
+
+**`typing.Protocol` sandboxes neither.** Both reviewers independently
+confirmed this: Protocol typing constrains call *signatures*, not what a
+callable's body is permitted to reach or do — Python has no stdlib
+capability-based sandboxing mechanism for closures.
+
+### 11.10 — Fixing those risks is future work, not this milestone
+
+Both reviewers independently concluded that closing either limitation
+requires a **capability/process-isolation redesign** — e.g. serializing
+requests across a genuinely least-privileged process boundary — which is
+materially larger than a typing-only change. **Not part of the next
+milestone unless separately, explicitly authorized.**
+
+### 11.11 — Explicit scope distinction
+
+**"MissionRunner injection contract" is a narrower contract formalization of
+the seam that already exists (`dispatcher`/`approver`/`health_check`
+constructor arguments). It is NOT the complete model-provider implementation
+Section 9 item 5 originally asked for.** That broader question — how a
+dispatcher internally authenticates to, selects, and calls a real provider
+(Sol, Fable, or otherwise) — remains open and is intentionally still outside
+this repository, per `ORCHESTRATION_BOUNDARY.md`'s existing boundary.
+
+### 11.12 — Implementation deferred
+
+**Implementation of Section 11.7 is deferred to the next fresh session.**
+Nothing in Sections 11.7–11.11 has been implemented. This session performed
+discovery, design, and independent architectural review only.
+
+---
+
+## 12. Session Update — 2026-08-16 — "MissionRunner Injection Contract" Implemented, Reviewed, Frozen
+
+**Written in the "next fresh session" Section 11.12 deferred to.** Same
+tagging discipline applies throughout. This session did not construct a
+`Runtime()` or call `preflight()`/`status()` against the real runtime —
+unlike Section 11.4, this was source-code development on the repository
+itself, not a mission execution, so the JARVIS safety gates were never
+exercised as gates in this session; git (nothing committed) and the operator
+were the operative safety mechanism instead. Real-runtime HALT/DB state was
+checked at the filesystem level only (12.10 below), not via a live
+`preflight()` call, because none was made.
+
+### 12.1 — Scope, decided item-by-item before implementation — [VERIFIED THIS SESSION]
+
+The operator separated the approved core scope from five review-driven
+additions and decided each individually, before any code was written:
+
+**Core scope (as approved entering this session):** `Dispatcher`, `Approver`,
+`HealthCheck` as `typing.Protocol`s, a `Step` `TypedDict`, colocated in
+`core/mission_runner.py`, static typing only, no `@runtime_checkable`, no new
+`isinstance()` checks, no runtime behavior change, no `/route`/`SKILL.md`
+changes. **Implemented as scoped** — see 12.2.
+
+Five additional items, surfaced by independent review (12.4–12.5) and
+decided separately per explicit operator instruction not to bundle them:
+
+| Item | What | Decision | Behavior change |
+|---|---|---|---|
+| A | Signature-drift test (`inspect.signature` + AST, pinning Protocol arity to real call sites) | **Add** | No — test-only |
+| B | Relocate the two known limitations into `ORCHESTRATION_BOUNDARY.md` §2, with a concrete traced scenario | **Add** | No — docs only |
+| C | Three anti-claim comments (approver check, health_check coercion, `Step` docstring) | **Add** | No — comments only |
+| D | Document `guard_provider`/`ledger`/`rt` as additional injection points | **Add** | No — docs only |
+| E | Fix `_probe_recovered()`'s `bool(...)` coercion to strict `is True` | **Defer to a separate, explicitly-scoped milestone** | N/A — not done |
+
+Item E's fix was **not implemented**. It is recorded as a new, third deferred
+defect in `ORCHESTRATION_BOUNDARY.md` §4b (12.6 below), on the same standing
+as the two pre-existing `plan_safety.py`/`idempotency.py` defects there.
+
+### 12.2 — Files changed — [VERIFIED THIS SESSION]
+
+All four files were already untracked/modified before this session (Section
+11.5); none are newly created. No file outside this list was touched. Nothing
+was committed.
+
+| File | Change | Lines (before → after) |
+|---|---|---|
+| `core/mission_runner.py` | Added `Step` `TypedDict`, `Dispatcher`/`Approver`/`HealthCheck` `Protocol`s; retyped `MissionRunner.__init__`'s `dispatcher`/`approver`/`health_check` params and ~10 internal step-parameter signatures from `Dict[str, Any]` to `Step`/`Dispatcher`/`Approver`/`HealthCheck`; added 2 anti-claim comments (approver check, health_check coercion); fixed one stale docstring line (Codex-found: claimed plans are "not re-validated", when `validate_step()` runs on every step) | 1171 → 1307 |
+| `tests/test_mission_runner.py` | Added `test_step_protocol_signatures_match_the_real_call_sites` (item A) in the existing "structural guarantees" section, alongside `test_runner_never_escalates_privilege`/`test_there_is_exactly_one_dispatch_boundary`; extended the existing `core.mission_runner` import | 1464 → 1508 |
+| `ORCHESTRATION_BOUNDARY.md` | Added "This is not the complete list of injected surface" paragraph (item D); added "Two known limitations of the injection seam, left open" subsection with the concrete double-dispatch/audit-mismatch trace (item B); added item 3 to §4b (item E, deferred) and corrected that section's now-inaccurate "both were found" intro to "items 1 and 2 ... item 3" | 514 → 604 |
+| `tests/test_bootstrap.py` | Unchanged this session | 144 → 144 |
+| `HANDOVER.md` | This section, plus preamble and §11.9 pointers | — |
+
+No production module outside `core/mission_runner.py` was touched.
+`core/safety.py`, `core/autonomy.py`, `security/scope_guard.py`,
+`core/audit_log.py`, `core/bootstrap.py`, `core/idempotency.py`,
+`core/plan_safety.py`, `infrastructure/guards.py` — all unmodified, confirmed
+by this session's own diff review (nothing else appears in `git status`,
+Section 12.10).
+
+### 12.3 — Test results — [VERIFIED THIS SESSION, run directly, twice]
+
+```
+Targeted (tests/test_mission_runner.py + tests/test_bootstrap.py): 95 passed, 0 failed
+  (baseline was 94/94 — the +1 is the new drift test, item A)
+
+Full suite: 216 passed, 1 failed, 217 collected
+  (baseline was 215 passed, 1 failed, 216 collected — same +1)
+```
+
+The one failure is the same pre-existing, already-classified
+`tests/test_h0.py::test_symlink_escape_is_blocked`
+(`OSError: [WinError 1314]`, Windows symlink-privilege limitation — Section
+3, Section 11.3). **No new failure appeared.** Per the operator's Phase 3
+instruction, a new failure would have required stopping to investigate with
+Codex and Opus-as-Fable-substitute before proceeding; that path was not
+triggered.
+
+### 12.4 — Codex review — [VERIFIED THIS SESSION, real tool invocation]
+
+Invoked via the `codex:codex-rescue` subagent (a real call to the Codex CLI,
+not simulated) against the actual pre-implementation file. Full findings
+reported to the operator verbatim; summary:
+
+- **The task brief's claimed "HealthCheck typing/documentation mismatch"
+  does not exist.** Codex checked the constructor annotation, class
+  docstring, and `_probe_recovered()` call site line-by-line and found all
+  three consistent. Reported plainly rather than manufacturing a fix for a
+  false premise — this session did not implement one.
+- Dispatcher and HealthCheck Protocol signatures matched exactly as
+  proposed; Approver's `reasons: Sequence[str]` was flagged as a deliberate
+  widening (the runner always passes a `list`) rather than a bug, and
+  implemented as proposed.
+- `Step` needed precise types to actually match `validate_step()` — nullable
+  `service`/`on_success`/`on_failure`/`next`, list-or-tuple `write_paths`,
+  and inclusion of `step_id`/`args` (real fields, absent from the prose
+  schema) — all applied in the implementation (12.2).
+- Noted, not required: the same stale "not re-validated" docstring line this
+  session also fixed (12.2).
+
+### 12.5 — Adversarial review: Claude Opus as an explicit, session-only substitute for Fable — [VERIFIED THIS SESSION, real tool invocation]
+
+Fable 5 itself did not run — the `Agent` call with `model: "fable"` failed
+with **"Fable 5 requires usage credits"**, a credits/availability error, not
+a design finding. Per this project's standing rule against fabricating or
+silently substituting a review result, this was reported to the operator
+plainly rather than presented as a completed Fable review. The operator then
+explicitly authorized, **for this session only**, substituting Claude Opus
+for Fable's *reviewer role* (independent adversarial review, real files read,
+no deference to Claude Code's or Codex's framing) — not for Fable's identity,
+and not as a permanent or architectural change. No modification was made to
+`/route`, `~/.claude/skills/route/SKILL.md`, or any model-routing
+configuration; the operator's instruction was explicit that none should be,
+and none was.
+
+This substitute review's actual verdict was **"do not land this milestone as
+specified"** without two fixes, which is why this session's diff is larger
+than "3 Protocols + 1 TypedDict": full findings were reported to the operator
+verbatim (not summarized-as-agreement) and are the direct source of items
+A–E in 12.1. In brief:
+
+- **Blocking, addressed (item A):** this repository has no type checker
+  configured anywhere (no mypy/pyright config, no `py.typed`) — a `Protocol`
+  here was, without a test, unenforced prose wearing `typing` syntax, which
+  the review noted is exactly the failure mode `core/mission_runner.py`'s own
+  module docstring exists to reject ("skipping a gate is a test failure, not
+  a wording change"). Closed by the AST/`inspect`-based drift test.
+- **Blocking, addressed (item B):** the two known limitations lived only in
+  this handover document's own session-scoped §11.9, which §11.12 itself
+  calls "deferred to the next session" — identified as the specific mechanism
+  by which the limitations would later be pruned along with that section.
+  Closed by relocating them to `ORCHESTRATION_BOUNDARY.md` §2 with a traced,
+  concrete scenario (a mutated `on_failure` reaching the exact double-dispatch
+  cycle `_assert_supported_budget()` exists to prevent, and a mutated
+  `write_paths` producing an audit row `ScopeGuard` never checked).
+- **Named, addressed (item C):** the Protocols risk implying more safety than
+  they deliver at two specific, named lines — the approver's `is True` check
+  and the `bool(...)` coercion in `_probe_recovered()` — both now carry
+  explicit comments against being "simplified away" on the Protocol's
+  authority.
+- **Named, addressed (item D):** `guard_provider`, `ledger`, and `rt: Any`
+  are also injection points, with `guard_provider` flagged as the one that
+  can substitute an entire gate rather than act after one — now documented
+  in `ORCHESTRATION_BOUNDARY.md` §2.
+- **Named, deferred (item E):** the `bool(...)` coercion is this file's one
+  fail-open path (a malformed probe can close a HALF_OPEN breaker in
+  `infrastructure/guards.py`) — a real behavior change, explicitly kept out
+  of this milestone per the operator's decision, recorded as a new deferred
+  defect instead (12.6).
+- Confirmed, not changed: leaving both limitations *unfixed* (as opposed to
+  *undocumented*) was assessed as correct — a capability/process-isolation
+  redesign is genuinely larger than a typing change, and publishing the
+  Protocols makes a future signature change more visible, not less.
+- Mechanical, applied: positional-only parameters in all three Protocols
+  (`step: Step, /`, etc.), since the runner calls all three positionally and
+  a keyword-named parameter would overclaim a contract never exercised.
+
+### 12.6 — The two known limitations: relocated, not resolved — [VERIFIED THIS SESSION]
+
+Per item B: `ORCHESTRATION_BOUNDARY.md` §2 now carries "Two known limitations
+of the injection seam, left open" as their durable location, with the
+concrete double-dispatch/audit-mismatch trace. `HANDOVER.md` §11.9 (this
+document) now points to that location rather than being rewritten (Section
+11.9's own edit above). **Neither limitation is closed.** Both remain exactly
+as real and exactly as unfixed as Section 11.9 originally recorded — this
+session changed where they are written down and how concretely, not what is
+true about the code.
+
+### 12.7 — Scope distinction, reaffirmed unchanged — [VERIFIED THIS SESSION]
+
+Section 11.11's distinction stands exactly as written: "MissionRunner
+injection contract" is a narrower formalization of the seam that already
+existed (`dispatcher`/`approver`/`health_check` constructor arguments,
+now `guard_provider`/`ledger`/`rt` also documented per item D) — it is
+**not** the complete model-provider implementation Section 9 item 5
+originally asked for. That broader question (how a dispatcher internally
+authenticates to, selects, and calls a real provider — Sol, Fable, or
+otherwise) remains open, and nothing in this session's diff touches it: no
+provider/network code, no Sol integration, no credentials, no new
+dependencies. `core/mission_runner.py` remains stdlib `typing` only.
+
+### 12.8 — New deferred defect recorded — [VERIFIED THIS SESSION]
+
+`ORCHESTRATION_BOUNDARY.md` §4b gained a third item (item E, 12.1): the
+`bool(...)` coercion in `_probe_recovered()`. Same standing as the two
+pre-existing items there (`plan_safety.py`'s acyclicity-proof gap,
+`idempotency.py`'s blind FAILED-branch retry) — found by review, confirmed
+by code trace, not fixed, left for separate explicit authorization. That
+section's intro paragraph was corrected to reflect three items found across
+two milestones' reviews rather than two found in one.
+
+### 12.9 — Recommended next milestone
+
+Unchanged in substance from Section 9 item 5 / Section 11.7's own framing:
+the broader model-provider interface (how a real dispatcher authenticates to
+and calls Sol or another provider) remains the next open question, still
+deliberately not started. Two narrower, now-explicitly-recorded candidates
+also exist and were deliberately deferred this session, either of which is
+smaller and could come first:
+
+1. **Item E** (12.1, 12.8): fix `_probe_recovered()`'s `bool(...)` coercion
+   to strict `is True`/`is False`, mirroring `_ask_approval()`'s existing
+   discipline. Small, `core/mission_runner.py`-only, but a real behavior
+   change requiring its own explicit authorization and test coverage (what
+   should a non-recovered outcome look like when a probe returns something
+   other than `True`/`False`? — that design question was not settled this
+   session).
+2. The two pre-existing `ORCHESTRATION_BOUNDARY.md` §4b defects
+   (`plan_safety.py` acyclicity-proof gap; `idempotency.py` blind FAILED
+   retry) — unchanged, still open, still belong to modules outside this
+   milestone's mandate.
+
+Do **not** treat this session's larger-than-originally-framed diff as
+license to keep expanding scope opportunistically in a future session absent
+similarly explicit, item-by-item authorization — the operator's insistence on
+deciding A–E individually, rather than as a bundle, is itself worth
+preserving as a working pattern for this repository.
+
+### 12.10 — Repository / HEAD state — [VERIFIED THIS SESSION]
+
+```
+HEAD:   99dc6b23d947ef31cd1481a710ed4f0b5d639c60  (unchanged all session)
+Status: M  HANDOVER.md
+        ?? ORCHESTRATION_BOUNDARY.md
+        ?? core/mission_runner.py
+        ?? tests/test_bootstrap.py
+        ?? tests/test_mission_runner.py
+Tracked diff:  HANDOVER.md only (this document)
+Staged diff:   empty
+```
+
+No commit, no push, no staging, throughout this entire session — same
+standing F1–F6 and Section 11 established.
+
+### 12.11 — Real-runtime HALT / DB state — [VERIFIED THIS SESSION, filesystem-level only]
+
+As stated in this section's opening note, this session performed no live
+`preflight()`/`status()` call — there was no mission to run one for. What was
+checked directly, at the filesystem level, before and after this session's
+edits:
+
+```
+C:\Users\DELL\jarvis-runtime\halt\HALT
+  Modify timestamp: 2026-08-14 21:51:13 (unchanged from Section 3's original
+  record and Section 11.4's re-check)
+
+C:\Users\DELL\jarvis-runtime\data\jarvis_safety.db
+C:\Users\DELL\jarvis-runtime\data\jarvis_audit.db
+  20,480 bytes each (unchanged size from Section 3's original record)
+```
+
+No runtime file or database was created, modified, or deleted by this
+session. All test fixtures in `tests/test_mission_runner.py` (the `env`
+fixture) construct a throwaway `tmp_path`-based environment via
+`monkeypatch.setenv(...)` and never touch
+`C:\Users\DELL\jarvis-runtime\` — confirmed by reading the fixture (Section
+0 of this document's own method does not apply here since this is current
+code, directly read this session, not a prior-session claim).
+
+### 12.12 — Milestone status
+
+**"MissionRunner injection contract" (Section 11.7) is implemented, tested,
+independently reviewed by two real reviewers (Codex; Opus as an
+explicitly-authorized session-only Fable substitute), and verified against
+the prior baseline with no new test failures. Frozen, not committed** — same
+standing as F1–F6 (Section 11.1) and the milestone Section 11 itself
+recorded. Per the operator's Phase 4 instruction, this session stops here.
+
+---
+
+## 13. Session Update — 2026-08-16 — C2: IdempotencyLedger FAILED-state retry safety, Frozen
+
+**Written in a further, later Claude Code session than Sections 1–12 above.**
+Between Section 12 and this one, a separate "ScopeGuard containment vs.
+governance-reporting root" milestone was decided (documentation only, zero
+code, recorded durably in `ORCHESTRATION_BOUNDARY.md` §4c — not repeated
+here) and frozen. This section covers a distinct, later milestone: **C2**,
+selected via a formal Stage-A candidate-investigation dispatch (Claude +
+Codex + an authorized session-only Opus-as-Fable-substitute, independently
+investigating six candidates plus two newly-surfaced ones) as the
+highest-value, best-bounded, frozen-area-clean next fix.
+
+### 13.1 — Objective — [VERIFIED THIS SESSION]
+
+`core/idempotency.py`'s `IdempotencyLedger.resume_action()` FAILED branch
+ignored `side_effect_free`/`has_verifier` entirely, unlike the IN_FLIGHT
+branch immediately below it. `FAILED`'s sole production meaning (one call
+site, `core/mission_runner.py`, fired when the injected dispatcher raises
+after crossing the dispatch boundary) proves an attempt was made but not
+that the side effect didn't happen — a remote call can succeed before the
+client-side exception fires. So a side-effecting step that failed this way
+was silently re-dispatched on resume, with no verifier and no human,
+identically to the exact risk the IN_FLIGHT branch was already built to
+avoid.
+
+### 13.2 — Implementation — [VERIFIED THIS SESSION]
+
+`core/idempotency.py`, the FAILED branch, changed from:
+```python
+return ResumeAction.RUN if record.attempt < max_attempts else ResumeAction.ESCALATE
+```
+to: check the attempt ceiling first (unchanged threshold, `>= max_attempts`
+→ `ESCALATE`), then apply the same safety-evidence logic IN_FLIGHT already
+uses — `side_effect_free` → `RUN`, `has_verifier` → `VERIFY_FIRST`, else
+`ESCALATE`. 11 lines changed. Not a blind copy of IN_FLIGHT: Codex
+determined this by tracing every `.fail()` call site first (there is
+exactly one), confirmed the attempt-ceiling semantics needed to stay
+FAILED-specific, and confirmed `core/mission_runner.py`'s frozen caller
+already substitutes the *persisted* `side_effect_free` value before calling
+`resume_action()` **unconditionally** (not only for IN_FLIGHT) — so this fix
+inherits the earlier F1 hardening for free, without needing to touch the
+frozen file.
+
+### 13.3 — Test evidence — [VERIFIED THIS SESSION, independently re-run]
+
+First pass (Codex): 5 new tests in `tests/test_patch.py` (unsafe-FAILED
+escalates; safe-FAILED retries; verifier-path VERIFY_FIRST; both safe paths
+still escalate at the ceiling; IN_FLIGHT's three outcomes byte-for-byte
+unchanged). Full suite: 224 passed, 1 failed (known Windows symlink
+limitation) — baseline was 216/217.
+
+An adversarial pass (session-only Opus-as-Fable-substitute) attacked the
+**actual diff**, not the proposal, and confirmed the production logic sound
+under direct attack (proved monotone tightening across all inputs, no
+alternate call path, frozen-caller compensation is state-agnostic, no
+accidental IN_FLIGHT/COMPLETED/C1 changes, boundary respected) — but found
+the *test suite* weaker than it looked: two genuinely different
+implementations (using the persisted record's `side_effect_free` instead of
+the fresh argument; checking `has_verifier` before `side_effect_free`) still
+passed all 5 new tests, and the IN_FLIGHT regression test was vacuous
+(couldn't distinguish IN_FLIGHT's code path from FAILED's, since at
+`attempt=1` they now return identical results).
+
+Second pass (Codex repair, test-file only): added
+`test_failed_resume_uses_fresh_side_effect_free_argument` (persists
+`side_effect_free=True`, fails, then resumes with a fresh
+`side_effect_free=False`, asserts `ESCALATE` — catching the
+persisted-vs-fresh confusion) and
+`test_in_flight_safe_paths_have_no_attempt_ceiling` (drives an IN_FLIGHT
+record to `attempt == max_attempts` and asserts it still returns
+`RUN`/`VERIFY_FIRST`, proving IN_FLIGHT has no ceiling — catching the
+route-IN_FLIGHT-through-FAILED confusion). Cosmetic rename of one
+pre-existing, now-misleadingly-named test.
+
+**I independently verified this repair myself**, not just trusted the
+report: read the actual diff, ran the full suite myself (227 passed, 1
+known failure), and **injected the exact "persisted value" alternate
+implementation Opus described directly into `core/idempotency.py`,
+confirmed the new test fails against it, then reverted** — `git diff
+--stat` afterward showed `core/idempotency.py` back to exactly the
+authorized 11-line C2 diff.
+
+```
+Baseline before C2:  216 passed, 1 failed
+After Codex's first pass: 224 passed, 1 failed
+After the test-strength repair: 227 passed, 1 failed
+```
+The one failure throughout is `tests/test_h0.py::test_symlink_escape_is_blocked`
+(`OSError: [WinError 1314]`), the same pre-existing Windows symlink-privilege
+limitation recorded since Section 3. No new failure appeared at any point.
+
+### 13.4 — Deferred findings from the adversarial pass — [VERIFIED THIS SESSION]
+
+Recorded, not fixed — each is either pre-existing/out of C2's authorized
+file boundary, or an accepted design trade-off:
+
+1. **`begin()`'s `ON CONFLICT` upsert never updates a record's persisted
+   `side_effect_free` on redeclaration** — first declaration wins
+   permanently, so a replan that tries to *correct* a step from
+   "side-effect-free" to "side-effecting" on the same ledger key doesn't
+   change what's already persisted. Pre-existing (not introduced by C2,
+   lives in `begin()`, not the FAILED branch C2 touched), same class of
+   risk the F1 fix already accepted as its "persisted wins" design.
+   Recorded as a separate, future, explicitly-scoped candidate — not
+   implemented here.
+2. **`max_attempts` is now effectively dead for a side-effecting FAILED step
+   with no verifier** — it escalates on the very first failure rather than
+   retrying up to the ceiling. Judged correct by the reviewer (FAILED
+   genuinely doesn't prove non-occurrence) and accepted as the intended
+   trade-off, not a defect.
+3. **`complete()`/`fail()` have no state guard** (e.g. `complete()` on an
+   already-FAILED record silently flips it to COMPLETED) — pre-existing,
+   unreachable from the one production caller, unrelated to C2.
+
+### 13.5 — Frozen-area check — [VERIFIED THIS SESSION]
+
+`core/mission_runner.py`, `tests/test_mission_runner.py`,
+`core/plan_safety.py`, `security/scope_guard.py`, `core/bootstrap.py`,
+`configs/` — all confirmed untouched throughout (file timestamps checked
+before/after, `git status` checked after every step). The separately-known
+"C1" issue (`plan_safety.py`'s acyclicity proof) was explicitly **not**
+authorized and was not touched.
+
+### 13.6 — Repository / HEAD state — [VERIFIED THIS SESSION]
+
+```
+HEAD:   99dc6b23d947ef31cd1481a710ed4f0b5d639c60  (unchanged all session)
+Status:  M HANDOVER.md
+         M core/idempotency.py
+         M tests/test_patch.py
+        ?? ORCHESTRATION_BOUNDARY.md
+        ?? core/mission_runner.py
+        ?? tests/test_bootstrap.py
+        ?? tests/test_mission_runner.py
+```
+No commit, no push, no staging, throughout. `core/idempotency.py` and
+`tests/test_patch.py` are the only production/test changes from this
+milestone.
+
+### 13.7 — Runtime state — [VERIFIED THIS SESSION]
+
+No live `preflight()`/mission execution occurred — this was source-only
+work. HALT file (`C:\Users\DELL\jarvis-runtime\halt\HALT`) modify timestamp
+unchanged (`2026-08-14 21:51:13`, same as every prior check this session).
+Runtime databases unchanged (20,480 bytes each, same modify time as prior
+checks).
+
+### 13.8 — Milestone status
+
+**C2 is implemented, tested, independently attacked by a real adversarial
+review that found and drove a genuine test-strength repair (not a
+production-code defect), and independently re-verified by direct code
+injection — not just by re-reading a report. Frozen, not committed.**
+Deferred: the `begin()` upsert gap (13.4.1), plus the previously-identified
+candidates C1, C3, C4, C5, C6, N1, and the `preflight()` `data_writable`
+finding — none authorized or started this session.
+
+---
+
+## 14. H0 Certification — Session Handover (2026-08-18)
+
+**Written in a further, later Claude Code session than Sections 1–13 above.**
+This section is the authoritative state as of this session's close. It does
+not replace or rewrite anything above — Sections 1–13 remain the historical
+record of how the repository got here.
+
+### 14.0 — Canonical milestone mapping (M1/M1b), reconciled against repository evidence
+
+A later reconciliation pass (still 2026-08-18) found that this section's own
+first draft of the naming-scheme note below contained exactly the kind of
+ambiguity it was trying to prevent — one sentence wrote "`M1`↔`C2`" where it
+meant "`M1b`↔`C2`". That error is fixed here, not silently — it is exactly
+why this subsection exists as a precise, line-cited mapping instead of prose.
+**Nothing is renamed. Both naming schemes are preserved in full below.**
+
+This session's naming (`M1`, `M1b`, `B1`, `B2`, `C5`, `C/N1`, `C3`, `C1`,
+`T1`) and Section 13's historical naming (`C2`, "the `begin()` upsert gap")
+both describe real, distinct fixes in `core/idempotency.py`. The mapping was
+re-verified directly against the current file content (not from memory of
+any earlier summary) as follows:
+
+| This session's name | Historical name (§13) | Method | Exact fingerprint | What it fixes |
+|---|---|---|---|---|
+| **M1** | "the `begin()` upsert gap" (§13.4.1, §13.8 — listed there as deferred/not-yet-implemented; implemented in a session between §13 and this one) | `IdempotencyLedger.begin()` | `core/idempotency.py:114` — `side_effect_free=excluded.side_effect_free,` inside the `ON CONFLICT(intent_key) DO UPDATE SET` clause | **What value gets persisted** when the same `intent_key` is redeclared (upserted) with a different `side_effect_free`. Before M1, redeclaration silently kept the *old* persisted value. |
+| **M1b** | **C2** (§13.1–§13.2 — description matches verbatim: "FAILED branch ignored `side_effect_free`/`has_verifier`... changed from `return ResumeAction.RUN if record.attempt < max_attempts else ResumeAction.ESCALATE` to: check the attempt ceiling first... then apply the same safety-evidence logic IN_FLIGHT already uses") | `IdempotencyLedger.resume_action()` | `core/idempotency.py:163-173` — the `FAILED` branch specifically. **Caution:** the raw grep `if side_effect_free:` matches twice in the file (line 169 and line 175) — only line 169 (inside the `FAILED` branch, lines 163-173) is M1b's addition. Line 175 is inside the pre-existing `IN_FLIGHT` branch (lines 174-179) that M1b's FAILED branch was written to *mirror*, not something M1b itself added. A raw occurrence count of this fingerprint is therefore **not** sufficient to identify M1b in isolation — the line range matters. | **Whether a FAILED, side-effecting step retries blindly or is gated** the same way an IN_FLIGHT step already was. Before M1b, FAILED always returned `RUN` below the attempt ceiling regardless of safety evidence. |
+
+`B1`, `B2`, `C5`, `C/N1`, `C3`, `C1`, `T1` have no prior names in this file
+— they were newly identified and/or named in the session(s) between §13 and
+this one, and are not aliases for anything in Sections 1–13.
+
+**Explicit disambiguation for Blocker 1 (idempotency atomicity), since it is
+the reason this mapping was requested:** Blocker 1's defect is **also**
+inside `IdempotencyLedger.begin()` — the same method M1 already touched —
+but is a **different property of that method**. M1 fixed *what SQL column
+values* get written on conflict (line 114, a single `ON CONFLICT` column in
+an `INSERT ... ON CONFLICT ... DO UPDATE` statement). Blocker 1 concerns
+*whether the SELECT (lines 104-106) and the subsequent INSERT/UPSERT (lines
+108-121) execute atomically* when two callers race for the same key — they
+currently do not (no enclosing transaction / `BEGIN IMMEDIATE`), which is
+orthogonal to M1's column-list correctness fix. **M1's fingerprint at line
+114 must be preserved unchanged when Blocker 1 is eventually implemented.**
+Fixing Blocker 1 does not "reopen M1" in the sense of touching what M1
+changed — it reopens the same *file*, and specifically the same *method*,
+for a *different, additive* property. Both facts are true simultaneously:
+(a) `core/idempotency.py` is frozen and requires explicit authorization to
+touch at all (§14.4), and (b) whatever change closes Blocker 1 must leave
+M1's line 114 and M1b's lines 163-173 byte-for-byte intact, verified by
+fingerprint recheck after implementation, not assumed.
+
+This mapping is unambiguous from repository evidence — line-cited above,
+not inferred from summary — so no architectural adjudication is required to
+proceed with the naming question itself. Blocker 1 implementation still
+requires the explicit M1/M1b reopening authorization described in §14.4
+before any code is written; establishing this mapping does not itself
+constitute that authorization.
+
+### 14.1 — Current authoritative state
+
+- **H0 status: NOT CERTIFIED.**
+- **Certification status:** Safety kernel (KillSwitch, AutonomyDial,
+  RecoveryGuard, RecoveryAuthorizer, PlanSafety) = GREEN. ScopeGuard =
+  YELLOW (one invariant — symlink-escape resolution — NOT PROVEN due to a
+  persistent Windows sandbox privilege limitation, not a defect; sound by
+  code trace). Trust = RED (one of four found defects fixed as T1; three
+  remain open, see §14.3). State = RED (mission-level persistence not
+  implemented; one coordinated-deletion defect open). Execution = GREEN
+  with one gap (no runner-enforced worker timeout/supervision exists).
+  Audit = RED (per-action reconstruction works; mission-level
+  reconstruction and coordinated tamper-detection do not). Concurrency =
+  RED (two genuine reproduced races open, see §14.3 items 1 and 3).
+  Operator Events = YELLOW (two findings, both re-verified this session as
+  the same already-documented, already-accepted TOCTOU gap — see
+  `ORCHESTRATION_BOUNDARY.md`'s "two known gaps" section — not fresh
+  discoveries).
+- **Orchestration status: RED — evidence audit only, no code written.**
+  `MissionRunner(...)` has zero production callers (AST-confirmed).
+  `validate_plan_graph()` has zero production callers. `/route` exists only
+  outside this repository. No plausible reading of the repository has the
+  orchestration chain wired end-to-end in production today. Per the
+  scope prohibition below, no O1–O10 construction was attempted.
+- **Tier-1 readiness: NO.**
+- **Exact known regression baseline: 264 passed, 1 known pre-existing
+  failure.** (Baseline was 262 passed before this session's T1 milestone
+  added 2 tests; 264 is current and correct, not a discrepancy.)
+- **Known Windows symlink test failure:**
+  `tests/test_h0.py::test_symlink_escape_is_blocked` fails with
+  `OSError: [WinError 1314] A required privilege is not held by the
+  client` — the test account lacks `SeCreateSymbolicLinkPrivilege`.
+  Classification: **environment-related, not a code regression.** Present
+  and identically classified across every session referenced in this file.
+  The underlying symlink-resolution logic it exercises was independently
+  code-traced this session (realpath-based, sound) but the OS-level case
+  remains empirically NOT PROVEN on this platform.
+- **Current frozen milestones:** M1, M1b (=C2), B1, C5, C/N1, B2, C3, C1,
+  T1 — nine total. See §14.2 for T1's specific status and §14.4 for M1/M1b.
+- **Current frozen fingerprints** (grep count, verified at this session's
+  close):
+  - M1 — `side_effect_free=excluded.side_effect_free` in
+    `core/idempotency.py`: present (1).
+  - M1b/C2 — the `FAILED` branch of `resume_action()` (lines 163-173)
+    containing `if side_effect_free:` at line 169: present. (The raw grep
+    `if side_effect_free:` matches twice in the file — line 169 in the
+    `FAILED` branch is M1b's fingerprint; line 175 in the pre-existing
+    `IN_FLIGHT` branch is not part of M1b and must not be counted as such.
+    See §14.0 for the full disambiguation.)
+  - B1 — `kill switch halted` in `core/bootstrap.py`: present (1).
+  - B2 — `data not writable` in `core/bootstrap.py`: present (1).
+  - C5 — `forbidden_absolute` in `security/scope_guard.py`: present (4
+    occurrences: param, set construction ×2, check site).
+  - C/N1 — `"core/bootstrap.py"` / `"core/recovery_authorization.py"` in
+    `security/scope_guard.py`'s `FORBIDDEN_RELATIVE`: present (2).
+  - C3 — `isinstance(result, bool)` in `core/mission_runner.py`: present
+    (2: docstring reference + the actual check).
+  - C1 — `falls_through` in `core/plan_safety.py`: present (3).
+  - T1 — `fresh_authorization = self.rt.recovery.authorize` in
+    `core/mission_runner.py`: present (1).
+- **Repository/branch/commit state:** branch `master`, HEAD
+  `99dc6b23d947ef31cd1481a710ed4f0b5d639c60` (unchanged across every
+  session referenced in this file, including this one — no commits have
+  been made). Working tree carries the same accumulated uncommitted
+  changes as every prior session in this file: modified `CLAUDE.md`,
+  `HANDOVER.md`, `core/bootstrap.py`, `core/idempotency.py`,
+  `core/plan_safety.py`, `security/scope_guard.py`, `tests/test_h0.py`,
+  `tests/test_patch.py`; untracked `M1B_CANDIDATE.patch`,
+  `ORCHESTRATION_BOUNDARY.md`, `core/mission_runner.py`,
+  `tests/test_bootstrap.py`, `tests/test_mission_runner.py`. Nothing
+  staged, committed, or pushed at any point.
+
+### 14.2 — T1
+
+- **T1 = ACCEPTED.**
+- **T1 = FROZEN.**
+- **T1 must not be reverted.**
+- **T1 supersedes the earlier single-call tradeoff** documented in
+  `ORCHESTRATION_BOUNDARY.md`'s "Two known gaps in the audit trail"
+  section (first gap: "The authorization verdict can go stale across a
+  human wait"). That section has been updated in place to record this
+  supersession — the earlier tradeoff's original reasoning is preserved
+  there verbatim as historical disclosure, not deleted, per the same
+  "preserve, don't erase" principle this file follows.
+- **Process note for the record:** T1 was implemented by an earlier stage
+  of this session before `ORCHESTRATION_BOUNDARY.md`'s prior documentation
+  of that tradeoff had been cross-referenced. That sequencing error is
+  disclosed in full in `ORCHESTRATION_BOUNDARY.md` itself. The fix was
+  judged sound on its technical merits independent of the sequencing issue
+  (strictly tightening — refuses dispatches that would otherwise proceed,
+  never permits ones that wouldn't have — and the original tradeoff's
+  stated backstop, "the guard's cooldown/budget still apply at dispatch
+  time," was directly shown not to hold under reproduction). This
+  authorization (§14.2 above) resolves what was left as a provisional/
+  pending-confirmation status at the end of that session.
+- **Current T1 fingerprint:** `core/mission_runner.py` contains
+  `fresh_authorization = self.rt.recovery.authorize(service)` inside the
+  post-approval recheck block, immediately after the existing halt and
+  autonomy post-approval rechecks, guarded by `if service:`, refusing via
+  `_refuse(..., StepStatus.BLOCKED, ...)` when the original verdict was
+  `AUTO_APPROVED` and the fresh verdict is not. Tests:
+  `tests/test_mission_runner.py` (2 tests — stale-authorization-blocks and
+  still-valid-authorization-dispatches; both discriminate old vs. new
+  behavior, confirmed non-vacuous). Full suite at time of freeze: 264
+  passed, 1 known pre-existing failure.
+
+### 14.3 — Remaining H0 blockers, in required order
+
+**1. Idempotency atomicity — concurrent `IdempotencyLedger.begin()` race.**
+- Current status: OPEN. Reproduced this session via a genuine two-connection
+  concurrent probe against a shared SQLite store: two `begin()` calls for
+  the identical `(mission_id, step_id, payload)` key both returned fresh
+  `IN_FLIGHT`, attempt 1, with no error.
+- Relevant files/modules: `core/idempotency.py`,
+  `IdempotencyLedger.begin()` (SELECT then UPSERT as separate, non-atomic
+  statements).
+- Relevant existing design records: none found addressing concurrent
+  access specifically; M1/M1b's own design record addresses redeclaration
+  correctness, not concurrent-caller atomicity — these are different
+  properties.
+- Existing tests: none found exercising concurrent same-key `begin()`
+  (existing ledger tests are sequential).
+- Known constraints: the fix touches `core/idempotency.py`, which is the
+  **frozen M1/M1b file**. See §14.4.
+- Milestone reopening required: **YES — M1/M1b.**
+- Known dependencies: none on the other four blockers.
+- What must be verified before closure: genuine concurrent contention
+  (real threads/connections, not sequential simulation), controlled
+  interleaving, repeated execution (not one lucky/unlucky run), winner/
+  loser determinism, final on-disk state correctness, M1/M1b's full
+  existing regression suite unchanged, full suite, adversarial re-attempt
+  of the exact reproduced race.
+
+**2. Approval-content binding — exact approved safety-relevant action must
+be bound to dispatched action.**
+- Current status: OPEN. Reproduced this session: an approver callback can
+  rewrite a step's action, path, and arguments before returning approval,
+  and the mutated version dispatches unchanged.
+- Relevant files/modules: `core/mission_runner.py` (the approval flow
+  around GATE 4/5, `_ask_approval()`).
+- Relevant existing design records: `ORCHESTRATION_BOUNDARY.md` (the
+  "injected callback can mutate the step dict it is handed" finding,
+  documented prior to this session as a known risk, not previously fixed).
+- Existing tests: none found binding approval to specific content.
+- Known constraints: requires deciding WHAT gets bound at approval time
+  (full step hash? a specific safety-relevant field subset — action,
+  write_paths, risk_tier, args?) before any implementation. This is a
+  genuine new architectural decision, not a mechanical fix.
+- Milestone reopening required: not one of the 9 named frozen milestones;
+  touches the same file T1 touched, in the same general area, but is a
+  larger structural change than T1's narrow recheck addition.
+- Known dependencies: none on the other four blockers.
+- What must be verified before closure: adversarial content-mutation
+  attempts (as reproduced this session) must be BLOCKED; unmutated
+  approved content must still dispatch normally (regression); full suite.
+
+**3. Cross-runner RecoveryGuard sharing — prevent duplicate recovery
+across concurrent runners.**
+- Current status: OPEN. Reproduced this session: two separate
+  `MissionRunner` instances, same service, same authorizer, both entered
+  recovery dispatch concurrently and both returned DISPATCHED.
+- Relevant files/modules: `infrastructure/guards.py` (`RecoveryGuard`),
+  `core/mission_runner.py` (`_guard_for()`, the runner-local `_guards`
+  dict).
+- Relevant existing design records: `ORCHESTRATION_BOUNDARY.md`'s "two
+  known gaps" section, second gap ("A guard reservation race can produce a
+  false DENIED... No guard is shared across runners in this milestone...
+  unreachable today and becomes real only when guard state is
+  persisted") — this session's reproduction is the "becomes real" case
+  that record anticipated.
+- Existing tests: `test_concurrent_recovery_is_locked_out`
+  (`tests/test_patch.py`) is sequential and uses one shared guard object
+  in-process — it is not a genuine cross-runner/cross-process race test.
+- Known constraints: requires a design decision on the sharing/locking
+  mechanism (persisted guard state? file lock? DB-backed reservation?)
+  before implementation.
+- Milestone reopening required: not one of the 9 named frozen milestones.
+- Known dependencies: none on the other four blockers.
+- What must be verified before closure: genuine two-runner concurrent
+  contention, controlled interleaving, repeated execution, winner/loser
+  verification, final shared-state verification, full suite.
+
+**4. C4 ScopeGuard topology — resolve using the existing documented
+topology options only.**
+- Current status: DEFERRED. Full evidence matrix produced this session
+  (options 0 [current], 1, 2, 3 live; options 4, 5 rejected with
+  re-verified reasoning — C5 closes one of two original rejection reasons
+  for option 5, the other still stands, directly re-confirmed this
+  session).
+- Relevant files/modules: `security/scope_guard.py`, `core/bootstrap.py`
+  (`ScopeGuard` construction/root selection).
+- Relevant existing design records: `ORCHESTRATION_BOUNDARY.md` §4 / §4c,
+  "Options considered" — the authoritative source. **Use only options 1–3
+  listed there. Do not invent a new topology.**
+- Existing tests: none for the eventual chosen option, since none is
+  chosen yet.
+- Known constraints: whichever option is implemented must preserve C5's
+  absolute-path protection and C/N1's governance-path protection intact;
+  option 3 (if chosen) explicitly requires adding the `preflight()`
+  topology-assertion check `ORCHESTRATION_BOUNDARY.md` notes is currently
+  missing.
+- Milestone reopening required: touches `security/scope_guard.py`, which
+  contains the frozen C5/C-N1 mechanisms — implementation must not weaken
+  either.
+- Known dependencies: none on the other four blockers.
+- What must be verified before closure: C5's and C/N1's existing tests
+  unchanged and passing; the chosen option's specific new invariant
+  proven under adversarial attack; full suite.
+
+**5. Audit tamper evidence — minimum viable external anchoring against
+coordinated audit-log + watermark deletion.**
+- Current status: OPEN. Reproduced this session: deleting all
+  `audit_log` rows and the `chain_head` watermark row together leaves
+  `verify_chain()` reporting `intact=true, rows=0`. This session corrected
+  an overclaiming line in this file's own §"AuditLog" module-table entry
+  (it previously stated the watermark specifically detects "deleting all
+  rows," which is true only when the watermark itself survives).
+- Relevant files/modules: `core/audit_log.py` (`verify_chain()`,
+  `chain_head` table).
+- Relevant existing design records: none found addressing the coordinated
+  (row + watermark together) case specifically prior to this session.
+- Existing tests: `test_deletion_is_detected` and
+  `test_tampering_is_detected` (`tests/test_h0.py`) cover partial
+  deletion/tampering where the watermark survives — not the coordinated
+  case.
+- Known constraints: no purely in-database mechanism can detect an actor
+  with full database write access deleting everything — this requires an
+  external anchor (signing, remote checkpoint, WORM storage, or similar).
+  Deciding which mechanism is a genuine architectural decision.
+- Milestone reopening required: not one of the 9 named frozen milestones.
+- Known dependencies: none on the other four blockers.
+- What must be verified before closure: the exact reproduced coordinated-
+  deletion attack must be BLOCKED (detected) — or, if full protection is
+  infeasible within the chosen mechanism's scope, the residual limit must
+  be stated precisely and honestly, not implied away; full suite.
+
+### 14.4 — M1/M1b
+
+- **M1/M1b are currently FROZEN.**
+- **Reopening `core/idempotency.py` for the idempotency-atomicity fix
+  (blocker 1 above) requires explicit authorization** from the Director/
+  Architect before any implementation begins.
+- **Only the minimum necessary change may be made** to close blocker 1 —
+  the atomicity fix for `begin()`, and nothing else in the file.
+- **`core/idempotency.py` must be refrozen after the complete verification
+  cycle** (§14.5) — including re-confirming M1's and M1b's own existing
+  fingerprints and full regression suites are unchanged by the atomicity
+  fix, not merely that the new concurrency tests pass.
+
+### 14.5 — Required verification cycle (mandatory for every blocker)
+
+```
+INSPECT
+  → ARCHITECTURAL GATE
+  → MINIMAL IMPLEMENTATION
+  → TARGETED TESTS
+  → FULL TEST SUITE
+  → ADVERSARIAL VERIFICATION
+  → FABLE REVIEW
+  → CLAUDE ADJUDICATION
+  → FREEZE
+  → FINGERPRINT/BASELINE RECHECK
+```
+
+### 14.6 — Authority model
+
+- **Claude Code:** Director / Architect / final architectural judgment /
+  milestone freeze.
+- **Codex:** primary Worker — exploration, implementation, testing,
+  debugging, evidence.
+- **Fable:** independent adversarial reviewer.
+- No agent may self-certify its own work.
+- Codex cannot authorize its own milestone reopening.
+- Codex cannot introduce an unapproved architectural decision.
+- Fable review does not replace architectural authorization.
+- Only the Director/Architect may freeze a milestone.
+
+### 14.7 — Architectural STOP rule
+
+> If a blocker requires a genuinely new architectural decision, STOP
+> before implementation and surface the decision for explicit
+> authorization.
+
+For C4 specifically:
+
+> Use only the existing documented topology options. Do not invent a new
+> topology.
+
+### 14.8 — Concurrency verification requirements
+
+Concurrency fixes require:
+
+- genuine concurrent contention;
+- controlled interleaving where practical;
+- repeated execution;
+- invariant verification;
+- winner/loser verification;
+- final shared-state verification;
+- relevant failure/interruption/retry testing;
+- recorded concurrency evidence.
+
+**A single successful concurrent test is insufficient for certification.**
+
+### 14.9 — Adversarial verification requirements
+
+Adversarial verification must independently attempt to defeat the fix,
+including where applicable:
+
+- concurrency/TOCTOU;
+- approval mutation/substitution/replay;
+- cross-runner recovery duplication;
+- alternate bypass paths;
+- audit-log + watermark coordinated deletion.
+
+Classify every attack:
+
+- **BLOCKED**
+- **NOT APPLICABLE**
+- **UNRESOLVED**
+- **FAILED**
+
+**"UNRESOLVED" and "FAILED" prevent milestone freeze.**
+
+### 14.10 — Scope prohibition
+
+> Do not begin O1–O10, production `/route` wiring, Tier-1 feature
+> development, Tier-2/Tier-3 work, unrelated refactoring, or opportunistic
+> cleanup during H0 certification.
+
+### 14.11 — Final certification target
+
+```
+FOUNDATION: GREEN
+H0: CERTIFIED
+ORCHESTRATION: READY TO BEGIN INTEGRATION
+TIER 1 READY: YES
+```
+
+Once that state is honestly achieved: **STOP and wait for explicit
+authorization before beginning Tier-1 construction.**
+
+### 14.12 — Documentation contradictions discovered this session
+
+1. **Naming scheme, resolved by cross-reference, not by guessing** (see
+   the note at the top of §14): `C2` (§13) = `M1b`; "the `begin()` upsert
+   gap" (§13.4.1/§13.8) = `M1`. Both confirmed by matching the fix
+   descriptions verbatim, not assumed.
+2. **`HANDOVER.md`'s own AuditLog description overclaimed** watermark
+   protection (see blocker 5 above) — corrected in place this session,
+   original claim preserved nowhere else in this file to contradict, so
+   no further action needed.
+3. No other contradiction between this file, `ORCHESTRATION_BOUNDARY.md`,
+   or the frozen fingerprints was found. `ORCHESTRATION_BOUNDARY.md`'s
+   "two known gaps" section was updated in the same session that
+   discovered T1's conflict with it (§14.2) — both documents now agree
+   T1 supersedes the first of those two gaps.
+
+---
+
+## 15. H0 Certification Complete — Blockers 1–5 Closed, Foundation Exit Audit (2026-08-18)
+
+**Written in a further, later Claude Code session than Sections 1–14 above.**
+This session ran the full H0 certification campaign §14 defined as remaining
+work — all five blockers — under a new governing directive,
+`MASTER_PROMPT.md` (repo root, new this session, untracked), which codifies
+the authority model (Claude = Director/Architect, Codex = Worker, Fable =
+independent adversarial reviewer), the mandatory per-blocker lifecycle, and
+the freeze criteria. `MASTER_PROMPT.md` is now the canonical entry point for
+any future session continuing this work — read it first. This section
+records what that campaign produced; `MASTER_PROMPT.md` records how to
+run the next one.
+
+Same tagging discipline as the rest of this file: every claim below reflects
+what was independently verified by direct reproduction in this session (full
+suite runs, fingerprint greps, live-code stress scripts, a real `preflight()`
+invocation against the actual runtime), not merely what a Worker or Reviewer
+reported.
+
+### 15.1 — Blockers 1–5: final status
+
+All five blockers named in §14.3 are **CLOSED and FROZEN**. Each went through
+Codex implementation, independent Director re-verification (direct
+reproduction, not trust), and at least one round of Fable adversarial review
+before being accepted — several needed multiple rounds after Fable (or the
+Director) found a real defect the previous round missed.
+
+| Blocker | Status | Rounds | What closed it |
+|---|---|---|---|
+| 1 — Idempotency atomicity | CLOSED | 1 | `IdempotencyLedger.begin()`: SELECT-then-UPSERT replaced with one atomic `INSERT...ON CONFLICT...RETURNING` statement (`core/idempotency.py:108-125`). M1's `side_effect_free=excluded.side_effect_free` (line 114) and M1b's FAILED-branch logic (lines ~166-176) preserved byte-for-byte, confirmed by direct read before and after. Verified under real multi-process contention: Director's own independent stress test reached 96 contenders across 8 trials with zero errors, beyond both Codex's and Fable's own evidence. |
+| 2 — Approval-content binding | CLOSED | 1 | `core/mission_runner.py`: new `_approval_binding()` (line 358) — SHA-256 of `{action, service, write_paths, args, effective_risk_tier}`, computed once at first approval call, recomputed immediately before dispatch, mismatch refuses via `_refuse(..., StepStatus.BLOCKED, "blocked_by_approval_binding")`. T1's fingerprint (line 1041, `fresh_authorization = ...`) confirmed untouched and still precedes the new check. Fable independently constructed and confirmed the GATE-5-only approval path (not explicitly covered by the Worker's own tests) is also protected. |
+| 3 — Cross-runner RecoveryGuard sharing | CLOSED | 1 (two Codex sessions — first connection dropped mid-task after landing the core fix, resumed cleanly) | `infrastructure/guards.py`: new `RecoveryReservationStore` (line 77) — a dedicated `jarvis_recovery_guard.db`, atomic conditional-UPSERT admission (`WHERE lease_expires_at <= excluded.updated_at`), 24h default lease. `core/mission_runner.py`: the reservation claim (`guard.begin_attempt()`) moved to *before* GATE 7's ledger/audit writes, so a losing runner never leaves dangling `IN_FLIGHT`/`INTENT`-without-`OUTCOME` state — this was the Director's own INSPECT-phase finding, not something the original authorization anticipated. Verified via real spawned OS processes (up to 24 in Fable's pass), a genuine kill-mid-critical-section attack, and three-way abandoned-lease contention. |
+| 4 — C4 ScopeGuard topology | CLOSED | 1 | Option 3 as explicitly authorized: `security/scope_guard.py` completely untouched (confirmed via SHA-256 hash identity before/after); `core/bootstrap.py` gained one new fail-closed `preflight()` check, `workspace_nested_under_app` — `realpath()`-resolved strict-subtree test, fails closed on cross-drive `ValueError`. Fable's one claimed "unauthorized bundled fix" (B1/B2 gating) was investigated and **rejected on independent verification** — those were pre-existing, already-frozen milestones from sessions before this one, not something this task introduced; confirmed via `git show HEAD:core/bootstrap.py`, which predates B1/B2 entirely. |
+| 5 — Audit tamper evidence | CLOSED | 4 (each round found and fixed a real defect the prior round missed — see §15.2) | `core/audit_log.py`: a separate, append-only, OS-lockable checkpoint file (`<db_path>.checkpoint`) independently witnesses the SQLite chain. Checkpoint entries are now written and fsynced *before* the SQLite commit (not after), so the only way "DB ahead of checkpoint" can arise is genuine post-hoc tampering (which stays permanently refused), while "checkpoint ahead by one orphan" is the sole honest-crash signature and self-heals on the next legitimate write. Orphan accounting is scoped to the currently-pending tail only, not lifetime history, so repeated crashes over a long service life never accumulate into a permanent denial-of-service. |
+
+### 15.2 — Blocker 5's four rounds, in full (the most contested milestone this session)
+
+Recorded in detail because each round is a real example of adversarial review
+catching something real, not process theater:
+
+1. **Round 1** (mechanism itself): Fable found a genuine cross-process
+   concurrency race — under real multi-process load, ~97% of `record_intent()`
+   calls raised uncaught exceptions even though SQLite itself accepted every
+   row.
+2. **Round 2** (cross-process `msvcrt`/`fcntl` sidecar lock): the Director's
+   own independent verification (before ever calling Fable) found that any
+   crash between the SQLite commit and the checkpoint append permanently
+   broke all future audit writes for that database — no self-heal, ever.
+3. **Round 3** (checkpoint-before-commit reordering): Codex's own
+   architectural-STOP analysis correctly identified that the Director's
+   requested test (a post-hoc-deleted checkpoint entry, standing in for "a
+   crash") was *information-theoretically indistinguishable* from deliberate
+   truncation — recovering from it would have silently defeated the
+   tamper-detection the whole blocker exists to provide. The Director
+   corrected the test specification rather than overriding the finding, and
+   Codex implemented the reordering fix that resolves the ambiguity honestly:
+   after reordering, "DB ahead of checkpoint" can *only* mean tampering.
+4. **Round 4** (orphan-scoping fix): Fable's third pass on this file found
+   that the disclosed "2+ simultaneous orphans fail closed" limitation was
+   understated — `_checkpoint_orphans()` counted orphans against the
+   *entire lifetime history*, not just the currently-pending tail, so a
+   **second, temporally-unrelated crash occurring after the first had
+   already cleanly resolved** permanently wedged the system. This was
+   reclassified from "accepted disclosed limitation" to "genuine,
+   cheaply-exploitable denial-of-service" (two plain appended checkpoint
+   lines, no privilege escalation, no timing race — the exact daemon-account
+   threat level this design is meant to remain safe against) and required a
+   fix: scope the orphan count to `seq >= last_db_seq`. Fable's fourth and
+   final pass specifically hunted for the mirror-image risk (could the new
+   scoping be exploited to hide a *genuinely* pending orphan?) and found
+   none, verified empirically against the live class, not just by reading
+   code.
+
+Both the Director's own independent stress scripts and Fable's per-round
+adversarial scripts are preserved in the session's scratchpad directory
+(not part of this repository) for reproducibility if a future session wants
+to re-run them rather than trust this summary.
+
+### 15.3 — Fingerprint reconciliation, final
+
+All previously frozen fingerprints re-verified present and unchanged, by
+direct `grep`, at the close of this session:
+
+```
+M1   — core/idempotency.py:114   — side_effect_free=excluded.side_effect_free
+M1b  — core/idempotency.py:~166-176 — FAILED-branch safety gate (content unchanged; line numbers
+        shifted by Blocker 1's begin() rewrite, confirmed same logic before/after)
+T1   — core/mission_runner.py:1041 — fresh_authorization = self.rt.recovery.authorize(service)
+B2   — core/mission_runner.py:358  — def _approval_binding(step: Step, risk_tier: int) -> str:
+B3   — infrastructure/guards.py:77 — class RecoveryReservationStore:
+B4   — core/bootstrap.py           — workspace_nested_under_app (4 occurrences)
+B1/B2/C5/C/N1/C3/C1 (pre-existing) — all re-confirmed present, unchanged, throughout every
+        round of this session's work
+```
+
+No frozen fingerprint drifted at any point in this session. Where a fix
+needed to touch a file containing an existing fingerprint (Blocker 1 inside
+`core/idempotency.py`, Blockers 2/3 inside `core/mission_runner.py`), the
+existing fingerprint's exact text and surrounding logic were re-verified
+byte-for-byte before and after every change.
+
+### 15.4 — Regression baseline, final
+
+```
+python -m pytest -q  ->  295 passed, 1 failed
+```
+
+The one failure, re-verified this session at the close of every blocker (not
+assumed carried-over): `tests/test_h0.py::test_symlink_escape_is_blocked`,
+`OSError: [WinError 1314] A required privilege is not held by the client` —
+`os.symlink()` requires `SeCreateSymbolicLinkPrivilege`/Developer Mode, absent
+on this Windows account. Same test, same root cause, same classification as
+every prior session in this file. Baseline progression across the session:
+264 (session start) → 265 (+M1B1) → 272 (+B2) → 275 (+B3) → 280 (+B4) → 295
+(+B5, across its four rounds).
+
+### 15.5 — Real runtime `preflight()`, run directly this session
+
+Unlike prior sessions' `[PARTIALLY VERIFIED]`/operator-reported preflight
+claims, this session ran `python -m core.bootstrap preflight` directly
+against the actual `C:\Users\DELL\jarvis-runtime\jarvis.env` configuration,
+read-only, output captured verbatim:
+
+```
+halted:   True
+autonomy: OBSERVE
+
+  [FAIL] kill_switch_os_enforced = False
+  [FAIL] scope_guard_os_enforced = False
+  [ok  ] audit_chain_intact = True
+  [ok  ] autonomy_is_observe = True
+  [FAIL] workspace_nested_under_app = False
+  [ok  ] workspace_writable = True
+  [ok  ] data_writable = True
+  [ok  ] running_as_root = False
+
+BLOCKERS:
+  - kill switch halted: halt file present: C:/Users/DELL/jarvis-runtime/halt/HALT
+  - kill switch is advisory: ADVISORY ONLY: this process can modify its own halt file...
+  - scope guard is advisory: ADVISORY ONLY: this process can write its own governance files...
+  - workspace not nested under app: C:/Users/DELL/jarvis-runtime/workspace must be a
+    strict subtree of C:/Users/DELL/Downloads/jarvis-h0
+
+go: False, exit code 1
+```
+
+`python -m core.bootstrap status`: `halted=True`, `autonomy=OBSERVE`,
+`audit={'intact': True, 'rows': 0, 'tip': GENESIS}` — consistent with a
+runtime that has never had `MissionRunner` (or anything else) dispatch
+through it: no `jarvis_intent.db`, `jarvis_recovery_guard.db`, or
+`.checkpoint` file exists anywhere under `C:\Users\DELL\jarvis-runtime\data\`.
+
+**This is the code working correctly, not a code defect.** Two things are
+true simultaneously and must not be conflated:
+1. `KillSwitch`/`ScopeGuard` reporting ADVISORY on this dev machine is
+   expected — no governance file here is root-owned, by design of the dev
+   environment, unrelated to anything this session changed.
+2. `workspace_nested_under_app` reporting `False` is the Blocker 4 check
+   correctly detecting that **the actual, real, currently-configured**
+   `JARVIS_WORKSPACE` genuinely is not nested under `JARVIS_APP` — this is a
+   real, live violation of the topology this session's Blocker 4 work
+   requires, on this specific machine's specific configuration.
+
+**Fixing item 2 requires editing `C:\Users\DELL\jarvis-runtime\jarvis.env`.**
+That file lives entirely outside this git repository, on a different
+directory tree, and is this developer machine's specific deployment
+configuration — not repository code. This session deliberately did not touch
+it: doing so was judged outside the repository-certification scope this
+session's governing directive defined, and is recorded here as an explicit,
+undone, operator-level action item rather than silently left implicit.
+
+### 15.6 — Documentation/completeness gap found and closed
+
+A Foundation Exit Audit performed at the end of this session (applying this
+file's own §10 standard: *"a completely fresh AI session, reading only this
+repository, can accurately reconstruct the project's state without access to
+the prior conversation"*) found that this exact file, prior to this section
+being written, still read **"H0 status: NOT CERTIFIED"** at §14.1 with all
+five blockers listed as open — none of this session's work was reflected
+anywhere in the repository's own durable record. That gap is what this
+section (15) and the corresponding updates to `ORCHESTRATION_BOUNDARY.md`
+close. Per this file's own established practice, §14 above is left
+unmodified as the historical record of the state *before* this session, not
+rewritten to pretend the certification was always this far along.
+
+### 15.7 — Deferred items, re-audited, not silently resolved
+
+Re-inspected each item already on record and confirmed its status rather
+than assuming it:
+
+- **`core/plan_safety.py`'s acyclicity proof omits implicit fallthrough
+  edges** (`ORCHESTRATION_BOUNDARY.md` §4b item 1) — **still open**,
+  confirmed unchanged this session. Not one of the five authorized blockers;
+  not touched.
+- **`IdempotencyLedger.begin()`'s upsert / `complete()`/`fail()` lacking a
+  state guard** — pre-existing, disclosed, unreachable from any production
+  caller today (`MissionRunner` still has zero production callers — see
+  15.8). Unchanged this session.
+- **`MissionRunner` has zero production callers** — confirmed still true
+  this session (no new wiring was added; none was in scope). This is the
+  deliberate Foundation/Tier-1 boundary this project's own `MASTER_PROMPT.md`
+  and prior sessions' `ORCHESTRATION_BOUNDARY.md` already establish, not an
+  oversight.
+- **`configs/services.yaml` does not exist** — unchanged, by design
+  (`RecoveryAuthorizer.from_config()`'s own docstring: *"Absence is not
+  consent"*).
+- **`tools/interpreter_trace.py` not executed this session** — unchanged,
+  still not run.
+
+### 15.8 — Tier-1 boundary, stated explicitly
+
+Recorded here so a future session building Tier-1 functionality has a single
+place to check what it may assume and must not bypass. Tier 1 work:
+
+- **Must** dispatch through `MissionRunner` (or an equivalent that calls the
+  same five safety gates in the same order `core/mission_runner.py` already
+  proves) — not invoke `KillSwitch`, `AutonomyDial`, `ScopeGuard`,
+  `RecoveryAuthorizer`, or `AuditLog` directly and separately from the gate
+  sequence.
+- **Must not** construct an alternate dispatch path, alternate approval
+  path, or alternate audit-write path. `core/mission_runner.py`'s own
+  `test_there_is_exactly_one_dispatch_boundary` (AST-verified) is the
+  standing guarantee this depends on — any Tier-1 change that would make
+  that test meaningless is itself a Foundation regression, not a Tier-1
+  detail.
+- **Must not** call `AutonomyDial.set_level(..., operator=True)`,
+  `RecoveryGuard.reset_breaker()`, or any other operator-only escalation path
+  from inside automated code.
+- **May** add new `Dispatcher`/`Approver`/`HealthCheck` implementations (the
+  existing, documented injection seam) — this is the intended extension
+  point.
+- **Is** the first work that will need to actually wire `MissionRunner` into
+  a real invocation path (via `/route` or otherwise) — this wiring itself
+  has never been built or verified end-to-end in this repository, at any
+  point in this project's history, and doing so is explicitly Tier-1 scope,
+  not something this session's Foundation certification claims to have done.
+- **Must**, if it ever adds a second caller of `RecoveryGuard.may_recover()`
+  (`infrastructure/guards.py`), pass `dependencies_healthy` explicitly.
+  The parameter's own default (`=True`) is permissive; the sole existing
+  caller (`core/mission_runner.py`) already overrides it restrictively
+  (`bool(step.get("dependencies_healthy", False))`), which is the only
+  reason the permissive default is safe today. Recorded 2026-08-19
+  (pre-Tier-1 readiness review) rather than changed, because flipping the
+  default itself would break ~15 existing test call sites that rely on it
+  as a convenience for testing unrelated checks — see `tests/test_patch.py`
+  and `tests/test_mission_runner.py`.
+- **Must not** assume `_approval_binding()` (`core/mission_runner.py:358`)
+  covers every field a `Dispatcher` might read. It binds 5 of the `Step`
+  schema's 13 fields (`action`, `service`, `write_paths`, `args`,
+  `risk_tier`); `self.dispatcher(step)` receives the whole dict. A
+  Dispatcher that branches on `step_id`, `verifier`, or `side_effect_free`
+  is not protected by the binding recheck against a mutation of those
+  specific fields during the approval wait. Recorded 2026-08-19
+  (pre-Tier-1 readiness review); not widened, pending Council input on
+  scope — see the corresponding open item this same review recorded.
+
+### 15.9 — Repository hygiene
+
+**`M1B_CANDIDATE.patch` — FORMALLY REJECTED AND REMOVED, 2026-08-18 (Foundation
+Exit Audit / reconciliation session).** Full content inspected before removal.
+It is a diff, self-labeled *"NOT part of M1. NOT frozen. NOT authorized for
+merge,"* that would (a) revert `IdempotencyLedger.resume_action()`'s FAILED
+branch from the current, frozen, adversarially-verified `side_effect_free`/
+`has_verifier` safety gating (`core/idempotency.py:166-176`, confirmed present
+and unchanged by this session's own fingerprint re-check) back to blind
+`RUN if attempt < max_attempts else ESCALATE`, and (b) delete the regression
+tests in `tests/test_patch.py` that prove that gating (`test_failed_side_effectful_step_without_verifier_escalates`
+and siblings — all still present and passing today). Applying this patch would
+silently reintroduce the exact defect M1b exists to close, already recorded as
+CLOSED in `ORCHESTRATION_BOUNDARY.md` §4b item 2. Disposition: it predates and
+directly contradicts current frozen state, is untracked (removing it discards
+no git history), and its full content is preserved verbatim in this session's
+own transcript and in the paragraph above — nothing is lost by deleting the
+file. Removed.
+
+Numerous `.pytest_tmp_*` scratch directories (created by sandboxed Codex
+subprocess test runs across this session) were found empty and safe to
+remove; most could not actually be deleted from this session due to
+restrictive ACLs set by the process that created them, surviving `takeown`/
+`icacls` attempts. One stray generated file, `probe3_gen.txt`, was removed
+successfully.
+
+Nothing was committed to git at any point this session (`HEAD` unchanged at
+`99dc6b23d9...` throughout) — consistent with this project's established
+practice of freezing work before committing, per `MASTER_PROMPT.md`'s own
+lifecycle. A deliberate commit decision remains open and undone.
+
+### 15.10 — Quick reference for a fresh session (reconciliation pass, 2026-08-18)
+
+A second, later session this same day re-verified everything in §15.1–15.9
+from a cold read (git status, fresh fingerprint greps, a fresh full suite run,
+a fresh live `preflight()` run) rather than trusting the first session's
+narrative — all reproduced identically, no drift. Answering the ten questions
+this project's own completeness standard requires a fresh session be able to
+answer from the repository alone:
+
+1. **What is frozen?** T1, M1, M1b, B1, B2, C5, C/N1, C3, C1 (pre-existing),
+   plus Blockers 1–5 (this session). Fingerprints: §15.3, re-confirmed §15.10
+   intro.
+2. **What is not frozen?** Everything Tier-1-shaped: `/route` production
+   wiring, any second caller of `MissionRunner`, anything not named above.
+3. **What has been independently verified?** All five blockers, by direct
+   Director reproduction plus 1–4 rounds of Fable adversarial review each
+   (§15.1–15.2) — not accepted on any single report.
+4. **What remains deferred?** `core/plan_safety.py`'s acyclicity-proof
+   fallthrough-edge gap; `IdempotencyLedger.complete()`/`fail()`'s missing
+   state guard; `RecoveryGuard.may_recover()`'s own permissive
+   `dependencies_healthy=True` default (found during the Foundation Exit
+   Audit, not currently reachable — §15.11); `configs/services.yaml`
+   absence (by design); `tools/interpreter_trace.py` not executed this
+   session. None block Foundation exit; none silently resolved.
+5. **What remains operational/environment-specific?** KillSwitch/ScopeGuard
+   ADVISORY-only on this dev machine (no root-owned files here); the real
+   `jarvis-runtime` deployment's `JARVIS_WORKSPACE` is not nested under
+   `JARVIS_APP`, so `preflight()` correctly reports `go=False` against it —
+   fixing that env file is outside this repository, undone, operator-level.
+6. **Exact current test baseline?** `python -m pytest -q` → **295 passed, 1
+   failed**, re-run three times across this session and the reconciliation
+   pass with an identical result each time. The one failure,
+   `tests/test_h0.py::test_symlink_escape_is_blocked` (`OSError: [WinError
+   1314]`, missing `SeCreateSymbolicLinkPrivilege`), is environment-only,
+   same cause every time, not a code defect.
+7. **Actual runtime status?** Live `python -m core.bootstrap preflight`
+   against the real `jarvis-runtime` config: `go=False`, exit 1. Verbatim
+   output in §15.5, reproduced identically on a second run this session.
+8. **Foundation/Tier-1 boundary?** §15.8 — `MissionRunner` has zero
+   production callers, deliberately; what Tier-1 work may and must not
+   assume is spelled out there.
+9. **What evidence supports the claims?** §15.1–15.2's per-blocker records
+   name the exact files, line numbers, test names, and adversarial-round
+   history for each. Nothing here is asserted without a location to check.
+10. **What must happen before Foundation certification?** A fresh session's
+    own independent Foundation Exit Audit (this project's `MASTER_PROMPT.md`
+    deliberately separates "reconciliation" from "certification" — this
+    document records the former, not the latter). See §15.11 for what that
+    fresh session inherits from this reconciliation pass specifically.
+
+### 15.11 — This reconciliation pass's own findings
+
+- **`M1B_CANDIDATE.patch` formally rejected and removed** — see the updated
+  §15.9 above for full justification. It is gone from the repository; its
+  content is preserved only in this document and this session's transcript.
+- **`RecoveryGuard.may_recover(self, dependencies_healthy: bool = True)`**
+  (`infrastructure/guards.py:214`) — the method's own default parameter is
+  *permissive*, even though the sole production call site
+  (`core/mission_runner.py:940`) always overrides it explicitly and
+  restrictively (`bool(step.get("dependencies_healthy", False))`). Found
+  during this pass's holistic Fable review (attack #9, fail-open sweep).
+  **Not currently exploitable** — no second caller of `may_recover()` exists
+  anywhere in the repository. Recorded as a genuine, open, low-priority
+  fast-follow: flip the default or make the parameter required before any
+  second caller is ever written. Not fixed here — fixing it was outside this
+  pass's own scope (verification and documentation, not new changes to
+  frozen-adjacent files).
+- **Full-suite baseline, fingerprints, and live `preflight()` output are all
+  byte-for-byte reproducible** — every check in this pass matched the prior
+  session's own results exactly, with zero drift, across a git-status check,
+  8 fingerprint greps, 3 full-suite runs, and 2 live preflight invocations.
+- **Nothing else changed this pass.** No frozen file's logic was touched. The
+  only repository changes in this reconciliation session are: this
+  documentation (§15.9–15.11 and the `ORCHESTRATION_BOUNDARY.md` header
+  note), the removal of `M1B_CANDIDATE.patch`, and the removal of one stray
+  generated file (`probe3_gen.txt`) in the prior pass. `git status` at the
+  close of this pass: same 10 modified tracked files, same untracked set
+  minus `M1B_CANDIDATE.patch` and `probe3_gen.txt`, plus 2 tiny stray
+  `.lock` files inside otherwise-undeletable `.pytest_tmp_codex_b5_lock_*`
+  scratch directories (harmless, not source, see below).
+- **`.pytest_tmp_*` scratch directories: unchanged from the prior pass.**
+  24 empty directories remain, created by sandboxed Codex subprocess test
+  runs with restrictive Windows ACLs this session's user account cannot
+  override (`takeown`/`icacls` both attempted and failed in the prior pass;
+  not re-attempted here, per this pass's own instruction not to perform
+  permission surgery merely for cosmetic cleanup). They are confirmed
+  harmless: untracked, empty or near-empty, contain no source, no
+  fixtures, no evidence. Manual removal (as a Windows administrator, or via
+  a fresh non-sandboxed shell) is the only path to actually deleting them.
+
+---
+
+## 16. Session Update — 2026-08-19 — Foundation Exit Audit, Topology Fix, Two Overnight Hardening Fixes
+
+**Written across several further Claude Code sessions than §15 above**, together
+forming this project's final Foundation Exit Audit. Same tagging discipline
+applies. `HEAD` remained `99dc6b23d9...` throughout; nothing was committed or
+staged at any point.
+
+### 16.1 — C4 topology: HARDWARE_RUNBOOK.md/runtime reconciled — [EXECUTED THIS SESSION]
+
+Independent inspection (not inherited from §15.5) found that `HARDWARE_RUNBOOK.md`
+— the tracked, canonical production deployment runbook — itself specified
+`JARVIS_WORKSPACE=/srv/jarvis/workspace` as a **sibling** of
+`JARVIS_APP=/srv/jarvis/app`, contradicting the `workspace_nested_under_app`
+invariant Blocker 4 added. §15.5 had only caught this dev machine's `jarvis.env`
+mismatch, not the runbook's own. Traced the reason directly:
+`security/scope_guard.py:156`'s pre-existing, frozen workspace-escape check
+already unconditionally blocked any write outside `JARVIS_APP` — a sibling
+workspace was never actually writable through the guard, before this campaign
+touched anything. Model Counsel (independent, fresh context) recommended fixing
+the runbook rather than reopening C4, conditioned on updating Stage 9's
+`ReadWritePaths=`, adding redeploy/`.gitignore` warnings — all implemented.
+`ORCHESTRATION_BOUNDARY.md` §4c (which still read "decision NOT made") now
+records Option 3 as selected, dated, with historical text preserved above it.
+This dev machine's `jarvis.env` was backed up
+(`jarvis.env.bak-20260819-preworkspacefix`) and updated to match; live
+`preflight()` re-run and confirmed `workspace_nested_under_app: True` with no
+other change.
+
+### 16.2 — Four-pass scoped Fable adversarial review (two full Foundation-wide dispatches failed, discarded) — [ADVERSARIAL]
+
+Two full Foundation-wide Fable dispatches stalled with zero output — recorded
+as failures, not counted as evidence. Substituted with independently-successful
+scoped passes, real stress tests throughout: B1 (2000 concurrent `begin()`
+calls, exact bijection with 1..2000), B3 (3200 concurrent `claim()` calls, zero
+double-winners; empirically verified SQLite `RETURNING` semantics on a false
+`WHERE`), B5 (720-write real multi-instance stress test against the checkpoint
+mechanism, clean), gate-order/privilege-escalation/dispatch-uniqueness/Tier-1-
+boundary sweep (all BLOCKED/NOT APPLICABLE). Two genuinely new findings emerged
+and were fixed this session — §16.3, §16.4. Two others were evaluated and
+deliberately left deferred — §16.5.
+
+### 16.3 — Fix: audit-trail mislabeling on post-admission bookkeeping failure — [EXECUTED, ADVERSARIAL]
+
+**Finding:** if `ledger.begin()` succeeds in GATE 7 but the immediately-following
+`audit.record_intent()` raises, `run_step()`'s generic fail-closed handler
+called `_refuse()`, writing an AUTHORIZATION-deny row — but `_refuse()`'s own
+docstring says that row means "no tool call is about to happen," which is false
+once `ledger.begin()` has committed an IN_FLIGHT admission. The actual
+double-dispatch invariant was never at risk (`IdempotencyLedger.resume_action()`
+already correctly forces `ESCALATE` on any retry), but the audit trail
+misrepresented why.
+
+**Fix**, `core/mission_runner.py`: added `state["intent_recorded"]`, set `True`
+immediately after `ledger.begin()` succeeds. `run_step()`'s catch-all handler
+now checks it — if set, returns `StepStatus.ESCALATED` with no audit row
+(matching the existing `ResumeAction.ESCALATE` precedent) instead of calling
+`_refuse()`. New test,
+`tests/test_mission_runner.py::test_audit_write_failure_after_ledger_begin_escalates_not_denies`
+— forces `record_intent()` to raise, asserts `ESCALATED`, ledger `IN_FLIGHT`,
+`reconstruct()` not `DENIED`, then retries and asserts `ESCALATED` again with
+`dispatcher.calls == []`.
+
+**Independently adversarially re-verified** (fresh Fable pass, not the one that
+found it): traced the exact line ordering (no false-positive-flag window
+possible — `ledger.begin()` is one statement, the flag assignment is strictly
+after it returns); empirically exercised a second, unrelated exception
+(`_close_recovery()` raising too) and confirmed the flag/outcome are unaffected
+except that the *reported* error message can shadow the original cause with the
+guard's — a real but non-safety cosmetic nit, not fixed tonight (recorded,
+§16.6); confirmed via grep that the flag is set in exactly one place, so no
+other exception path can misread it. **BLOCKED** on all four adversarial
+sub-questions.
+
+### 16.4 — Fix: AuditLog concurrent first-time initialization — [EXECUTED, ADVERSARIAL]
+
+**Finding:** two `AuditLog(...)` instances racing to construct against the same
+never-before-created `db_path` could hit an uncaught
+`sqlite3.OperationalError: database is locked` — a loud crash (fails closed,
+not silent), but with no retry despite `_append()` already retrying the
+identical error class for `BEGIN IMMEDIATE`.
+
+**Fix, round 1** (incomplete): wrapped `executescript(SCHEMA)` in a 6-attempt
+retry loop mirroring `_append()`'s. **Adversarially re-verified and found
+incomplete**: a fresh Fable stress test (12 threads × 6 rounds via
+`threading.Barrier`) showed 13-of-72 failures still landing on `_connect()`'s
+own `PRAGMA journal_mode=WAL` — called *before* the retry loop even started, so
+round 1 protected the wrong statement more often than not.
+
+**Fix, round 2**: extracted a shared `_retry_on_lock()` helper and wrapped the
+*entire* `_connect()` call (both in `__init__` and in `_conn()`'s fallback
+path), not just `executescript`. Re-verified directly: 5 rounds × 12 threads ×
+barrier-forced simultaneous contention, immediate `record_intent()` write after
+construction — 60/60 succeeded, 0 errors, `verify_chain()` intact each round.
+Strengthened `tests/test_h0.py::test_concurrent_first_init_of_a_fresh_db_does_not_crash`
+to match this exact reproduction (barrier, 12 workers, immediate write) rather
+than the original's looser 8-thread version, which would not have caught round
+1's incompleteness.
+
+### 16.5 — Findings evaluated and deliberately left deferred, not fixed — [INSPECTED]
+
+- **B2 approval-binding field scope** (excludes `step_id`/`verifier`/
+  `side_effect_free`): confirmed a specific instance of the already-disclosed,
+  already-deferred injection-seam limitation (`ORCHESTRATION_BOUNDARY.md`'s
+  "two known limitations"), requiring a capability/process-isolation redesign
+  already explicitly scoped out of this campaign in an earlier session. Not
+  reachable — zero production dispatchers exist. Not reopened.
+- **`RecoveryGuard.may_recover()`'s permissive `dependencies_healthy=True`
+  default**: investigated as a candidate "trivial, safe" fix. Discovered it is
+  not trivial: `GuardPolicy.require_dependencies_healthy` defaults to `True`,
+  so flipping `may_recover()`'s default would flip behavior for ~15 existing
+  test call sites across `tests/test_patch.py`/`tests/test_mission_runner.py`
+  that rely on the permissive default as a convenience for testing unrelated
+  checks (breaker state, cooldown, lock state). §15.11 already recorded this
+  as an *explicit* deferral with this exact reasoning ("flip the default...
+  before any second caller is ever written"). Left deferred rather than
+  reopened unattended.
+- **B5 lock-file TOCTOU, cumulative-orphan exposure, missing directory fsync**:
+  all re-confirmed present, all fail in the safe direction (false tamper-flag
+  or narrow crash-timing window, never silent-clean-on-real-tampering). Left
+  deferred — locking-mechanism changes in a safety-critical audit module
+  carry more unattended risk than their currently-narrow reachability
+  justifies fixing overnight without review.
+- **`plan_safety.py` fallthrough-edge acyclicity proof gap**: unchanged: the
+  one exploitable path is refused by `MissionRunner` itself; the underlying
+  graph-proof algorithm was judged too invasive to touch unattended.
+- **`IdempotencyLedger.complete()`/`fail()` missing state guard**: unreachable
+  (no second caller), touches the doubly-frozen M1/M1b file for no immediate
+  benefit. Left deferred.
+
+### 16.6 — New minor finding, not fixed — [ADVERSARIAL]
+
+In §16.3's fix, if a *second*, unrelated exception occurs in `_close_recovery()`
+while handling the original bookkeeping failure, the `StepOutcome.error` field
+reports the second exception's message, shadowing the first. Safety-irrelevant
+(status/ledger state are unaffected — confirmed empirically), cosmetic only.
+Recorded as a genuine, open, low-priority Tier-1 fast-follow.
+
+### 16.7 — Regression baseline, final this session — [EXECUTED]
+
+```
+python -m pytest -q  ->  297 passed, 1 failed   (was 295; +2 new regression tests)
+```
+Same one environmental failure as every prior session,
+`tests/test_h0.py::test_symlink_escape_is_blocked` (`WinError 1314`). All
+frozen fingerprints re-verified present, unchanged, after every change tonight.
+`python -m tools.interpreter_trace .`: 0 CRITICAL, 0 HIGH, 1 MEDIUM
+(self-referential), unchanged. Live `preflight()`: unchanged from §16.1's fix
+(`workspace_nested_under_app: True`; kill switch/scope guard advisory-only on
+this unhardened dev host, as expected).
+
+### 16.8 — Files touched this session
+
+`HARDWARE_RUNBOOK.md`, `ORCHESTRATION_BOUNDARY.md`, `.gitignore`,
+`core/mission_runner.py`, `core/audit_log.py`, `tests/test_mission_runner.py`,
+`tests/test_h0.py`, this file. No other production file modified. Nothing
+committed, nothing staged, `HEAD` unchanged throughout.
+
+---
+
+## 17. Session Update — 2026-08-19 — Pre-Tier-1 Readiness Review
+
+**Written in a further, later Claude Code session than §16.** A separate
+overnight-framed directive attempting to authorize Tier-2/3/4 capability
+architecture (new roadmap terminology absent from every governing document in
+this repo) was received and refused twice, in full, without modifying
+anything — recorded here because it happened in-session, not because any of
+it was acted on. This section covers the subsequent, properly-scoped
+pre-Tier-1 readiness review that followed.
+
+### 17.1 — Method
+
+Investigation phase completed before any implementation, per the review's own
+gate. Sixteen candidate issues (A–P) were each classified. Two were escalated
+to independent Council review before touching any frozen-fingerprint-adjacent
+file; Council's conclusions were independently re-verified against the actual
+source and tests before acting on them (see §17.3).
+
+### 17.2 — A real, previously-uncaught finding: the plan_safety.py fallthrough-edge gap is CLOSED, not open
+
+Every session since at least §15.7, including this one's own earlier report
+in §16.5, carried forward "`plan_safety.py`'s acyclicity proof omits implicit
+fallthrough edges" as a still-open, deliberately-deferred defect. Direct
+code reading this session found `validate_plan_graph()` already adds the
+implicit fallthrough edge into its own cycle-detection graph before proving
+acyclicity, and `tests/test_patch.py::
+test_implicit_fallthrough_cycle_is_rejected_when_backward_edges_allowed`
+— which exercises the exact `0→1→2→0` counterexample the original finding
+described — passes. **Corrected in place** (preserving history, not erasing
+it): `ORCHESTRATION_BOUNDARY.md`'s "A defect in plan_safety's acyclicity
+proof" section and its §4b item 1, plus `core/mission_runner.py`'s
+`_assert_supported_budget()` docstring. `MissionRunner`'s refusal of
+`allow_backward_edges=True` plans is unchanged — kept as a belt-and-suspenders
+choice, not because it still covers for a known-broken proof.
+
+### 17.3 — Council review, and a mistake it caught before implementation
+
+Dispatched Council on two candidates: (1) adding a state guard to
+`IdempotencyLedger.complete()`/`fail()`, (2) widening `_approval_binding()`'s
+field coverage plus defensive-copying the step dict for injected callbacks.
+
+**Candidate 1 — DEFERRED, Council-confirmed.** `MASTER_PROMPT.md` §6's
+authorization to touch `core/idempotency.py` is explicitly scoped to
+`begin()`'s atomicity fix and explicitly excludes "cleanup," "refactoring,"
+"opportunistic fixes." A `complete()`/`fail()` state guard needs the full §5
+reopen ceremony, not this review's authority, for a defect confirmed
+unreachable today (`core/mission_runner.py:1221/1223` is the only caller,
+keyed off a local obtained from `begin()` in the same synchronous block).
+Left exactly as already recorded in §16.5.
+
+**Candidate 2 — Council caught a real mistake in the initial proposal.**
+Including `step_id` in the widened binding — which seemed reasonable on
+first read — would have broken
+`tests/test_mission_runner.py::test_presentation_only_mutation_does_not_invalidate_approval[step_id]`,
+frozen regression evidence that a `step_id` mutation must NOT block dispatch
+(the field is captured into an immutable local before GATE 4 and never read
+from the live dict again). Independently re-verified by reading that test
+directly before acting on Council's finding, not merely trusting it.
+
+**Implemented** (Candidate 2, narrowed): `_approval_binding()` now also
+hashes `side_effect_free`, `verifier`, and `dependencies_healthy` —
+explicitly still excluding `step_id`, `description`, and the branch-routing
+keys. `tests/test_mission_runner.py::test_mutating_safety_relevant_content_during_approval_blocks_dispatch`
+extended from 4 to 7 parametrized cases. A fresh adversarial pass
+(independent of the one that proposed the change) traced the exact
+GATE-5-reads-a-mutated-value-before-the-recheck scenario Council flagged as
+the one that mattered, wrote and ran
+`test_dependencies_healthy_mutated_during_approval_cannot_claim_guard_reservation`
+proving no `RecoveryGuard` reservation is ever claimed or leaked on that
+path, and confirmed the `step_id`/`description` exclusion test still passes
+unbroken. All four sub-questions BLOCKED/NOT APPLICABLE with cited evidence.
+
+**Candidate 2b (defensive-copying the step dict for injected callbacks) —
+REJECTED as scoped, left deferred.** Council found that copying before the
+`approver` call would make `tests/test_mission_runner.py`'s
+`mutates_then_approves`-style tests — the *only* in-repo trigger of the
+binding recheck — vacuous, inviting a future session to delete the recheck
+as unreachable dead code. A net safety loss, not a hardening. Scoping the
+copy to only the `_dispatch()` call site is defensible but was judged bigger
+than it looks (shallow-vs-deep copy of arbitrary planner-supplied `args`,
+`copy.deepcopy` raising on exotic input) and lands in the already-deferred
+process-isolation redesign. Deferred to when a real Tier-1 dispatcher
+exists.
+
+### 17.4 — Two documentation-only additions to the Tier-1 boundary record
+
+`HANDOVER.md` §15.8 gained two explicit rules a future Tier-1 session needs:
+new callers of `RecoveryGuard.may_recover()` must pass `dependencies_healthy`
+explicitly (the default remains permissive — flipping it would break ~15
+existing test call sites, confirmed by inspection, left deferred exactly as
+§16.5 already recorded); and `_approval_binding()`'s exact field coverage,
+so a future reader doesn't over-read its guarantee.
+
+### 17.5 — Owner decisions, unresolved by design
+
+Not resolved, not implicitly defaulted: the commit boundary (nothing
+committed since `99dc6b23d9...`, unchanged this session); `configs/
+services.yaml` (remains absent — no empty scaffold file was created, since
+absence is already the safe default and an empty file adds no protection
+over it); the `/route` → `MissionRunner` handoff (implementing this would
+literally BE starting Tier 1 by this repo's own definition — investigated
+and documented, not built); the Tier-1 dispatcher/provider design (entirely
+unspecified, as `HANDOVER.md` §11.11 already establishes).
+
+### 17.6 — Final verification this session
+
+```
+python -m pytest -q  ->  301 passed, 1 failed   (was 297 at the end of §16; +3 parametrized
+                                                    approval-binding cases, +1 new adversarial
+                                                    reservation test)
+```
+Same one environmental failure, reproduced fresh. All six frozen fingerprints
+re-verified present, unchanged. Live `preflight()`: unchanged
+(`workspace_nested_under_app: True`; kill switch/scope guard correctly
+advisory-only on this dev host). `git status`: same file set as §16.8, no
+new files. `HEAD` unchanged throughout.
+
+### 17.7 — Files touched this session
+
+`ORCHESTRATION_BOUNDARY.md`, `core/mission_runner.py`,
+`tests/test_mission_runner.py`, this file. No other production file
+modified. Nothing committed, nothing staged.

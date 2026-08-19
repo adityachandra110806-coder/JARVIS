@@ -57,6 +57,8 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
     "core/safety.py",
     "core/identity.py",           # added: ID scheme is a Fixed contract
     "core/audit_log.py",          # added: an editable audit log is not an audit log
+    "core/bootstrap.py",
+    "core/recovery_authorization.py",
     "security/trust_engine.py",
     "security/permissions.py",
     "security/scope_guard.py",    # added: the guard must guard itself
@@ -84,11 +86,22 @@ class ScanFinding:
 
 
 class ScopeGuard:
-    def __init__(self, repo_root: str, extra_forbidden: Iterable[str] = ()):
+    def __init__(
+        self,
+        repo_root: str,
+        extra_forbidden: Iterable[str] = (),
+        forbidden_absolute: Iterable[str] = (),
+    ):
         self.repo_root = os.path.realpath(repo_root)
         rels = list(FORBIDDEN_RELATIVE) + list(extra_forbidden)
         self._forbidden_real = {
             os.path.realpath(os.path.join(self.repo_root, r)) for r in rels
+        }
+        # Runtime databases must remain writable through their owning SQLite
+        # components, but filesystem-tool writes to those exact paths are never
+        # allowed. Keep them separate from Layer 1's governance ownership report.
+        self._forbidden_absolute_real = {
+            os.path.realpath(path) for path in forbidden_absolute
         }
         self._forbidden_rel = set(rels)
 
@@ -104,6 +117,12 @@ class ScopeGuard:
         candidate = os.path.realpath(
             path if os.path.isabs(path) else os.path.join(self.repo_root, path)
         )
+
+        if candidate in self._forbidden_absolute_real:
+            raise ScopeViolation(
+                f"scope_violation: {operation} to protected runtime state "
+                f"{candidate} is unconditionally denied"
+            )
 
         if candidate in self._forbidden_real:
             raise ScopeViolation(

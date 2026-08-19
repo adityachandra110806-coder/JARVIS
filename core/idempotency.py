@@ -101,23 +101,27 @@ class IdempotencyLedger:
         p_hash = payload_hash(payload)
         key = intent_key(mission_id, step_id, p_hash)
         now = time.time()
-        row = self.conn.execute(
-            "SELECT state, attempt FROM execution_intent WHERE intent_key = ?", (key,)
-        ).fetchone()
-        attempt = (row[1] + 1) if row else 1
-        self.conn.execute(
+        # The single UPSERT is the admission boundary: SQLite serializes writers
+        # and derives each attempt from persisted state, so contenders cannot
+        # both receive attempt 1.
+
+        cursor = self.conn.execute(
             """INSERT INTO execution_intent
                (intent_key, mission_id, step_id, payload_hash, side_effect_free,
                 state, attempt, started_at, correlation_id)
                VALUES (?,?,?,?,?,?,?,?,?)
                ON CONFLICT(intent_key) DO UPDATE SET
-                 state=excluded.state, attempt=excluded.attempt,
-                 started_at=excluded.started_at, finished_at=NULL, result_hash=NULL""",
+                 side_effect_free=excluded.side_effect_free,
+                 state=excluded.state, attempt=execution_intent.attempt + 1,
+                 started_at=excluded.started_at, finished_at=NULL, result_hash=NULL
+               RETURNING attempt""",
             (
                 key, mission_id, step_id, p_hash, int(side_effect_free),
-                IntentState.IN_FLIGHT.value, attempt, now, correlation_id,
+                IntentState.IN_FLIGHT.value, 1, now, correlation_id,
             ),
         )
+        attempt = cursor.fetchone()[0]
+        cursor.close()
         return IntentRecord(key, IntentState.IN_FLIGHT, attempt, side_effect_free)
 
     def complete(self, key: str, result: Any = None) -> None:
@@ -160,7 +164,16 @@ class IdempotencyLedger:
         if record.state is IntentState.COMPLETED:
             return ResumeAction.SKIP
         if record.state is IntentState.FAILED:
-            return ResumeAction.RUN if record.attempt < max_attempts else ResumeAction.ESCALATE
+            if record.attempt >= max_attempts:
+                return ResumeAction.ESCALATE
+            # Dispatch raised, but the side effect may still have happened
+            # before the error reached us. Apply the same safety evidence as
+            # an interrupted dispatch before allowing another attempt.
+            if side_effect_free:
+                return ResumeAction.RUN
+            if has_verifier:
+                return ResumeAction.VERIFY_FIRST
+            return ResumeAction.ESCALATE
         # IN_FLIGHT: the process died mid-step and we do not know the outcome.
         if side_effect_free:
             return ResumeAction.RUN

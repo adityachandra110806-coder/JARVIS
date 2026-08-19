@@ -15,16 +15,31 @@ cause an outage rather than fix one:
 4. Two daemon ticks overlap and issue concurrent restarts.
 
 This module is the gate that must return ALLOW before any restart command
-reaches the Trust Engine. Pure stdlib, injectable clock, no I/O.
+reaches the Trust Engine. Pure stdlib, with an injectable clock and a small
+SQLite lease used only for cross-runner recovery admission.
 """
 
 from __future__ import annotations
 
+import sqlite3
 import time
+import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable, Deque, Dict, Optional, Tuple
 from collections import deque
+
+
+DEFAULT_LEASE_SECONDS = 24 * 60 * 60
+
+_RESERVATION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS recovery_reservation (
+    service          TEXT PRIMARY KEY,
+    owner_token      TEXT,
+    lease_expires_at REAL NOT NULL,
+    updated_at       REAL NOT NULL
+);
+"""
 
 
 class ProbeOutcome(str, Enum):
@@ -53,6 +68,65 @@ class Decision:
     @property
     def allowed(self) -> bool:
         return self.verdict is Verdict.ALLOW
+
+
+class RecoveryInFlight(RuntimeError):
+    """The atomic recovery reservation is held by another attempt."""
+
+
+class RecoveryReservationStore:
+    """Dedicated SQLite lease store for recovery admission only.
+
+    Each operation uses its own autocommit connection, so instances and OS
+    processes coordinate through SQLite rather than through Python object
+    identity.  The conditional UPSERT is the single admission boundary.
+    """
+
+    def __init__(self, db_path: str) -> None:
+        self.db_path = db_path
+        with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript(_RESERVATION_SCHEMA)
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.db_path, isolation_level=None, timeout=30.0)
+
+    def claim(
+        self, service: str, owner_token: str, now: float, lease_seconds: float
+    ) -> bool:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """INSERT INTO recovery_reservation
+                   (service, owner_token, lease_expires_at, updated_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(service) DO UPDATE SET
+                     owner_token=excluded.owner_token,
+                     lease_expires_at=excluded.lease_expires_at,
+                     updated_at=excluded.updated_at
+                   WHERE recovery_reservation.lease_expires_at <= excluded.updated_at
+                   RETURNING owner_token""",
+                (service, owner_token, now + lease_seconds, now),
+            )
+            row = cursor.fetchone()
+            cursor.close()
+            return row is not None and row[0] == owner_token
+
+    def active(self, service: str, now: float) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT lease_expires_at FROM recovery_reservation WHERE service = ?",
+                (service,),
+            ).fetchone()
+        return row is not None and row[0] > now
+
+    def release(self, service: str, owner_token: str, now: float) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE recovery_reservation
+                   SET owner_token=NULL, lease_expires_at=0, updated_at=?
+                   WHERE service=? AND owner_token=?""",
+                (now, service, owner_token),
+            )
 
 
 def classify_probe(
@@ -95,6 +169,8 @@ class RecoveryGuard:
     service: str
     policy: GuardPolicy = field(default_factory=GuardPolicy)
     clock: Callable[[], float] = time.time
+    reservation_db_path: Optional[str] = field(default=None, repr=False, compare=False)
+    lease_seconds: float = field(default=DEFAULT_LEASE_SECONDS, repr=False, compare=False)
 
     consecutive_unhealthy: int = 0
     consecutive_failed_recoveries: int = 0
@@ -103,6 +179,25 @@ class RecoveryGuard:
     breaker_opened_at: float = 0.0
     _attempts: Deque[float] = field(default_factory=deque)
     _locked: bool = False
+    _reservation_store: Optional[RecoveryReservationStore] = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _reservation_token: Optional[str] = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        if self.lease_seconds <= 0:
+            raise ValueError("recovery reservation lease_seconds must be positive")
+        if self.reservation_db_path is not None:
+            self._reservation_store = RecoveryReservationStore(self.reservation_db_path)
+
+    def use_reservation_store(self, db_path: str) -> None:
+        """Attach the shared store used by MissionRunner-created guards."""
+        if self.reservation_db_path == db_path and self._reservation_store is not None:
+            return
+        self.reservation_db_path = db_path
+        self._reservation_store = RecoveryReservationStore(db_path)
 
     # ------------------------------------------------------------- observing
 
@@ -121,6 +216,11 @@ class RecoveryGuard:
         self._refresh_breaker(now)
 
         if self._locked:
+            return Decision(Verdict.DENY, "recovery already in flight", self.breaker)
+
+        if self._reservation_store is not None and self._reservation_store.active(
+            self.service, now
+        ):
             return Decision(Verdict.DENY, "recovery already in flight", self.breaker)
 
         if self.breaker is BreakerState.OPEN:
@@ -160,26 +260,43 @@ class RecoveryGuard:
 
     def begin_attempt(self) -> None:
         if self._locked:
-            raise RuntimeError(f"recovery already in flight for {self.service}")
+            raise RecoveryInFlight(f"recovery already in flight for {self.service}")
         now = self.clock()
+        token = uuid.uuid4().hex
+        if self._reservation_store is not None and not self._reservation_store.claim(
+            self.service, token, now, self.lease_seconds
+        ):
+            raise RecoveryInFlight(f"recovery already in flight for {self.service}")
+        self._reservation_token = token if self._reservation_store is not None else None
         self._locked = True
         self.last_attempt_at = now
         self._attempts.append(now)
 
     def end_attempt(self, recovered: bool) -> None:
         """Call with the result of the POST-restart health check, not the restart command."""
-        self._locked = False
-        if recovered:
-            self.consecutive_failed_recoveries = 0
-            self.consecutive_unhealthy = 0
-            if self.breaker is BreakerState.HALF_OPEN:
-                self.breaker = BreakerState.CLOSED
-        else:
-            self.consecutive_failed_recoveries += 1
-            if self.breaker is BreakerState.HALF_OPEN:
-                self._open(self.clock())
-            elif self.consecutive_failed_recoveries >= self.policy.open_after_consecutive_failures:
-                self._open(self.clock())
+        token = self._reservation_token
+        try:
+            self._locked = False
+            if recovered:
+                self.consecutive_failed_recoveries = 0
+                self.consecutive_unhealthy = 0
+                if self.breaker is BreakerState.HALF_OPEN:
+                    self.breaker = BreakerState.CLOSED
+            else:
+                self.consecutive_failed_recoveries += 1
+                if self.breaker is BreakerState.HALF_OPEN:
+                    self._open(self.clock())
+                elif (
+                    self.consecutive_failed_recoveries
+                    >= self.policy.open_after_consecutive_failures
+                ):
+                    self._open(self.clock())
+        finally:
+            try:
+                if self._reservation_store is not None and token is not None:
+                    self._reservation_store.release(self.service, token, self.clock())
+            finally:
+                self._reservation_token = None
 
     def reset_breaker(self) -> None:
         """Operator action only. Do not call this from the daemon."""

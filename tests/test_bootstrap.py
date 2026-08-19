@@ -1,0 +1,330 @@
+"""Tests for core/bootstrap.py — the go/no-go gate that had no coverage.
+
+`Runtime.preflight()` is what `/route` §0.5 treats as an unconditional gate:
+`go: False` stops a mission before planning, with no "continue anyway" path.
+Until this file existed, nothing in `tests/` imported `core.bootstrap` at all —
+including when its `os.geteuid` crash was fixed in commit `62f478f`, which
+shipped without a regression test. This file adds one.
+
+Everything here runs against a throwaway environment. The real runtime at
+C:/Users/DELL/jarvis-runtime is never read, written, or halted by these tests.
+"""
+
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from core.autonomy import AutonomyLevel
+from core.bootstrap import Runtime, main
+from security.scope_guard import ScopeViolation
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    """An unhardened environment: every path is writable by this process."""
+    app = tmp_path / "app"
+    app.mkdir()
+    data = tmp_path / "data"
+    data.mkdir()
+    workspace = app / "workspace"
+    workspace.mkdir()
+    halt_dir = tmp_path / "halt"
+    halt_dir.mkdir()
+    halt_file = halt_dir / "HALT"          # absent = armed
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setenv("JARVIS_APP", str(app))
+    monkeypatch.setenv("JARVIS_WORKSPACE", str(workspace))
+    monkeypatch.setenv("JARVIS_DATA", str(data))
+    monkeypatch.setenv("JARVIS_HALT_FILE", str(halt_file))
+    monkeypatch.setenv("JARVIS_SAFETY_DB", str(data / "jarvis_safety.db"))
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_safety.db"))
+    monkeypatch.setenv("JARVIS_AUDIT_DB", str(data / "jarvis_audit.db"))
+    monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
+    return halt_file
+
+
+def nominal_preflight(env, monkeypatch, *, halted, data_writable=True):
+    """Return a runtime with every preflight gate nominal except those requested."""
+    runtime = Runtime()
+    monkeypatch.setattr(
+        runtime.kill_switch,
+        "enforcement_report",
+        lambda: {"os_enforced": True, "verdict": "ENFORCED"},
+    )
+    monkeypatch.setattr(
+        runtime.kill_switch,
+        "status",
+        lambda: SimpleNamespace(halted=halted, detail="test halt" if halted else "armed"),
+    )
+    monkeypatch.setattr(
+        runtime.scope_guard,
+        "enforcement_report",
+        lambda: {"os_enforced": True, "verdict": "ENFORCED"},
+    )
+    monkeypatch.setattr(runtime.audit, "verify_chain", lambda: {"intact": True})
+    monkeypatch.setattr(runtime.autonomy, "current", lambda: AutonomyLevel.OBSERVE)
+    monkeypatch.setattr(
+        os,
+        "access",
+        lambda path, mode: data_writable if path == runtime.data else True,
+    )
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    return runtime
+
+
+# ------------------------------------------------------------- the verdict
+
+def test_nominal_armed_environment_can_go(env, monkeypatch):
+    report = nominal_preflight(env, monkeypatch, halted=False).preflight()
+
+    assert report["halted"] is False
+    assert report["go"] is True
+    assert report["blockers"] == []
+
+
+# ------------------------------------------------------ workspace topology
+
+def test_workspace_nested_under_app_passes_topology_check(env, monkeypatch):
+    runtime = nominal_preflight(env, monkeypatch, halted=False)
+
+    report = runtime.preflight()
+
+    assert report["checks"]["workspace_nested_under_app"] is True
+    assert not any("workspace not nested under app" in b for b in report["blockers"])
+
+
+def test_workspace_sibling_of_app_is_a_blocker(env, monkeypatch, tmp_path):
+    runtime = nominal_preflight(env, monkeypatch, halted=False)
+    runtime.workspace = str(tmp_path / "sibling-workspace")
+
+    report = runtime.preflight()
+
+    assert report["checks"]["workspace_nested_under_app"] is False
+    assert report["go"] is False
+    assert (
+        f"workspace not nested under app: {runtime.workspace} must be a strict "
+        f"subtree of {runtime.app}"
+    ) in report["blockers"]
+
+
+def test_workspace_equal_to_app_is_a_blocker(env, monkeypatch):
+    runtime = nominal_preflight(env, monkeypatch, halted=False)
+    runtime.workspace = runtime.app
+
+    report = runtime.preflight()
+
+    assert report["checks"]["workspace_nested_under_app"] is False
+    assert report["go"] is False
+    assert any("workspace not nested under app" in b for b in report["blockers"])
+
+
+def test_workspace_dotdot_escape_is_a_blocker(env, monkeypatch, tmp_path):
+    runtime = nominal_preflight(env, monkeypatch, halted=False)
+    runtime.workspace = os.path.join(runtime.app, "workspace", "..", "..", "escaped")
+
+    report = runtime.preflight()
+
+    assert os.path.realpath(runtime.workspace) == os.path.realpath(tmp_path / "escaped")
+    assert report["checks"]["workspace_nested_under_app"] is False
+    assert report["go"] is False
+    assert any("workspace not nested under app" in b for b in report["blockers"])
+
+
+def test_workspace_on_different_filesystem_fails_closed(env, monkeypatch):
+    runtime = nominal_preflight(env, monkeypatch, halted=False)
+
+    def different_filesystems(paths):
+        raise ValueError("Paths don't have the same drive")
+
+    monkeypatch.setattr(os.path, "commonpath", different_filesystems)
+
+    report = runtime.preflight()
+
+    assert report["checks"]["workspace_nested_under_app"] is False
+    assert report["go"] is False
+    assert any("workspace not nested under app" in b for b in report["blockers"])
+
+
+def test_halted_is_an_unconditional_blocker_when_other_checks_pass(env, monkeypatch):
+    report = nominal_preflight(env, monkeypatch, halted=True).preflight()
+
+    assert report["halted"] is True
+    assert report["go"] is False
+    assert report["blockers"] == ["kill switch halted: test halt"]
+    assert report["checks"]["data_writable"] is True
+
+
+def test_halted_preserves_other_blockers_and_data_writable_semantics(env, monkeypatch):
+    runtime = nominal_preflight(env, monkeypatch, halted=True, data_writable=False)
+    monkeypatch.setattr(
+        runtime.kill_switch,
+        "enforcement_report",
+        lambda: {"os_enforced": False, "verdict": "advisory test"},
+    )
+    monkeypatch.setattr(
+        runtime.scope_guard,
+        "enforcement_report",
+        lambda: {"os_enforced": False, "verdict": "advisory test"},
+    )
+    monkeypatch.setattr(runtime.audit, "verify_chain", lambda: {"intact": False, "reason": "broken"})
+    monkeypatch.setattr(os, "access", lambda path, mode: False)
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+
+    report = runtime.preflight()
+    joined = " ".join(report["blockers"])
+
+    assert report["go"] is False
+    assert report["checks"]["data_writable"] is False
+    assert "kill switch halted: test halt" in joined
+    assert "kill switch is advisory" in joined
+    assert "scope guard is advisory" in joined
+    assert "audit chain: broken" in joined
+    assert "running as root" in joined
+    assert "workspace not writable" in joined
+    assert f"data not writable: {runtime.data}" in report["blockers"]
+
+
+def test_data_not_writable_alone_is_a_blocker(env, monkeypatch):
+    runtime = nominal_preflight(env, monkeypatch, halted=False, data_writable=False)
+
+    report = runtime.preflight()
+
+    assert report["checks"]["data_writable"] is False
+    assert report["go"] is False
+    assert report["blockers"] == [f"data not writable: {runtime.data}"]
+
+
+def test_unhardened_environment_is_no_go(env):
+    report = Runtime().preflight()
+
+    assert report["go"] is False, "an unhardened developer machine reported go"
+    assert report["blockers"], "go was False with no blocker explaining why"
+    joined = " ".join(report["blockers"])
+    assert "kill switch is advisory" in joined
+    assert "scope guard is advisory" in joined
+
+
+def test_fresh_environment_reports_the_expected_checks(env):
+    report = Runtime().preflight()
+    checks = report["checks"]
+
+    assert checks["kill_switch_os_enforced"] is False   # writable halt dir
+    assert checks["scope_guard_os_enforced"] is False   # writable governance paths
+    assert checks["audit_chain_intact"] is True         # empty chain, watermark absent
+    assert checks["autonomy_is_observe"] is True        # unset means most restricted
+    assert checks["workspace_writable"] is True
+    assert checks["data_writable"] is True
+    assert report["autonomy"] == AutonomyLevel.OBSERVE.name
+
+
+def test_runtime_protects_all_configured_state_paths_under_wide_root(
+    env, monkeypatch, tmp_path
+):
+    configured = [
+        tmp_path / "state" / name
+        for name in ("a.db", "b.db", "c.db", "stop.flag")
+    ]
+    configured[0].parent.mkdir()
+    monkeypatch.setenv("JARVIS_APP", str(tmp_path))
+    monkeypatch.setenv("JARVIS_SAFETY_DB", str(configured[0]))
+    monkeypatch.setenv("JARVIS_AUDIT_DB", str(configured[1]))
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(configured[2]))
+    monkeypatch.setenv("JARVIS_HALT_FILE", str(configured[3]))
+
+    runtime = Runtime()
+
+    for target in configured:
+        with pytest.raises(ScopeViolation, match="protected runtime state"):
+            runtime.scope_guard.check_path(str(target))
+    runtime.scope_guard.check_path(str(tmp_path / "state" / "ordinary.db"))
+
+
+# ------------------------------------------------------------ the halt file
+
+def test_present_halt_file_reports_halted(env):
+    env.write_text("")
+    report = Runtime().preflight()
+
+    assert report["halted"] is True
+    assert Runtime().kill_switch.status().halted is True
+
+
+def test_absent_halt_file_reports_armed(env):
+    assert env.exists() is False
+    assert Runtime().preflight()["halted"] is False
+
+
+# ----------------------------------------------- the geteuid fix (62f478f)
+
+def test_running_as_root_is_false_for_an_unprivileged_process(env, monkeypatch):
+    """The check must report False and not raise, on any platform.
+
+    `os.geteuid` is pinned to a non-zero uid rather than left to the ambient
+    environment: asserting the real value would make this test a statement about
+    who ran pytest, so a root-run CI would fail it for reasons that have nothing
+    to do with `preflight()`. On Windows `raising=False` adds the attribute the
+    platform does not have, which is exactly the branch under test.
+    """
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    assert Runtime().preflight()["checks"]["running_as_root"] is False
+
+
+def test_preflight_survives_a_platform_without_geteuid(env, monkeypatch):
+    """Regression for 62f478f.
+
+    `os.geteuid` does not exist on Windows CPython. Before the fix,
+    `preflight()` raised AttributeError before producing any checks or
+    blockers — a hard crash rather than a fail-closed report. Deleting the
+    attribute reproduces that platform on any OS, so this pins the fix even on
+    a POSIX-only CI runner that would otherwise never exercise it.
+    """
+    monkeypatch.delattr(os, "geteuid", raising=False)
+    assert not hasattr(os, "geteuid")
+
+    report = Runtime().preflight()      # must not raise
+
+    assert report["checks"]["running_as_root"] is False
+    assert report["go"] is False
+    assert not any("running as root" in b for b in report["blockers"])
+
+
+def test_running_as_root_is_a_blocker_when_true(env, monkeypatch):
+    """The inverse: if this process were root, every permission control is void."""
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+
+    report = Runtime().preflight()
+
+    assert report["checks"]["running_as_root"] is True
+    assert any("running as root" in b for b in report["blockers"])
+    assert report["go"] is False
+
+
+# --------------------------------------------------------------- the CLI
+
+def test_preflight_cli_exits_non_zero_when_blocked(env, capsys):
+    assert main(["preflight"]) == 1
+    assert "Do not start the daemon" in capsys.readouterr().out
+
+
+def test_preflight_cli_does_not_pass_when_data_is_not_writable(
+    env, monkeypatch, capsys
+):
+    runtime = nominal_preflight(env, monkeypatch, halted=False, data_writable=False)
+    monkeypatch.setattr("core.bootstrap.Runtime", lambda: runtime)
+
+    assert main(["preflight"]) == 1
+    out = capsys.readouterr().out
+    assert "[FAIL] data_writable = False" in out
+    assert f"data not writable: {runtime.data}" in out
+    assert "Preflight passed." not in out
+
+
+def test_status_cli_reports_halt_and_autonomy(env, capsys):
+    env.write_text("")
+    assert main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "halted:   True" in out
+    assert "autonomy: OBSERVE" in out
+    assert "'intact': True" in out

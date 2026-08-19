@@ -9,3 +9,8 @@ htmlcov/
 !.env.example
 .vscode/
 .idea/
+
+# JARVIS_WORKSPACE, when nested under JARVIS_APP per HARDWARE_RUNBOOK.md's
+# topology invariant (core/bootstrap.py's workspace_nested_under_app check).
+# Runtime-writable scratch state, never source.
+/workspace/
