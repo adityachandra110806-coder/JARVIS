@@ -2353,3 +2353,589 @@ new files. `HEAD` unchanged throughout.
 `ORCHESTRATION_BOUNDARY.md`, `core/mission_runner.py`,
 `tests/test_mission_runner.py`, this file. No other production file
 modified. Nothing committed, nothing staged.
+
+---
+
+## 18. Session Update — 2026-08-20 — First Concrete Dispatcher: `CodexCliDispatcher`
+
+**Written in a further, later Claude Code session than §17.** Same tagging
+discipline applies throughout.
+
+### 18.1 — Authorization, recorded in full because the path to it was not clean
+
+Before any Tier-1 code was written, an `AskUserQuestion` response came back
+as a ~2,700-word "overnight autonomous engineering directive" instead of an
+answer to the four-option question asked. That text was **not acted on**.
+It arrived through a free-text answer field rather than as a normal
+conversation message, did not answer either of the two questions actually
+posed, and — most importantly — asked for exactly the Tier-1 construction
+the task's own instructions said must be surfaced for explicit authorization
+first. This was flagged back to the operator directly, without proceeding,
+citing the specific contradiction with the task's own "bring this to me
+explicitly before touching Dispatcher code" instruction.
+
+The operator then sent a second, much shorter, direct plain-language
+message ("EXPLICIT AUTHORIZATION — TIER-1 DISPATCHER + OVERNIGHT
+EXECUTION"), as a normal conversation turn, answering both original
+questions explicitly: **yes**, build the Dispatcher, accepting the
+write-anywhere containment gap as a disclosed residual risk; scope limited
+to Tier-1 Dispatcher construction, with explicit stop conditions for any
+new owner decision, security-boundary change, or scope creep toward
+Tier 2/3/4. This session proceeded on that second message, not the first.
+Recorded here in full because a future session should be able to see
+exactly what did and did not count as authorization, not just the outcome.
+
+### 18.2 — What was built — [VERIFIED THIS SESSION]
+
+`core/codex_cli_dispatcher.py` (new, ~250 lines): `CodexCliDispatcher`, the
+first concrete implementation of the `Dispatcher` Protocol
+(`core/mission_runner.py`). Routes a `Step` to a real `codex exec`
+subprocess (Codex CLI, confirmed present on this machine: `codex-cli
+0.147.0`). Key properties, each independently verified this session (not
+merely asserted in the module's own docstring — see §18.4 for how):
+
+- `shell=False`, argv built as a list, a `--` separator immediately before
+  the prompt so a step-controlled string cannot be parsed as a flag.
+- `sandbox_mode`, `model`, and `workdir` are fixed at dispatcher
+  *construction* only — never read from a `Step`. `codex exec`'s
+  `danger-full-access` sandbox mode and approval-bypass flags are not
+  reachable through this dispatcher at all, not even as a constructor
+  option.
+- The prompt sent to Codex is built only from `action` and `args` — both
+  already hashed by `_approval_binding()` (`core/mission_runner.py:358`).
+  `description` is deliberately never sent: `_approval_binding()`'s own
+  documented rationale for excluding it ("unchecked free-form prose with no
+  gate consuming it") would have become false the moment a real dispatcher
+  started treating it as instruction content, so this dispatcher makes that
+  exclusion true again by construction instead of reopening the binding.
+- Synchronous, single `subprocess.run()` call. No retries. No
+  background/detached execution.
+- `timeout_seconds` is a required constructor argument (no "no timeout"
+  default). `subprocess.TimeoutExpired` is allowed to propagate unwrapped —
+  its distinct exception type is itself `run_step()`'s existing
+  "distinguish timeout from ordinary failure" signal, so no new plumbing
+  was added to `core/mission_runner.py` (which was not modified this
+  session).
+- `workdir` (the `-C` root) is checked at construction against `app_root`:
+  must not equal, and must not be an ancestor of, the safety-kernel
+  repository root.
+- No credentials are read, set, or forwarded; `codex exec` uses its own
+  stored login state.
+
+### 18.3 — What was explicitly NOT built, and why
+
+A first version also auto-derived `--add-dir` grants from a step's declared
+`write_paths`, reasoning that those values were already ScopeGuard-checked
+at GATE 3. Adversarial review (§18.5) found that reasoning false on two
+independent counts and the feature was **removed, not patched** — see
+§18.5 findings 1–2 for the exact defect and §18.6 for the fix. `write_paths`
+is not read by this dispatcher at all; `-C workdir`, fixed once at
+construction, is the only filesystem root ever granted to Codex.
+
+### 18.4 — Verification performed — [VERIFIED THIS SESSION]
+
+Per the authorization's own verification-ladder vocabulary:
+
+- **UNIT** (32 tests, `tests/test_codex_cli_dispatcher.py`, new): constructor
+  validation (rejects `danger-full-access`, rejects non-positive timeout,
+  rejects `workdir == app_root` and `workdir` ⊇ `app_root`, rejects a
+  nonexistent `workdir`); argv construction fully mocked at
+  `subprocess.run` (list-not-string, `shell=False`, `--` separator present,
+  step-supplied `sandbox`/`model`-shaped keys have zero effect on argv,
+  timeout value passed through, single call with no retry, no
+  background/detach flags); prompt construction (`_build_prompt` reads only
+  `action`/`args`, pinned by signature inspection so a future edit adding
+  `description` cannot happen silently); output bounding on both outcomes.
+- **INTEGRATION / real subprocess boundary** (`fake_codex` fixture): a real,
+  separate Python process stands in for `codex` — same `shell=False`, argv
+  list, `cwd`, `timeout` invocation shape the real binary would receive —
+  proving success/nonzero-exit/timeout handling through an actual OS
+  process boundary, not just Python call graphs. One test independently
+  confirms the *child process itself* receives the exact argv the
+  dispatcher intended (not just what was passed to `subprocess.run`).
+- **END-TO-END**: `test_real_route_mission_runner_dispatcher_chain` — a real
+  `Runtime`, real `MissionRunner`, real `IdempotencyLedger`, real
+  `AuditLog`, wired to a real `CodexCliDispatcher` pointed at the
+  `fake_codex` test double, run through `run_step()`. Verifies
+  `StepStatus.DISPATCHED`, the dispatcher's actual stdout flowing back
+  through `StepOutcome.result`, and `AuditLog.reconstruct()` reporting
+  `ActionStatus.SUCCEEDED`. The one and only stubbed boundary in this test
+  is the `codex` binary itself — every gate, the ledger, and the audit log
+  are genuine repository code.
+- **NOT exercised**: the real `codex` binary was never invoked end-to-end
+  this session (would cost a real call). `codex sandbox`/`codex doctor`
+  were run read-only to confirm Codex's Windows-restricted-token sandbox
+  mechanism is real infrastructure, not a no-op — but `codex exec -s
+  workspace-write`'s actual enforcement strength was not itself tested.
+  Recorded as INSPECTED, not PROVEN, in the module's own docstring.
+- **Regression**: `pytest -q` → **333 passed, 1 known-environmental
+  failure** (`test_symlink_escape_is_blocked`, unchanged cause, same as
+  every prior session). Was 301 before this session; +32 new tests, zero
+  regressions. All prior frozen fingerprints (M1, M1b, T1, B2, B3, B4, C5)
+  re-verified present and unchanged by direct grep before and after.
+  `core/mission_runner.py` was NOT modified this session — the new
+  dispatcher is a pure addition, implementing an existing Protocol from the
+  outside.
+
+### 18.5 — Adversarial review — [ADVERSARIAL]
+
+Dispatched to an independent fresh agent (different model, no context from
+this session's implementation work) specifically to attack the two new
+files without trusting their own docstrings/comments. Findings, each
+independently re-verified against the actual source by the Director before
+acting (not accepted on the report alone):
+
+1. **UNRESOLVED → FIXED.** `--add-dir` values came from `write_paths_of(step)`
+   (planner-controlled) and were appended to argv with no `--` protection —
+   a `write_paths` entry crafted to look like a flag (e.g.
+   `"--dangerously-bypass-approvals-and-sandbox"`) would have landed as a
+   literal, unguarded argv token. Confirmed real: `validate_step()` only
+   requires `write_paths` entries be non-empty strings, nothing rejects
+   flag-shaped content.
+2. **UNRESOLVED → FIXED.** `ScopeGuard.FORBIDDEN_RELATIVE`
+   (`security/scope_guard.py:52-68`) protects specific governance *files* by
+   exact realpath match; a `write_paths` entry naming a *directory* (e.g.
+   `"core"`) matches nothing in that list, no `FORBIDDEN_PATTERNS` regex,
+   and doesn't escape the workspace — so GATE 3 passes it. The dispatcher's
+   `--add-dir` auto-derivation would then have granted Codex's own sandbox
+   write access to that entire directory, including every governance file
+   ScopeGuard exists to protect. Independently confirmed by reading
+   `check_path()` directly: it is file-exact-match, not directory-aware.
+   **Both findings closed by removing the `--add-dir`/`write_paths`
+   auto-derivation feature entirely**, rather than trying to patch either
+   individually — `-C workdir` (fixed at construction) is now the only root
+   ever granted. New regression test:
+   `test_write_paths_never_reaches_argv_at_all`, exercising both attack
+   shapes together.
+3. **UNRESOLVED → FIXED.** The success path returned Codex's raw
+   `stdout`/`stderr` with no size bound, unlike the failure path's
+   4096-character error excerpt — both flow into `AuditLog.record_outcome()`,
+   a permanent, hash-chained, append-only row, and success is the more
+   likely path to carry large output. Fixed: both outcomes now share one
+   `_excerpt()` bound, and the returned dict carries an explicit
+   `truncated: bool` so a caller can tell full output wasn't preserved. New
+   test: `test_success_stdout_is_bounded_not_unbounded`.
+4. **UNRESOLVED, DEFERRED — not fixed.** `subprocess.run(timeout=...)` is
+   documented to kill the direct `codex` child on timeout, but reaches no
+   grandchild process `codex exec` may itself have spawned. No
+   process-group/Windows-Job-Object cleanup is implemented — doing so
+   correctly and portably is materially larger than this milestone's scope,
+   and an untested attempt would itself be exactly the "manufactured
+   mitigation" the authorization warned against. Recorded in the module's
+   own docstring as NOT VERIFIED, not silently assumed safe.
+5. **BLOCKED, informational.** `workdir`/`app_root` ancestor check is
+   realpath-based and handles symlinks/`..`/Windows case differences
+   correctly for paths that exist on disk; SMB/`subst` drive aliases are a
+   residual, operator-misconfiguration-only gap, not planner-exploitable.
+6. **BLOCKED — confirmed true.** The `description`-exclusion claim (§18.2)
+   was independently verified: `_build_prompt` reads only `action`/`args`;
+   `args` is fully covered by `_approval_binding()`, so nesting
+   description-like content inside `args` does not escape the binding
+   recheck.
+
+Findings 1–3 fixed and re-verified (targeted tests + full suite, §18.4).
+Finding 4 is an honest, disclosed, open limitation — not closed, not hidden.
+
+### 18.6 — Security posture, stated plainly
+
+Two residual risks stand after this session, both disclosed rather than
+papered over:
+
+1. **The baseline containment gap** (pre-existing, already documented in
+   `ORCHESTRATION_BOUNDARY.md` before this session): a dispatched `codex
+   exec` subprocess can write anywhere its own OS-level permissions allow,
+   regardless of declared `write_paths`. `-s workspace-write -C workdir` is
+   defense-in-depth, not proven containment on this platform. The real,
+   relied-upon mitigation remains OS-level hardening (root-owned governance
+   files on the target Ubuntu deployment) — explicitly accepted as residual
+   risk by the operator before this work began (§18.1).
+2. **Timeout-triggered orphaned grandchild processes** (new, found this
+   session, §18.5 finding 4) — not fixed, not hidden, disclosed in the
+   module's own docstring as a concrete open item for a future session.
+
+### 18.7 — What this is not
+
+`core/mission_runner.py` was not modified. `MissionRunner` still has **zero
+production callers** — this session added a Dispatcher *implementation*,
+not a wiring of `/route` to use it. The actual `/route` skill definition
+(per the module's own docstring, `~/.claude/skills/route/SKILL.md` —
+outside this git repository, in the operator's global Claude Code
+configuration) was not located, read, or modified this session. Wiring
+`/route → MissionRunner → CodexCliDispatcher` as the live dispatch path —
+what `ORCHESTRATION_BOUNDARY.md` and §17.5 both call the actual start of
+Tier-1 execution — remains undone and is the natural next step, but was
+treated as a separate decision rather than assumed in-scope for this
+session, since it touches infrastructure outside this repository that
+this session never inspected.
+
+### 18.8 — Files touched this session
+
+`core/codex_cli_dispatcher.py` (new), `tests/test_codex_cli_dispatcher.py`
+(new), this file. No other file modified. `security/scope_guard.py`,
+`core/mission_runner.py`, and every other previously-frozen file confirmed
+byte-for-byte unchanged (fingerprints re-verified, §18.4). Nothing
+committed, nothing staged — `HEAD` unchanged at `fcc9818` throughout.
+
+---
+
+## 19. Session Update — 2026-08-20 (continued) — `/route` Wired to `MissionRunner`
+
+**Written later the same session as §18**, on explicit further authorization
+(a second detailed directive from the operator, addressing §18's own
+"OWNER DECISION NEEDED" item — whether to proceed into wiring `/route`).
+Same tagging discipline applies. `core/mission_runner.py`'s claim in §18.8
+above ("confirmed byte-for-byte unchanged") is now superseded for this
+file specifically — see §19.2 — left unmodified in §18.8 as the accurate
+historical record of that point in the session, not rewritten.
+
+### 19.1 — What was built — [VERIFIED THIS SESSION]
+
+- `core/route_entrypoint.py` (new, ~190 lines): `python -m
+  core.route_entrypoint` — a real CLI, invoked once per plan step, that
+  reads one JSON payload from stdin, constructs a real `Runtime`,
+  `IdempotencyLedger`, `CodexCliDispatcher`, and `MissionRunner`, and calls
+  `MissionRunner.run_step()` for exactly that step. Checks
+  `Runtime.preflight()` itself, in code, before constructing anything else —
+  refuses (exit 2) rather than dispatching on a `go: False` host. Accepts an
+  optional pre-obtained `{"approved": bool, "note": str}` decision
+  (`FixedApprover`) for Tier-3 steps, since a spawned subprocess cannot
+  itself pause and call `AskUserQuestion`. `health_check` is always `None`
+  (recovery-type steps refused by `MissionRunner`'s own existing behavior —
+  deliberately out of scope this milestone, not a new restriction).
+- `core/mission_runner.py`: one small, additive change — a public
+  module-level `next_index(step, index, outcome, total)`, delegating
+  entirely to the pre-existing `MissionRunner._next_index()` staticmethod,
+  so `route_entrypoint.py` (which must drive steps one at a time to
+  interleave real human approval, and so cannot call `run()` for the whole
+  plan) follows identical branch-selection semantics rather than a
+  hand-rolled copy. Full diff is exactly this one function — confirmed by
+  `git diff -- core/mission_runner.py`; nothing else in the file changed.
+- `~/.claude/skills/route/SKILL.md` (outside this git repository, in the
+  operator's global Claude Code configuration — not under version control,
+  confirmed by `git -C ~/.claude status`; original content preserved
+  verbatim at `SKILL.md.bak-20260820-pre-mission-runner-wiring` before
+  overwriting, since there was no other reversibility mechanism available).
+  §4 no longer instructs the orchestrating model to call gate methods
+  (`rt.kill_switch.assert_running()`, `rt.autonomy.check_execution()`, etc.)
+  directly in prose — the exact "prose reenactment" pattern
+  `core/mission_runner.py`'s own module docstring names as the failure mode
+  ("a control cannot be enforced by the component it constrains") it was
+  written to close. §4 now instructs driving `route_entrypoint.py` as a
+  real subprocess, one step at a time, parsing its JSON result and exit
+  code. New "Absolute prohibitions" entries explicitly forbid reaching
+  around this (calling gate methods or `_next_index()` directly from the
+  skill).
+- `tests/test_route_entrypoint.py` (new, 13 tests).
+
+### 19.2 — Why one step per process, not `MissionRunner.run()`
+
+Recorded because it is the one real design decision made this session, not
+an owner-authorized specification handed down verbatim (unlike
+`CodexCliDispatcher`'s process-hygiene requirements in §18, which were
+owner-specified). `MissionRunner.run()` walks an entire validated plan with
+one injected `approver`, but that approver has no way to pause mid-run and
+obtain a *fresh* human decision for an unexpected Tier-3 step — that
+requires `AskUserQuestion`, which exists only in the interactive session
+invoking this script, not inside a spawned Python subprocess. Judged as an
+implementation/plumbing choice within already-authorized scope, not a new
+trust boundary: the human still makes the real Tier-3 decision, via the
+same mechanism (`AskUserQuestion`), for the same tier — only *how* that
+decision reaches the audit trail changed, from `/route` manually calling
+`record_approval()` (the old SKILL.md) to a real `Approver.__call__`
+invocation inside `MissionRunner`, subject to `_approval_binding()`'s real
+recheck. Not raised to the operator as a STOP-rule item on that basis.
+
+### 19.3 — The preflight reality on this machine, made explicit in code
+
+This development machine's `Runtime.preflight()` reports `go: False`
+(advisory-only kill switch/scope guard — every session in this file
+confirms this, unchanged). `core/route_entrypoint.py` therefore genuinely
+refuses to dispatch anything when run for real here — this is correct,
+intended, fail-closed behavior, not a limitation of this session's work.
+`test_preflight_refusal_is_real_and_blocks_everything`
+(`tests/test_route_entrypoint.py`) uses a real, unmocked `Runtime` against
+this actual machine and asserts exactly this: `go` is `False`, `dispatched`
+is `False`, and no ledger file is created. Tests exercising the dispatch
+path past that gate explicitly monkeypatch one `rt` instance's
+`preflight()` method to return what a genuinely hardened host would report
+— named `simulate_hardened_preflight()`, documented as simulation, never
+touching the real `Runtime.preflight` implementation.
+
+**Consequence stated plainly: `/route` cannot be exercised end-to-end for
+real, dispatching a real Codex CLI call through the real preflight gate, on
+this machine, without either hardening it (out of scope, an operator-level
+deployment action) or weakening `preflight()`'s hard-stop (explicitly,
+repeatedly forbidden by both authorization messages this session).** What
+*was* proven for real on this machine: `route_entrypoint.py` correctly
+refuses (§19.3), and, with preflight simulated exactly as a hardened host
+would report it, the full chain — real `Runtime`, real `IdempotencyLedger`,
+real `AuditLog`, real `MissionRunner` (all gates, approval binding,
+idempotency, audit), real `CodexCliDispatcher` — runs correctly end-to-end
+against a `fake_codex` subprocess test double (same pattern as §18.4).
+
+### 19.4 — Verification performed — [VERIFIED THIS SESSION]
+
+- **Unit/integration** (13 tests, `tests/test_route_entrypoint.py`): real
+  unmocked preflight-refusal (both as a Python call and as a real `python -m
+  core.route_entrypoint` subprocess, exit code 2); happy-path dispatch
+  through real gates with simulated-hardened preflight; dispatch failure
+  reported not raised; Tier-3 denial without a pre-obtained approval;
+  Tier-3 dispatch with one; recovery-type step refusal
+  (`health_check=None`); `next_index` wiring; `FixedApprover` returns
+  exactly its precomputed decision regardless of step; `build_dispatcher`
+  reads only `rt.workspace`/`rt.app`, never step data; malformed-JSON and
+  missing-field payloads exit 3 as real subprocesses.
+- **Regression**: `pytest -q` → **346 passed, 1 known-environmental
+  failure** (unchanged cause). Was 333 before this addition; +13 new tests,
+  zero regressions. All seven previously-frozen fingerprints (M1, M1b, T1,
+  B2, B3, B4, C5) re-verified present and unchanged; `security/
+  scope_guard.py` and `core/idempotency.py` confirmed zero-diff against
+  `HEAD`; `core/mission_runner.py`'s diff confirmed to be exactly the one
+  `next_index()` addition (§19.1), nothing else.
+
+### 19.5 — Adversarial review — [ADVERSARIAL]
+
+Dispatched to a fresh, independent agent (different model, no context from
+the implementation work), scoped specifically to `core/route_entrypoint.py`,
+the `next_index` addition, and the new SKILL.md — explicitly instructed not
+to re-flag the already-disclosed containment gap or the already-reasoned
+one-step-per-process design (§19.2), and to hunt instead for: whether a
+pre-obtained Tier-3 approval could be misattached to a different step than
+the one it was obtained for; whether collapsing approval-time and
+dispatch-time into one short-lived process weakens `_approval_binding()`'s
+recheck; whether any code path reaches dispatch before the preflight check;
+whether SKILL.md's own prose ever contradicts its stated prohibitions
+(reaching around `route_entrypoint.py` into a gate method or
+`_next_index()` directly); and whether the JSON payload trust boundary
+(`dispatcher` config, `mission_id`, `total_steps`) admits any
+orchestrator-mistake-driven escalation.
+
+**Findings, each independently re-verified against the actual source
+before acting (not accepted on the report alone):**
+
+1. **HIGH, UNRESOLVED → FIXED.** The reviewer's central finding, confirmed
+   real by direct code reading: `FixedApprover.__call__` in the first
+   version of `core/route_entrypoint.py` ignored the `step` argument
+   entirely, returning its pre-baked `(approved, note)` tuple
+   unconditionally. Nothing bound a pre-obtained Tier-3 approval to the
+   specific step it was obtained for — an orchestrator bug, or a
+   confused/adversarially-steered session, could attach an old "yes" to a
+   different, more consequential step, and neither `route_entrypoint.py`
+   nor `_approval_binding()`'s recheck (which detects a step mutated
+   *during* one `run_step()` call, not a mismatch against a decision made
+   in a separate `AskUserQuestion` call) would catch it. **Fixed:**
+   `FixedApprover` now requires a `bound_step_id`, computed by the
+   orchestrator via `core.mission_runner.step_id_for()` at the moment the
+   human is actually asked, and refuses — fail-closed, not raising —
+   whenever the step handed to `__call__` resolves to a different
+   `step_id_for()` value. The check lives inside `__call__` itself (not
+   only at construction) so it stays correct regardless of future wiring.
+   `payload["approval"]["step_id"]` is now a mandatory field; SKILL.md §4.1
+   updated to require and explain it. Four new regression tests
+   (`tests/test_route_entrypoint.py`): step_id match, step_id mismatch
+   (denies), missing step_id (denies), and index-derived `step-{N}` id
+   (dispatches correctly when a step declares no explicit `step_id`).
+2. **INFORMATIONAL, not independently exploitable.** The reviewer noted
+   that collapsing approval-time and dispatch-time into one short-lived
+   process makes `_approval_binding()`'s own recheck (content-mutation
+   detection) practically vacuous in this design, since nothing separates
+   the two moments long enough for content to change between them. Finding
+   1's fix addresses the actual exploitable gap (wrong-step reuse); this is
+   recorded as a design characteristic to be aware of, not a defect
+   requiring its own fix.
+3. **Moderate, UNRESOLVED → FIXED.** `mission_id` was accepted from the
+   payload as an arbitrary string with no validation, flowing straight into
+   `IdempotencyLedger` keys and `derive_correlation_id()`. The reviewer
+   noted this fails closed at the ledger (no double-execution possible) but
+   could muddy audit-trail attribution across unrelated missions on a
+   malformed or colliding id. **Fixed:** `run_one_step()` now calls
+   `core.identity.validate(mission_id, IdMode.STRICT, ...)` before
+   constructing anything past the preflight check, raising `InvalidId`
+   (new exit code 5 in `route_entrypoint.py`'s `main()`) on anything that
+   isn't a real canonical id — enforcing in code what SKILL.md §0.2 already
+   instructed in prose (generate the mission id via `core.identity`'s own
+   public API). Two new tests confirm this, one of which also confirms —
+   honestly, not assumed — that on this actual machine the real preflight
+   refusal (`go: False`) is reached first via the CLI, since this machine
+   can never produce `go: True` for real; the direct `run_one_step()` unit
+   test bypasses that via the same `simulate_hardened_preflight()` pattern
+   used elsewhere to reach the mission_id check specifically.
+4. **Clean, re-confirmed.** Preflight short-circuit: verified top-to-bottom
+   again that no ledger/audit/dispatcher construction can occur before the
+   `go` check. SKILL.md self-compliance: no instruction anywhere constructs
+   `Runtime`/`IdempotencyLedger`/`MissionRunner` directly or calls
+   `_next_index()`. `CodexCliDispatcher`'s constructor already rejects any
+   `sandbox_mode` outside its allowlist regardless of payload content.
+   Exit-code/status coverage: all six `StepStatus` values are explicitly,
+   unambiguously handled in SKILL.md §4.4.
+
+**Re-verification after fixes:** targeted suite
+(`tests/test_route_entrypoint.py`) — **20 passed**, up from 13 (+7: the
+four approval-binding tests, two mission_id tests, and one FixedApprover
+unit test split into two to cover both match and mismatch). Full suite —
+**353 passed, 1 known-environmental failure** (unchanged cause), up from
+346. All fingerprints re-verified present and unchanged; `security/
+scope_guard.py` and `core/idempotency.py` re-confirmed zero-diff;
+`core/mission_runner.py`'s diff re-confirmed to still be exactly the one
+`next_index()` addition from §19.1 — the security fixes in this round
+touched only `core/route_entrypoint.py`, its tests, and SKILL.md.
+
+### 19.6 — Files touched this session (continued)
+
+`core/route_entrypoint.py` (new), `tests/test_route_entrypoint.py` (new),
+`core/mission_runner.py` (one additive function, §19.1), this file. Outside
+this repository: `~/.claude/skills/route/SKILL.md` (rewritten, original
+preserved as `SKILL.md.bak-20260820-pre-mission-runner-wiring`). No other
+file modified. Nothing committed, nothing staged — `HEAD` unchanged at
+`fcc9818` throughout.
+
+---
+
+## 20. Session Update — 2026-08-20 (continued) — Real OS Enforcement Achieved (WSL), Real Dispatch BLOCKED-ENVIRONMENT
+
+**Written later the same session as §18–19**, on explicit owner authorization
+of Decision 1 ("machine hardening / real dispatch") from §19's own recorded
+owner-decision list. Same tagging discipline applies. This section records
+the first time in this project's entire recorded history that
+`kill_switch_os_enforced` and `scope_guard_os_enforced` have been observed
+`True` against a real, unmocked `preflight()` call.
+
+### 20.1 — What was done — [VERIFIED THIS SESSION]
+
+An existing WSL Ubuntu-24.04 environment on this machine (a partial,
+Aug-13 prior deployment rehearsal — real `jarvis` service account uid 999,
+`/usr/sbin/nologin`; root-owned `/etc/jarvis`; `jarvis:jarvis`-owned
+`/srv/jarvis`) was inspected, then brought up to date and corrected, per
+`HARDWARE_RUNBOOK.md` Stages 2–6 followed exactly (not improvised):
+
+- Prior state preserved, not deleted: `/srv/jarvis/app` (stale, missing
+  months of work), `/srv/jarvis/data`, and the old sibling-topology
+  `/srv/jarvis/workspace` renamed to `.bak` paths.
+- Current repository (today's uncommitted Dispatcher/`/route` work
+  included) deployed to a fresh `/srv/jarvis/app`, root:root, 755/644 —
+  confirmed byte-identical to the Windows source via direct `diff -q` on
+  every touched file.
+- `/srv/jarvis/app/workspace` created (jarvis:jarvis) — nested inside `app`,
+  correcting the prior deployment's sibling-topology defect, matching the
+  runbook's current (post-C4) topology invariant.
+- `/etc/jarvis/jarvis.env` written, root:root 644, paths matching the
+  corrected topology.
+- `HARDWARE_RUNBOOK.md` Stage 2's own verification re-run and passed for
+  real: `jarvis` cannot remove `/etc/jarvis/HALT`, cannot create a file in
+  `/etc/jarvis/`, cannot write or create anything in `core/`, but can write
+  its own `workspace/` — all confirmed by direct command, not inferred from
+  permission bits alone.
+- `/etc/jarvis/HALT` cleared **only after explicit operator approval of the
+  exact command**, in a separate turn — the harness's own permission
+  classifier blocked this action twice (once for the initial backup/deploy
+  step, once for the halt-clear itself) independent of conversational
+  authorization; both times the blocked command was reported verbatim and
+  not worked around, per standing instruction, until the operator
+  explicitly approved it.
+
+### 20.2 — Real preflight result — [VERIFIED THIS SESSION]
+
+Run as `jarvis` (not root — `running_as_root: False` genuinely holds),
+against the real deployed code, real environment file:
+
+```
+[ok] kill_switch_os_enforced = True
+[ok] scope_guard_os_enforced = True
+[ok] audit_chain_intact = True
+[ok] autonomy_is_observe = True
+[ok] workspace_nested_under_app = True
+[ok] workspace_writable = True
+[ok] data_writable = True
+[ok] running_as_root = False
+
+Preflight passed. Controls are OS-enforced.
+```
+
+Every prior session in this file reported the first two checks `False`
+("ADVISORY ONLY") on this developer's Windows machine. This is the first
+genuine `go: True` on record for this project.
+
+### 20.3 — Full regression under real enforcement — [VERIFIED THIS SESSION]
+
+`pytest -q` as `jarvis`, inside the hardened deployment: **354 passed, 0
+failed** — notably including `test_symlink_escape_is_blocked`, which fails
+on every Windows session in this file (`SeCreateSymbolicLinkPrivilege`
+missing) and **passes here**, independently confirming that failure's
+classification (Windows-specific, not a code defect) rather than merely
+asserting it. Fingerprints (8/8) re-verified present in the deployed copy.
+`interpreter_trace`: 0 CRITICAL, 0 HIGH — unchanged. Real audit status
+after all of the above: `intact: True, rows: 0, tip: genesis` — clean, no
+unexpected writes.
+
+### 20.4 — Real Codex CLI dispatch — BLOCKED, ENVIRONMENT, explicitly not attempted
+
+Not FAILED. Not VERIFIED. **UNVERIFIED / BLOCKED**, by explicit final
+operator instruction, after a concrete diagnosis:
+
+- No native Linux Codex CLI could be installed in this WSL environment —
+  outbound HTTPS to the npm registry times out at the TLS-handshake stage
+  (`curl -v` confirmed DNS resolution succeeds, the TCP connection opens,
+  then the connection times out — some network/firewall layer between this
+  WSL instance and the registry, not a JARVIS-side issue).
+- The Windows-installed `codex.exe` is reachable from a Linux Python
+  `subprocess.run()` call via WSL interop (confirmed: `codex --version`
+  returns real `rc=0` output) — but `CodexCliDispatcher`'s `workdir` must be
+  a real, Linux-visible path for its own construction-time validation, and
+  there is no established, verifiable guarantee that the same path string,
+  passed as `-C` to a native Windows process, resolves to the same WSL
+  directory. Attempting the dispatch anyway would mean an unverified path
+  resolution stacked on top of the already-disclosed unlimited-write
+  containment gap.
+- The operator's own authorization for this work explicitly named this
+  exact situation ("the WSL/Windows Codex boundary cannot be verified
+  safely") as a stop condition. Recognized as such and stopped, rather than
+  guessing at the resolution or forcing a real, uncontrolled dispatch to
+  find out empirically.
+- Explicit final instruction received and followed: do not pursue
+  alternate installation methods, do not attempt to bypass the WSL/Windows
+  boundary, do not weaken any safety control, do not attempt an unverified
+  dispatch. This item is closed as BLOCKED-ENVIRONMENT for this session;
+  reopening it (a different network path for a native install, or a
+  verified WSL/Windows path-translation mechanism) is a future decision,
+  not something defaulted into here.
+
+### 20.5 — An environmental quirk found and disclosed, not silently worked around
+
+`sudo -u jarvis` / `su jarvis -c` inside a `wsl.exe -u root -- bash -c '...'`
+invocation chain does not propagate the wrapped command's exit code back to
+the outer shell — confirmed independent of any JARVIS code (`sudo -u jarvis
+/bin/false` and a plain `su -s /bin/bash jarvis -c "exit 42"` both reported
+exit 0 to the caller). All verification in §20.2–20.3 relies on parsing the
+actual stdout report content (the real `preflight()`/`pytest` output), not
+on shell exit codes, for this reason. Separately, a Windows git-bash
+path-mangling issue silently no-op'd a first `rm -f /etc/jarvis/HALT`
+attempt (the raw `/etc/jarvis/HALT` argument was translated to a
+nonexistent Windows path before reaching `wsl.exe`) — caught by checking
+the file's timestamp afterward rather than trusting the command's own
+(clean) exit status, and corrected by wrapping the command in `bash -c`.
+
+### 20.6 — Owner decisions, reconciled at close of this session
+
+1. **Machine hardening / real dispatch (original Decision 1):** resolved.
+   Hardening itself succeeded fully (§20.2–20.3). Real dispatch specifically
+   is closed as BLOCKED-ENVIRONMENT, explicitly not to be reopened via
+   alternate installation or boundary-crossing per the operator's final
+   instruction (§20.4) — reopening it is a distinct future decision.
+2. **Timeout/orphan-process gap (Decision 2):** unchanged, still open, not
+   addressed this session.
+3. **Commit state (Decision 3):** unchanged, still open, not addressed this
+   session.
+
+### 20.7 — What was touched, and what was not
+
+WSL side: `/srv/jarvis/app` (redeployed), `/srv/jarvis/app/workspace`
+(created), `/etc/jarvis/jarvis.env` (created), `/etc/jarvis/HALT` (cleared,
+with explicit operator approval of the exact command). Prior WSL state
+preserved at `/srv/jarvis/app.bak--stale-aug13`, `/srv/jarvis/data.bak-`,
+`/srv/jarvis/workspace.bak--sibling-topology`.
+
+Windows repository side: **nothing.** `git status`/`HEAD` confirmed
+identical before and after this entire WSL exercise — `fcc9818`, same six
+changed/new files as §19.6, same two harmless lock-file leftovers. This
+file (`HANDOVER.md`) is the only Windows-side file this section's own
+authoring modifies.

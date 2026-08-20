@@ -1432,6 +1432,18 @@ class MissionRunner:
             return UNDECLARED_RISK_TIER
 
 
+def next_index(step: Step, index: int, outcome: StepOutcome, total: int) -> Optional[int]:
+    """Public wrapper for `MissionRunner._next_index()` — the identical
+    branch-selection logic `run()` uses internally, exposed so an external
+    per-step orchestrator (e.g. `core/route_entrypoint.py`, which must drive
+    steps one at a time to interleave real human approval between them, and
+    so cannot simply call `run()`) follows the exact same semantics rather
+    than a hand-rolled copy that could silently diverge from `run()`'s own.
+    Delegates entirely; adds no logic of its own.
+    """
+    return MissionRunner._next_index(step, index, outcome, total)
+
+
 def ledger_path(rt: Any) -> str:
     """Ratified location for the execution-intent ledger: JARVIS_DATA/jarvis_intent.db.
 

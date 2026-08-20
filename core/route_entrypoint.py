@@ -1,0 +1,279 @@
+"""
+route_entrypoint — the real, code-enforced replacement for the `/route` skill's
+former prose gate-reenactment. Drives exactly one step of a mission per
+process invocation: `python -m core.route_entrypoint` with one JSON payload
+on stdin, one JSON result on stdout. `~/.claude/skills/route/SKILL.md` is the
+orchestration that drives this, step by step, across a validated plan.
+
+Why one step per process, not the whole plan
+-----------------------------------------------
+`MissionRunner.run()` walks an entire validated plan in one call, but its
+single injected `approver` has no way to pause mid-run and obtain a *fresh*
+human decision for a Tier-3 step it wasn't expecting — that requires
+`AskUserQuestion`, which exists only in the interactive session invoking this
+script, not inside a spawned Python subprocess. So this entry point calls
+`MissionRunner.run_step()` for exactly one step, with any Tier-3 approval
+decision *pre-obtained* by the caller (`/route`, via a real `AskUserQuestion`
+call) before this process starts, passed in as `payload["approval"]`. Branch
+traversal (`on_success`/`on_failure`/`next`) is therefore the orchestrator's
+job too — `core.mission_runner.next_index()` is the same branch-selection
+logic `run()` uses internally, exposed publicly so the orchestrator follows
+it exactly rather than a hand-rolled copy.
+
+What this script owns vs. what MissionRunner owns
+-----------------------------------------------------
+Every safety-relevant decision — halt, autonomy, scope, per-step approval
+binding, recovery, idempotency, audit — is made by the real `MissionRunner`/
+`Runtime` code, exactly as it exists, with no override parameter added
+here. This script owns exactly four things beyond that:
+
+  1. The preflight hard-stop (`rt.preflight()`), checked here in code before
+     anything else is constructed — not left to prose that a future caller
+     could forget. If `go` is `False`, this process refuses to construct a
+     ledger, a dispatcher, or a `MissionRunner` at all.
+  2. Constructing a `CodexCliDispatcher` from fixed, operator-supplied
+     configuration (the top-level `dispatcher` payload key) — never from the
+     step itself. See `build_dispatcher()`.
+  3. Binding a pre-obtained Tier-3 approval to the specific step it was
+     obtained for (`FixedApprover`) — the one thing `_approval_binding()`
+     inside `MissionRunner` cannot do, because it recheck­s step *content*
+     within a single call, not correspondence between what a human saw in a
+     separate `AskUserQuestion` call and what this process was told to
+     dispatch. See `FixedApprover`'s docstring — this exists because an
+     earlier version of this file got it wrong (adversarial review,
+     2026-08-20).
+  4. JSON in/out, so `/route` can drive this as a subprocess and parse the
+     result.
+
+Recovery-type steps (a `service` field present) are refused before dispatch
+by `MissionRunner`'s own existing behavior when `health_check=None` — this
+script always passes `health_check=None`. Per the explicit Tier-1
+milestone-1 scope decision, recovery-bearing steps are out of scope for this
+milestone; this is enforced by the existing gate, not a new check.
+
+Payload (stdin, one JSON object)
+-----------------------------------
+    {
+      "mission_id": str,
+      "index": int,
+      "total_steps": int,             # for next_index()'s bounds check
+      "step": {...},                  # the Step dict, exactly as validated
+      "approval": {
+        "approved": bool, "note": str,
+        "step_id": str                # REQUIRED — the canonical
+                                       #   step_id_for() value of the step
+                                       #   this approval was actually
+                                       #   obtained for. Mismatched or
+                                       #   missing => refused, fail-closed.
+                                       #   See FixedApprover's docstring.
+      } | null,
+      "dispatcher": {
+        "codex_bin": str,             # default "codex"
+        "sandbox_mode": str,          # default "workspace-write"
+        "model": str | null,
+        "timeout_seconds": number     # default 600
+      } | null
+    }
+
+Output (stdout, one JSON object)
+-------------------------------------
+Always printed once the process has a `preflight` report, whether or not the
+step dispatched:
+
+    {
+      "preflight": {...},             # rt.preflight()'s full report
+      "dispatched": bool,             # False means: refused before MissionRunner
+                                       #   was even constructed (preflight only)
+      "index": int, "step_id": str, "correlation_id": str,
+      "status": str, "reason": str, "risk_tier": int,
+      "result": <json-safe>, "error": str | null,
+      "next_index": int | null
+    }
+
+`dispatched: False` payloads omit every key past `preflight` — there is
+nothing else to report, because nothing else was constructed.
+
+Exit codes
+--------------
+    0  — ran to completion (regardless of step status; FAILED/DENIED/BLOCKED
+         are legitimate step outcomes, not process failures)
+    2  — preflight refused (go=False)
+    3  — malformed payload (bad JSON, missing a required field)
+    4  — SystemHalted raised (kill switch tripped mid-call)
+    5  — mission_id failed core.identity validation
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any, Dict, Optional
+
+from core.bootstrap import Runtime
+from core.codex_cli_dispatcher import CodexCliDispatcher
+from core.identity import IdMode, InvalidId, validate
+from core.idempotency import IdempotencyLedger
+from core.mission_runner import (
+    MissionRunner, Step, StepOutcome, ledger_path, next_index, step_id_for,
+)
+from core.safety import SystemHalted
+
+
+class FixedApprover:
+    """An `Approver` backed by a single, pre-obtained human decision, bound
+    to the specific step it was obtained for.
+
+    The decision must already be real — obtained by `/route` calling
+    `AskUserQuestion` (or an equivalent explicit pause) *before* invoking
+    this process. A spawned Python subprocess has no way to pause and ask a
+    human anything itself, so this class performs no interaction; it only
+    carries the answer across the process boundary.
+
+    Adversarial review (2026-08-20) found the first version of this class
+    ignored `step` entirely, returning its pre-baked decision unconditionally
+    regardless of which step it was handed. Nothing then prevented an
+    approval obtained for one step from being attached — by an orchestrator
+    bug, or a confused/adversarially-steered session following stale or
+    manipulated mission context — to the payload for a DIFFERENT, more
+    consequential step. `_approval_binding()`'s recheck in
+    `core/mission_runner.py` cannot catch this by itself: it detects a step
+    mutated *during* one `run_step()` call (approval-time and dispatch-time
+    are effectively simultaneous in this one-step-per-process design), not a
+    mismatch between what a human actually saw in `AskUserQuestion` and what
+    this process was told to dispatch.
+
+    Fixed by requiring the approval to carry the canonical `step_id_for()`
+    value it was obtained for, and refusing — fail-closed, not raising —
+    whenever the step actually handed to `__call__` doesn't match. This
+    reuses the same identity `IdempotencyLedger` and `AuditLog` already key
+    on; it is not a new id scheme. The check happens inside `__call__`
+    itself (not only where this class is constructed) so it stays correct
+    even if a future caller wires this class up differently.
+    """
+
+    def __init__(self, approved: bool, note: str, bound_step_id: Optional[str], index: int) -> None:
+        self._approved = bool(approved)
+        self._note = str(note)
+        self._bound_step_id = bound_step_id
+        self._index = index
+
+    def __call__(self, step: Step, reasons):
+        actual_step_id = step_id_for(step, self._index)
+        if not self._bound_step_id or actual_step_id != self._bound_step_id:
+            return False, (
+                f"approval step_id mismatch: this approval was obtained for "
+                f"step_id={self._bound_step_id!r}, but the step being "
+                f"dispatched resolves to step_id={actual_step_id!r}. "
+                f"Refusing rather than trusting the caller."
+            )
+        return self._approved, self._note
+
+
+def build_dispatcher(rt: Any, config: Optional[Dict[str, Any]]) -> CodexCliDispatcher:
+    """The only place a `CodexCliDispatcher` is constructed for `/route`.
+
+    `workdir`/`app_root` come from `rt.workspace`/`rt.app` — the same
+    operator-controlled environment variables `Runtime` itself is built from
+    (`core/bootstrap.py`) — never from the step or any per-step data. Only
+    `codex_bin`/`sandbox_mode`/`model`/`timeout_seconds` are
+    caller-configurable, and only via the top-level `dispatcher` payload
+    key, never per-step.
+    """
+    config = config or {}
+    return CodexCliDispatcher(
+        codex_bin=config.get("codex_bin", "codex"),
+        workdir=rt.workspace,
+        app_root=rt.app,
+        sandbox_mode=config.get("sandbox_mode", "workspace-write"),
+        model=config.get("model"),
+        timeout_seconds=float(config.get("timeout_seconds", 600.0)),
+    )
+
+
+def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str, Any]:
+    """The testable core. `rt` is normally `None` in production — a fresh
+    `Runtime()` is built from the environment; tests inject a pre-built `rt`
+    pointed at a throwaway environment instead of monkeypatching globals.
+    """
+    if rt is None:
+        rt = Runtime()
+
+    preflight = rt.preflight()
+    if not preflight["go"]:
+        return {"preflight": preflight, "dispatched": False}
+
+    mission_id = payload["mission_id"]
+    # Fail closed on a malformed/arbitrary mission_id rather than accepting
+    # any string: a colliding or malformed id would still fail closed at the
+    # ledger (no double-execution), but could muddy audit correlation ids
+    # across unrelated missions (adversarial review, 2026-08-20). SKILL.md
+    # §0.2 already instructs generating this via core.identity's own public
+    # API — this enforces that in code rather than trusting the prose.
+    validate(mission_id, IdMode.STRICT, field="mission_id")
+    index = int(payload.get("index", 0))
+    step: Step = payload["step"]
+    total_steps = int(payload.get("total_steps", index + 1))
+
+    approval = payload.get("approval")
+    approver = (
+        FixedApprover(
+            approval["approved"], approval.get("note", ""),
+            approval.get("step_id"), index,
+        )
+        if approval else None
+    )
+
+    ledger = IdempotencyLedger(ledger_path(rt))
+    try:
+        dispatcher = build_dispatcher(rt, payload.get("dispatcher"))
+        runner = MissionRunner(
+            rt, mission_id, dispatcher,
+            ledger=ledger, approver=approver, health_check=None,
+            actor="route",
+        )
+        outcome: StepOutcome = runner.run_step(step, index)
+    finally:
+        ledger.close()
+
+    nxt = next_index(step, index, outcome, total_steps)
+    return {
+        "preflight": preflight,
+        "dispatched": True,
+        "index": outcome.index,
+        "step_id": outcome.step_id,
+        "correlation_id": outcome.correlation_id,
+        "status": outcome.status.value,
+        "reason": outcome.reason,
+        "risk_tier": outcome.risk_tier,
+        "result": outcome.result,
+        "error": outcome.error,
+        "next_index": nxt,
+    }
+
+
+def main(argv=None) -> int:
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        print(json.dumps({"error": f"malformed JSON payload: {exc}"}))
+        return 3
+    if not isinstance(payload, dict) or "mission_id" not in payload or "step" not in payload:
+        print(json.dumps({"error": "payload must be an object including 'mission_id' and 'step'"}))
+        return 3
+
+    try:
+        result = run_one_step(payload)
+    except SystemHalted as exc:
+        print(json.dumps({"error": f"SystemHalted: {exc}", "halted": True}))
+        return 4
+    except InvalidId as exc:
+        print(json.dumps({"error": f"invalid mission_id: {exc}"}))
+        return 5
+
+    print(json.dumps(result, default=str))
+    return 0 if result.get("dispatched", False) else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
