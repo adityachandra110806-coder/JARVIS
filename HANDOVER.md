@@ -2939,3 +2939,303 @@ identical before and after this entire WSL exercise — `fcc9818`, same six
 changed/new files as §19.6, same two harmless lock-file leftovers. This
 file (`HANDOVER.md`) is the only Windows-side file this section's own
 authoring modifies.
+
+---
+
+## 21. Session Update — 2026-08-21 — Product Tier-1 Capability #2 (Code Writing/Execution/Debugging): Reconnaissance + Authorized WSL/Windows Codex Boundary Probe, BLOCKED-ENVIRONMENT Re-confirmed and Sharpened
+
+**Written in a further, later Claude Code session than §18–20.** Scope for
+this session, per explicit task instructions, was Product Tier-1 Capability
+#2 specifically — not a reopening of H0 (certified closed at `0aec86f`, per
+`§15`/this project's memory record) and not a redefinition of Product Tier
+1. Same tagging discipline applies throughout. **No production code was
+written or modified this session.** This section is reconnaissance plus one
+narrowly-authorized, read-only probe.
+
+### 21.1 — Starting state — [VERIFIED THIS SESSION]
+
+`HEAD` at session start: `0aec86f` ("Tier-1 Dispatcher: CodexCliDispatcher
+and /route -> MissionRunner wiring"), confirmed the commit that made §18–19's
+work (`core/codex_cli_dispatcher.py`, `core/route_entrypoint.py`, their
+tests, and this file's §18–20) durable — previously "frozen, not committed"
+per §18.8/§19.6/§20.7, now on `HEAD`. Working tree clean except the same
+two harmless untracked pytest lock-file leftovers already present at the
+start of prior sessions (`.pytest_tmp_codex_b5_lock_audit_20260818/`,
+`.pytest_tmp_codex_b5_lock_full_20260818/`) — not touched this session.
+
+### 21.2 — Re-verified: real OS enforcement is still live in WSL — [VERIFIED THIS SESSION]
+
+Ran `python -m core.bootstrap preflight` for real, as `jarvis`, against the
+still-deployed `/srv/jarvis/app` in WSL `Ubuntu-24.04` (the same hardened
+deployment §20 created):
+
+```
+halted:   False
+autonomy: OBSERVE
+kill_switch_os_enforced = True
+scope_guard_os_enforced = True
+audit_chain_intact = True
+autonomy_is_observe = True
+workspace_nested_under_app = True
+workspace_writable = True
+data_writable = True
+running_as_root = False
+
+Preflight passed. Controls are OS-enforced.
+```
+
+This is a real, live `go=True` host, unchanged from §20.2, still standing
+today. HALT remains cleared (absent), matching §20.1's end state; not
+altered this session.
+
+### 21.3 — Re-verified: the npm-registry network block is still present — [VERIFIED THIS SESSION]
+
+`curl -sS -m 8 https://registry.npmjs.org/` from `Ubuntu-24.04` (as root):
+connection times out after 8s (`http_code=000`) — same class of failure
+§20.4 reported (TCP-level, not a JARVIS-side issue). No native Linux Codex
+CLI is installed there. `wsl -l -v` confirms two distros exist on this
+machine: `Ubuntu-24.04` (the hardened deployment; currently `Stopped` between
+invocations, started on demand) and a separate, unrelated `Ubuntu` (default,
+`Running`) with no JARVIS deployment on it — not investigated further, out
+of scope.
+
+### 21.4 — New this session: an authorized, narrow, read-only probe into the WSL/Windows Codex boundary — [VERIFIED THIS SESSION]
+
+§20.4 left this boundary as "unverified", closed pending a future explicit
+decision. This session's task instructions permitted reassessing it
+objectively but required stopping and asking before reopening it. The
+operator was asked directly (not decided unilaterally) and authorized
+exactly one thing: *a read-only, no-cost, no-LLM-call probe* — no real
+`codex exec` dispatch. What was actually run, in order:
+
+1. **Windows-native Codex confirmed present and independently runnable:**
+   `codex --version` → `codex-cli 0.147.0`, at
+   `C:\Users\DELL\AppData\Roaming\npm\codex`. `codex --help` / `codex exec
+   --help` enumerated the real CLI surface, including a global `-C, --cd
+   <DIR>` flag ("Tell the agent to use the specified directory as its
+   working root") — confirming `CodexCliDispatcher`'s `-C` usage targets a
+   real flag, not an assumed one.
+2. **`--help` cannot be used to probe `-C` resolution:** confirmed directly —
+   a nonexistent `-C` path and a real one produce byte-identical `--help`
+   output (clap prints help and exits before any directory validation). This
+   ruled out the cheapest possible test.
+3. **`codex sandbox` (a genuinely no-network, no-LLM-call subcommand that
+   actually executes a real local command under `-C`) was tried as the next
+   cheapest option, and abandoned as out of scope:** it requires a
+   `--permission-profile` backed by a `[permissions]` table in
+   `~/.codex/config.toml` that is not configured on this machine. Pursuing
+   that would mean configuring Codex's own permissions system — judged to be
+   scope creep beyond "read-only probe" and not attempted.
+4. **The probe that was actually run:** isolated the exact mechanism
+   `CodexCliDispatcher.__call__` depends on —
+   `subprocess.run(argv, cwd=self.workdir, shell=False)` — using a disposable
+   directory (`/tmp/codex_boundary_probe` inside `Ubuntu-24.04`, created and
+   `chown`'d to `jarvis`; **not** the real `/srv/jarvis/app/workspace`) and a
+   trivial Windows-native target (`cmd.exe`) instead of Codex itself, run as
+   `jarvis` via `python3` (already present in the image). Result, run twice
+   (once with a heredoc that a nested-shell-quoting bug corrupted — discarded
+   as invalid, not reported as a finding; re-run cleanly as a real file
+   copied in via the `/mnt/c` mount):
+   - `subprocess.run(cwd=<wsl_path>)` targeting a bare `cmd.exe` raised
+     `FileNotFoundError: 'cmd.exe'` — Python's `subprocess` (unlike an
+     interactive `bash` prompt) does not resolve a bare Windows executable
+     name through WSL interop; it needs an explicit path.
+   - The disposable probe directory itself was found gone
+     (`FileNotFoundError` even for the *directory*, confirmed independently
+     from the WSL side with a plain `ls`) between two separate `wsl -d
+     Ubuntu-24.04 ...` invocations a few commands apart — `/tmp` did not
+     persist. Read as WSL's lightweight VM reclaiming state between
+     separate `wsl.exe` invocations that don't share one live session, not
+     as a JARVIS defect; recorded because it is a real, observed fact about
+     this host's WSL behavior, not because it was expected.
+5. **A structural fact found by direct inspection, independent of the
+   subprocess tests above:** `file` and `cat` on
+   `C:\Users\DELL\AppData\Roaming\npm\codex` show it is a **POSIX shell
+   script** (`#!/bin/sh`), not a compiled `.exe` — it `exec`s `node` (or
+   `$basedir/node`) against
+   `node_modules/@openai/codex/bin/codex.js`. `codex.cmd` (batch) and
+   `codex.ps1` (PowerShell) are the other two npm-generated shims; none of
+   the three is a standalone Win32 PE binary. `CodexCliDispatcher` is built
+   for exactly one shape: a `shell=False` `subprocess.run` of a single bare
+   executable name (`codex_bin`, default `"codex"`) plus a `--` separator —
+   a shape a multi-hop shell-script-to-`node.exe`-to-JS-file chain does not
+   present as a single resolvable target from inside WSL the way a real
+   `codex.exe` would have.
+
+### 21.5 — What this probe establishes, stated at the strength the evidence actually supports
+
+**This is INSPECTED evidence, not a full VERIFIED/FAILED determination of
+every possible WSL-to-Windows invocation shape.** What it does establish,
+directly and reproducibly:
+
+- The specific mechanism `CodexCliDispatcher` actually uses
+  (`subprocess.run([bare_name, ...], cwd=path, shell=False)`) does not work
+  unmodified against a bare Windows executable name from inside this WSL
+  environment — confirmed with a trivial, unrelated Windows binary
+  (`cmd.exe`), isolating the finding from any Codex-specific quirk.
+- The specific Windows Codex install on this machine is not a single PE
+  binary at all, so even a *modified* dispatcher pointed at a full
+  `/mnt/c/...` path to the top-level `codex` file would be launching a
+  POSIX shell script under WSL's own native `/bin/sh` (not Windows
+  interop for that first hop), which then needs its own `node` lookup to
+  resolve correctly across the same boundary — an additional, compounding
+  uncertainty this probe did not attempt to resolve, per the operator's
+  scope limit on this probe.
+- §20.4's original description ("cannot be verified safely") is
+  superseded, not merely repeated, by this session's finding: the boundary
+  is not simply *unverified*, it is now positively known to fail for the
+  exact invocation shape `CodexCliDispatcher` uses, for a reason
+  (shell-script/`node.exe` chain, no bare-name interop resolution via
+  Python's `subprocess`) that a path-translation fix alone would not
+  resolve.
+
+### 21.6 — Owner decision, made explicitly, not implicitly
+
+Presented to the operator directly (`AskUserQuestion`, twice — once before
+the probe to authorize it narrowly, once after with the actual findings) per
+this session's task instructions: *"if a new decision would be required to
+reopen the previously accepted Codex limitation, stop and report that
+decision instead of making it implicitly."* Both times the operator decided
+explicitly rather than this session assuming a default:　first, authorize
+exactly the narrow read-only probe (not a full dispatch attempt, not an
+alternate-install attempt); second, after seeing the probe's results,
+**certify BLOCKED-ENVIRONMENT and stop** rather than pursue a Linux-native
+Codex install through a different network path, or pursue the `node.exe`
+route explicitly. Both alternatives were offered and both were declined by
+the operator in favor of stopping here.
+
+### 21.7 — Cleanup — [VERIFIED THIS SESSION]
+
+The disposable probe script (`.codex_boundary_probe.py`, written to the repo
+root temporarily so WSL's `python3` could read it via the `/mnt/c` mount)
+was deleted after use. The disposable WSL directory
+(`/tmp/codex_boundary_probe`) was removed. `git status --short
+--untracked-files=all` confirmed clean afterward — only the same two
+pre-existing pytest lock-file leftovers from before this session remain,
+unchanged. No file inside `/srv/jarvis/app` (the real hardened deployment)
+was touched by this probe; it operated entirely in a disposable `/tmp`
+directory, per this project's own standing practice of not testing against
+the production-designated workspace when a throwaway location suffices.
+
+### 21.8 — Capability #2 status at close of this session
+
+**IMPLEMENTED — REAL-WORLD VERIFICATION PENDING** for the JARVIS-native
+chain itself (`/route` → `MissionRunner` → safety gates → `CodexCliDispatcher`
+→ `route_entrypoint.py`): this is real, committed, tested (unit +
+integration against a real subprocess boundary + two rounds of independent
+adversarial review, §18.4/§19.4–19.5), not simulated-only code.
+
+**Real Codex dispatch specifically: BLOCKED-ENVIRONMENT / UNVERIFIED** — not
+FAILED (the implemented capability itself was never exercised under valid
+conditions to fail; no environment on this machine currently offers both
+real OS enforcement and a reachable Codex binary at once to even attempt
+it), and not silently reclassified as VERIFIED. This is a sharper, more
+specific version of §20.4's finding, arrived at by direct evidence rather
+than by re-asserting the prior session's classification unchanged.
+
+**Nothing was committed this session.** `HEAD` remains `0aec86f`. This
+section is this session's only modification to the Windows-side repository,
+per the same practice §17–20 already established for `HANDOVER.md`.
+
+---
+
+## 22. Session Update — 2026-08-24/25 — Campaign: F-C2-3, F-C9-6 Tier Resolution; C5 Atomic write_file + Crash-Mid-Write Consistency; C6 Recovery/Replay Documentation
+
+**Written in a further, later Claude Code session than §21.** Direct
+operator delegation of decision authority over F-C2-3 and F-C9-6
+specifically (confirmed in-session via an explicit choice, not inferred
+from prose or by analogy) authorized resolving both Tier classifications
+this session. Separately, the operator confirmed that /route's mission-step
+dispatch pipeline (`core/route_entrypoint.py` → `CodexCliDispatcher`) is
+architecturally scoped to runtime capability actions inside `rt.workspace`
+and has no path to editing this repository's own source — so Tasks A/B/D/E
+below were done as ordinary git-tracked source edits, not `/route`
+dispatches. Committed as `aec21f1`.
+
+### 22.1 — F-C2-3 RESOLVED: `run_python` → `risk_tier: 3` — [VERIFIED THIS SESSION]
+
+Distinct from, not a repeat of, the 2026-08-23 self-inferred attempt that
+was correctly reverted the same day (`C2-CODEEXEC-1.0.md` §5) — that
+attempt failed because an implementer inferred the Tier from `CLAUDE.md`'s
+undefined "critical" catch-all, not because Tier 3 was the wrong answer.
+This time a real operator made the call directly, in-session. All three
+`run_python` call sites in `capabilities/demo_harness.py` now declare
+`risk_tier: 3`; `_demo_approver` plumbing threaded through `run_project()`
+so approved dispatch still completes end to end; new
+`demo_run_python_unattended_is_correctly_refused_at_tier_3` proves
+unattended dispatch is genuinely refused. Recorded formally in
+`capabilities/local_dispatcher.py`'s new `DECISION_RECORD` constant,
+matching `core/recovery_authorization.py`'s existing Part 7 Decisions Log
+pattern.
+
+### 22.2 — F-C9-6 RESOLVED: `schedule_task` → `risk_tier: 3`, `unschedule_task`/`check_task_exists` → `risk_tier: 1` — [VERIFIED THIS SESSION]
+
+Same operator-delegation basis as §22.1, same distinction from the
+2026-08-23 reverted attempt (which had borrowed F-C2-3's then-invalid
+reasoning by analogy). New
+`demo_schedule_task_unattended_is_correctly_refused_at_tier_3` proves
+unattended refusal AND positively confirms via `check_task_exists` that no
+real OS task was created — not just that the step outcome says "refused."
+
+### 22.3 — C5 Task D: atomic `write_file` — [VERIFIED THIS SESSION]
+
+Real, previously-existing defect: `capabilities/local_dispatcher.py`'s
+`write_file` opened `target` directly in truncate mode
+(`open(target, "w")`), so any failure between that `open()` and the write
+completing left a truncated/partial file at `target`. Fixed: write to a
+sibling temp file in the same directory (`tempfile.mkstemp`), `fsync`, then
+`os.replace()` — atomic on both POSIX and Windows, never a cross-filesystem
+copy. Two new tests: one simulates a crash via a failing `os.fsync` and
+confirms the original file survives fully intact, not truncated; one pins
+that `os.replace` is the actual mechanism used, on a same-directory temp
+file.
+
+### 22.4 — C5 Task C: crash-mid-write ledger/file consistency — [VERIFIED THIS SESSION]
+
+Closes the real, previously-documented gap in `C5-FS-1.0.md` dimension 6
+("not independently exercised against a crash mid-`write_file`... is the
+ledger state consistent with a possibly-truncated file?"). New integration
+test drives `IdempotencyLedger.begin()` then simulates a crash mid-dispatch
+(same failing-`fsync` technique as §22.3), and proves the ledger's
+`IN_FLIGHT` record and the file on disk never disagree in a way that would
+make a resume decision unsafe — the file is always fully-original or
+fully-new, never a hybrid, so `resume_action()` can correctly escalate or
+verify rather than guess.
+
+### 22.5 — C6 Task E: `fetch_and_extract` recovery/replay documentation — [VERIFIED THIS SESSION]
+
+Documentation only, no new mechanism, matching the task's own scope.
+`C6-RESEARCH-1.0.md` dimensions 6/7 previously read "genuinely
+undecided/undocumented." `capabilities/research.py`'s `fetch_and_extract()`
+now states the design decision explicitly: it is stateless/single-shot by
+construction (a partial response is never returned — only a complete
+`FetchResult` or an exception), replay/dedup ownership belongs to
+`IdempotencyLedger` one layer up, and the "safe to retry" claim for
+`web_fetch` steps holds only insofar as the target URL's server actually
+treats GET as read-only — something this module cannot verify.
+
+### 22.6 — Test evidence — [VERIFIED THIS SESSION]
+
+Full hermetic suite: `562 passed, 1 skipped, 5 deselected`. The one
+pre-existing failure seen throughout this session
+(`tests/test_h0.py::test_symlink_escape_is_blocked`, `WinError 1314`,
+Windows denying `SeCreateSymbolicLinkPrivilege` to this non-admin account)
+is unrelated to this campaign — confirmed via `git blame` that the failing
+line dates to commit `55580f5` (2026-08-14), ten days before this campaign
+began, and `git status` confirms `tests/test_h0.py` was never touched this
+session. `python -m capabilities.demo_harness` re-run end to end: all
+demos, including both new unattended-refusal cases, completed with real
+`MissionRunner` execution.
+
+### 22.7 — Commit scope — [VERIFIED THIS SESSION]
+
+Committed as `aec21f1`: `capabilities/demo_harness.py`,
+`capabilities/local_dispatcher.py`, `capabilities/tests/
+test_local_dispatcher.py`, `capabilities/research.py` (new),
+`C2-CODEEXEC-1.0.md`, `C6-RESEARCH-1.0.md`, `C9-SCHEDULING-1.0.md`,
+`GOVERNANCE_MAP.md` (all four new) — 8 files, 2889 insertions(+),
+33 deletions(-). This file (`HANDOVER.md`) was deliberately left OUT of
+that commit: its pending changes at the time (§21) were unrelated,
+earlier-session content, and bundling them under this campaign's commit
+message would have misattributed them. §22 (this section) is written and
+committed separately.
