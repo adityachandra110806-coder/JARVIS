@@ -1,0 +1,288 @@
+"""Internet research — Capability #6 MMI.
+
+Real HTTP retrieval over the real network (stdlib `urllib.request` only —
+no new dependency needed for this one). Per the campaign directive's
+security boundary: all retrieved content is treated as UNTRUSTED DATA only
+— extracted and returned as plain text, never executed, never eval'd,
+never fed anywhere that would let a fetched page's content be interpreted
+as instructions. This module does not talk to any planner/LLM; it exists
+to prove genuine external retrieval works and to give a real, safe primitive
+a future planner-facing tool could call.
+
+F-C6-2 SSRF protection (RESOLVED, 2026-08-23, TRUTH-FIRST CERTIFICATION
+CAMPAIGN): `fetch_and_extract()` now resolves the URL's hostname and
+refuses to connect if any resolved address is private/loopback/link-local/
+reserved/multicast/unspecified (`_check_url_is_not_ssrf_target`, via
+`ipaddress`'s own `is_private`/`is_loopback`/etc. classifiers — not a
+hand-maintained CIDR list). The SAME check re-runs on every HTTP redirect
+hop (`_SSRFSafeRedirectHandler`) so a public URL that redirects to an
+internal address is refused mid-fetch, not just at the start. Default is
+deny; `allow_private_networks=True` is the explicit, named opt-out this
+module's own hermetic tests use to reach their local test servers — the
+opt-out is a real parameter with a real caller (tests), not a bypass that
+exists for no reason.
+
+Known, real, deliberately UNFIXED residual gap (do not overstate what the
+above closes): this is resolve-then-check, not connection pinning — a DNS
+answer that is public at resolve time and private at TCP-connect time
+(classic DNS-rebinding TOCTOU) is NOT defended against, because
+`urllib.request` resolves again internally at connect time and this module
+does not control that connection at the socket level. Closing that
+requires connecting directly to the already-validated IP while still
+presenting the correct Host header/SNI — a materially larger change
+(a custom `HTTPConnection`/`HTTPSConnection` subclass) not attempted here.
+Flag before this module is ever exposed to an adversary capable of
+controlling DNS answers between resolve and connect.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+import socket
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from html.parser import HTMLParser
+
+_READ_CHUNK_BYTES = 65536
+_DEFAULT_MAX_RESPONSE_BYTES = 10_000_000  # 10 MB
+
+
+class ResearchError(RuntimeError):
+    pass
+
+
+def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def _check_url_is_not_ssrf_target(url: str, allow_private_networks: bool) -> None:
+    if allow_private_networks:
+        return
+    host = urllib.parse.urlparse(url).hostname
+    if not host:
+        raise ResearchError(f"cannot determine host for {url!r}")
+    try:
+        addrinfos = socket.getaddrinfo(host, None)
+    except socket.gaierror as exc:
+        raise ResearchError(f"DNS resolution failed for host {host!r}: {exc}") from exc
+    for _family, _type, _proto, _canonname, sockaddr in addrinfos:
+        ip = ipaddress.ip_address(sockaddr[0])
+        if _is_blocked_ip(ip):
+            raise ResearchError(
+                f"refusing to fetch {url!r}: host {host!r} resolves to "
+                f"{ip} (private/loopback/link-local/reserved/multicast — "
+                f"SSRF protection). Pass allow_private_networks=True to "
+                f"override for a known-trusted internal target."
+            )
+
+
+class _SSRFSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-runs the same SSRF check on every redirect hop. Without this, a
+    URL that passes the initial check could redirect to an internal
+    address and `urllib`'s default redirect handling would follow it with
+    no re-validation at all."""
+
+    def __init__(self, allow_private_networks: bool) -> None:
+        self._allow_private_networks = allow_private_networks
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith(("http://", "https://")):
+            raise ResearchError(f"refusing redirect to non-http(s) url: {newurl!r}")
+        _check_url_is_not_ssrf_target(newurl, self._allow_private_networks)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class _TextExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.title = ""
+        self._in_title = False
+        self._in_script_or_style = False
+        self._text_parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "title":
+            self._in_title = True
+        if tag in ("script", "style"):
+            self._in_script_or_style = True
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+        if tag in ("script", "style"):
+            self._in_script_or_style = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+        elif not self._in_script_or_style:
+            stripped = data.strip()
+            if stripped:
+                self._text_parts.append(stripped)
+
+    @property
+    def text(self) -> str:
+        return " ".join(self._text_parts)
+
+
+@dataclass
+class FetchResult:
+    url: str
+    status: int
+    title: str
+    text_excerpt: str
+    byte_count: int
+
+
+def fetch_and_extract(
+    url: str,
+    timeout: float = 10.0,
+    max_excerpt: int = 2000,
+    max_response_bytes: int = _DEFAULT_MAX_RESPONSE_BYTES,
+    allow_private_networks: bool = False,
+) -> FetchResult:
+    """Task E (C6-RESEARCH-1.0.md dimensions 6/7 — Recovery and Replay/
+    duplicate semantics): explicit design decision, documentation only, no
+    new retry/dedup mechanism added here.
+
+    Recovery (dimension 6): this function is stateless and single-shot by
+    design. `raw`/`chunks` are only ever assembled into the returned
+    `FetchResult` after the full response body has been read to completion
+    — any error along the way (size cap, wall-clock timeout, `URLError`,
+    socket `TimeoutError`) raises `ResearchError` and returns nothing.
+    There is no partial-content salvage and no internal resumption of a
+    truncated download: a caller either gets a complete result or an
+    exception, never a partial one. This mirrors `write_file`'s atomic-
+    replace contract (Task D) in spirit — no observable half-done state —
+    but by construction (nothing is persisted until the end), not by an
+    explicit temp-file/rename mechanism, since there is nothing on disk to
+    protect.
+
+    Replay/duplicate semantics (dimension 7): calling this function twice
+    with the same `url` always re-fetches; there is no request cache,
+    dedup, or idempotency key at this layer. Deduplication across a crash/
+    resume boundary is NOT this module's job — it belongs one layer up, in
+    `core.idempotency.IdempotencyLedger`, keyed on
+    `(mission_id, step_id, payload_hash)`. This function's contribution to
+    that contract is a factual claim about safety, not a mechanism: an
+    ordinary `HTTP GET` is naturally repeatable from the caller's
+    perspective (this module has no memory between calls, so nothing here
+    can be corrupted or duplicated by a retry). `capabilities/
+    demo_harness.py`'s `web_fetch` steps declare `side_effect_free: True`
+    on this basis, which is what lets `IdempotencyLedger.resume_action()`
+    return RUN (safe to retry) rather than VERIFY_FIRST/ESCALATE for an
+    interrupted fetch.
+
+    That claim has a real, named limit: it holds only insofar as the
+    target URL's server actually treats GET as read-only, which this
+    module has no way to verify — a URL whose GET handler has side effects
+    server-side (a tracking pixel, a rate-limited endpoint, a
+    misdesigned "GET that mutates" API) would NOT be safe to silently
+    retry, despite matching this function's own read-only contract on the
+    client side. A caller declaring `side_effect_free: True` for a
+    `web_fetch` step is asserting that fact about the SPECIFIC target URL,
+    not something this function proves for them.
+    """
+    if not isinstance(url, str):
+        # Landed from a real, directly-reproduced gap found while extending
+        # this campaign's mutation-testing coverage: a non-str url (e.g.
+        # None) let a raw AttributeError ("'NoneType' object has no
+        # attribute 'startswith'") leak instead of this module's own
+        # ResearchError contract.
+        raise ResearchError(f"url must be a str, got {type(url).__name__}")
+    if not url.startswith(("http://", "https://")):
+        raise ResearchError(f"refusing non-http(s) url: {url!r}")
+    if not isinstance(timeout, (int, float)) or timeout <= 0:
+        # Landed from a real, directly-reproduced gap found while extending
+        # this campaign's mutation-testing coverage: a negative timeout let
+        # a raw ValueError ("Timeout value out of range") leak from
+        # urllib's own socket-timeout validation instead of ResearchError.
+        # (timeout=0 happened to already be caught by the existing
+        # URLError handler via a different code path — this check closes
+        # the negative-timeout case specifically, and makes both explicit.)
+        raise ResearchError(f"timeout must be a positive number, got {timeout!r}")
+    _check_url_is_not_ssrf_target(url, allow_private_networks)
+    opener = urllib.request.build_opener(
+        _SSRFSafeRedirectHandler(allow_private_networks)
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": "jarvis-research-mmi/0.1"})
+    # `timeout=` passed to urlopen only bounds each individual blocking
+    # socket operation, not the total wall-clock time of resp.read() — a
+    # slow/malicious server can drip small chunks, each comfortably inside
+    # the per-read timeout, and hold the fetch open far longer than the
+    # caller's declared budget (real, reproduced finding:
+    # FABLE_REVIEW_SESSION_2026-08-22.md Area 3 — a 1.0s timeout took 3.6s
+    # against a real slow-drip local server). Reading in bounded chunks
+    # with an explicit wall-clock deadline closes that gap.
+    deadline = time.monotonic() + timeout
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            status = resp.status
+            chunks = []
+            total_bytes = 0
+            while True:
+                # read1(), unlike read(), returns as soon as any data is
+                # available from a single underlying recv — plain read(n)
+                # keeps blocking internally until n bytes accumulate or the
+                # connection closes, which is exactly what let a slow-drip
+                # server hold the fetch open past its declared timeout
+                # (confirmed by direct measurement: read(65536) against this
+                # exact drip pattern did not return until connection close,
+                # ~4s, regardless of the 1s timeout).
+                chunk = resp.read1(_READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total_bytes += len(chunk)
+                if total_bytes > max_response_bytes:
+                    # Real, reproduced finding (independent Council
+                    # architectural review, COUNCIL_REVIEW_2026-08-22.md):
+                    # this module had no response-size cap at all — an
+                    # 83.9 MB response was pulled in under a second, well
+                    # inside a normal timeout budget. A large/malicious
+                    # response could exhaust memory regardless of how fast
+                    # it arrives.
+                    raise ResearchError(
+                        f"response for {url!r} exceeded max_response_bytes="
+                        f"{max_response_bytes} — aborting fetch"
+                    )
+                if time.monotonic() > deadline:
+                    raise ResearchError(
+                        f"fetch exceeded total timeout of {timeout}s for {url!r} "
+                        f"(server is responding but too slowly)"
+                    )
+            raw = b"".join(chunks)
+    except urllib.error.URLError as exc:
+        raise ResearchError(f"fetch failed for {url!r}: {exc}") from exc
+    except TimeoutError as exc:
+        # Landed from FABLE_REVIEW_SESSION_2026-08-22.md's follow-up
+        # verification of the slow-drip fix (a newly-discovered adjacent
+        # gap, real and reproduced): a server that sends headers then hangs
+        # completely (zero body bytes) makes resp.read1() raise a raw
+        # socket TimeoutError once the per-op timeout elapses — this is not
+        # a urllib.error.URLError, so it was leaking past the wrapper above
+        # instead of honoring this module's ResearchError contract.
+        raise ResearchError(f"fetch timed out for {url!r}: {exc}") from exc
+
+    html = raw.decode("utf-8", errors="replace")
+    parser = _TextExtractor()
+    parser.feed(html)
+    text = re.sub(r"\s+", " ", parser.text).strip()
+    return FetchResult(
+        url=url,
+        status=status,
+        title=parser.title.strip(),
+        text_excerpt=text[:max_excerpt],
+        byte_count=len(raw),
+    )

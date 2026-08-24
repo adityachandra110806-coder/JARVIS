@@ -17,14 +17,72 @@ Allowed actions are a small fixed allowlist, not arbitrary shell execution:
     write_file  {"path": str, "content": str}   -> {"written", "path", "bytes"}
     read_file   {"path": str}                   -> {"content", "path"}
     list_dir    {"path": str = "."}              -> {"entries"}
+    delete_file {"path": str}                   -> {"deleted", "path"}
+    move_file   {"src": str, "dst": str}        -> {"moved", "src", "dst"}
     memory_write {"namespace", "key", "value"}  -> {"written"}
     memory_read  {"namespace", "key"}           -> {"value"}
     generate_document {"title", "lines"}         -> PDF metadata only
+
+`delete_file`/`move_file` (Capability #5, "broader action surface" — added
+in response to a real gap Fable's adversarial review identified: the
+original 4-action surface was too narrow to credibly claim "terminal/
+computer control" at full scope) both go through the exact same `_confine()`
+realpath-containment boundary as `read_file`/`write_file` — for `move_file`
+BOTH `src` and `dst` are independently confined, so this cannot be used to
+move a file to, or from, outside `workdir` in either direction.
 
 `write_file`/`read_file`/`list_dir` paths are confined to `workdir` via
 `realpath()` containment (same strong-validation approach as
 `security/scope_guard.py` Layer 2) — a path that resolves outside `workdir`
 is refused, fail-closed, never silently clamped.
+
+**`run_python` is NOT covered by `_confine()` and is not contained at all.**
+Landed from an independent Council architectural review
+(COUNCIL_REVIEW_2026-08-22.md): `run_python` executes arbitrary,
+caller-supplied Python source as a real, separate OS process. That process
+can open, write, or delete any path the OS user JARVIS runs as can reach —
+including files outside `workdir`, and including files inside `app_root`
+(verified by direct reproduction: a `run_python` step opened and overwrote
+a governance-file stand-in inside `app_root` from outside `workdir`).
+`_confine()`'s realpath containment only ever applies to the *path
+arguments* of the other six actions; it has no way to constrain what
+arbitrary code does once it is running as its own process, and this module
+makes no attempt to. This is the same "not a sandbox" property
+`ORCHESTRATION_BOUNDARY.md` already documents for `MissionRunner` as a
+whole (a dispatcher is not otherwise constrained to only touch declared
+`write_paths`) and the same "OS enforcement is the only real boundary"
+principle `CLAUDE.md` states for the entire system — restated here
+explicitly because `run_python` is the one action where the gap between
+"this module confines paths" and "this module confines *code*" is total,
+not partial. Building real process-level sandboxing (a restricted OS
+token/job object, a container, a genuinely separate least-privileged
+account) is a materially larger architectural undertaking than this
+module's scope and was NOT attempted — flagged for an explicit Director/
+operator decision before `run_python` is ever exposed to a real,
+untrusted, or adversarial planner. Today it is safe only to the extent
+that whatever produces the `code` argument is already trusted.
+
+**DECIDED (operator addendum, 2026-08-22): DEFER, with a standing
+architectural boundary.** Real sandboxing was not implemented and is not
+authorized by that decision. The boundary going forward:
+
+> Arbitrary/generated Python must not be exposed through autonomous
+> MissionRunner/Dispatcher execution until an appropriate Python sandbox
+> has been separately implemented, tested, adversarially reviewed, and
+> accepted.
+
+`run_python`'s current, authorized scope is unchanged: it exists to be
+called with hand-authored code (as `capabilities/demo_harness.py` does
+today), not code chosen by an autonomous planner — no planner exists
+anywhere in this repository per `CLAUDE.md`'s own stated gaps, so this
+boundary is not currently crossed by anything in the tree. It must not be
+silently expanded into unrestricted autonomous code execution before a
+sandboxing milestone (process isolation, filesystem isolation, resource
+limits, execution timeouts, reliable termination, network restrictions,
+dependency/package restrictions, escape resistance, auditability, approval
+semantics, failure/recovery behavior — all independently addressed) is
+separately implemented, tested, adversarially reviewed, and accepted. That
+milestone is not authorized by this note and was not attempted here.
 """
 
 from __future__ import annotations
@@ -33,6 +91,7 @@ import hashlib
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping
@@ -41,16 +100,90 @@ from core.mission_runner import Step
 
 from capabilities.documents import generate_pdf, validate_pdf
 from capabilities.product_memory import ProductMemory
+from capabilities.research import ResearchError, fetch_and_extract
+from capabilities.scheduling import (
+    SchedulingError,
+    create_one_shot_task,
+    delete_task,
+    task_exists,
+)
+from capabilities.image_understanding import ImageUnderstandingError, describe_image
+from capabilities.video_understanding import VideoUnderstandingError, analyze_video
+
+
+DECISION_RECORD = """\
+Part 7 Decisions Log — proposed entries (F-C2-3, F-C9-6)
+
+  Recorded 2026-08-24, following the same pattern as
+  core/recovery_authorization.py's DECISION_RECORD, per C9-SCHEDULING-1.0.md
+  F-C9-6's own note that a Tier decision here should be "recorded per this
+  codebase's own established pattern... not re-guessed by an implementer a
+  third time." Both decisions below were made directly by the operator, in
+  session, via an explicit choice — not inferred from CLAUDE.md's undefined
+  "critical" catch-all or derived by analogy, which is exactly what caused
+  the 2026-08-23 same-day revert of an earlier, un-derivable attempt at
+  F-C2-3 (see C2-CODEEXEC-1.0.md §5).
+
+  Decision (F-C2-3): run_python is risk_tier: 3. It is unconfined
+  arbitrary-process code execution — not bounded by _confine() at all,
+  unlike every other action in this module — and can do everything
+  delete_file can do (calling os.remove itself, unconstrained) plus escape
+  workdir/app_root entirely. Tier 3 never runs unattended, at any autonomy
+  level, per CLAUDE.md.
+
+  Decision (F-C9-6): schedule_task is risk_tier: 3; unschedule_task and
+  check_task_exists remain risk_tier: 1. schedule_task creates a real,
+  persistent OS-level task that executes unattended at a future time —
+  materially the same "unattended future execution" risk class as
+  run_python and delete_file. unschedule_task (removing a task this same
+  session created) and check_task_exists (read-only) do not carry that
+  risk.
+
+  Rationale: both decisions were architecturally ready but blocked purely
+  on decision authority, not on open engineering questions — the
+  2026-08-23 revert record already establishes the facts (unconfined
+  execution, persistent future-executing side effect) that make Tier 3 the
+  correct call for run_python/schedule_task; what was missing was a real
+  operator making that call rather than an implementer inferring it.
+
+  Amends: capabilities/demo_harness.py's risk_tier declarations at all
+  run_python and schedule_task call sites; C2-CODEEXEC-1.0.md and
+  C9-SCHEDULING-1.0.md are updated to reflect RESOLVED status.
+  Enforced by: core/mission_runner.py's Gate 4 (Tier-3 human-approval
+  requirement) and Gate 3 (autonomy-dial unattended-Tier ceiling), tested
+  in capabilities/tests/test_demo_harness.py and demonstrated live in
+  capabilities/demo_harness.py's demo_run_python_unattended_is_correctly_
+  refused_at_tier_3 / demo_schedule_task_unattended_is_correctly_refused_
+  at_tier_3.
+  Depends on: nothing new — the same risk_tier self-declaration mechanism
+  already governing every other action in this module (see module
+  docstring: risk_tier is a caller-declared claim, not independently
+  re-derived from the action name by core/mission_runner.py or
+  core/plan_safety.py).
+"""
+
 
 _ALLOWED_ACTIONS = (
     "run_python",
     "write_file",
     "read_file",
     "list_dir",
+    "delete_file",
+    "move_file",
     "memory_write",
     "memory_read",
     "generate_document",
+    "web_fetch",
+    "schedule_task",
+    "unschedule_task",
+    "check_task_exists",
+    "describe_image",
+    "analyze_video",
 )
+_MAX_FETCH_URL_CHARS = 2048
+_DEFAULT_FETCH_TIMEOUT = 10.0
+_DEFAULT_FETCH_MAX_EXCERPT = 2000
+_DEFAULT_FETCH_MAX_RESPONSE_BYTES = 10_000_000
 _EXCERPT_CHARS = 4096
 _MAX_MEMORY_NAMESPACE_CHARS = 128
 _MAX_MEMORY_KEY_CHARS = 512
@@ -78,6 +211,47 @@ def _excerpt(s: str) -> str:
     return s if len(s) <= _EXCERPT_CHARS else s[: _EXCERPT_CHARS] + "...<truncated>"
 
 
+_RESERVED_WINDOWS_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{n}" for n in range(1, 10)}
+    | {f"LPT{n}" for n in range(1, 10)}
+)
+
+
+def _reject_reserved_windows_device_name(path: str) -> None:
+    """Landed from FABLE_REVIEW_SESSION_2026-08-22.md Area 6: a Windows
+    reserved device name (NUL, CON, COM1, ...) as a path component is not a
+    containment escape (it never touches anything outside workdir) but
+    silently produces a FALSE SUCCESS — e.g. write_file(path="NUL") reports
+    written=True/a real byte count while the data is actually discarded to
+    the null device — exactly the "silent wrong-success" pattern this
+    campaign's directive forbids. A reserved name is invalid on Windows
+    regardless of extension (NUL.txt also maps to the device) and
+    regardless of which path component it appears in, so every component
+    is checked, not just the final one.
+
+    Platform-guarded (independent Council architectural review,
+    COUNCIL_REVIEW_2026-08-22.md): every one of these names (`aux`,
+    `prn.log`, `nul`, `com3`, ...) is a legal, ordinary filename on Linux —
+    the documented production target (CLAUDE.md: "Target OS is Ubuntu
+    24.04 LTS"). This check is a Windows-dev-host correctness fix; applying
+    it unconditionally would silently narrow the production target's legal
+    path space for no real benefit there (there is no NUL/CON/AUX device
+    file to be fooled by on Linux).
+    """
+    if os.name != "nt":
+        return
+    for component in path.replace("\\", "/").split("/"):
+        stem = component.split(".", 1)[0].strip()
+        if stem.upper() in _RESERVED_WINDOWS_DEVICE_NAMES:
+            raise LocalDispatchError(
+                f"LocalDispatcher: path {path!r} contains a reserved Windows "
+                f"device name component ({component!r}) — refusing "
+                f"(fail-closed; would silently discard data with a false "
+                f"success report rather than write a real file)."
+            )
+
+
 def _is_ancestor(candidate: str, other: str) -> bool:
     if candidate == other:
         return False
@@ -87,6 +261,9 @@ def _is_ancestor(candidate: str, other: str) -> bool:
         return False
 
 
+_DEFAULT_MAX_FILE_BYTES = 50_000_000  # 50 MB
+
+
 @dataclass(frozen=True)
 class LocalDispatcher:
     workdir: str
@@ -94,8 +271,13 @@ class LocalDispatcher:
     db_path: str
     memory_namespace: str
     timeout_seconds: float = 30.0
+    max_file_bytes: int = _DEFAULT_MAX_FILE_BYTES
 
     def __post_init__(self) -> None:
+        if self.max_file_bytes is None or self.max_file_bytes <= 0:
+            raise ValueError(
+                "LocalDispatcher: max_file_bytes must be a positive number."
+            )
         if self.timeout_seconds is None or self.timeout_seconds <= 0:
             raise ValueError(
                 "LocalDispatcher: timeout_seconds must be a positive number."
@@ -216,10 +398,24 @@ class LocalDispatcher:
         return namespace, key, value
 
     def _confine(self, path: str) -> str:
+        _reject_reserved_windows_device_name(path)
         candidate = path if os.path.isabs(path) else os.path.join(self.workdir, path)
         real = os.path.realpath(candidate)
         root = os.path.realpath(self.workdir)
-        if real != root and not real.startswith(root + os.sep):
+        # Landed from FABLE_REVIEW_SESSION_2026-08-22.md Area 6: realpath()
+        # preserves a leading Windows extended-length "\\?\" prefix when the
+        # input already has one, but self.workdir (set at construction,
+        # never given that prefix) never does — so a legitimate "\\?\"-form
+        # path pointing at a real in-workdir file was refused as "outside
+        # workdir" purely because one side of the string comparison had the
+        # prefix and the other didn't, not because of any real escape.
+        # Compared. Failed closed (safe), but a real correctness bug for a
+        # legitimate long-path caller. Stripped only for THIS comparison;
+        # the returned `real` keeps whatever form it resolved to.
+        _EXT_PREFIX = "\\\\?\\"
+        real_cmp = real[len(_EXT_PREFIX):] if real.startswith(_EXT_PREFIX) else real
+        root_cmp = root[len(_EXT_PREFIX):] if root.startswith(_EXT_PREFIX) else root
+        if real_cmp != root_cmp and not real_cmp.startswith(root_cmp + os.sep):
             raise LocalDispatchError(
                 f"LocalDispatcher: path {path!r} resolves to {real!r}, "
                 f"outside workdir {root!r} — refusing (fail-closed)."
@@ -234,6 +430,20 @@ class LocalDispatcher:
                 f"{_ALLOWED_ACTIONS}"
             )
         args = step.get("args") or {}
+        if not isinstance(args, Mapping):
+            # Landed from a real, directly-reproduced gap found while
+            # extending this campaign's mutation-testing coverage:
+            # write_file/read_file/list_dir/delete_file/move_file/
+            # run_python read `args.get(...)` directly instead of going
+            # through `_action_args()` (which memory_write/memory_read/
+            # generate_document already use) — a non-Mapping `args` (e.g.
+            # a list) let a raw AttributeError ("'list' object has no
+            # attribute 'get'") leak instead of the documented
+            # LocalDispatchError contract every other malformed-input path
+            # in this module uses.
+            raise LocalDispatchError(
+                f"LocalDispatcher: {action} requires args to be a mapping"
+            )
 
         if action in ("memory_write", "memory_read"):
             namespace, key, value = self._memory_args(
@@ -297,6 +507,204 @@ class LocalDispatcher:
                 "content_sha256": hashlib.sha256(pdf).hexdigest(),
             }
 
+        if action == "web_fetch":
+            # F-C6-1 (RESOLVED, 2026-08-23, TRUTH-FIRST CERTIFICATION
+            # CAMPAIGN): research.fetch_and_extract() had zero Authorization/
+            # Audit evidence because nothing routed it through MissionRunner
+            # at all. This wires it in as an ordinary bounded action, same
+            # as every other action here.
+            #
+            # allow_private_networks is deliberately NOT exposed via
+            # `args` — it is a network-egress safety default (F-C6-2 SSRF
+            # protection), and a plan step's own declared args must not be
+            # able to silently disarm it. If a real caller ever needs the
+            # opt-out, that is a LocalDispatcher construction-time decision
+            # (a trusted operator's choice), not a plan-author's.
+            fetch_args = self._action_args(step, action)
+            url = fetch_args.get("url")
+            if not isinstance(url, str) or not url:
+                raise LocalDispatchError(
+                    "LocalDispatcher: web_fetch requires args.url (non-empty str)"
+                )
+            if len(url) > _MAX_FETCH_URL_CHARS:
+                raise LocalDispatchError(
+                    f"LocalDispatcher: web_fetch args.url exceeds "
+                    f"{_MAX_FETCH_URL_CHARS} characters"
+                )
+            timeout = fetch_args.get("timeout", _DEFAULT_FETCH_TIMEOUT)
+            if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
+                raise LocalDispatchError(
+                    "LocalDispatcher: web_fetch args.timeout must be a "
+                    f"positive number, got {timeout!r}"
+                )
+            max_excerpt = fetch_args.get("max_excerpt", _DEFAULT_FETCH_MAX_EXCERPT)
+            if not isinstance(max_excerpt, int) or isinstance(max_excerpt, bool) or max_excerpt <= 0:
+                raise LocalDispatchError(
+                    "LocalDispatcher: web_fetch args.max_excerpt must be a "
+                    f"positive int, got {max_excerpt!r}"
+                )
+            max_response_bytes = fetch_args.get(
+                "max_response_bytes", _DEFAULT_FETCH_MAX_RESPONSE_BYTES
+            )
+            if (
+                not isinstance(max_response_bytes, int)
+                or isinstance(max_response_bytes, bool)
+                or max_response_bytes <= 0
+            ):
+                raise LocalDispatchError(
+                    "LocalDispatcher: web_fetch args.max_response_bytes must "
+                    f"be a positive int, got {max_response_bytes!r}"
+                )
+            try:
+                result = fetch_and_extract(
+                    url,
+                    timeout=timeout,
+                    max_excerpt=max_excerpt,
+                    max_response_bytes=max_response_bytes,
+                    allow_private_networks=False,
+                )
+            except ResearchError as exc:
+                raise LocalDispatchError(f"LocalDispatcher: web_fetch failed: {exc}") from exc
+            return {
+                "url": result.url,
+                "status": result.status,
+                "title": result.title,
+                "text_excerpt": result.text_excerpt,
+                "byte_count": result.byte_count,
+            }
+
+        if action in ("schedule_task", "unschedule_task", "check_task_exists"):
+            # F-C9-1 part 2 / C9's structural gap (RESOLVED, 2026-08-23,
+            # TRUTH-FIRST CERTIFICATION CAMPAIGN): the scheduling wrapper
+            # (capabilities/scheduling.py) had zero Authorization/Audit
+            # coverage — nothing routed it through MissionRunner. Wired in
+            # here the same way web_fetch was (F-C6-1).
+            #
+            # Tier declaration is a plan-author decision at the call site
+            # (demo_harness.py etc.), same as every other action.
+            # `schedule_task`/`unschedule_task`'s correct risk_tier is
+            # HUMAN_DECISION_REQUIRED (F-C9-6, new finding — see
+            # C9-SCHEDULING-1.0.md): neither literally matches CLAUDE.md's
+            # named Tier-3 categories ("deploy to production", "delete
+            # data" — a scheduled task is not unambiguously "data" the way
+            # a file is), and an earlier attempt this same session to
+            # derive Tier 3 here by analogy to a since-reverted F-C2-3
+            # resolution did not hold up under review (see
+            # `demo_harness.py`'s scheduling-demo docstring). Do not
+            # re-derive a Tier here without an actual recorded decision —
+            # this comment exists so a future reader does not repeat that
+            # mistake a third time.
+            sched_args = self._action_args(step, action)
+            if action == "check_task_exists":
+                task_name = sched_args.get("task_name")
+                if not isinstance(task_name, str) or not task_name:
+                    raise LocalDispatchError(
+                        "LocalDispatcher: check_task_exists requires "
+                        "args.task_name (non-empty str)"
+                    )
+                try:
+                    exists = task_exists(task_name)
+                except SchedulingError as exc:
+                    raise LocalDispatchError(
+                        f"LocalDispatcher: check_task_exists failed: {exc}"
+                    ) from exc
+                return {"task_name": task_name, "exists": exists}
+            if action == "unschedule_task":
+                task_name = sched_args.get("task_name")
+                if not isinstance(task_name, str) or not task_name:
+                    raise LocalDispatchError(
+                        "LocalDispatcher: unschedule_task requires "
+                        "args.task_name (non-empty str)"
+                    )
+                try:
+                    delete_task(task_name)
+                except SchedulingError as exc:
+                    raise LocalDispatchError(
+                        f"LocalDispatcher: unschedule_task failed: {exc}"
+                    ) from exc
+                return {"task_name": task_name, "deleted": True}
+            # action == "schedule_task"
+            task_name = sched_args.get("task_name")
+            command = sched_args.get("command")
+            start_time_hhmm = sched_args.get("start_time_hhmm")
+            if not isinstance(task_name, str) or not task_name:
+                raise LocalDispatchError(
+                    "LocalDispatcher: schedule_task requires args.task_name "
+                    "(non-empty str)"
+                )
+            if not isinstance(command, str) or not command:
+                raise LocalDispatchError(
+                    "LocalDispatcher: schedule_task requires args.command "
+                    "(non-empty str)"
+                )
+            if not isinstance(start_time_hhmm, str) or not start_time_hhmm:
+                raise LocalDispatchError(
+                    "LocalDispatcher: schedule_task requires "
+                    "args.start_time_hhmm (non-empty str)"
+                )
+            try:
+                create_one_shot_task(task_name, command, start_time_hhmm)
+            except SchedulingError as exc:
+                raise LocalDispatchError(
+                    f"LocalDispatcher: schedule_task failed: {exc}"
+                ) from exc
+            return {"task_name": task_name, "scheduled": True}
+
+        if action == "describe_image":
+            # C11A structural gap (RESOLVED, 2026-08-23, TRUTH-FIRST
+            # CERTIFICATION CAMPAIGN): describe_image() had zero
+            # Authorization/Audit evidence — nothing routed it through
+            # MissionRunner. Wired in the same way web_fetch/schedule_task
+            # were. `path` goes through the SAME _confine() containment
+            # every other path-taking action uses — describe_image() itself
+            # has no path confinement of its own, so without this the
+            # action would be a local-file-disclosure vector reading
+            # anything the OS user can reach, the same class of gap F-C6-3
+            # closed for research.py's file:// handling.
+            image_args = self._action_args(step, action)
+            path = image_args.get("path")
+            if not isinstance(path, str) or not path:
+                raise LocalDispatchError(
+                    "LocalDispatcher: describe_image requires args.path "
+                    "(non-empty str)"
+                )
+            target = self._confine(path)
+            try:
+                description = describe_image(target)
+            except ImageUnderstandingError as exc:
+                raise LocalDispatchError(
+                    f"LocalDispatcher: describe_image failed: {exc}"
+                ) from exc
+            return {"path": target, "description": description}
+
+        if action == "analyze_video":
+            # Same resolution as describe_image, immediately above — C12A's
+            # structural gap, same fix shape, same _confine() containment
+            # reasoning (analyze_video() has no path confinement of its own
+            # either).
+            video_args = self._action_args(step, action)
+            path = video_args.get("path")
+            if not isinstance(path, str) or not path:
+                raise LocalDispatchError(
+                    "LocalDispatcher: analyze_video requires args.path "
+                    "(non-empty str)"
+                )
+            target = self._confine(path)
+            try:
+                analysis = analyze_video(target)
+            except VideoUnderstandingError as exc:
+                raise LocalDispatchError(
+                    f"LocalDispatcher: analyze_video failed: {exc}"
+                ) from exc
+            return {
+                "path": target,
+                "frame_count": analysis.frame_count,
+                "fps": analysis.fps,
+                "width": analysis.width,
+                "height": analysis.height,
+                "net_horizontal_travel_px": analysis.net_horizontal_travel_px,
+            }
+
         if action == "run_python":
             code = args.get("code")
             if not isinstance(code, str) or not code:
@@ -318,6 +726,19 @@ class LocalDispatcher:
                     shell=False,
                     check=False,
                 )
+            except subprocess.TimeoutExpired as exc:
+                # Landed from C2-CODEEXEC-1.0 contract review (F-C2-2): every
+                # other run_python failure path raises LocalDispatchError;
+                # this one previously let a raw subprocess.TimeoutExpired
+                # escape, inconsistent with the module's own documented
+                # error contract (MissionRunner's generic exception handling
+                # still caught it, so this was never a safety hole — only an
+                # untested, undocumented contract inconsistency).
+                raise LocalDispatchError(
+                    f"LocalDispatcher: run_python exceeded "
+                    f"timeout_seconds={self.timeout_seconds!r} and was "
+                    f"terminated."
+                ) from exc
             finally:
                 try:
                     os.remove(script_path)
@@ -341,19 +762,124 @@ class LocalDispatcher:
                     raise LocalDispatchError(
                         "LocalDispatcher: write_file requires args.content to be a str"
                     )
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                with open(target, "w", encoding="utf-8") as f:
-                    f.write(content)
+                content_bytes = len(content.encode("utf-8"))
+                if content_bytes > self.max_file_bytes:
+                    # Landed from C5-FS-1.0 contract review (F-C5-3): the
+                    # 4096-char excerpt cap on RETURNED results never
+                    # bounded the underlying disk write itself — a
+                    # write_file call could write an arbitrarily large
+                    # file with no guard at all.
+                    raise LocalDispatchError(
+                        f"LocalDispatcher: write_file content ({content_bytes} "
+                        f"bytes) exceeds max_file_bytes={self.max_file_bytes} "
+                        f"— refusing"
+                    )
+                try:
+                    dir_ = os.path.dirname(target)
+                    os.makedirs(dir_, exist_ok=True)
+                    # Task D (crash-mid-write hardening): write to a sibling
+                    # temp file in the SAME directory (so os.replace is an
+                    # atomic rename on both POSIX and Windows, never a
+                    # cross-filesystem copy) then rename over the target.
+                    # The old direct open(target, "w") left a reader — or a
+                    # crash mid-write — observing a truncated/partial file
+                    # for the entire duration of the write; a step killed
+                    # mid-write now leaves either the untouched original or
+                    # nothing at `target`, never a partial one.
+                    fd, tmp_path = tempfile.mkstemp(
+                        prefix=".jarvis_write_", dir=dir_
+                    )
+                    try:
+                        with os.fdopen(fd, "w", encoding="utf-8") as f:
+                            f.write(content)
+                            f.flush()
+                            os.fsync(f.fileno())
+                        os.replace(tmp_path, target)
+                    except BaseException:
+                        try:
+                            os.unlink(tmp_path)
+                        except OSError:
+                            pass
+                        raise
+                except OSError as exc:
+                    raise LocalDispatchError(
+                        f"LocalDispatcher: write_file failed for {path!r}: {exc}"
+                    ) from exc
                 return {
                     "written": True,
                     "path": target,
                     "bytes": len(content.encode("utf-8")),
                 }
-            with open(target, "r", encoding="utf-8") as f:
-                content = f.read()
+            try:
+                # Checked before opening, not after reading: the point of a
+                # size cap is to avoid pulling an arbitrarily large file into
+                # memory in the first place (same reasoning as research.py's
+                # mid-read size cap, F-C5-3).
+                size = os.path.getsize(target)
+                if size > self.max_file_bytes:
+                    raise LocalDispatchError(
+                        f"LocalDispatcher: read_file target {path!r} "
+                        f"({size} bytes) exceeds max_file_bytes="
+                        f"{self.max_file_bytes} — refusing"
+                    )
+                with open(target, "r", encoding="utf-8") as f:
+                    content = f.read()
+            except OSError as exc:
+                raise LocalDispatchError(
+                    f"LocalDispatcher: read_file failed for {path!r}: {exc}"
+                ) from exc
             return {"content": _excerpt(content), "path": target}
 
-        # action == "list_dir"
-        path = args.get("path", ".")
-        target = self._confine(path)
-        return {"entries": sorted(os.listdir(target))}
+        if action == "list_dir":
+            path = args.get("path", ".")
+            if not isinstance(path, str):
+                # Landed from a real, directly-reproduced gap found while
+                # extending this campaign's mutation-testing coverage:
+                # list_dir was the one action among the six file-based
+                # actions that didn't validate path's type before calling
+                # _confine() — a non-str path let a raw AttributeError
+                # ("'int' object has no attribute 'replace'") leak from
+                # _reject_reserved_windows_device_name()'s string handling.
+                raise LocalDispatchError(
+                    f"LocalDispatcher: list_dir requires args.path to be a str, "
+                    f"got {type(path).__name__}"
+                )
+            target = self._confine(path)
+            try:
+                entries = os.listdir(target)
+            except OSError as exc:
+                raise LocalDispatchError(
+                    f"LocalDispatcher: list_dir failed for {path!r}: {exc}"
+                ) from exc
+            return {"entries": sorted(entries)}
+
+        if action == "delete_file":
+            path = args.get("path")
+            if not isinstance(path, str) or not path:
+                raise LocalDispatchError("LocalDispatcher: delete_file requires args.path")
+            target = self._confine(path)
+            try:
+                os.remove(target)
+            except OSError as exc:
+                raise LocalDispatchError(
+                    f"LocalDispatcher: delete_file failed for {path!r}: {exc}"
+                ) from exc
+            return {"deleted": True, "path": target}
+
+        # action == "move_file"
+        src = args.get("src")
+        dst = args.get("dst")
+        if not isinstance(src, str) or not src:
+            raise LocalDispatchError("LocalDispatcher: move_file requires args.src")
+        if not isinstance(dst, str) or not dst:
+            raise LocalDispatchError("LocalDispatcher: move_file requires args.dst")
+        src_target = self._confine(src)
+        dst_target = self._confine(dst)
+        try:
+            os.makedirs(os.path.dirname(dst_target), exist_ok=True)
+            os.replace(src_target, dst_target)
+        except OSError as exc:
+            raise LocalDispatchError(
+                f"LocalDispatcher: move_file failed for {src!r} -> {dst!r}: {exc}"
+            ) from exc
+        return {"moved": True, "src": src_target, "dst": dst_target}
