@@ -3239,3 +3239,76 @@ that commit: its pending changes at the time (§21) were unrelated,
 earlier-session content, and bundling them under this campaign's commit
 message would have misattributed them. §22 (this section) is written and
 committed separately.
+
+## 23. Session Update — 2026-08-25 — H0 Blocker 1 (Idempotency Claim Atomicity): Council-Reviewed Fix, CLOSED
+
+### 23.1 — Finding
+
+Despite §15.1's 2026-08-18 record classifying all five H0 blockers as
+"CLOSED and FROZEN," this session's evidence-first Council review
+(Blocker 1 only — Blockers 2-5 left untouched and still frozen) found a
+real, reproducible residual defect: `IdempotencyLedger.begin()`'s own
+UPSERT was correctly atomic (that prior fix held), but
+`core/mission_runner.py`'s Gate 6/7 sequence called a separate,
+non-atomic `lookup()`+`resume_action()` decision before it — two
+concurrent callers could both observe an unclaimed key and both
+legitimately reach `begin()`, producing a genuine duplicate dispatch.
+Reproduced live through the real, unmodified `MissionRunner.run_step()`
+path: 2 executions/8 racers, 3/3 trials, with the resulting doubled
+INTENT/AUTHORIZATION/OUTCOME audit rows silently collapsed by
+`AuditLog.reconstruct()`'s last-row-per-phase logic into one clean-
+looking `SUCCEEDED`. §15.1 is superseded for Blocker 1 by this entry;
+§15.1's status for Blockers 2-5 is not reopened or re-examined here.
+
+### 23.2 — Fix and Council decision
+
+Closed via `IdempotencyLedger.claim()` (`core/idempotency.py`): a single
+atomic admission operation using `INSERT ... ON CONFLICT(intent_key) DO
+NOTHING RETURNING` for the fresh-row case, falling through to the
+existing row's decision routine on conflict — exactly one concurrent
+claimant can ever receive `RUN` for a `side_effect_free=False` step.
+`complete()`/`fail()` gained `lease_token` ownership checks inside a
+single atomic `UPDATE`'s `WHERE` clause (`... AND (side_effect_free = 1
+OR lease_token IS ?)`), returning `APPLIED`/`STALE_LEASE_IGNORED`.
+`side_effect_free=True` correctly keeps its unconditional-RUN,
+no-single-owner semantics throughout. `mission_runner.py`'s Gate 6
+read-only preview and Gate 5 guard-check ordering were kept exactly as
+they were pre-fix (an earlier draft that reordered the ledger claim
+before the guard broke the "guard refusal leaves zero ledger trace"
+invariant and was reverted before landing).
+
+**Council ruling: H0 Blocker 1 — CLOSED.** Non-blocking residual note,
+recorded verbatim: `AuditLog.reconstruct_step()` exists and is tested
+(attempt-aware reconstruction, grouping by correlation_id instead of
+`reconstruct()`'s last-row-per-phase collapse) but is not automatically
+wired into `MissionRunner` for the concurrent `side_effect_free=True`
+audit case. This does not reopen Blocker 1; it is a disclosed scope
+reduction from the original design, left for a future session to wire
+in if the Council decides it is warranted.
+
+### 23.3 — Test evidence and commit scope
+
+Full hermetic suite: `578 passed, 1 failed, 1 skipped, 5 deselected`.
+The one failure, `tests/test_h0.py::test_symlink_escape_is_blocked`
+(Windows `SeCreateSymbolicLinkPrivilege` denied to this account), is the
+same pre-existing, unrelated failure recorded in every prior session in
+this file (§22.6 and earlier). Targeted regression (`tests/
+test_patch.py`, `tests/test_mission_runner.py`, `capabilities/tests/
+test_local_dispatcher.py`): `307 passed, 1 skipped, 1 deselected`. 20
+new tests added (race/ownership/migration coverage in
+`test_patch.py`; concurrent-through-`MissionRunner` coverage in
+`test_mission_runner.py`); zero pre-existing test call sites or
+assertions modified. Four independent mutation tests each confirmed to
+fail their corresponding regression test when the guard they protect is
+reverted (fresh-row `ON CONFLICT` guard, `lease_token` ownership check,
+no-auto-reclaim-by-time rule, `side_effect_free` ownership bypass).
+
+Committed as `e31f089919dcc9e96369330ea933826e0bb35ea9`: `core/
+idempotency.py`, `core/mission_runner.py`, `core/audit_log.py`
+(additive only — `StepReconstruction`/`reconstruct_step()`; the
+existing `reconstruct()`/`verify_chain()`/checkpoint tamper-evidence
+mechanism, Blocker 5, is untouched), `tests/test_patch.py`, `tests/
+test_mission_runner.py` — 5 files, 797 insertions(+), 36 deletions(-).
+
+Blockers 2, 3, 4/C4, and 5 remain frozen; not investigated, not
+touched, not reopened by this session.
