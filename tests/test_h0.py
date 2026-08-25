@@ -262,7 +262,10 @@ def test_traversal_is_resolved_before_comparison(repo):
 def test_symlink_escape_is_blocked(repo):
     g = ScopeGuard(repo)
     link = os.path.join(repo, "workspace", "innocent.yaml")
-    os.symlink(os.path.join(repo, "configs", "permissions.yaml"), link)
+    try:
+        os.symlink(os.path.join(repo, "configs", "permissions.yaml"), link)
+    except OSError as exc:
+        pytest.skip(f"host cannot create symlinks (no privilege): {exc}")
     with pytest.raises(ScopeViolation):
         g.check_path(link)
 
