@@ -120,7 +120,7 @@ from typing import (
 )
 
 from core.autonomy import AutonomyViolation
-from core.idempotency import IdempotencyLedger, ResumeAction
+from core.idempotency import IdempotencyLedger, LeaseOutcome, ResumeAction
 from core.identity import CROCKFORD_ALPHABET, ID_LENGTH, EntityType, IdMode, validate
 from core.plan_safety import PlanBudget
 from core.recovery_authorization import RecoveryVerdict
@@ -1125,37 +1125,36 @@ class MissionRunner:
                     risk_tier=risk_tier,
                 )
 
-        # GATE 6 — idempotency, before intent and before dispatch.
+        # GATE 6 — idempotency preview, before intent and before dispatch.
+        # Read-only, unchanged in mechanism from before the Blocker 1 fix:
+        # decides whether this call even attempts GATE 5's guard and GATE
+        # 7's real claim. It is NOT the safety boundary and is allowed to
+        # race — GATE 7's claim() below re-decides authoritatively and
+        # atomically against whatever the row's state actually is at that
+        # moment, regardless of what this preview saw. This preview exists
+        # purely so a step already known to be heading toward
+        # SKIP/ESCALATE/VERIFY_FIRST never unnecessarily touches GATE 5's
+        # recovery guard — preserving the pre-fix property that a guard
+        # reservation is attempted only when a dispatch is actually likely.
         payload = step_payload(step, step_id)
         side_effect_free = bool(step.get("side_effect_free", False))
         verifier = step.get("verifier")
-        # `IdempotencyLedger.resume_action()`'s IN_FLIGHT branch decides RUN vs.
-        # ESCALATE/VERIFY_FIRST from whatever `side_effect_free` it is handed —
-        # it does not compare against what was actually persisted at begin()
-        # time. A replanned step keeps the same ledger key (side_effect_free is
-        # not part of the hashed payload) but can freely re-declare the flag, so
-        # trusting the fresh value here would let a step originally persisted as
-        # side-effecting be silently re-run just because the current plan claims
-        # otherwise. Look up any existing record first and let ITS
-        # side_effect_free govern the resume decision; a genuinely fresh step
-        # (no record yet) still uses its own declared value for begin().
         existing = self.ledger.lookup(self.mission_id, step_id, payload)
-        resume_side_effect_free = (
+        preview_side_effect_free = (
             existing.side_effect_free if existing is not None else side_effect_free
         )
-        resume = self.ledger.resume_action(
+        preview = self.ledger.resume_action(
             self.mission_id, step_id, payload,
-            side_effect_free=resume_side_effect_free,
+            side_effect_free=preview_side_effect_free,
             has_verifier=bool(verifier),
         )
-        if resume is ResumeAction.SKIP:
+        if preview is ResumeAction.SKIP:
             # Say only what is known. `IdempotencyLedger` persists a result
             # HASH, never the result, so nothing is "reused" here: the step is
             # not re-run, and its original return value is gone. A caller
             # reading `outcome.result` on a SKIP gets None because None is all
             # that can honestly be offered.
-            record = self.ledger.lookup(self.mission_id, step_id, payload)
-            result_hash = record.result_hash if record is not None else None
+            result_hash = existing.result_hash if existing is not None else None
             return StepOutcome(
                 index, step_id, correlation_id, StepStatus.SKIPPED,
                 f"completed in an earlier run and not re-run; the ledger retains "
@@ -1163,7 +1162,7 @@ class MissionRunner:
                 f"unavailable",
                 risk_tier=risk_tier,
             )
-        if resume is ResumeAction.ESCALATE:
+        if preview is ResumeAction.ESCALATE:
             # No audit row is written here, deliberately. The only refusal row
             # available is AUTHORIZATION deny, and `reconstruct()` would then
             # report DENIED — asserting the step definitely did not run, when
@@ -1176,7 +1175,7 @@ class MissionRunner:
                 "a human must decide; never silently re-run",
                 risk_tier=risk_tier,
             )
-        if resume is ResumeAction.VERIFY_FIRST:
+        if preview is ResumeAction.VERIFY_FIRST:
             # The plan named a verifier, but running it is a dispatch, and this
             # module does not invent one or fold it into the step it is meant to
             # check. Hand it back rather than guess.
@@ -1191,6 +1190,9 @@ class MissionRunner:
         # `may_recover()` remains a policy check because its reason participates
         # in the approval flow. The atomic cross-runner claim belongs after all
         # approval/recheck gates, but before GATE 7 writes any in-progress state.
+        # Unchanged position/behavior from before the Blocker 1 fix: no ledger
+        # claim exists yet at this point (GATE 6 above is read-only), so a
+        # guard refusal here still leaves zero ledger trace, exactly as before.
         if guard is not None:
             try:
                 guard.begin_attempt()
@@ -1201,15 +1203,60 @@ class MissionRunner:
                     risk_tier=risk_tier,
                 )
 
-        # GATE 7 — intent, committed before the tool call. Ledger first, then
-        # audit, per `/route` §4.7. If this pre-dispatch bookkeeping is
-        # interrupted, release the lease rather than waiting for its expiry.
+        # GATE 7 — the real, atomic admission decision + claim (Blocker 1
+        # fix), then intent/audit, per `/route` §4.7. `claim()` replaces the
+        # former `begin()` here: GATE 6's preview above can race (two
+        # concurrent callers can both see RUN there), but this call is
+        # authoritative and atomic — see core/idempotency.py's
+        # IdempotencyLedger.claim() docstring. If the preview was stale (a
+        # concurrent caller changed the row between GATE 6 and here), this
+        # can still resolve to SKIP/ESCALATE/VERIFY_FIRST; any recovery
+        # reservation just acquired above is released before returning,
+        # exactly as this GATE's own except-handler below already does for
+        # a bookkeeping failure.
         try:
-            intent = self.ledger.begin(
+            claim_result = self.ledger.claim(
                 self.mission_id, step_id, payload,
                 side_effect_free=side_effect_free,
+                has_verifier=bool(verifier),
                 correlation_id=correlation_id,
             )
+        except BaseException:
+            if guard is not None:
+                self._close_recovery(guard, service, recovered=False)
+            raise
+
+        if claim_result.action is not ResumeAction.RUN:
+            if guard is not None:
+                self._close_recovery(guard, service, recovered=False)
+            if claim_result.action is ResumeAction.SKIP:
+                record = claim_result.record
+                result_hash = record.result_hash if record is not None else None
+                return StepOutcome(
+                    index, step_id, correlation_id, StepStatus.SKIPPED,
+                    f"completed in an earlier run and not re-run; the ledger "
+                    f"retains only a result hash ({result_hash}), so the "
+                    f"original result is unavailable",
+                    risk_tier=risk_tier,
+                )
+            if claim_result.action is ResumeAction.ESCALATE:
+                return StepOutcome(
+                    index, step_id, correlation_id, StepStatus.ESCALATED,
+                    "resume state unknown for a side-effecting step with no "
+                    "verifier: a human must decide; never silently re-run"
+                    + claim_result.note,
+                    risk_tier=risk_tier,
+                )
+            return StepOutcome(
+                index, step_id, correlation_id, StepStatus.ESCALATED,
+                f"resume requires running the plan's verifier first "
+                f"({verifier!r}); the runner does not execute verifiers on "
+                f"its own initiative" + claim_result.note,
+                risk_tier=risk_tier,
+            )
+
+        intent = claim_result.intent
+        try:
             # From here on, an IN_FLIGHT admission exists whether or not the
             # audit writes below succeed — run_step()'s fail-closed handler
             # needs to know that to avoid writing a DENIED-implying audit row
@@ -1232,6 +1279,7 @@ class MissionRunner:
         result: Any = None
         dispatch_error: Optional[str] = None
         dispatch_returned = False
+        completion_outcome: Optional[LeaseOutcome] = None
         try:
             # ------------------------ THE DISPATCH BOUNDARY ------------------------
             try:
@@ -1254,9 +1302,11 @@ class MissionRunner:
             # -----------------------------------------------------------------------
 
             if dispatch_error is None:
-                self.ledger.complete(intent.intent_key, result)
+                completion_outcome = self.ledger.complete(
+                    intent.intent_key, result, lease_token=intent.lease_token
+                )
             else:
-                self.ledger.fail(intent.intent_key)
+                completion_outcome = self.ledger.fail(intent.intent_key, intent.lease_token)
         finally:
             # Blast-radius accounting closes on EVERY attempted recovery, in a
             # finally so it cannot be skipped by a raising probe, a failing
@@ -1285,11 +1335,36 @@ class MissionRunner:
 
         if dispatch_error is not None:
             self.rt.audit.record_outcome(correlation_id, result=None, error=dispatch_error)
+            if completion_outcome is LeaseOutcome.STALE_LEASE_IGNORED:
+                # Defense-in-depth, not an expected path (see claim()/
+                # complete()/fail()'s docstrings): side_effect_free=True
+                # never gates on the token, and nothing else re-claims an
+                # IN_FLIGHT row out from under its holder for
+                # side_effect_free=False. Reaching here means the ledger's
+                # bookkeeping for this attempt is no longer trustworthy —
+                # surfaced loudly rather than silently reported as FAILED.
+                return StepOutcome(
+                    index, step_id, correlation_id, StepStatus.ESCALATED,
+                    "dispatch raised, and the ledger no longer recognized this "
+                    "attempt's claim when recording the failure (stale lease) — "
+                    "ledger bookkeeping for this step is no longer trustworthy; "
+                    "a human must inspect it directly",
+                    risk_tier=risk_tier, error=dispatch_error,
+                )
             return StepOutcome(
                 index, step_id, correlation_id, StepStatus.FAILED,
                 "dispatch raised", risk_tier=risk_tier, error=dispatch_error,
             )
         self.rt.audit.record_outcome(correlation_id, result=result, error=None)
+        if completion_outcome is LeaseOutcome.STALE_LEASE_IGNORED:
+            return StepOutcome(
+                index, step_id, correlation_id, StepStatus.ESCALATED,
+                "dispatch succeeded, and the ledger no longer recognized this "
+                "attempt's claim when recording completion (stale lease) — ledger "
+                "bookkeeping for this step is no longer trustworthy; a human must "
+                "inspect it directly",
+                risk_tier=risk_tier, result=result,
+            )
         return StepOutcome(
             index, step_id, correlation_id, StepStatus.DISPATCHED,
             "dispatched", risk_tier=risk_tier, result=result,

@@ -25,11 +25,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 import sqlite3
 import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Optional
+
+#: Blocker 1 fix (claim()/lease mechanism) default lease window. Diagnostic
+#: only for side-effecting steps (see claim()'s docstring) -- never used to
+#: auto-unlock a re-run of a side-effecting IN_FLIGHT/FAILED step by time
+#: alone, only as bookkeeping for how stale an unresolved claim looks.
+DEFAULT_LEASE_SECONDS = 300.0
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS execution_intent (
@@ -62,6 +69,18 @@ class ResumeAction(str, Enum):
     ESCALATE = "escalate"          # ask a human; do not guess
 
 
+class LeaseOutcome(str, Enum):
+    """Return type for complete()/fail(): whether this caller's write was
+    actually applied, or silently ignored because it no longer owns the
+    claim (Blocker 1 fix -- see IdempotencyLedger.claim())."""
+    APPLIED = "applied"
+    STALE_LEASE_IGNORED = "stale_lease_ignored"
+
+
+def new_lease_token() -> str:
+    return secrets.token_hex(16)
+
+
 def payload_hash(payload: Any) -> str:
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
@@ -79,6 +98,22 @@ class IntentRecord:
     attempt: int
     side_effect_free: bool
     result_hash: Optional[str] = None
+    lease_token: Optional[str] = None  # Blocker 1 fix; None for rows begin() created
+
+
+@dataclass
+class ClaimResult:
+    """Return type for claim(): the admission decision plus whichever
+    IntentRecord is relevant to it. `intent` (with a real `.lease_token`) is
+    set only when `action is ResumeAction.RUN` -- that is the only case a
+    caller may go on to call complete()/fail(). `record` carries the
+    existing/prior row for SKIP/ESCALATE/VERIFY_FIRST, for building a
+    caller's own message. `note` is diagnostic text only (e.g. lease
+    staleness) -- never read as a guard by any caller."""
+    action: ResumeAction
+    intent: Optional[IntentRecord] = None
+    record: Optional[IntentRecord] = None
+    note: str = ""
 
 
 class IdempotencyLedger:
@@ -86,6 +121,22 @@ class IdempotencyLedger:
         self.conn = sqlite3.connect(db_path, isolation_level=None)
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
+        self._migrate_lease_columns()
+
+    def _migrate_lease_columns(self) -> None:
+        """Additive schema migration for the Blocker 1 claim()/lease fix.
+        SQLite's ALTER TABLE ADD COLUMN has no IF NOT EXISTS, so existing
+        columns are inspected first -- idempotent whether this runs against
+        a brand-new db, an already-migrated one, or a pre-fix one. A
+        pre-fix row (created by begin(), or by a pre-migration claim) has
+        lease_token=NULL, which complete()/fail()'s `lease_token IS ?`
+        comparison treats correctly as "no token to check" rather than
+        "never matches" (plain `=` would never match a NULL column)."""
+        existing_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(execution_intent)")}
+        if "lease_token" not in existing_cols:
+            self.conn.execute("ALTER TABLE execution_intent ADD COLUMN lease_token TEXT")
+        if "lease_expires_at" not in existing_cols:
+            self.conn.execute("ALTER TABLE execution_intent ADD COLUMN lease_expires_at REAL")
 
     # ------------------------------------------------------------------ write
 
@@ -124,17 +175,178 @@ class IdempotencyLedger:
         cursor.close()
         return IntentRecord(key, IntentState.IN_FLIGHT, attempt, side_effect_free)
 
-    def complete(self, key: str, result: Any = None) -> None:
-        self.conn.execute(
-            "UPDATE execution_intent SET state=?, finished_at=?, result_hash=? WHERE intent_key=?",
-            (IntentState.COMPLETED.value, time.time(), payload_hash(result), key),
+    def complete(
+        self, key: str, result: Any = None, lease_token: Optional[str] = None,
+    ) -> LeaseOutcome:
+        """Blocker 1 fix: a single atomic UPDATE, ownership check in the
+        WHERE clause (Council-mandated shape), not SELECT-then-UPDATE.
+
+        `lease_token` is keyword-compatible-by-position-last deliberately:
+        every pre-existing caller of `complete(key, result)` (begin()-seeded
+        rows, whose lease_token is always NULL) continues to work completely
+        unchanged, with `lease_token=None` correctly matching a NULL column
+        via `IS` (plain `=` never matches NULL, which would have made every
+        begin()-seeded row's completion silently no-op as STALE_LEASE_IGNORED).
+        `side_effect_free = 1` bypasses the token check entirely: that class
+        of step has no single owner by design (see claim()'s docstring) --
+        gating it on a token would reject legitimate concurrent completions
+        purely because a sibling claim overwrote the row's one lease_token
+        column, which is not a defect, just the multi-owner reality this
+        column can't represent for that class of step."""
+        cur = self.conn.execute(
+            """UPDATE execution_intent SET state=?, finished_at=?, result_hash=?
+               WHERE intent_key=? AND (side_effect_free = 1 OR lease_token IS ?)""",
+            (IntentState.COMPLETED.value, time.time(), payload_hash(result), key, lease_token),
+        )
+        return LeaseOutcome.APPLIED if cur.rowcount == 1 else LeaseOutcome.STALE_LEASE_IGNORED
+
+    def fail(self, key: str, lease_token: Optional[str] = None) -> LeaseOutcome:
+        """See complete()'s docstring -- identical ownership semantics."""
+        cur = self.conn.execute(
+            """UPDATE execution_intent SET state=?, finished_at=?
+               WHERE intent_key=? AND (side_effect_free = 1 OR lease_token IS ?)""",
+            (IntentState.FAILED.value, time.time(), key, lease_token),
+        )
+        return LeaseOutcome.APPLIED if cur.rowcount == 1 else LeaseOutcome.STALE_LEASE_IGNORED
+
+    def claim(
+        self,
+        mission_id: str,
+        step_id: str,
+        payload: Any,
+        side_effect_free: bool = False,
+        has_verifier: bool = False,
+        correlation_id: str = "",
+        lease_seconds: float = DEFAULT_LEASE_SECONDS,
+        max_attempts: int = 3,
+    ) -> ClaimResult:
+        """Blocker 1 fix: the single, atomic admission decision + claim that
+        replaces the racy `resume_action()` (a read) followed by a separate
+        `begin()` (a write) two-call sequence `core/mission_runner.py`'s
+        Gate 6/7 used to perform.
+
+        The fresh-row path below uses `INSERT ... ON CONFLICT DO NOTHING`
+        specifically so that two callers racing an ABSENT key can never both
+        succeed and never raise IntegrityError: exactly one INSERT lands;
+        the loser falls through to `_claim_against_existing_row()` against
+        the winner's now-current row, and is evaluated by the exact same
+        rules a genuinely pre-existing row would be.
+
+        `side_effect_free=True` steps are the one case with no single owner
+        by design: every concurrent claimant legitimately gets RUN (harmless
+        to duplicate by declaration), so nothing here gates that path on
+        prior state -- see `_claim_against_existing_row()`.
+
+        `side_effect_free=False` steps NEVER auto-reclaim an IN_FLIGHT or
+        FAILED row by lease expiry alone -- that always requires
+        VERIFY_FIRST/ESCALATE, exactly matching `resume_action()`'s original
+        table. `lease_expires_at` is diagnostic only for this class (see
+        `_claim_against_existing_row()`'s `stale_note`), never a guard.
+        """
+        p_hash = payload_hash(payload)
+        key = intent_key(mission_id, step_id, p_hash)
+        now = time.time()
+        token = new_lease_token()
+
+        won_fresh = self.conn.execute(
+            """INSERT INTO execution_intent
+               (intent_key, mission_id, step_id, payload_hash, side_effect_free,
+                state, attempt, started_at, correlation_id, lease_token, lease_expires_at)
+               VALUES (?,?,?,?,?, ?, 1, ?, ?, ?, ?)
+               ON CONFLICT(intent_key) DO NOTHING
+               RETURNING attempt, lease_token""",
+            (
+                key, mission_id, step_id, p_hash, int(side_effect_free),
+                IntentState.IN_FLIGHT.value, now, correlation_id, token, now + lease_seconds,
+            ),
+        ).fetchone()
+
+        if won_fresh is not None:
+            attempt, lease_token = won_fresh
+            return ClaimResult(
+                ResumeAction.RUN,
+                intent=IntentRecord(key, IntentState.IN_FLIGHT, attempt, side_effect_free,
+                                     lease_token=lease_token),
+            )
+
+        # Conflict: a row exists -- either it predated this call, or a
+        # concurrent racer's fresh INSERT won a moment ago. Both cases are
+        # indistinguishable and identical to handle from here: re-read the
+        # row (guaranteed non-None -- DO NOTHING only no-ops on an actual
+        # conflict, and nothing in this ledger ever deletes a row) and route
+        # through the one existing-row decision routine.
+        existing_row = self.conn.execute(
+            "SELECT state, attempt, side_effect_free, result_hash, lease_token, lease_expires_at "
+            "FROM execution_intent WHERE intent_key = ?", (key,),
+        ).fetchone()
+        existing = IntentRecord(
+            key, IntentState(existing_row[0]), existing_row[1], bool(existing_row[2]),
+            existing_row[3], lease_token=existing_row[4],
+        )
+        return self._claim_against_existing_row(
+            key, existing, existing_row[5], has_verifier, correlation_id,
+            lease_seconds, max_attempts, now,
         )
 
-    def fail(self, key: str) -> None:
-        self.conn.execute(
-            "UPDATE execution_intent SET state=?, finished_at=? WHERE intent_key=?",
-            (IntentState.FAILED.value, time.time(), key),
-        )
+    def _claim_against_existing_row(
+        self,
+        key: str,
+        existing: IntentRecord,
+        lease_expires_at: Optional[float],
+        has_verifier: bool,
+        correlation_id: str,
+        lease_seconds: float,
+        max_attempts: int,
+        now: float,
+    ) -> ClaimResult:
+        # Persisted side_effect_free governs, not any freshly-declared value
+        # -- same rule core/mission_runner.py's Gate 6 already applied
+        # before this fix (a replan cannot retroactively make an
+        # already-side-effecting attempt "safe").
+        side_effect_free = existing.side_effect_free
+
+        if existing.state is IntentState.COMPLETED:
+            return ClaimResult(ResumeAction.SKIP, record=existing)
+
+        if existing.state is IntentState.FAILED and existing.attempt >= max_attempts:
+            return ClaimResult(ResumeAction.ESCALATE, record=existing)
+
+        if side_effect_free:
+            # Unconditionally safe to re-run by declaration -- no ownership
+            # check needed; duplication here is harmless. Still one atomic
+            # statement, still mints a fresh token for bookkeeping symmetry,
+            # but nothing gates this UPDATE on prior state or prior token.
+            token = new_lease_token()
+            row = self.conn.execute(
+                """UPDATE execution_intent
+                   SET state=?, attempt=attempt+1, lease_token=?, lease_expires_at=?,
+                       started_at=?, finished_at=NULL, result_hash=NULL, correlation_id=?
+                   WHERE intent_key=?
+                   RETURNING attempt""",
+                (IntentState.IN_FLIGHT.value, token, now + lease_seconds, now,
+                 correlation_id, key),
+            ).fetchone()
+            return ClaimResult(
+                ResumeAction.RUN,
+                intent=IntentRecord(key, IntentState.IN_FLIGHT, row[0], True, lease_token=token),
+            )
+
+        # side_effect_free is False from here on. No auto-reclaim by lease
+        # expiry for either IN_FLIGHT or FAILED -- side-effecting always
+        # means VERIFY_FIRST/ESCALATE, exactly as resume_action()'s original
+        # table specified. lease_expires_at is surfaced as diagnostic text
+        # only, for a human/verifier's benefit, never as a guard.
+        stale_note = ""
+        if (existing.state is IntentState.IN_FLIGHT and lease_expires_at is not None
+                and lease_expires_at <= now):
+            stale_note = (
+                f" (lease expired {now - lease_expires_at:.0f}s ago -- likely an "
+                f"abandoned/crashed claim, but verification is still required before retry)"
+            )
+
+        if has_verifier:
+            return ClaimResult(ResumeAction.VERIFY_FIRST, record=existing, note=stale_note)
+        return ClaimResult(ResumeAction.ESCALATE, record=existing, note=stale_note)
 
     # ------------------------------------------------------------------- read
 
@@ -158,6 +370,15 @@ class IdempotencyLedger:
         has_verifier: bool = False,
         max_attempts: int = 3,
     ) -> ResumeAction:
+        """Read-only decision preview. NOT atomic with a subsequent begin()/
+        claim() call, and MUST NOT be used to gate an admission decision:
+        two callers can both observe the same decision here and then both
+        legitimately call claim(), at which point exactly one wins (see
+        claim()'s own contract) and the other's decision computed by THIS
+        method is stale. This is exactly the shape of Blocker 1's original
+        bug -- a check (this method) separated from a claim (begin()) by a
+        gap nothing serializes. Use IdempotencyLedger.claim() for any real
+        admission path; this method exists only for introspection/testing."""
         record = self.lookup(mission_id, step_id, payload)
         if record is None:
             return ResumeAction.RUN

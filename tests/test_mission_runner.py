@@ -15,6 +15,7 @@ import ast
 import os
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -1496,6 +1497,119 @@ def test_audit_write_failure_after_ledger_begin_escalates_not_denies(
     retry_outcome = runner.run_step(step, 0)
     assert retry_outcome.status is StepStatus.ESCALATED
     assert dispatcher.calls == [], "retry must never silently re-run or dispatch"
+
+
+# ---------------------------------------------------- Blocker 1: concurrency
+
+def test_concurrent_run_step_exactly_one_dispatch_for_side_effecting_step(env):
+    """Blocker 1 regression, exercised through the real, unmodified GATE 6/7
+    sequence: N independently-constructed Runtime/MissionRunner instances
+    (own ledger connection each, mirroring separate processes/callers)
+    racing run_step() for the identical (mission_id, step_id, payload) must
+    produce exactly one real dispatch. Pre-fix, this reliably produced 2 of
+    8 (see the Blocker 1 evidence package); the fix must bring this to 1."""
+    worker_count = 8
+    mission_id_value = new_id(EntityType.MISSION)
+    step = make_step(risk_tier=1, action="write_file", side_effect_free=False,
+                      step_id="race-step")
+
+    dispatch_lock = threading.Lock()
+    dispatch_count = [0]
+
+    def counting_dispatcher(step_arg):
+        with dispatch_lock:
+            dispatch_count[0] += 1
+        return "ok"
+
+    barrier = threading.Barrier(worker_count)
+    outcomes = [None] * worker_count
+    errors = [None] * worker_count
+    setup_lock = threading.Lock()
+
+    # sqlite3 connections are thread-affine (`check_same_thread`, the
+    # default) -- each Runtime()/MissionRunner MUST be built inside the
+    # thread that will use it, not pre-built on the main thread. Their
+    # CONSTRUCTION (schema/checkpoint I/O -- AuditLog's cross-process
+    # checkpoint lock, Blocker 5 -- unrelated to this fix) is serialized
+    # under setup_lock so that is not itself a race under test; only
+    # run_step() -- the actual GATE 6/7 admission race this fix closes --
+    # is raced together via the barrier below, mirroring the Blocker 1
+    # evidence package's own probe pattern.
+    operator_sets(Runtime(), AutonomyLevel.ACT_AND_REPORT)
+
+    def worker(i):
+        try:
+            with setup_lock:
+                runner = MissionRunner(Runtime(), mission_id_value, counting_dispatcher)
+            barrier.wait(timeout=20)
+            outcomes[i] = runner.run_step(step, 0)
+        except BaseException as exc:  # noqa: BLE001
+            errors[i] = exc
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(worker_count)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not any(errors), errors
+    assert dispatch_count[0] == 1, f"expected exactly 1 dispatch, got {dispatch_count[0]}"
+    dispatched = [o for o in outcomes if o.status is StepStatus.DISPATCHED]
+    assert len(dispatched) == 1
+
+
+def test_concurrent_run_step_side_effect_free_step_never_incorrectly_refused(env):
+    """The declared-safe counterpart to the test above: side_effect_free=True
+    must never be over-serialized into ESCALATE/BLOCKED/DENIED by this fix
+    (Q6). It is NOT guaranteed that every racer dispatches -- a late-
+    scheduled caller's GATE 6 preview can genuinely observe the step
+    already COMPLETED (a faster sibling finished first) and correctly
+    return SKIPPED, exactly matching resume_action()'s unconditional
+    "COMPLETED -> SKIP" rule; that is honest, safe behavior, not a bug.
+    The real invariant: every outcome is DISPATCHED or SKIPPED (never
+    refused), and at least one real execution happens."""
+    worker_count = 8
+    mission_id_value = new_id(EntityType.MISSION)
+    step = make_step(risk_tier=1, action="read_file", side_effect_free=True,
+                      step_id="race-step-sef")
+
+    dispatch_lock = threading.Lock()
+    dispatch_count = [0]
+
+    def counting_dispatcher(step_arg):
+        with dispatch_lock:
+            dispatch_count[0] += 1
+        return "ok"
+
+    barrier = threading.Barrier(worker_count)
+    outcomes = [None] * worker_count
+    errors = [None] * worker_count
+    setup_lock = threading.Lock()
+
+    # See the sibling test above for why Runtime()/MissionRunner
+    # construction happens inside each worker thread, serialized under
+    # setup_lock, while only run_step() races via the barrier.
+    operator_sets(Runtime(), AutonomyLevel.ACT_AND_REPORT)
+
+    def worker(i):
+        try:
+            with setup_lock:
+                runner = MissionRunner(Runtime(), mission_id_value, counting_dispatcher)
+            barrier.wait(timeout=20)
+            outcomes[i] = runner.run_step(step, 0)
+        except BaseException as exc:  # noqa: BLE001
+            errors[i] = exc
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(worker_count)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not any(errors), errors
+    assert dispatch_count[0] >= 1, "at least one racer must actually dispatch"
+    assert all(o.status in (StepStatus.DISPATCHED, StepStatus.SKIPPED) for o in outcomes), \
+        [o.status for o in outcomes]
 
 
 def test_missing_risk_tier_is_treated_as_tier_3(rt, ledger, mission_id):

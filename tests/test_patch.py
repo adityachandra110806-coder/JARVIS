@@ -4,14 +4,16 @@ import random
 import sqlite3
 import tempfile
 import threading
+import time
 
 import pytest
 
+from core.audit_log import AuditLog
 from core.evidence import (
     ARM_APPLIED, ARM_HOLDOUT, ARM_SHADOW, STATUS_ACTIVE, STATUS_PROVISIONAL,
     STATUS_RETIRED, RuleEvidence, EvidenceConfig, select_rules, wilson_bounds,
 )
-from core.idempotency import IdempotencyLedger, ResumeAction
+from core.idempotency import IdempotencyLedger, LeaseOutcome, ResumeAction
 from core.plan_safety import (
     ALLOWED_STRATEGIES, PlanBudget, PlanRejected, PlannerBreaker,
     prompt_fingerprint, render_lessons_block, sanitize_lessons, validate_plan_graph,
@@ -870,3 +872,284 @@ def test_intent_survives_reopen(ledger):
     path = [r[0] for r in ledger.conn.execute("PRAGMA database_list")][0]
     del path
     assert ledger.lookup("m1", "s1", {"x": 1}).intent_key == rec.intent_key
+
+
+# ---------------------------------------------------------- Blocker 1: claim()
+
+def test_migrate_lease_columns_idempotent_on_brand_new_db():
+    """A fresh db (no execution_intent table yet) gets the lease columns on
+    first construction, and constructing a SECOND IdempotencyLedger against
+    the same file (simulating a second process opening it) is a no-op, not
+    an error -- ALTER TABLE ADD COLUMN has no IF NOT EXISTS, so this is the
+    guard that makes it safe to call on every __init__."""
+    db_path = os.path.join(tempfile.mkdtemp(), "intent.db")
+    first = IdempotencyLedger(db_path)
+    cols = {r[1] for r in first.conn.execute("PRAGMA table_info(execution_intent)")}
+    assert {"lease_token", "lease_expires_at"} <= cols
+    first.close()
+
+    second = IdempotencyLedger(db_path)  # must not raise "duplicate column"
+    cols2 = {r[1] for r in second.conn.execute("PRAGMA table_info(execution_intent)")}
+    assert {"lease_token", "lease_expires_at"} <= cols2
+    second.close()
+
+
+def test_migrate_lease_columns_idempotent_on_already_migrated_db():
+    """Re-opening an already-migrated db (this fix's own normal steady
+    state, e.g. a daemon restart) must not raise."""
+    db_path = os.path.join(tempfile.mkdtemp(), "intent.db")
+    IdempotencyLedger(db_path).close()
+    IdempotencyLedger(db_path).close()
+    third = IdempotencyLedger(db_path)
+    third.claim("m1", "s1", {"x": 1})  # ordinary use still works post-reopen
+    third.close()
+
+
+def test_migrate_lease_columns_backfills_a_genuine_pre_fix_database():
+    """A database created by the OLD schema (no lease columns at all,
+    exactly what begin() alone produced before this fix) must gain the
+    columns without error, and its existing row must survive with
+    lease_token/lease_expires_at reading NULL -- not lost, not corrupted."""
+    db_path = os.path.join(tempfile.mkdtemp(), "pre_fix_intent.db")
+    pre_fix_conn = sqlite3.connect(db_path)
+    pre_fix_conn.executescript("""
+        CREATE TABLE execution_intent (
+            intent_key      TEXT PRIMARY KEY,
+            mission_id      TEXT NOT NULL,
+            step_id         TEXT NOT NULL,
+            payload_hash    TEXT NOT NULL,
+            side_effect_free INTEGER NOT NULL DEFAULT 0,
+            state           TEXT NOT NULL,
+            attempt         INTEGER NOT NULL DEFAULT 0,
+            started_at      REAL,
+            finished_at     REAL,
+            result_hash     TEXT,
+            correlation_id  TEXT
+        );
+    """)
+    pre_fix_conn.execute(
+        "INSERT INTO execution_intent (intent_key, mission_id, step_id, payload_hash, "
+        "side_effect_free, state, attempt, started_at, correlation_id) "
+        "VALUES ('pre:fix:row', 'pre', 'fix', 'hash', 0, 'in_flight', 1, 100.0, 'cor_OLD')"
+    )
+    pre_fix_conn.commit()
+    pre_fix_conn.close()
+
+    migrated = IdempotencyLedger(db_path)  # must not raise
+    cols = {r[1] for r in migrated.conn.execute("PRAGMA table_info(execution_intent)")}
+    assert {"lease_token", "lease_expires_at"} <= cols
+    row = migrated.conn.execute(
+        "SELECT state, attempt, lease_token, lease_expires_at FROM execution_intent "
+        "WHERE intent_key = 'pre:fix:row'"
+    ).fetchone()
+    assert row == ("in_flight", 1, None, None)  # old row intact, new columns NULL
+
+    # The migrated ledger is otherwise fully usable -- a fresh claim on an
+    # unrelated key works normally post-migration.
+    result = migrated.claim("post-migration", "new-step", {"y": 2}, side_effect_free=True)
+    migrated.close()
+    assert result.action is ResumeAction.RUN
+
+
+
+def test_claim_fresh_row_race_exactly_one_winner():
+    """Direct regression test for the fresh-row INSERT race: N threads racing
+    an ABSENT, side-effecting key must produce exactly one RUN and no
+    IntegrityError, using `IdempotencyLedger.claim()` (not `begin()`)."""
+    worker_count = 8
+    db_path = os.path.join(tempfile.mkdtemp(), "intent.db")
+    barrier = threading.Barrier(worker_count)
+    setup_lock = threading.Lock()
+    actions = [None] * worker_count
+    errors = []
+
+    def contend(i):
+        local = None
+        try:
+            # Connection setup (schema/migration I/O) is not part of the
+            # race under test -- same pattern as the existing
+            # test_concurrent_begin_has_one_fresh_admission_and_coherent_state
+            # above. Each worker still owns a distinct connection when
+            # claim() calls contend.
+            with setup_lock:
+                local = IdempotencyLedger(db_path)
+            barrier.wait(timeout=20)
+            result = local.claim("race", "fresh-step", {"same": "payload"},
+                                  side_effect_free=False)
+            actions[i] = result.action
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+            barrier.abort()
+        finally:
+            if local is not None:
+                local.close()
+
+    threads = [threading.Thread(target=contend, args=(i,)) for i in range(worker_count)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors
+    assert actions.count(ResumeAction.RUN) == 1
+    assert all(a in (ResumeAction.RUN, ResumeAction.ESCALATE) for a in actions)
+
+
+def test_claim_side_effect_free_all_racers_run():
+    """side_effect_free=True is the one case with no single owner by
+    design: every concurrent claimant must legitimately get RUN."""
+    worker_count = 8
+    db_path = os.path.join(tempfile.mkdtemp(), "intent.db")
+    barrier = threading.Barrier(worker_count)
+    setup_lock = threading.Lock()
+    actions = [None] * worker_count
+    errors = []
+
+    def contend(i):
+        local = None
+        try:
+            with setup_lock:
+                local = IdempotencyLedger(db_path)
+            barrier.wait(timeout=20)
+            result = local.claim("race", "sef-step", {"same": "payload"},
+                                  side_effect_free=True)
+            actions[i] = result.action
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+            barrier.abort()
+        finally:
+            if local is not None:
+                local.close()
+
+    threads = [threading.Thread(target=contend, args=(i,)) for i in range(worker_count)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors
+    assert actions.count(ResumeAction.RUN) == worker_count
+
+
+def test_claim_loser_gets_no_intent_and_cannot_call_complete(ledger):
+    """A caller that receives anything other than RUN has no `.intent`
+    (hence no lease_token) to misuse — the API shape itself prevents a
+    race loser from later calling complete()/fail() as if it had won."""
+    ledger.claim("m1", "loser-step", {"x": 1}, side_effect_free=False)
+    result = ledger.claim("m1", "loser-step", {"x": 1}, side_effect_free=False,
+                           has_verifier=False)
+    assert result.action is ResumeAction.ESCALATE
+    assert result.intent is None
+
+
+def test_two_deterministic_claimants_exactly_one_run_one_escalate(ledger):
+    """Requirement 1, deterministic (not statistical): two claimants for the
+    identical side-effecting step -- winner gets RUN, loser gets ESCALATE
+    (no verifier configured), never both RUN."""
+    first = ledger.claim("m1", "two-claimant-step", {"x": 1}, side_effect_free=False)
+    second = ledger.claim("m1", "two-claimant-step", {"x": 1}, side_effect_free=False)
+    assert {first.action, second.action} == {ResumeAction.RUN, ResumeAction.ESCALATE}
+
+
+def test_two_deterministic_claimants_loser_gets_verify_first_when_verifier_declared(ledger):
+    """Same race, but the loser declared a verifier: RUN vs VERIFY_FIRST,
+    never both RUN, and never ESCALATE when a verifier was actually named."""
+    first = ledger.claim("m1", "verified-step", {"x": 1}, side_effect_free=False,
+                          has_verifier=True)
+    second = ledger.claim("m1", "verified-step", {"x": 1}, side_effect_free=False,
+                           has_verifier=True)
+    assert {first.action, second.action} == {ResumeAction.RUN, ResumeAction.VERIFY_FIRST}
+
+
+def test_complete_with_wrong_token_is_ignored_and_row_unchanged(ledger):
+    won = ledger.claim("m1", "owned-step", {"x": 1}, side_effect_free=False)
+    assert won.action is ResumeAction.RUN
+    outcome = ledger.complete(won.intent.intent_key, {"result": "should not apply"},
+                               lease_token="not-the-real-token")
+    assert outcome is LeaseOutcome.STALE_LEASE_IGNORED
+    row = ledger.lookup("m1", "owned-step", {"x": 1})
+    assert row.state is not None
+    assert row.result_hash is None  # never written — the wrong-token write was ignored
+    # The real holder's completion still applies normally.
+    applied = ledger.complete(won.intent.intent_key, {"result": "real"},
+                               lease_token=won.intent.lease_token)
+    assert applied is LeaseOutcome.APPLIED
+
+
+def test_complete_applies_unconditionally_for_side_effect_free_even_with_wrong_token(ledger):
+    """Issue 1 fix: side_effect_free=True has no single owner by design, so
+    complete()/fail() must never reject it on a token mismatch -- a sibling
+    claim legitimately overwrites the row's one lease_token column, and
+    that must not make an earlier, equally-legitimate completion silently
+    fail as STALE_LEASE_IGNORED."""
+    first = ledger.claim("m1", "sef-owned", {"x": 1}, side_effect_free=True)
+    second = ledger.claim("m1", "sef-owned", {"x": 1}, side_effect_free=True)
+    assert first.intent.lease_token != second.intent.lease_token
+    # first's token is now stale relative to the row (second overwrote it) --
+    # completion must still apply.
+    outcome = ledger.complete(first.intent.intent_key, "first result",
+                               lease_token=first.intent.lease_token)
+    assert outcome is LeaseOutcome.APPLIED
+
+
+def test_in_flight_side_effecting_never_auto_reclaims_by_time_alone(ledger, monkeypatch):
+    """Regression for the design correction made while closing the fresh-row
+    race: a side-effecting IN_FLIGHT row must never auto-resolve to RUN just
+    because its lease looks expired -- that always requires
+    VERIFY_FIRST/ESCALATE, exactly as resume_action()'s original table
+    specified, regardless of elapsed time."""
+    ledger.claim("m1", "stuck-step", {"x": 1}, side_effect_free=False,
+                 has_verifier=False, lease_seconds=1.0)
+    real_time = time.time
+    monkeypatch.setattr("core.idempotency.time.time", lambda: real_time() + 999_999)
+    result = ledger.claim("m1", "stuck-step", {"x": 1}, side_effect_free=False,
+                           has_verifier=False)
+    assert result.action is ResumeAction.ESCALATE
+    assert "expired" in result.note
+
+    result_with_verifier = ledger.claim("m1", "stuck-step", {"x": 1},
+                                         side_effect_free=False, has_verifier=True)
+    assert result_with_verifier.action is ResumeAction.VERIFY_FIRST
+
+
+# ------------------------------------------------- Blocker 1: reconstruct_step
+
+@pytest.fixture
+def audit():
+    path = os.path.join(tempfile.mkdtemp(), "audit.db")
+    log = AuditLog(path)
+    yield log
+    log.close()
+
+
+def test_reconstruct_step_single_attempt(audit):
+    audit.record_intent("cor_AAAAAAAAAA", actor="a", tool="write_file", payload={"x": 1})
+    audit.record_authorization("cor_AAAAAAAAAA", decision="allow", reason="ok")
+    audit.record_outcome("cor_AAAAAAAAAA", result={"ok": True})
+
+    step_recon = audit.reconstruct_step("mis_X", "step-0", ["cor_AAAAAAAAAA"])
+    assert len(step_recon.attempts) == 1
+    assert step_recon.attempts[0].status.value == "succeeded"
+    assert step_recon.concurrent_attempts_detected is False
+
+
+def test_reconstruct_step_detects_concurrent_attempts(audit):
+    audit.record_intent("cor_AAAAAAAAAA", actor="a", tool="write_file", payload={"x": 1})
+    audit.record_authorization("cor_AAAAAAAAAA", decision="allow", reason="ok")
+    audit.record_intent("cor_BBBBBBBBBB", actor="b", tool="write_file", payload={"x": 1})
+    audit.record_authorization("cor_BBBBBBBBBB", decision="allow", reason="ok")
+    audit.record_outcome("cor_AAAAAAAAAA", result={"ok": True})
+    audit.record_outcome("cor_BBBBBBBBBB", result={"ok": True})
+
+    step_recon = audit.reconstruct_step("mis_X", "step-0", ["cor_AAAAAAAAAA", "cor_BBBBBBBBBB"])
+    assert len(step_recon.attempts) == 2
+    assert step_recon.concurrent_attempts_detected is True
+
+
+def test_reconstruct_step_ignores_correlation_ids_with_no_rows(audit):
+    audit.record_intent("cor_AAAAAAAAAA", actor="a", tool="write_file", payload={"x": 1})
+    audit.record_outcome("cor_AAAAAAAAAA", result={"ok": True})
+
+    step_recon = audit.reconstruct_step("mis_X", "step-0", ["cor_AAAAAAAAAA", "cor_NEVERWRITTEN"])
+    assert len(step_recon.attempts) == 1
+    assert step_recon.concurrent_attempts_detected is False

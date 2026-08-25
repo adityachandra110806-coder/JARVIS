@@ -46,7 +46,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -101,6 +101,37 @@ class Reconstruction:
     intended: Optional[Dict[str, Any]]
     decision: Optional[str]
     detail: str
+
+
+@dataclass(frozen=True)
+class StepReconstruction:
+    """Blocker 1 fix: one Reconstruction per attempt, never collapsed.
+    `intended` on each attempt's Reconstruction comes from step_payload(),
+    which does NOT carry side_effect_free (core/mission_runner.py:506-522)
+    -- a caller needing to know whether >1 attempt here is expected
+    (side_effect_free=True, benign) or a real violation (side_effect_free=
+    False) must separately consult the ledger's own persisted
+    side_effect_free for this (mission_id, step_id), e.g. via
+    IdempotencyLedger.lookup(); it cannot be read off this dataclass alone."""
+    mission_id: str
+    step_id: str
+    attempts: List[Reconstruction]
+    concurrent_attempts_detected: bool
+
+
+def _time_ranges_overlap(ranges: List[Tuple[float, float]]) -> bool:
+    """True iff any two [start, end] wall-clock intervals overlap.
+    O(n log n): sort by start, sweep with a running max end; if the next
+    interval's start precedes everything swept so far, it overlaps."""
+    if len(ranges) < 2:
+        return False
+    ordered = sorted(ranges, key=lambda r: r[0])
+    running_max_end = ordered[0][1]
+    for start, end in ordered[1:]:
+        if start < running_max_end:
+            return True
+        running_max_end = max(running_max_end, end)
+    return False
 
 
 class AuditLog:
@@ -495,6 +526,43 @@ class AuditLog:
             )
         return Reconstruction(correlation_id, ActionStatus.NOT_ATTEMPTED, intended, decision,
                               "no intent record")
+
+    # ------------------------------------------------- attempt-aware reconstruction
+
+    def reconstruct_step(
+        self, mission_id: str, step_id: str, execution_correlation_ids: Sequence[str],
+    ) -> "StepReconstruction":
+        """Blocker 1 fix: attempt-aware reconstruction. `reconstruct()`
+        above silently keeps only the LAST row per phase when several rows
+        share one correlation_id (`phases = {r[0]: r for r in rows}` at
+        line 478 overwrites earlier same-phase rows) -- correct when a
+        correlation_id genuinely identifies one execution, but a false
+        positive ("looks like one clean SUCCEEDED run") if several
+        concurrent/sequential attempts ever shared one id, which is exactly
+        what Blocker 1's evidence showed happening. This method groups by
+        correlation_id FIRST, so no attempt is silently discarded.
+
+        Takes the caller-supplied list of execution correlation_ids for
+        this step (one per attempt) rather than deriving them itself,
+        deliberately: this module has no concept of "attempt" and avoids a
+        backwards dependency on core.mission_runner's id-derivation scheme
+        (which folds `attempt` into `derive_correlation_id`'s step_id
+        argument -- see that function's callers in Gate 7)."""
+        attempts: List[Reconstruction] = []
+        ranges: List[Tuple[float, float]] = []
+        for cid in execution_correlation_ids:
+            rows = self._conn().execute(
+                "SELECT recorded_at FROM audit_log WHERE correlation_id = ? ORDER BY seq",
+                (cid,),
+            ).fetchall()
+            if not rows:
+                continue
+            attempts.append(self.reconstruct(cid))
+            ranges.append((rows[0][0], rows[-1][0]))
+        return StepReconstruction(
+            mission_id, step_id, attempts,
+            concurrent_attempts_detected=_time_ranges_overlap(ranges),
+        )
 
     # -------------------------------------------------------- tamper check
 
