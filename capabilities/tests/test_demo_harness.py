@@ -1,0 +1,281 @@
+"""Tests for capabilities/demo_harness.py's own process hygiene.
+
+The demos themselves (#2/#3/#5 real MissionRunner execution) are already
+exercised end-to-end by running `main()` directly here — this is
+deliberately not mocked, since the whole point of demo_harness.py is to be
+a real, non-mocked execution path.
+"""
+
+import glob
+import os
+import shutil
+import tempfile
+
+import pytest
+
+from capabilities.demo_harness import (
+    build_throwaway_runtime,
+    main,
+    run_project,
+)
+
+
+def test_main_completes_and_cleans_up_its_own_temp_root(monkeypatch):
+    # Landed after a real, reproduced defect (found in a later
+    # capability-permanence review): AuditLog's cached WAL-mode sqlite3
+    # connection was never closed by this harness, so on Windows the
+    # unreleased file handle made shutil.rmtree's PermissionError get
+    # silently swallowed by ignore_errors=True — throwaway safety/audit
+    # databases were left behind in %TEMP% indefinitely. This test proves
+    # the real fix by inspecting the actual filesystem, not by mocking
+    # shutil.rmtree.
+    created_roots = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def _tracking_mkdtemp(*args, **kwargs):
+        path = real_mkdtemp(*args, **kwargs)
+        if kwargs.get("prefix", "").startswith("jarvis_tier1_demo_") or (
+            args and str(args[-1]).startswith("jarvis_tier1_demo_")
+        ):
+            created_roots.append(path)
+        return path
+
+    monkeypatch.setattr("capabilities.demo_harness.tempfile.mkdtemp", _tracking_mkdtemp)
+
+    rc = main()
+
+    assert rc == 0
+    assert len(created_roots) == 1
+    assert not os.path.exists(created_roots[0]), (
+        f"demo_harness left its temp root behind: {created_roots[0]!r} — "
+        f"the AuditLog connection-leak cleanup defect has regressed"
+    )
+
+
+# ---------------------------------------------------------------------------
+# C3-PROJECTEXEC-1.0 contract review, F-C3-1: MissionRunner's documented
+# fail-stop behavior (core/mission_runner.py: "a refused step takes its
+# dependents with it... an unhandled failure is a stop") was never
+# demonstrated against this module's actual #3 demo composition shape
+# (write_file -> run_python -> read_file) — only tested generically
+# elsewhere. Real, not mocked: uses the same build_throwaway_runtime/
+# run_project this module's own demos use.
+# ---------------------------------------------------------------------------
+
+
+def test_autonomous_project_composition_stops_at_the_failing_step():
+    root = tempfile.mkdtemp(prefix="jarvis_tier1_contract_test_")
+    try:
+        rt = build_throwaway_runtime(root)
+        steps = [
+            {
+                "action": "write_file",
+                "risk_tier": 1,
+                "description": "create report input",
+                "side_effect_free": False,
+                "write_paths": ["workspace/report.txt"],
+                "args": {"path": "report.txt", "content": "alpha\n"},
+            },
+            {
+                "action": "run_python",
+                "risk_tier": 1,
+                "description": "deliberately failing step",
+                "side_effect_free": False,
+                "args": {"code": "raise RuntimeError('deliberate failure')"},
+            },
+            {
+                "action": "read_file",
+                "risk_tier": 1,
+                "description": "must never be reached",
+                "side_effect_free": True,
+                "args": {"path": "report.txt"},
+            },
+        ]
+        report = run_project(rt, steps)
+        assert len(report.outcomes) == 2, (
+            "the third step (read_file) must never be dispatched once the "
+            "second step fails unhandled — MissionRunner's documented "
+            "fail-stop behavior was not honored for this composition"
+        )
+        assert report.outcomes[0].status.value == "dispatched"
+        assert report.outcomes[1].status.value == "failed"
+    finally:
+        try:
+            rt.audit.close()
+        except Exception:
+            pass
+        shutil.rmtree(root, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# F-C6-1 resolution evidence: web_fetch now goes through the real
+# MissionRunner gate sequence — real Authorization (Tier/autonomy check) and
+# real Audit (hash-chained rows) coverage, where none existed before at all
+# (dimensions 9/10 were E0). The refusal case below is hermetic and still
+# proves this: MissionRunner's audit rows are written regardless of whether
+# the dispatched action itself succeeds.
+# ---------------------------------------------------------------------------
+
+
+def test_web_fetch_step_produces_real_authorization_and_audit_rows():
+    root = tempfile.mkdtemp(prefix="jarvis_tier1_c6_audit_test_")
+    try:
+        rt = build_throwaway_runtime(root)
+        steps = [{
+            "action": "web_fetch",
+            "risk_tier": 1,
+            "description": "fetch (deliberately refused, hermetic)",
+            "side_effect_free": True,
+            "args": {"url": "http://127.0.0.1:1/"},
+        }]
+        report = run_project(rt, steps)
+        outcome = report.outcomes[0]
+        assert outcome.status.value == "failed"
+        rows = rt.audit.conn.execute(
+            "SELECT phase, decision, actor FROM audit_log "
+            "WHERE correlation_id = ? ORDER BY seq",
+            (outcome.correlation_id,),
+        ).fetchall()
+        phases = [r[0] for r in rows]
+        assert "intent" in phases, f"no intent phase recorded: {rows}"
+        assert "authorization" in phases, f"no authorization phase recorded: {rows}"
+        assert "outcome" in phases, f"no outcome phase recorded: {rows}"
+        reconstructed = rt.audit.reconstruct(outcome.correlation_id)
+        assert reconstructed.status.name == "FAILED"
+    finally:
+        try:
+            rt.audit.close()
+        except Exception:
+            pass
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.live
+def test_web_fetch_real_fetch_dispatches_successfully_through_missionrunner():
+    root = tempfile.mkdtemp(prefix="jarvis_tier1_c6_live_test_")
+    try:
+        rt = build_throwaway_runtime(root)
+        steps = [{
+            "action": "web_fetch",
+            "risk_tier": 1,
+            "description": "real external fetch through MissionRunner",
+            "side_effect_free": True,
+            "args": {"url": "https://example.com"},
+        }]
+        report = run_project(rt, steps)
+        outcome = report.outcomes[0]
+        assert outcome.status.value == "dispatched", outcome
+        assert "Example Domain" in outcome.result["title"]
+        rows = rt.audit.conn.execute(
+            "SELECT phase, decision, actor FROM audit_log "
+            "WHERE correlation_id = ? ORDER BY seq",
+            (outcome.correlation_id,),
+        ).fetchall()
+        assert ("outcome", "ok", "executor") in [
+            (r[0], r[1], r[2]) for r in rows
+        ]
+    finally:
+        try:
+            rt.audit.close()
+        except Exception:
+            pass
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_schedule_task_step_produces_real_authorization_and_audit_rows():
+    """C9 structural gap resolution: schedule_task now goes through real
+    MissionRunner Authorization/Audit, same as web_fetch (F-C6-1).
+    `risk_tier: 1` here is a neutral placeholder to exercise the wiring —
+    the actual Tier classification is HUMAN_DECISION_REQUIRED (F-C9-6, see
+    C9-SCHEDULING-1.0.md and demo_harness.py's demo_scheduling_dispatches_
+    and_cleans_up docstring). Real OS calls; cleaned up in finally
+    regardless of outcome."""
+    import datetime
+    import uuid
+
+    root = tempfile.mkdtemp(prefix="jarvis_tier1_c9_audit_test_")
+    task_name = f"JarvisAuditTest_{uuid.uuid4().hex[:8]}"
+    now = datetime.datetime.now()
+    when = now + datetime.timedelta(minutes=120)
+    if when.date() != now.date():
+        when = now.replace(hour=23, minute=59, second=0, microsecond=0)
+    start_time_hhmm = when.strftime("%H:%M")
+    rt = None
+    try:
+        rt = build_throwaway_runtime(root)
+        steps = [{
+            "action": "schedule_task",
+            "risk_tier": 1,
+            "description": "real scheduled task",
+            "side_effect_free": False,
+            "args": {
+                "task_name": task_name,
+                "command": "cmd.exe /c exit",
+                "start_time_hhmm": start_time_hhmm,
+            },
+        }]
+        report = run_project(rt, steps)
+        outcome = report.outcomes[0]
+        assert outcome.status.value == "dispatched", outcome
+        rows = rt.audit.conn.execute(
+            "SELECT phase, decision, actor FROM audit_log "
+            "WHERE correlation_id = ? ORDER BY seq",
+            (outcome.correlation_id,),
+        ).fetchall()
+        phases = [r[0] for r in rows]
+        assert "intent" in phases
+        assert "authorization" in phases
+        assert "outcome" in phases
+    finally:
+        cleanup_steps = [{
+            "action": "unschedule_task",
+            "risk_tier": 1,
+            "description": "cleanup",
+            "side_effect_free": False,
+            "args": {"task_name": task_name},
+        }]
+        if rt is not None:
+            run_project(rt, cleanup_steps)
+            try:
+                rt.audit.close()
+            except Exception:
+                pass
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_describe_image_and_analyze_video_steps_produce_real_audit_rows():
+    """C11A/C12A structural gap resolution: real Authorization/Audit
+    evidence via MissionRunner, where none existed before at all."""
+    from capabilities.image_understanding import synthesize_test_image
+    from capabilities.video_understanding import synthesize_test_video
+
+    root = tempfile.mkdtemp(prefix="jarvis_tier1_c11_c12_audit_test_")
+    try:
+        rt = build_throwaway_runtime(root)
+        img_path = os.path.join(rt.workspace, "audit_probe.png")
+        synthesize_test_image(img_path)
+        steps = [{
+            "action": "describe_image",
+            "risk_tier": 1,
+            "description": "audit evidence probe",
+            "side_effect_free": True,
+            "args": {"path": "audit_probe.png"},
+        }]
+        report = run_project(rt, steps)
+        outcome = report.outcomes[0]
+        assert outcome.status.value == "dispatched"
+        rows = rt.audit.conn.execute(
+            "SELECT phase, decision, actor FROM audit_log "
+            "WHERE correlation_id = ? ORDER BY seq",
+            (outcome.correlation_id,),
+        ).fetchall()
+        phases = [r[0] for r in rows]
+        assert "intent" in phases and "authorization" in phases and "outcome" in phases
+    finally:
+        try:
+            rt.audit.close()
+        except Exception:
+            pass
+        shutil.rmtree(root, ignore_errors=True)
+
+

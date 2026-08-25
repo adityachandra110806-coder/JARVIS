@@ -1,0 +1,16 @@
+# New dependencies added during the 2026-08-21 overnight Product Tier-1
+# campaign, scoped to capabilities/ only — core/, security/, infrastructure/
+# (the H0 safety kernel) remain stdlib-only, per CLAUDE.md, unchanged.
+#
+# capabilities/research.py, capabilities/product_memory.py,
+# capabilities/documents.py, capabilities/scheduling.py,
+# capabilities/security_assistant.py, capabilities/deployment.py,
+# capabilities/cross_device_sync.py, capabilities/voice.py, and
+# capabilities/local_dispatcher.py use stdlib only and need nothing here.
+
+Pillow==12.3.0            # capabilities/image_understanding.py
+opencv-python-headless==5.0.0.93  # capabilities/video_understanding.py
+numpy==2.5.2               # transitive, used directly by video_understanding.py
+playwright==1.62.0         # capabilities/messaging_whatsapp.py
+# after `pip install -r capabilities/requirements.txt`, also run once:
+#     playwright install chromium
