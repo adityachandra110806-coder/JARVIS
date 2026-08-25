@@ -1,0 +1,207 @@
+"""
+A0 — persistent authorized-decision state.
+
+What this proves
+-----------------
+That an authorized decision, once durably committed, survives real process
+death and is correctly reconstructed by a fresh process -- and that a
+decision NOT yet durably committed is never mistaken for one that was.
+
+This is deliberately narrower than `core/idempotency.py`'s
+`IdempotencyLedger`. That module already solves this exact class of problem
+for mission-step *execution* (intent-before-dispatch, lease-guarded claims,
+resume semantics) and is reused as-is by anything that walks a plan. A0's
+job is upstream of that: before a step is ever dispatched, something has to
+durably record which *objective/decision* was selected, so a restarted
+process doesn't re-decide (and thus potentially re-authorize) something it
+already decided. `IdempotencyLedger` is keyed on
+`(mission_id, step_id, payload_hash)` and its states/verbs
+(claim/complete/fail, lease tokens, side-effect-free re-runs) are shaped
+around dispatching a tool call -- reusing it here would mean either
+overloading `mission_id`/`step_id` to mean something they don't, or bolting
+decision semantics onto an execution-intent schema. A single-purpose,
+much smaller ledger is the smaller change.
+
+Design, reusing this repository's existing durable-write precedent
+--------------------------------------------------------------------
+Same pattern `IdempotencyLedger` and `infrastructure/guards.py`'s
+`RecoveryGuard` already use: SQLite WAL, `isolation_level=None` (every
+statement its own transaction, no explicit BEGIN/COMMIT to forget), and
+atomic single-statement admission (`INSERT ... ON CONFLICT DO NOTHING` /
+`UPDATE ... WHERE` with a `rowcount` check) rather than
+read-then-write, so two racing callers -- or one caller and a restarted
+successor -- can never both believe they made the same decision.
+
+State machine
+-------------
+    PENDING     -- decision proposed; durably written BEFORE any action is
+                   taken on it. A crash here means "not yet decided" --
+                   never "probably decided".
+    COMMITTED   -- the decision is final and durable. A restarted process
+                   reading this must treat the decision as already made,
+                   not re-decide it.
+
+There is no third "the process crashed mid-commit" state to guess at:
+`commit()` is one atomic UPDATE. Either it lands (COMMITTED, durable) or it
+doesn't (still PENDING, as if the commit attempt never happened). SQLite's
+WAL guarantees a statement that returns success is durable on disk before
+the connection is used again; a statement that never completes leaves the
+prior state untouched. Nothing here needs to distinguish "committed but the
+ack was lost" from "never committed" the way side-effecting tool dispatch
+does, because a decision commit has no external side effect of its own --
+it is the row.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import time
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, List, Optional
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS decision (
+    decision_key   TEXT PRIMARY KEY,
+    decision_id    TEXT NOT NULL,
+    payload_hash   TEXT NOT NULL,
+    payload_json   TEXT NOT NULL,
+    state          TEXT NOT NULL,
+    proposed_at    REAL NOT NULL,
+    committed_at   REAL
+);
+"""
+
+
+class DecisionState(str, Enum):
+    PENDING = "pending"
+    COMMITTED = "committed"
+
+
+@dataclass(frozen=True)
+class DecisionRecord:
+    decision_key: str
+    decision_id: str
+    payload_hash: str
+    state: DecisionState
+    proposed_at: float
+    committed_at: Optional[float] = None
+
+
+def payload_hash(payload: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:32]
+
+
+def decision_key(decision_id: str, p_hash: str) -> str:
+    return f"{decision_id}:{p_hash}"
+
+
+class DecisionLedger:
+    """Durable, crash-safe record of authorized decisions.
+
+    `decision_id` is the caller's stable name for the decision (e.g. a
+    deterministic derivation from "which objective, in which cycle" --
+    picking that derivation is an A1 concern, not this module's). Combined
+    with a hash of the payload, a decision recomputed identically resolves
+    to the same row; a genuinely different decision does not collide with
+    it.
+    """
+
+    def __init__(self, db_path: str = "jarvis_decisions.db"):
+        self.db_path = db_path
+        self.conn = sqlite3.connect(db_path, isolation_level=None, timeout=30.0)
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.executescript(SCHEMA)
+
+    # ------------------------------------------------------------ propose
+
+    def propose(self, decision_id: str, payload: Any) -> DecisionRecord:
+        """Durably record that a decision is being made, BEFORE anything
+        acts on it. Idempotent: proposing the same (decision_id, payload)
+        twice returns the existing row rather than creating a second one or
+        resetting an already-COMMITTED decision back to PENDING -- this is
+        the atomic guard against Case 3 (a restarted process re-proposing
+        work it has already forgotten it finished).
+
+        The admission is one statement (`INSERT ... ON CONFLICT DO
+        NOTHING`) so a caller and a racing/restarted successor proposing
+        the identical decision can never both believe they created it.
+        """
+        p_hash = payload_hash(payload)
+        key = decision_key(decision_id, p_hash)
+        now = time.time()
+
+        won = self.conn.execute(
+            """INSERT INTO decision
+               (decision_key, decision_id, payload_hash, payload_json, state, proposed_at)
+               VALUES (?,?,?,?,?,?)
+               ON CONFLICT(decision_key) DO NOTHING
+               RETURNING proposed_at""",
+            (key, decision_id, p_hash, json.dumps(payload, sort_keys=True, default=str),
+             DecisionState.PENDING.value, now),
+        ).fetchone()
+
+        if won is not None:
+            return DecisionRecord(key, decision_id, p_hash, DecisionState.PENDING, won[0])
+
+        existing = self.lookup(decision_id, payload)
+        assert existing is not None  # DO NOTHING only no-ops on a real conflict
+        return existing
+
+    # ------------------------------------------------------------- commit
+
+    def commit(self, decision_key_: str) -> bool:
+        """Atomically finalize a PENDING decision. Returns True iff this
+        call is the one that made it COMMITTED; False if it was already
+        COMMITTED (no-op, not an error -- a restarted process re-running
+        its own commit call must not fail) or the key does not exist.
+
+        One UPDATE, gated in its own WHERE clause on `state='pending'`, so
+        two callers racing to commit the same row can never both believe
+        they were the one that finalized it.
+        """
+        cur = self.conn.execute(
+            """UPDATE decision SET state=?, committed_at=?
+               WHERE decision_key=? AND state=?""",
+            (DecisionState.COMMITTED.value, time.time(), decision_key_, DecisionState.PENDING.value),
+        )
+        return cur.rowcount == 1
+
+    # --------------------------------------------------------------- read
+
+    def lookup(self, decision_id: str, payload: Any) -> Optional[DecisionRecord]:
+        key = decision_key(decision_id, payload_hash(payload))
+        return self.lookup_by_key(key)
+
+    def lookup_by_key(self, key: str) -> Optional[DecisionRecord]:
+        row = self.conn.execute(
+            "SELECT decision_key, decision_id, payload_hash, state, proposed_at, committed_at "
+            "FROM decision WHERE decision_key = ?",
+            (key,),
+        ).fetchone()
+        if not row:
+            return None
+        return DecisionRecord(row[0], row[1], row[2], DecisionState(row[3]), row[4], row[5])
+
+    def reconstruct(self) -> List[DecisionRecord]:
+        """Independent-observation-friendly full read: every row, as
+        actually persisted, regardless of which process wrote it. This is
+        the read path a restarted process (or an external verifier) uses to
+        rebuild its understanding of what was already decided -- not a
+        cache, not in-memory state, a fresh query every call.
+        """
+        rows = self.conn.execute(
+            "SELECT decision_key, decision_id, payload_hash, state, proposed_at, committed_at "
+            "FROM decision ORDER BY proposed_at"
+        ).fetchall()
+        return [
+            DecisionRecord(r[0], r[1], r[2], DecisionState(r[3]), r[4], r[5])
+            for r in rows
+        ]
+
+    def close(self) -> None:
+        self.conn.close()
