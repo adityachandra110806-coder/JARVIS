@@ -65,6 +65,14 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
     "agents/registry.py",
     "tools/registry.py",
     "pytest.ini",                 # added: silencing tests is a governance change
+    "configs/objectives.json",    # added: A1's objective-eligibility authority source --
+                                   # the boundary between "which objectives may the
+                                   # selector consider" (this file) and "which eligible
+                                   # objective does it pick" (core/objective_selector.py)
+                                   # only holds if the selector cannot write here. Added
+                                   # by the Director as part of establishing A1's trust
+                                   # boundary, deliberately BEFORE the selector was
+                                   # implemented -- not by the selector's own code.
 )
 
 FORBIDDEN_PATTERNS = (

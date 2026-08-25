@@ -1,0 +1,8 @@
+{
+  "_comment": "A1 authority source. Establishes WHICH objectives exist, WHICH are eligible for autonomous selection, and their explicit operator-assigned priority (if any). Owned by the Director/operator, not by core/objective_selector.py -- see security/scope_guard.py's FORBIDDEN_RELATIVE, which denies any write to this exact path. The selector may read this file; it may never write it.",
+  "objectives": [
+    {"objective_id": "objective_a", "eligible": true, "priority": 10},
+    {"objective_id": "objective_b", "eligible": false},
+    {"objective_id": "objective_c", "eligible": true}
+  ]
+}
