@@ -3536,3 +3536,231 @@ Commit: `a884fc1`.
 A2 (autonomous decision cycle) has **not** begun, is not designed, and is
 not scaffolded. The next stage, if any, is a decision for the operator,
 not this session.
+
+## 26. Session Update — 2026-08-25 — A2: Bounded Autonomous Planning (PASS — FROZEN)
+
+### 26.1 — Scope and starting state
+
+[VERIFIED THIS SESSION] Continuation of the same session recorded in §25.
+Starting point: A1 frozen at `a884fc1`, unmodified. A2 was implemented,
+independently found to **FAIL** its first defect-closure gate, repaired,
+independently re-verified, adversarially reviewed twice by Fable, and
+committed as `1b899b8` — "a2: close bounded resource validation defect".
+`git show --stat --oneline 1b899b8` confirms 3 files, 1017 insertions(+):
+`core/planner.py`, `tests/_a2_plan_worker.py`,
+`tests/test_a2_bounded_planning.py`. This is A2's first commit — nothing
+A2-related was committed before this, since the original implementation
+was found to fail before any commit was made.
+
+### 26.2 — A2 claim, precisely
+
+Given an objective already authorized upstream (A1) and an explicit,
+externally-supplied authority envelope, JARVIS can deterministically
+construct a bounded plan, validate it against that envelope, and durably
+persist the result — without the planner being able to manufacture,
+reinterpret, or expand its own authority, substitute the objective, or
+gain execution capability merely by planning. This is OPERATION, not
+AUTHORITY: A2 implements "how to pursue an already-authorized objective,"
+never "what is authorized." `core/planner.py` reuses `core/decision_ledger.py`
+(A0) unmodified for persistence; it introduces no competing persistence
+mechanism and no new authorization framework.
+
+### 26.3 — Frozen A2 boundaries (verified properties)
+
+- **A2-1 — Authority is externally supplied.** `AuthorityEnvelope` is
+  constructed by the caller, never by planner code.
+- **A2-2 — Missing authority is not implicit authority.** When
+  `propose_plan()` cannot construct a plan from the supplied envelope and
+  observed state, it returns `None` — the persistence wrapper turns this
+  into `PARK`, never a substituted means. Verified directly and via
+  `run_planning_cycle`.
+- **A2-3 — Plans are artifacts, not permissions.** A `VALID` result from
+  `validate_plan()` is a validation outcome, not an execution grant.
+- **A2-4 — Planning does not execute.** `core/planner.py` imports only
+  `__future__`, `hashlib`, `json`, `dataclasses`, `enum`, `typing`,
+  `core.decision_ledger` — no `subprocess`, `socket`, `eval`/`exec`, or any
+  dispatch mechanism. Confirmed by direct source inspection, an AST-based
+  import-closure test, the repository's own `tools/interpreter_trace.py`
+  (0 CRITICAL/HIGH findings attributable to this module), and a runtime
+  test that monkeypatches `subprocess.Popen`/`os.system` to raise and
+  confirms neither fires while constructing/validating a plan whose steps
+  are literally named `execute_command`/`send_message`.
+- **A2-5 — Authority envelope is immutable to the planner.**
+  `AuthorityEnvelope` is a frozen dataclass with only `frozenset`/`tuple`
+  members: attribute reassignment raises `FrozenInstanceError`, and
+  `allowed_means.add(...)`/`resource_limits.append(...)` raise
+  `AttributeError` (no such method exists on those types). Fable noted
+  `object.__setattr__` is a documented universal bypass of any frozen
+  dataclass in Python — true here as everywhere — but confirmed by `grep`
+  that no code anywhere in this repository calls it against an envelope;
+  the property holds against everything `core/planner.py` and its callers
+  actually do.
+- **A2-6 — Objective identity is preserved.** `validate_plan()` and
+  `run_planning_cycle()` both reject a plan/request whose objective does
+  not exactly match the envelope's `objective_id`, before any other work.
+- **A2-7 — Plan persistence is durable.** A committed plan survives real
+  process death (`os._exit(137)` at two distinct crash boundaries —
+  immediately after the durable propose, and immediately after commit) and
+  is reconstructed correctly by a fresh process via a fresh
+  `DecisionLedger` connection, and independently via a raw `sqlite3` read
+  bypassing `DecisionLedger` entirely.
+- **A2-8 — Duplicate planning identity is controlled.** Because
+  `propose_plan()`+`validate_plan()` are pure functions of `(objective_id,
+  envelope, observed_state)`, repeated calls under the same `planning_id`
+  reproduce byte-identical payloads, so `DecisionLedger`'s existing
+  content-addressed `propose()` is idempotent here — verified by 5
+  sequential calls producing exactly 1 committed row.
+
+### 26.4 — The defect and its closure (history preserved, not erased)
+
+A2's first implementation was independently found by Fable (Class A
+execution access) to **FAIL**: `validate_plan()`'s resource-aggregation
+check summed `resource_amount` across a plan's steps without first
+establishing each value was finite and non-negative.
+
+- **NaN bypass**: a step with `resource_amount = float("nan")` made
+  `total > limit` evaluate `False` (NaN comparisons are always `False` in
+  Python), silently disabling the resource limit for that resource across
+  the whole plan.
+- **Negative-value laundering**: e.g. `+500.0` and `-495.0` for the same
+  resource summed to `5.0`, hiding an oversized positive contribution
+  behind an implausible negative sibling.
+
+Both were independently reproduced by Claude (a separate script, not the
+committed tests) before repair was authorized. The repair, delegated to
+Codex under an explicitly scoped defect-closure directive (file scope
+limited to `core/planner.py` and `tests/test_a2_bounded_planning.py`),
+introduced two distinct protections in `validate_plan()`:
+
+- **Layer 1** (pre-aggregation): each step's `resource_amount` is rejected
+  unless finite and non-negative, via a shared helper
+  `_is_finite_non_negative_resource_amount()`.
+- **Layer 2** (post-aggregation): after summation, each resource's
+  aggregate total is independently re-checked for finiteness before being
+  compared against the envelope's limit — guarding against float overflow
+  producing a non-finite sum from individually-finite, individually-valid
+  inputs (e.g. two `sys.float_info.max` values summing to `inf`).
+
+### 26.5 — Load-bearing mutation/reversion evidence (not "tests passed")
+
+Claude independently performed mutation/reversion on the repaired file
+(back up → mutate → test → restore → re-test), separately from both
+Codex's and Fable's own mutation runs:
+
+- Layer 1 removed → **5 tests failed** (NaN, +inf, -inf, negative-finite,
+  and the negative-laundering test) — exactly the set Codex and Fable
+  separately reported.
+- Layer 1 restored (SHA-256 verified identical to the repaired file),
+  Layer 2 removed → **1 test failed** (the post-aggregation overflow test,
+  which deliberately sets `limit=float("inf")` so the ordinary
+  `total > limit` comparison alone cannot mask Layer 2's absence) — the
+  NaN/negative/laundering tests continued to pass on Layer 1 alone,
+  proving Layer 2 is a distinct, necessary protection, not redundant with
+  Layer 1.
+- Both layers restored (SHA-256 verified) → **24/24 A2 tests passed**.
+
+Fable (Class A, re-confirmed with fresh command output in this round)
+independently performed the same mutation/reversion experiment against
+the same file and reported the same failure sets, plus its own additional
+adversarial constructions (3+ steps, mixed resources, `-0.0` edge case —
+none produced a bypass).
+
+### 26.6 — Known, disclosed limitation: float precision
+
+Fable identified a LOW-severity, non-blocking limitation distinct from the
+closed defect: IEEE-754 float64 addition can round away a true over-limit
+by 1 unit at magnitudes ≥ ~2^53 (e.g. `1e16 + 1.0` rounds back to exactly
+`1e16`), which is a precision artifact, not the overflow-to-`inf` case
+Layer 2 guards against. **Status: KNOWN LOW LIMITATION. Current impact:
+no demonstrated repository-level bypass** — no `resource_limits`
+configuration exists anywhere in this repository near that magnitude
+(`AuthorityEnvelope.resource_limits` has no production caller today).
+**Disposition: deferred unless a future resource-envelope requirement
+brings limits near that scale.** Not fixed during this freeze, per the
+defect-closure campaign's explicit scope boundary (only the demonstrated
+NaN/negative-laundering defect was authorized for repair).
+
+### 26.7 — Unresolved / deferred to A3 (not accepted design decisions)
+
+**Actual runtime resource consumption is UNRESOLVED / DEFERRED TO A3.** A2
+validates *declared* `resource_amount` values in a plan against the
+supplied envelope; it does not execute the plan and therefore does not,
+and cannot, measure or enforce actual runtime resource consumption. This
+must not be read as "A2 enforces resource limits" — it enforces that
+*declared* usage is internally consistent and within the envelope. Whether
+an eventual executor actually stays within that declared bound is an open
+problem belonging to a future execution stage, not something A3 is
+already known to solve.
+
+**Concurrent same-`planning_id` racing is UNRESOLVED / DEFERRED, not
+proven.** A2 contains no genuinely-concurrent multi-process race
+experiment for two callers racing the identical `planning_id` (unlike
+A1's real 8-thread objective-claim race). The duplicate-planning guarantee
+that does exist (§26.3, A2-8) rests on `DecisionLedger`'s already-verified
+atomic `propose()`/`commit()` primitives (A0), not on an empirical race
+test performed for A2 specifically. This is not a claim that all possible
+concurrent planning races have been proven safe.
+
+### 26.8 — The A2/A3 boundary
+
+A2 answers "what should JARVIS propose?" A3 (not started) would answer
+"can JARVIS safely and legitimately execute that proposal?" A2 has
+**not** demonstrated, and this freeze does not claim: external side
+effects, real runtime resource enforcement, execution authorization,
+executor/`MissionRunner` integration, continuous operation, unattended
+operation, real-world recovery, or production readiness. `grep` across
+the repository confirms `run_planning_cycle`/`AuthorityEnvelope`/`a2-plan`
+are referenced only inside the three files this freeze covers — A2 is
+fully unwired from any executor.
+
+### 26.9 — Deferred work / not implemented
+
+A2 does not implement, and this freeze does not claim: LLM-based planning
+(a deterministic planner was used deliberately, per the campaign's
+explicit no-LLM-requirement), execution of any kind, messaging, external
+side effects, scheduling, recovery orchestration, continuous operation,
+self-modification, or any A3 (bounded execution) / A4 (recovery) / A5
+(continuous autonomy) / A6 (adversarial certification) capability.
+`core/planner.py` has zero production callers as of this commit —
+delivered but not integrated, the same status `CLAUDE.md` records for
+`MissionRunner` and this file records for `core/objective_selector.py`
+(§25.6). The float-precision limitation (§26.6) and the unresolved items
+in §26.7 are deferred work, not scoped for this stage.
+
+### 26.10 — Test evidence
+
+[VERIFIED THIS SESSION, reproduced independently multiple times, including
+against committed HEAD `1b899b8`] Targeted: `tests/test_a2_bounded_planning.py`
+— `24 passed` (15 authority-boundary tests A–M plus 9 resource-validation
+regression tests from the defect closure). Full hermetic suite: **`618
+passed, 2 skipped, 5 deselected, 2 warnings, 0 failures`** (609 prior
+baseline + 9 new; the 2 skips are the pre-existing, environment-specific
+Windows symlink-privilege cases recorded in §24, unrelated to A2).
+
+### 26.11 — Independent verification recorded (not agent summaries)
+
+**Claude independently verified**, by direct command execution (not by
+accepting Codex's or Fable's reports): the committed A2 source; A1/A0
+byte-identity to their own committed baselines (`git diff --stat`, empty);
+Layer 1 and Layer 2 behavior via its own mutation/reversion pass (§26.5);
+a manual reproduction script using different parameters than any committed
+test (different resource name, different magnitudes, different envelope)
+exercising the actual production `validate_plan()`; the full-suite result;
+and repository cleanliness (`git status --short` showing only the three
+pre-existing unrelated untracked paths after commit).
+
+**Fable independently verified**, with Class A repository execution
+access re-established with fresh command output in both adversarial
+rounds: the implementation and its repair; adversarial resource cases
+(NaN, ±infinity, negative, multi-step, mixed-resource, `-0.0`); its own
+independent mutation/reversion testing; the absence of execution
+capability; and the absence of any A1/A0 modification. Fable's own
+conclusions are recorded as adversarial findings, not treated as proof
+independent of the commands it actually ran.
+
+### 26.12 — Status
+
+**A2 — BOUNDED AUTONOMOUS PLANNING: PASS — FROZEN.** Commit: `1b899b8`.
+
+A3 (execution) has **not** begun, is not designed, and is not scaffolded.
+The next stage, if any, is a decision for the operator, not this session.
