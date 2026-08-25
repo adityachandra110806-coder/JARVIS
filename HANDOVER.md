@@ -3312,3 +3312,96 @@ test_mission_runner.py` — 5 files, 797 insertions(+), 36 deletions(-).
 
 Blockers 2, 3, 4/C4, and 5 remain frozen; not investigated, not
 touched, not reopened by this session.
+
+## 24. Session Update — 2026-08-25 — Forensic Re-Verification and Symlink-Test Environmental Fix
+
+### 24.1 — Canonical repository
+
+`C:\Users\DELL\Downloads\jarvis-h0`. HEAD before this session's final
+test correction: `6b984a1`. Final commit of this session: `062e1cf`.
+
+### 24.2 — Repository reality established by direct observation
+
+This session performed a read-only forensic audit before making any
+change, rather than trusting prior session claims. Directly observed,
+not assumed:
+
+- H0 is genuinely integrated into this repository: `core/bootstrap.py`
+  imports `AuditLog`, `AutonomyDial`/`AutonomyLevel`,
+  `RecoveryAuthorizer`/`BlastRadius`, `KillSwitch`, and `ScopeGuard`;
+  `core/mission_runner.py` and `core/route_entrypoint.py` import
+  `IdempotencyLedger`, `RecoveryGuard`, `SystemHalted`, and
+  `ScopeViolation` — confirmed by direct `grep` of import statements,
+  not by file presence alone.
+- `/srv/jarvis/app` was checked (both Git Bash/MSYS and WSL Ubuntu) and
+  is not present in either.
+- `git remote -v` returns empty — no remote is configured for this
+  repository.
+- Test-count numbers previously cited in other contexts this session
+  (120, 123, 125, 127, 128, 146, 264) were not reproduced by any actual
+  suite run performed this session; only one, 264, was traced to a
+  real but unrelated source (a prior session's *starting* full-suite
+  count recorded in §15.4), not to anything reproduced here.
+
+### 24.3 — Full-suite evidence
+
+Before the symlink guard:
+```
+1 failed, 578 passed, 1 skipped, 5 deselected, 2 warnings
+```
+Failure: `tests/test_h0.py::test_symlink_escape_is_blocked`.
+
+Cause established directly, not inferred: `whoami /priv` on this
+account's token lists five privileges, none of them
+`SeCreateSymbolicLinkPrivilege` — the privilege is absent from the
+token entirely, not merely disabled. This matches the `OSError:
+[WinError 1314] A required privilege is not held by the client` raised
+at the test's `os.symlink()` call.
+
+`capabilities/tests/test_local_dispatcher.py::
+test_symlink_inside_workdir_pointing_outside_is_not_followed` already
+contains the precedent for this exact condition: `os.symlink()`
+wrapped in `try/except OSError`, calling
+`pytest.skip(f"host cannot create symlinks (no privilege): {exc}")`
+on failure (its own comment block documents this as a deliberate,
+independently authorized design choice, 2026-08-22).
+
+After applying the identical guard to `test_h0.py`:
+```
+578 passed, 0 failed, 2 skipped, 5 deselected, 2 warnings
+```
+
+### 24.4 — Final change
+
+Only `tests/test_h0.py` was changed — `test_symlink_escape_is_blocked`'s
+`os.symlink()` call wrapped in the same `try/except OSError: pytest.skip(...)`
+pattern already used in `test_local_dispatcher.py`; no new pattern
+invented. Committed as:
+
+```
+062e1cf test_h0: skip symlink test on hosts without SeCreateSymbolicLinkPrivilege
+```
+
+No production code changed. No unrelated test, configuration,
+dependency, or documentation change was made as part of this
+correction.
+
+### 24.5 — Process/evidence lesson
+
+Prior handover and test-count claims (including this file's own
+§15.1, corrected in §23) were not treated as ground truth this
+session. Status was re-established through direct filesystem
+inspection, Git inspection (`git status`, `git log`, `git diff`, tree
+comparison), and an actual, freshly-run full-suite execution — not by
+citing earlier reports. Future material status claims in this
+repository should be supported the same way: by directly observed or
+independently reproduced evidence, not by carrying forward a prior
+session's summary.
+
+### 24.6 — Current status
+
+This session establishes a verified test/repository baseline — it is
+**not** an H0 certification claim. Autonomous-layer implementation has
+not begun. No "Block A" work has been performed. Future work should
+begin from this verified repository state rather than from historical
+reports.
