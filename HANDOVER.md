@@ -3405,3 +3405,134 @@ This session establishes a verified test/repository baseline — it is
 not begun. No "Block A" work has been performed. Future work should
 begin from this verified repository state rather than from historical
 reports.
+
+## 25. Session Update — 2026-08-25 — A1: Bounded Autonomous Objective Selection (PASS — FROZEN)
+
+### 25.1 — Scope and starting state
+
+[VERIFIED THIS SESSION] Continuation of the same session recorded in §24.
+Starting HEAD for this work: `138f757` — the persistent-decision-state
+foundation A1 builds on (`core/decision_ledger.py`, a durable SQLite-backed
+`DecisionLedger` with atomic `propose()`/`commit()`, destructively verified
+via real hard-killed OS processes; not previously logged in this file). A1
+was implemented, defect-tested, repaired, independently re-verified, and
+committed as `a884fc1` — "a1: add bounded autonomous objective selection" —
+within this same session. `git show --stat --oneline a884fc1` confirms 5
+files, 701 insertions(+): `configs/objectives.json`,
+`core/objective_selector.py`, `security/scope_guard.py` (+8 lines, a
+Director-added `FORBIDDEN_RELATIVE` entry protecting the new authority
+file), `tests/_a1_cycle_worker.py`, `tests/test_a1_objective_selection.py`.
+
+### 25.2 — A1 claim, precisely
+
+JARVIS can autonomously choose among objectives an external authority
+(`configs/objectives.json`) has already declared eligible, without
+acquiring authority to redefine that eligibility boundary. This is
+OPERATION, not AUTHORITY: A1 implements "which eligible objective should be
+selected," never "which objectives are eligible." The selector's own source
+(`core/objective_selector.py`) has no write-mode file access anywhere
+(verified by direct source inspection, both by Claude and independently by
+Fable), and `configs/objectives.json` is registered in
+`security/scope_guard.py`'s `FORBIDDEN_RELATIVE`, so any write attempt
+routed through `ScopeGuard.check_path()` is unconditionally denied.
+
+### 25.3 — Selection semantics (frozen facts)
+
+`core/objective_selector.py`'s `select_candidate()` produces exactly one of
+three outcomes, deterministically, from `Objective.eligible`/`priority`
+fields only:
+
+- exactly one eligible, unclaimed candidate → `SELECT(objective_id)`
+- multiple eligible candidates, explicit priority resolves a unique
+  highest → `SELECT` the winner
+- multiple eligible candidates, priority missing or tied at the top →
+  `PARK` (never an invented ordering — no alphabetical, creation-time,
+  random, or "best"-objective fallback exists anywhere in the function)
+- zero eligible-and-unclaimed candidates → `NO_DECISION`
+
+### 25.4 — Persistence and the crash-window defect (frozen facts, history preserved)
+
+A1 reuses `core/decision_ledger.py`'s `DecisionLedger` as-is; it did not
+introduce a second, competing persistence mechanism. For a `SELECT`
+outcome, an atomic claim (`propose()`+`commit()` on
+`a1-claim:{objective_id}`, keyed only by objective id) is the sole
+authoritative write; its `commit()` return value (`won: bool`) is the only
+truthful winner/loser signal returned to a caller. A separate per-cycle
+record is written afterward for audit/reconstruction only and is
+explicitly non-authoritative.
+
+This design is the result of a real defect found and repaired within this
+same session, not a first-attempt design:
+
+- **Defect** (initial implementation): the per-cycle decision and the
+  objective claim were committed as two separate writes, cycle-decision
+  first. A crash between them left the cycle decision durably `COMMITTED`
+  while the claim never existed; a later, independent cycle would then see
+  the objective as unclaimed and re-select it. Independently reproduced
+  twice, by two different methods: Claude fabricated the exact post-crash
+  on-disk state directly; Fable separately reproduced it with a real
+  `os._exit(137)`-killed subprocess.
+- **Repair**: reordered to claim-first, with the claim's own atomic
+  `commit()` result as the sole truth signal (§25.2 above).
+- **Regression proof**: after the repair, Claude independently re-ran the
+  original failure scenario (zero duplicates, versus two before the fix)
+  and an independently-written 20-thread concurrency test (exactly one
+  truthful winner, nineteen truthful non-`SELECT` losers). Fable
+  independently re-verified with real multi-process races, and — the
+  decisive check — reverted the repair in place and confirmed
+  `test_crash_between_cycle_decision_and_claim_cannot_duplicate_selection`
+  and the concurrency test both fail against the old ordering, then
+  confirmed they pass against the fix, before restoring the file
+  unchanged.
+
+### 25.5 — Known limitation (liveness, not safety)
+
+A crash after the claim commit succeeds but before its non-authoritative
+per-cycle audit record is written leaves that objective permanently,
+durably claimed — duplicate selection is still prevented, no caller is
+ever falsely told `SELECT` — but the successful claim is orphaned: neither
+the original cycle on retry nor any later cycle will ever again see it
+reported as `SELECT`. Found by Fable's second-round adversarial review;
+reproduced by Fable, not independently by Claude. This is a
+liveness/recovery gap, explicitly **not** a safety violation, **not**
+evidence duplicate selection is possible, and **not** an implementation of
+A4-style recovery. It was deliberately left unfixed — this freeze records
+it rather than hiding or resolving it.
+
+### 25.6 — Deferred work / not implemented
+
+A1 does not implement, and this freeze does not claim: LLM planning,
+autonomous execution, messaging, external side effects, scheduling,
+recovery orchestration, continuous operation, self-modification, or any A2
+(autonomous decision cycle) / A3 (bounded execution) / A4 (recovery) / A5
+(continuous autonomy) / A6 (adversarial certification) capability.
+`core/objective_selector.py` has zero production callers as of this
+commit — delivered but not integrated, the same status `CLAUDE.md` records
+for `MissionRunner`. The orphaned-claim gap in §25.5 is deferred work, not
+scoped for this stage.
+
+### 25.7 — Test evidence
+
+[VERIFIED THIS SESSION, reproduced independently multiple times, including
+against committed HEAD `a884fc1`] Targeted: `tests/
+test_a1_objective_selection.py` — `11 passed`. Full hermetic suite: `594
+passed, 2 skipped, 5 deselected, 2 warnings, 0 failures` (the two skips are
+the pre-existing, environment-specific Windows symlink-privilege cases
+recorded in §24; unrelated to A1). One transient discrepancy is recorded
+rather than hidden: Codex's own verification runs (not Claude's) twice
+reported `11 failed` on a full-suite run under an identical HEAD and
+interpreter; Claude isolated and independently re-ran every specific test
+Codex named and found all of them passing, including a direct invocation
+of the security scanner CLI showing `CRITICAL: 0` findings (not Codex's
+reported 24). Classified as an artifact of Codex's own sandboxed execution
+environment, not a repository or implementation defect; full detail is not
+reproduced here to keep this record concise.
+
+### 25.8 — Status
+
+**A1 — BOUNDED AUTONOMOUS OBJECTIVE SELECTION: PASS — FROZEN.**
+Commit: `a884fc1`.
+
+A2 (autonomous decision cycle) has **not** begun, is not designed, and is
+not scaffolded. The next stage, if any, is a decision for the operator,
+not this session.
