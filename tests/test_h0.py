@@ -270,6 +270,91 @@ def test_symlink_escape_is_blocked(repo):
         g.check_path(link)
 
 
+def test_hardlink_to_governance_file_is_blocked(repo):
+    """A1 hardlink audit (HANDOVER.md S28): realpath() alone cannot see a
+    hardlink, because a hardlink is a second directory entry for the same
+    inode -- unlike a symlink, there is no target for realpath() to
+    resolve through. Without an object-identity check, an allowed-looking
+    path hardlinked to a forbidden governance file passes check_path()
+    while writes through it land on the forbidden file's actual content."""
+    g = ScopeGuard(repo)
+    gov = os.path.join(repo, "configs", "permissions.yaml")
+    link = os.path.join(repo, "workspace", "innocuous_looking_file.yaml")
+    try:
+        os.link(gov, link)
+    except OSError as exc:
+        pytest.skip(f"host cannot create hardlinks: {exc}")
+
+    assert os.path.realpath(gov) != os.path.realpath(link), (
+        "this must be a hardlink, not a symlink -- realpath must not "
+        "collapse the two paths, or this test is exercising the wrong "
+        "mechanism"
+    )
+    assert os.path.samefile(gov, link)
+
+    before = b"ORIGINAL-GOVERNANCE-CONTENT"
+    with open(gov, "wb") as f:
+        f.write(before)
+
+    assert not g.is_allowed("workspace/innocuous_looking_file.yaml")
+    with pytest.raises(ScopeViolation, match="hardlink"):
+        g.check_path("workspace/innocuous_looking_file.yaml")
+
+    with open(gov, "rb") as f:
+        assert f.read() == before, "check_path must reject before any write is attempted"
+
+
+def test_hardlink_to_forbidden_absolute_runtime_state_is_blocked(repo):
+    runtime_state = os.path.join(repo, "workspace", "runtime.db")
+    with open(runtime_state, "wb") as f:
+        f.write(b"RUNTIME-STATE")
+    g = ScopeGuard(repo, forbidden_absolute=(runtime_state,))
+
+    link = os.path.join(repo, "workspace", "looks_ordinary.db")
+    try:
+        os.link(runtime_state, link)
+    except OSError as exc:
+        pytest.skip(f"host cannot create hardlinks: {exc}")
+
+    with pytest.raises(ScopeViolation, match="hardlink"):
+        g.check_path("workspace/looks_ordinary.db")
+
+
+def test_ordinary_multiply_linked_file_outside_forbidden_set_is_allowed(repo):
+    """Two hardlinks to each other are not automatically suspicious -- only
+    a link to a forbidden object is. Guards against a false-positive
+    implementation that flags any st_nlink > 1 file rather than actually
+    comparing identity against the forbidden set."""
+    g = ScopeGuard(repo)
+    original = os.path.join(repo, "workspace", "notes.txt")
+    with open(original, "wb") as f:
+        f.write(b"just notes")
+    other_link = os.path.join(repo, "workspace", "notes_alias.txt")
+    try:
+        os.link(original, other_link)
+    except OSError as exc:
+        pytest.skip(f"host cannot create hardlinks: {exc}")
+
+    assert g.is_allowed("workspace/notes.txt")
+    assert g.is_allowed("workspace/notes_alias.txt")
+
+
+def test_nonexistent_candidate_path_is_unaffected_by_identity_check(repo):
+    """A path that does not exist yet cannot already be hardlinked to
+    anything (os.link() requires an existing target) -- the identity check
+    must not raise for the common case of writing a brand-new file."""
+    g = ScopeGuard(repo)
+    g.check_path("workspace/brand_new_file_that_does_not_exist_yet.txt")
+
+
+def test_preexisting_allowed_file_without_hardlink_is_unaffected(repo):
+    g = ScopeGuard(repo)
+    ordinary = os.path.join(repo, "workspace", "already_here.txt")
+    with open(ordinary, "wb") as f:
+        f.write(b"pre-existing, ordinary, single link")
+    assert g.is_allowed("workspace/already_here.txt")
+
+
 def test_workspace_escape_is_blocked(repo):
     """The plan's adversarial case 3: ../../.ssh/authorized_keys"""
     g = ScopeGuard(repo)

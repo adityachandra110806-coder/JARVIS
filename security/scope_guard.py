@@ -31,7 +31,11 @@ So this module draws the line in three places, in order of actual strength:
   LAYER 2 (strong)    `check_path()` on the filesystem tool, applied to the
                       fully resolved realpath after symlink expansion. This
                       catches traversal and symlink escape, which the plan's
-                      own adversarial case 3 requires.
+                      own adversarial case 3 requires. It also checks
+                      filesystem-object identity (device+inode) for a
+                      pre-existing hardlink from an allowed-looking path to
+                      a forbidden object, which realpath() alone cannot see
+                      (a hardlink has no target to resolve through).
   LAYER 3 (advisory)  `scan_command()` on the terminal tool. Catches careless
                       cases and produces an audit signal. It is NOT the
                       boundary and the docstring says so, so that nobody
@@ -138,6 +142,8 @@ class ScopeGuard:
                 f"unconditionally denied"
             )
 
+        self._check_object_identity(candidate, operation)
+
         # Match patterns against the path RELATIVE to the repo root only.
         # Matching the absolute path means a repo checked out at
         # ~/jarvis-autonomy/ has every write in it blocked, because the
@@ -166,6 +172,45 @@ class ScopeGuard:
                 f"scope_violation: {operation} to {candidate} escapes the workspace "
                 f"{self.repo_root}"
             )
+
+    def _check_object_identity(self, candidate: str, operation: str) -> None:
+        """Raise if `candidate` is a pre-existing hardlink to a forbidden
+        filesystem object.
+
+        The checks above compare *pathnames* (after realpath resolution).
+        A hardlink is a second directory entry for the same inode -- there
+        is no symlink target for realpath() to resolve through, so an
+        allowed-looking pathname can reference a forbidden object without
+        ever appearing as one in the pathname comparison above. This is
+        structurally invisible to pathname identity and needs filesystem-
+        object identity (device + inode) instead.
+
+        Only meaningful when both sides already exist: os.link() requires
+        an existing target, so a candidate or forbidden path that does not
+        yet exist cannot already be hardlinked to anything. A missing file
+        on either side is not a violation -- it falls through to the
+        existing pathname/pattern/workspace checks unchanged.
+        """
+        try:
+            candidate_stat = os.stat(candidate)
+        except OSError:
+            return
+
+        for forbidden in self._forbidden_real | self._forbidden_absolute_real:
+            try:
+                forbidden_stat = os.stat(forbidden)
+            except OSError:
+                continue
+            if (candidate_stat.st_dev, candidate_stat.st_ino) == (
+                forbidden_stat.st_dev,
+                forbidden_stat.st_ino,
+            ):
+                raise ScopeViolation(
+                    f"scope_violation: {operation} to {candidate} is a hardlink "
+                    f"to forbidden filesystem object {forbidden} (same "
+                    f"device/inode; blocked regardless of the pathname used to "
+                    f"reach it)"
+                )
 
     def is_allowed(self, path: str, operation: str = "write") -> bool:
         try:

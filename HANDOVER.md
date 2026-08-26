@@ -4142,7 +4142,209 @@ a state the daemon's own `preflight()` gate is designed to refuse to
 start in — so this is a real hardening gap in a specific module, not a
 demonstrated live compromise of a properly deployed system.
 
-**A1 disposition:** ScopeGuard hardlink containment invariant —
-**OPEN**. `core/objective_selector.py`, `configs/objectives.json`, and
-the rest of A1 are unaffected and remain frozen; this finding is scoped
-to `security/scope_guard.py`'s `check_path()` alone.
+**A1 disposition (at time of §28):** ScopeGuard hardlink containment
+invariant — **OPEN**. `core/objective_selector.py`,
+`configs/objectives.json`, and the rest of A1 are unaffected and remain
+frozen; this finding is scoped to `security/scope_guard.py`'s
+`check_path()` alone.
+
+---
+
+## 29. Session Update — 2026-08-26 — A1 ScopeGuard Hardlink Repair: CLOSED
+
+### 29.1 — Scope and fresh-session continuity verification
+
+A new session, scoped exclusively to repairing the §28 finding. Before
+any change: `git rev-parse HEAD` and `git log` confirmed HEAD was
+`7a92787` ("docs: freeze A3 evidence and status; record A1 ScopeGuard
+hardlink audit (OPEN)") on `master`; `git show --stat 7a92787` confirmed
+a single 382-line addition to `HANDOVER.md` matching §27–§28's content
+exactly (independently re-diffed, not trusted from the session prompt);
+`git status --porcelain` showed a clean tracked tree (only pre-existing,
+unrelated untracked artifacts: two stale `.pytest_tmp_codex_b5_lock_*`
+directories and a `codex/` directory, neither touched by this session).
+A0/A1(original)/A2 commits (`138f757`, `a884fc1`, `cceed99`) and A3
+(`7f4b51b`) were confirmed present and untouched in the log. Continuity
+verified — proceeded.
+
+### 29.2 — Original finding reproduced independently, first
+
+Before any production change, the exact §28.2 topology was reproduced
+from scratch in a disposable `tempfile.mkdtemp()` script (never touching
+real repo governance files): a hardlink from
+`workspace/innocuous_looking_file.yaml` to `configs/permissions.yaml`.
+Result matched §28.2 exactly — `is_allowed()` on the hardlinked path
+returned `True`, `check_path()` did not raise, `os.path.samefile()` was
+`True` while `realpath()` differed on the two paths (confirming this is
+genuinely a hardlink case, not a symlink case), and a write through the
+allowed-looking path silently mutated the governance file's actual
+content.
+
+### 29.3 — Security invariant (stated before implementation)
+
+A path approved by `ScopeGuard.check_path()`/`is_allowed()` must not
+resolve, via realpath **or** via a pre-existing hardlink (shared device+
+inode), to a forbidden filesystem object (any entry in
+`self._forbidden_real` or `self._forbidden_absolute_real`). Explicitly
+out of scope: write-time/TOCTOU races (a hardlink created *after*
+`check_path()` returns and *before* the caller's actual write — a
+different, pre-existing class of problem shared by any check-then-act
+design, not unique to this module, and not something this session
+attempted to solve); symlink-escape (already covered by the existing
+realpath-based check); and any change to `check_path()`'s existing
+pathname-comparison, pattern-scan, or workspace-boundary logic.
+
+### 29.4 — Repair
+
+Added one new method, `ScopeGuard._check_object_identity()`, called from
+`check_path()` immediately after the existing exact-pathname checks and
+before the regex-pattern/workspace-escape checks. If the candidate path
+exists, it is `os.stat()`'d; for each forbidden target (real or
+absolute) that also exists, its `(st_dev, st_ino)` is compared against
+the candidate's. A match raises `ScopeViolation` naming both the
+candidate and the specific forbidden object it aliases. A candidate or
+forbidden target that does not exist is skipped without raising —
+`os.link()` requires an existing target, so a not-yet-existing path
+cannot already be hardlinked to anything, and this preserves the
+existing "write a brand-new file" path unchanged. The module docstring's
+LAYER 2 description was updated to state this explicitly, since it
+previously (accurately, at the time) claimed only realpath/symlink
+coverage.
+
+Production change is confined to `security/scope_guard.py`; no other
+production file was touched (confirmed by `git status`/`git diff`
+throughout, see §29.8).
+
+### 29.5 — Permanent regression tests
+
+Five tests added to `tests/test_h0.py`, following the existing `repo`
+fixture pattern:
+
+- `test_hardlink_to_governance_file_is_blocked` — the attack itself:
+  hardlink to `configs/permissions.yaml`, asserts `check_path()` raises
+  with `"hardlink"` in the message, and that the governance file's
+  content is unchanged (rejection happens before any write is attempted
+  by the test itself).
+- `test_hardlink_to_forbidden_absolute_runtime_state_is_blocked` — same
+  attack against the `forbidden_absolute` set, not just
+  `FORBIDDEN_RELATIVE`.
+- `test_ordinary_multiply_linked_file_outside_forbidden_set_is_allowed`
+  — negative-space: two hardlinks to each other, neither touching the
+  forbidden set, must both remain allowed (guards against a naive
+  "any `st_nlink > 1` is suspicious" implementation, which this fix does
+  NOT do).
+- `test_nonexistent_candidate_path_is_unaffected_by_identity_check` —
+  writing a brand-new file must not be affected.
+- `test_preexisting_allowed_file_without_hardlink_is_unaffected` — an
+  ordinary single-link existing file must remain allowed.
+
+All 5 pass. The pre-existing `test_symlink_escape_is_blocked` still
+correctly skips on this host (`SeCreateSymbolicLinkPrivilege` missing —
+the same pre-existing, previously-documented Windows limitation from the
+A3 campaign, not rediscovered as new).
+
+### 29.6 — Mutation/reversion
+
+The call to `_check_object_identity()` inside `check_path()` was
+commented out. Re-running the two attack-regression tests reproduced the
+original vulnerability exactly (`test_hardlink_to_governance_file_is_
+blocked` and `test_hardlink_to_forbidden_absolute_runtime_state_is_
+blocked` both failed — one on `assert not is_allowed(...)`, one on "DID
+NOT RAISE"), while
+`test_ordinary_multiply_linked_file_outside_forbidden_set_is_allowed`
+continued to pass — confirming the new check is load-bearing and
+specific to the forbidden set, not an accidental side effect of some
+other check. The call was restored; `git diff -- security/scope_guard.py`
+was inspected directly afterward and shows exactly the intended
+44-line addition with no residue from the mutation.
+
+### 29.7 — Independent adversarial review
+
+A fresh subagent (no shared context with the implementing session) was
+given the diff and asked to attempt a bypass, running its own disposable
+tempdir-based scripts rather than reasoning only in the abstract. It
+tried: direct hardlink (blocked), TOCTOU race — hardlink created after
+`check_path()` returns, before the write (**not blocked — by design,
+correctly not claimed as closed by this fix**, see §29.3), st_dev/st_ino
+coincidental-collision feasibility (not exploitable — values come from
+live `os.stat()`, not attacker-supplied), symlink+hardlink combination
+(untested — same missing-privilege environment limitation, not a new
+gap), `../` traversal to a hardlinked path (blocked), absolute-path
+hardlink (blocked), four Windows pathname-normalization variants —
+case-insensitivity, trailing dot, trailing space, 8.3 short name,
+`\\?\` UNC prefix — all pointing at the same hardlink (all blocked;
+`os.stat()`'s dev/ino proved invariant under every spelling tried),
+nonexistent-candidate no-op (correct), lookalike-but-not-hardlinked path
+(correctly still allowed — this is not the layer that would catch that),
+governance file created *after* `ScopeGuard()` construction then
+hardlinked (blocked — the stat is live inside `check_path()`, not cached
+at construction), hardlink outside `repo_root` (blocked by the identity
+check independently of the later workspace-boundary check — no ordering
+gap either way), and an ordinary multiply-linked file with no forbidden
+inode involved (correctly allowed, no false positive). Independent full
+suite run: 650 passed, 2 skipped.
+
+**Independent reviewer's verdict: CLOSED**, for the specific
+hardlink-containment invariant this fix targets — explicitly not
+extended to claim the separate TOCTOU race is closed, which the review
+confirmed this fix neither closes nor claims to close.
+
+### 29.8 — A3 non-contamination
+
+`git status --porcelain` and `git diff --stat` after all changes show
+exactly two files touched: `security/scope_guard.py` and
+`tests/test_h0.py`. `git diff -- core/executor.py tests/test_a3_bounded_
+execution.py tests/_a3_execute_worker.py` is empty. A3's `REJECTED`/
+`UNKNOWN` semantics, atomic-replace mechanism, and commit `7f4b51b` are
+untouched. A0 and A2 files are likewise untouched.
+
+### 29.9 — Full regression
+
+Targeted: `pytest tests/test_h0.py -v` → 74 passed, 1 skipped (the
+pre-existing symlink-privilege skip).
+Full repository suite (`pytest -q`): **650 passed, 2 skipped, 5
+deselected, 0 failures** — exactly the prior authoritative baseline of
+645 passed plus the 5 new tests added in §29.5, with the same 2 skips
+(symlink-privilege, and one pre-existing A3-related skip) and same 5
+deselections (live-marked tests) as before. No unexplained deviation.
+
+### 29.10 — Limitations (disclosed)
+
+- The TOCTOU race noted in §29.3/§29.7 (hardlink created after
+  `check_path()` returns, before the caller's write) remains genuinely
+  open. It is a check-then-act race inherent to any advisory pathname/
+  identity check performed separately from the write itself — the same
+  general class A3 solved for its own writer by binding the safety check
+  to an already-open file descriptor (`core/executor.py`'s
+  `os.fstat(fd).st_nlink`), which `ScopeGuard.check_path()` structurally
+  cannot do, since it is a pre-check on a path string, not a wrapper
+  around an open/write operation. Closing this for ScopeGuard would
+  require changing what kind of primitive `check_path()` is (e.g. an
+  fd-bound open-and-verify helper alongside it), which is out of scope
+  for this repair and would need its own design review.
+- Symlink+hardlink combination attacks remain unverified on this host
+  due to the pre-existing `SeCreateSymbolicLinkPrivilege` limitation.
+  Structurally, since `os.stat()` (used by the new check) follows
+  symlinks and resolves to the same underlying inode either way, no
+  additional gap is expected, but this is reasoning, not a host-verified
+  result, and should be verified on the Ubuntu 24.04 production target.
+  Symlink-only escape (no hardlink involved) remains covered by the
+  pre-existing, separate realpath-based check.
+- As before (§28.3), practical exploitability of the underlying class
+  still also depends on Layer 1 (OS ownership); this repair closes the
+  Layer 2 module-level gap regardless of Layer 1's state, which is the
+  correct scope for a defense-in-depth layer.
+
+### 29.11 — Status
+
+**A1 ScopeGuard hardlink containment invariant — CLOSED.** Files
+changed: `security/scope_guard.py` (+44/-1), `tests/test_h0.py` (+85).
+Independently reproduced, repaired, regression-tested, mutation-verified,
+adversarially reviewed by a fresh independent subagent, and full-suite
+verified with an exactly-explained baseline delta. A3 confirmed
+unmodified. The separate TOCTOU race is recorded as a distinct, still-
+open limitation, not folded into this closure.
+
+A4 has **not** begun, is not designed, and is not scaffolded, and was
+not touched by this session. The next stage, if any, is a decision for
+the operator, not this session.
