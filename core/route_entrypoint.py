@@ -45,11 +45,24 @@ here. This script owns exactly four things beyond that:
   4. JSON in/out, so `/route` can drive this as a subprocess and parse the
      result.
 
-Recovery-type steps (a `service` field present) are refused before dispatch
-by `MissionRunner`'s own existing behavior when `health_check=None` — this
-script always passes `health_check=None`. Per the explicit Tier-1
-milestone-1 scope decision, recovery-bearing steps are out of scope for this
-milestone; this is enforced by the existing gate, not a new check.
+Recovery-type steps (a `service` field present) — A4, 2026-08-26
+------------------------------------------------------------------
+Per the Tier-1 milestone-1 scope decision, recovery-bearing steps were
+originally refused before dispatch by `MissionRunner`'s own existing
+behavior when `health_check=None` — this script unconditionally passed
+`health_check=None`. That decision is superseded by A4 (see
+`ORCHESTRATION_BOUNDARY.md` and `HANDOVER.md`'s A4 sections): this script
+now always passes a real `SystemctlHealthCheck`, and routes any
+`service`-bearing step to `RecoveryExecutor` instead of
+`CodexCliDispatcher`, via `RecoveryAwareDispatcher`. The routing is total
+and unconditional on `service` alone (never on the step's `action` value),
+so a recovery-type step can never reach `CodexCliDispatcher` — see
+`RecoveryAwareDispatcher`'s own docstring. `RecoveryExecutor` itself is the
+sole enforcer of the closed `{start, stop, restart}` action vocabulary
+(`core/recovery_executor.py`); every other safety-relevant decision for a
+recovery step — authorization, blast radius, approval, concurrency,
+idempotency, audit — is still made entirely by the pre-existing
+`MissionRunner`/`Runtime` gate chain, unmodified by A4.
 
 Payload (stdin, one JSON object)
 -----------------------------------
@@ -72,6 +85,11 @@ Payload (stdin, one JSON object)
         "sandbox_mode": str,          # default "workspace-write"
         "model": str | null,
         "timeout_seconds": number     # default 600
+      } | null,
+      "recovery": {
+        "systemctl_bin": str,               # default "systemctl"
+        "timeout_seconds": number,          # default 30 (RecoveryExecutor)
+        "health_check_timeout_seconds": number  # default 10 (SystemctlHealthCheck)
       } | null
     }
 
@@ -107,6 +125,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 from core.bootstrap import Runtime
@@ -116,6 +135,7 @@ from core.idempotency import IdempotencyLedger
 from core.mission_runner import (
     MissionRunner, Step, StepOutcome, ledger_path, next_index, step_id_for,
 )
+from core.recovery_executor import RecoveryExecutor, SystemctlHealthCheck
 from core.safety import SystemHalted
 
 
@@ -190,6 +210,71 @@ def build_dispatcher(rt: Any, config: Optional[Dict[str, Any]]) -> CodexCliDispa
     )
 
 
+@dataclass(frozen=True)
+class RecoveryAwareDispatcher:
+    """Routes each step to exactly one of two dispatchers, based only on
+    whether the step declares a `service` — never based on anything the
+    step's `action` value says. A `service`-bearing step ALWAYS routes to
+    `recovery` (`RecoveryExecutor`), regardless of its `action`; `recovery`
+    itself is the sole enforcer of the closed `{start, stop, restart}`
+    vocabulary (`core.recovery_executor.ALLOWED_ACTIONS`). This total,
+    unconditional split guarantees a recovery-type step can never reach
+    `code` (`CodexCliDispatcher`) — which has no bounded action vocabulary
+    and was never reviewed for recovery semantics — regardless of what its
+    `action` field contains.
+
+    A `service`-absent step routes to `code` exactly as it always has;
+    `RecoveryExecutor` is never consulted for an ordinary step, so existing
+    dispatch behavior for non-recovery steps is unchanged by A4.
+
+    Matches `core.mission_runner.Dispatcher` exactly (`step -> Any`, one
+    positional argument) — this is composition AT the single existing
+    dispatch boundary (`MissionRunner._dispatch()` calls
+    `self.dispatcher(step)`, and only that), not a second entry point.
+    Constructed only in `run_one_step()`, below; never imported or
+    constructed by the planner or `/route` layer directly, and never
+    reachable except through `MissionRunner.run_step()`'s full gate chain.
+    """
+
+    code: CodexCliDispatcher
+    recovery: RecoveryExecutor
+
+    def __call__(self, step: Step, /) -> Any:
+        service = step.get("service")
+        if service:
+            return self.recovery(step.get("action"), service)
+        return self.code(step)
+
+
+def build_recovery_executor(config: Optional[Dict[str, Any]]) -> RecoveryExecutor:
+    """The only place a `RecoveryExecutor` is constructed for `/route`.
+
+    `systemctl_bin`/`timeout_seconds` are caller-configurable only via the
+    top-level `recovery` payload key, mirroring `build_dispatcher()`'s own
+    contract for `dispatcher` — never from the step or any per-step data.
+    """
+    config = config or {}
+    return RecoveryExecutor(
+        systemctl_bin=config.get("systemctl_bin", "systemctl"),
+        timeout_seconds=float(config.get("timeout_seconds", 30.0)),
+    )
+
+
+def build_health_check(config: Optional[Dict[str, Any]]) -> SystemctlHealthCheck:
+    """The only place a `SystemctlHealthCheck` is constructed for `/route`.
+
+    Shares the top-level `recovery` payload key's `systemctl_bin` with
+    `build_recovery_executor()` (same underlying binary), with its own
+    `health_check_timeout_seconds` — the POST-action probe is expected to be
+    fast and is deliberately not tied to the action's own timeout.
+    """
+    config = config or {}
+    return SystemctlHealthCheck(
+        systemctl_bin=config.get("systemctl_bin", "systemctl"),
+        timeout_seconds=float(config.get("health_check_timeout_seconds", 10.0)),
+    )
+
+
 def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str, Any]:
     """The testable core. `rt` is normally `None` in production — a fresh
     `Runtime()` is built from the environment; tests inject a pre-built `rt`
@@ -223,12 +308,17 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
         if approval else None
     )
 
+    recovery_config = payload.get("recovery")
     ledger = IdempotencyLedger(ledger_path(rt))
     try:
-        dispatcher = build_dispatcher(rt, payload.get("dispatcher"))
+        dispatcher = RecoveryAwareDispatcher(
+            code=build_dispatcher(rt, payload.get("dispatcher")),
+            recovery=build_recovery_executor(recovery_config),
+        )
         runner = MissionRunner(
             rt, mission_id, dispatcher,
-            ledger=ledger, approver=approver, health_check=None,
+            ledger=ledger, approver=approver,
+            health_check=build_health_check(recovery_config),
             actor="route",
         )
         outcome: StepOutcome = runner.run_step(step, index)

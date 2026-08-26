@@ -32,6 +32,7 @@ from core.identity import EntityType, InvalidId, new_id
 from core.idempotency import IdempotencyLedger
 from core.mission_runner import StepStatus, ledger_path, next_index
 from core.route_entrypoint import FixedApprover, build_dispatcher, main, run_one_step
+from infrastructure.guards import ProbeOutcome
 
 TEST_MISSION_ID = new_id(EntityType.MISSION)
 
@@ -113,6 +114,37 @@ def fake_codex_bin(tmp_path):
         shim.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
     else:
         shim = tmp_path / "fake_codex.sh"
+        shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+        os.chmod(shim, 0o755)
+    return str(shim)
+
+
+_FAKE_SYSTEMCTL_SRC = textwrap.dedent(
+    """
+    import sys
+    argv = sys.argv[1:]
+    if not argv:
+        sys.exit(1)
+    verb = argv[0]
+    service = argv[-1]
+    if verb == "is-active":
+        sys.stdout.write("active\\n")
+        sys.exit(0)
+    sys.stdout.write(f"{verb} {service}: done\\n")
+    sys.exit(0)
+    """
+)
+
+
+@pytest.fixture
+def fake_systemctl_bin(tmp_path):
+    script = tmp_path / "fake_systemctl.py"
+    script.write_text(_FAKE_SYSTEMCTL_SRC, encoding="utf-8")
+    if os.name == "nt":
+        shim = tmp_path / "fake_systemctl.cmd"
+        shim.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    else:
+        shim = tmp_path / "fake_systemctl.sh"
         shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
         os.chmod(shim, 0o755)
     return str(shim)
@@ -293,10 +325,19 @@ def test_tier3_approval_binds_to_index_derived_step_id_when_absent(rt, env, fake
     assert result["status"] == StepStatus.DISPATCHED.value
 
 
-def test_recovery_step_refused_without_health_check(rt, env, fake_codex_bin):
-    """health_check is always None here (milestone-1 scope: no recovery-bearing
-    steps). A step with `service` set must be refused before dispatch, using
-    MissionRunner's own existing behavior — not a new check in this module."""
+def test_unauthorized_recovery_service_is_denied_without_an_approver(rt, env, fake_codex_bin):
+    """Superseded by A4 (2026-08-26): `health_check` is no longer always
+    `None` here — see `RecoveryAwareDispatcher`/`build_health_check()`. This
+    step is still correctly refused, but for a different, independent
+    reason: 'some-service' is not pre-authorized (env fixture sets
+    `JARVIS_AUTORECOVER_SERVICES=""`), so `RecoveryAuthorizer.authorize()`
+    returns `REQUIRES_APPROVAL` and the effective tier is 3; this payload
+    supplies no `approval`, so GATE 4 denies before GATE 5 (the recovery
+    guard / health-check requirement) is ever reached. This is exactly the
+    'no approver means every step needing approval is DENIED' rule
+    (`ORCHESTRATION_BOUNDARY.md`), not the old health_check=None refusal —
+    see `test_pre_authorized_recovery_start_dispatches_through_the_real_gate_chain`
+    for a recovery step that actually reaches RecoveryExecutor."""
     simulate_hardened_preflight(rt)
     rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
     payload = base_payload(
@@ -308,6 +349,113 @@ def test_recovery_step_refused_without_health_check(rt, env, fake_codex_bin):
 
     assert result["dispatched"] is True
     assert result["status"] in (StepStatus.BLOCKED.value, StepStatus.DENIED.value)
+
+
+def _authorized_rt_for(env, monkeypatch, service):
+    """A fresh Runtime with `service` pre-authorized, built AFTER setting
+    the env var -- the `rt` fixture above already constructed its Runtime
+    from the (empty) `JARVIS_AUTORECOVER_SERVICES` the `env` fixture set,
+    so overriding the env var inside a test body would be too late for it."""
+    monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", service)
+    return Runtime()
+
+
+def test_pre_authorized_recovery_restart_dispatches_through_route_entrypoint(
+    env, monkeypatch, fake_codex_bin, fake_systemctl_bin
+):
+    """A4, end-to-end, through the real `run_one_step()` -- not just
+    MissionRunner directly (see tests/test_a4_recovery_integration.py for
+    the MissionRunner-level equivalents). Proves the full wiring: `service`
+    routes to RecoveryExecutor (not CodexCliDispatcher), the real
+    SystemctlHealthCheck is consulted, and the result reaches the caller
+    exactly as any other dispatch result would.
+
+    An approver is supplied here -- see
+    `test_pre_authorized_recovery_is_still_denied_by_unsatisfiable_debounce_without_an_approver`
+    immediately below for why one is currently required even for a
+    pre-authorized (Tier 2) service through this entrypoint."""
+    rt = _authorized_rt_for(env, monkeypatch, "widget-svc")
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    payload = base_payload(
+        fake_codex_bin,
+        step={"step_id": "s1", "action": "restart", "risk_tier": 2,
+              "service": "widget-svc", "dependencies_healthy": True,
+              "side_effect_free": False},
+        approval={"approved": True, "note": "operator said yes", "step_id": "s1"},
+    )
+    payload["recovery"] = {"systemctl_bin": fake_systemctl_bin, "timeout_seconds": 10.0,
+                            "health_check_timeout_seconds": 10.0}
+    result = run_one_step(payload, rt=rt)
+
+    assert result["dispatched"] is True
+    assert result["status"] == StepStatus.DISPATCHED.value, (result["reason"], result["error"])
+    # CodexCliDispatcher's own result shape (returncode/stdout/stderr/truncated)
+    # has no "action"/"service" keys -- their presence, with RecoveryExecutor's
+    # exact values, is itself proof this result came from RecoveryExecutor,
+    # not CodexCliDispatcher (fake_codex_bin was never given anything to run
+    # that would produce this shape).
+    assert result["result"]["action"] == "restart"
+    assert result["result"]["service"] == "widget-svc"
+
+    reconstruction = rt.audit.reconstruct(result["correlation_id"])
+    assert reconstruction.status == ActionStatus.SUCCEEDED
+
+
+def test_pre_authorized_recovery_is_still_denied_by_unsatisfiable_debounce_without_an_approver(
+    env, monkeypatch, fake_codex_bin, fake_systemctl_bin
+):
+    """NEW FINDING (A4 implementation session, 2026-08-26), not a security
+    defect: `RecoveryGuard.may_recover()` (`infrastructure/guards.py`)
+    requires `consecutive_unhealthy >= policy.consecutive_unhealthy_required`
+    (default 3) BEFORE it will ever ALLOW a recovery -- a debounce meant to
+    stop a single flaky probe from triggering a restart. That count is
+    ordinary in-memory `RecoveryGuard` state, populated only by repeated
+    `guard.observe(ProbeOutcome.UNHEALTHY)` calls from a caller that
+    continuously monitors the service.
+
+    `route_entrypoint.py` constructs a brand-new `MissionRunner` -- and
+    therefore a brand-new, empty-state `RecoveryGuard` (`_guard_for()`, no
+    `guard_provider` exposed via payload) -- on EVERY process invocation, by
+    its own documented design ("Drives exactly one step of a mission per
+    process invocation"). Nothing in this repository ever calls
+    `guard.observe()` or persists `RecoveryGuard.to_dict()`/`from_dict()`
+    across invocations. The practical consequence, proven here: a
+    pre-authorized (Tier 2, meant to run unattended) service is STILL
+    denied -- via `guard.may_recover()`'s debounce, routed into an approval
+    prompt -- unless a human approves EVERY SINGLE recovery attempt, which
+    defeats the purpose of pre-authorization.
+
+    This is fail-closed, not a safety violation -- and it was UNREACHABLE
+    before this session, since `health_check=None` refused every recovery
+    step earlier in the same gate (before debounce's denial reason could
+    ever surface via the approval path). Closing it requires a genuinely
+    new design decision (where does guard state persist, and who owns
+    reading/writing it across process boundaries?) -- materially larger
+    than, and independent of, this session's authorized scope ("connect the
+    existing machinery to real bounded recovery"). REPAIR IDENTIFIED — NOT
+    AUTHORIZED. Recorded here as a permanent regression marker so this
+    finding survives, rather than only in a report that will eventually be
+    pruned.
+    """
+    rt = _authorized_rt_for(env, monkeypatch, "widget-svc")
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    payload = base_payload(
+        fake_codex_bin,
+        step={"step_id": "s1", "action": "restart", "risk_tier": 2,
+              "service": "widget-svc", "dependencies_healthy": True,
+              "side_effect_free": False},
+        # Deliberately NO approval supplied -- this is meant to be the
+        # Tier-2 unattended fast path.
+        recovery={"systemctl_bin": fake_systemctl_bin, "timeout_seconds": 10.0,
+                  "health_check_timeout_seconds": 10.0},
+    )
+    result = run_one_step(payload, rt=rt)
+
+    assert result["dispatched"] is True
+    assert result["status"] == StepStatus.DENIED.value
+    assert "debounce" in result["reason"]
 
 
 # ------------------------------------------------------------------ next_index wiring

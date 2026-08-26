@@ -9,6 +9,25 @@ that work; everything else in this document is unmodified and still accurate.
 This document's own boundary — `MissionRunner` has zero production callers —
 is unchanged by that campaign and remains the deliberate Foundation/Tier-1
 line; see `HANDOVER.md` §15.8 for what Tier-1 work may and may not assume.
+
+**Correction, recorded 2026-08-26 (A4 definition session): the "zero
+production callers" claim above is STALE, not current.** `core/route_entrypoint.py`
+(added after this document's 2026-08-18 update, per `HANDOVER.md` §19-area
+entries) constructs a real `Runtime` and a real `MissionRunner` and calls
+`runner.run_step(step, index)` — verified directly by source inspection this
+session (`core/route_entrypoint.py:229,234`), not inherited from prior
+narrative. `HANDOVER.md` §19 documents this as the deliberate, real
+replacement for the `/route` skill's former prose gate-reenactment, with
+`SKILL.md` itself updated to drive `route_entrypoint.py` as a subprocess.
+`MissionRunner` therefore has a real production caller today. This does not
+mean it is actively dispatching anything on this development machine —
+`route_entrypoint.py`'s own `rt.preflight()` hard-stop correctly refuses to
+construct a `MissionRunner` at all here, since this host has no OS-level
+kill-switch/scope-guard enforcement (advisory only) — but the *code path*
+exists and is real, which is the property this section originally claimed
+did not exist. The paragraph above is left in place as the historical record
+of the Foundation/Tier-1 decision it describes; it is superseded on this one
+factual point only, not rewritten.
 **Implements:** `HANDOVER.md` §9.1 ("establish the real persisted orchestration
 boundary … in writing") and §9.2 (the `assert_running()` design question).
 **Code:** `core/mission_runner.py`, `tests/test_mission_runner.py`.
