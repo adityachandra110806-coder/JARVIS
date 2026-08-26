@@ -163,8 +163,30 @@ The planner outcome vocabulary is CLOSED and exactly:
 Definitions:
 
 **`PROPOSE_ACTION`**
-The event is recognized, sufficiently understood, and action is
-warranted within the existing authority envelope.
+The event is recognized, sufficiently understood, and the planner
+proposes that action is warranted within the existing authority
+envelope.
+
+`PROPOSE_ACTION` is a proposal, not an authorization. Any assertion
+inside a `PROPOSE_ACTION` outcome that the proposed action lies within
+the authority envelope is advisory only — it is the planner's own
+claim about itself, made by the same component whose job is to find
+something to do, and it carries no independent weight. A5 does not,
+and cannot, satisfy its own authority requirement merely by declaring
+itself compliant.
+
+The authoritative determination of whether a candidate action is
+actually within the authority envelope is made independently, after
+`PROPOSE_ACTION`, by the existing authorization and safety gates the
+candidate action passes through on its way to execution (§17) — never
+by trusting the planner's self-report. This mirrors an existing,
+repository-grounded precedent: elsewhere in this system, a proposer's
+own declared risk classification for an action is never taken as the
+authoritative figure — the actual classification is independently
+computed by the component that owns that policy, and the more
+conservative of the two figures always governs. A5's authority
+self-assessment must be held to the same standard: advisory input to
+be independently re-derived and checked, never a trusted fact.
 
 **`NO_ACTION_WARRANTED`**
 The event is recognized and evaluated, but no authorized action is
@@ -172,7 +194,9 @@ warranted.
 
 **`ESCALATE_UNDEFINED`**
 The condition cannot safely be resolved within the closed A5 event
-model or authority envelope.
+model or authority envelope. See §10 for how this is distinguished
+from A2's own `ValidationOutcome.ESCALATE` and from A5's own
+`ESCALATE` response category.
 
 These are planner outcomes.
 
@@ -195,7 +219,8 @@ Definitions:
 
 **`RECOVER`**
 Bind to the existing A4 recovery machinery. A5 must not create a
-parallel recovery system.
+parallel recovery system. See §23 for the recovery-admission-state
+persistence dependency this binding carries.
 
 **`NOTIFY`**
 Produce an authorized notification/reporting action. `NOTIFY` does not
@@ -212,20 +237,63 @@ Transfer the matter to the appropriate higher-authority or
 human-controlled path because the autonomous layer cannot safely
 resolve it within its current authority envelope.
 
-IMPORTANT:
+IMPORTANT — three distinct ESCALATE-shaped concepts:
+
+This repository contains three separately scoped concepts that share
+the word "escalate." They must never be conflated, and an implementer
+must be able to encounter any one of them and know exactly how — or
+whether — it relates to the other two.
+
+1. `ESCALATE` (this section) — an A5 RESPONSE CATEGORY. The concrete
+   action A5 takes to hand a matter to a human or higher authority,
+   after a planner outcome has already been decided.
+
+2. `ESCALATE_UNDEFINED` (§9) — an A5 PLANNER OUTCOME. The judgment
+   that an observed condition does not fit the closed A5 event model
+   or authority envelope. See §11 for how a planner outcome leads to a
+   response; this contract does not require every `ESCALATE_UNDEFINED`
+   to be paired with an `ESCALATE` response, only that it may be.
+
+3. `ValidationOutcome.ESCALATE` (`core/planner.py`, part of A2's
+   existing, already-implemented plan-validation result type) — a
+   PLAN-VALIDATION-TIME signal, internal to A2, raised by
+   `validate_plan()` when a plan step references a resource dimension
+   the authority envelope never declared at all (distinct from
+   `REJECT`, which covers a plan violating a bound the envelope DID
+   declare). It produces no committed plan and is recorded to A2's own
+   audit trail. It is neither an A5 planner outcome nor an A5 response
+   category — it belongs entirely to A2's internal plan-validation
+   layer.
+
+   Where A5 invokes A2's existing planning machinery as its own
+   planning step, a `ValidationOutcome.ESCALATE` result from that call
+   is one more OBSERVED FACT (§8) that A5's own classification must
+   evaluate — it does not automatically become, and must not be
+   silently renamed to, A5's `ESCALATE_UNDEFINED` or `ESCALATE`. If
+   A5's own judgment, having observed that A2 could not validate a
+   plan for this reason, independently concludes the condition does
+   not fit its closed event model, THAT independent judgment — not
+   A2's signal by itself — is what produces `ESCALATE_UNDEFINED`,
+   which A5 may then choose to pair with an `ESCALATE` response.
+
+   A5 must not rename, alias, or otherwise modify A2's existing
+   `ValidationOutcome` enum to make its terminology align more closely
+   with its own.
 
 `ESCALATE` is a RESPONSE CATEGORY.
 
 `ESCALATE_UNDEFINED` is a PLANNER OUTCOME.
 
-They are intentionally distinct and must never be conflated.
+They are intentionally distinct and must never be conflated, and
+neither is `ValidationOutcome.ESCALATE`.
 
 The autonomous layer must not invent additional response categories at
 runtime.
 
 ## 11. Event → Outcome → Response
 
-The conceptual pipeline is:
+The conceptual pipeline, at the level of detail relevant to how a
+single cycle actually resolves an event into a response, is:
 
 ```
 OBSERVE
@@ -246,6 +314,21 @@ PERSIST STATE
   ↓
 CONTINUE / STOP / ESCALATE
 ```
+
+This is the SAME lifecycle §22 describes at a coarser grain, for the
+same one continuous cycle — not a second, independently authoritative
+process. §22's seven stages map onto this section's nine as follows,
+and no implementation may treat the two as separately governing:
+
+| §22 (coarse)   | §11 (this section, detailed)                                 |
+|----------------|---------------------------------------------------------------|
+| observe        | OBSERVE                                                        |
+| evaluate       | CLASSIFY AUTHORIZED EVENT + EVALUATE ELIGIBILITY / AUTHORITY   |
+| decide         | PLANNER OUTCOME                                                |
+| act or refrain | AUTHORIZED RESPONSE + EXISTING A1/A2/A3/A4 MACHINERY           |
+| verify         | OBSERVE RESULT                                                 |
+| persist        | PERSIST STATE                                                  |
+| observe again  | CONTINUE / STOP / ESCALATE (leading into the next cycle's OBSERVE) |
 
 A5 must not bypass existing enforcement merely because it operates
 continuously.
@@ -287,7 +370,43 @@ Runtime attempts to alter these are outside A5 authority.
 If a decision requires a value judgment that has not already been
 delegated, A5 must not invent the preference.
 
-Examples:
+Bright-line rule: if a value is required to make a consequential
+decision, and the authority source does not specify it, A5 must not
+invent, infer, silently default, or optimize that value — unless this
+contract explicitly identifies that specific default as already
+authorized. There is no other route to a default. "Reasonable
+default," "safe default," "sensible default," and "best effort" are
+not authorizations; they are exactly the kind of language this
+contract prohibits an implementer from using to manufacture policy
+that was never delegated, and no such language appears — or may be
+added — anywhere in this contract as a substitute for an explicit
+authorization.
+
+An implementer must be able to tell these four cases apart before
+writing code for any of them:
+
+1. **An explicitly authorized default** — this contract, or the
+   authority source it operates under, states the default in so many
+   words. The only case in which supplying a value is permitted.
+2. **An implementation convenience** — a choice with no consequential
+   effect on the decision's substance (e.g. iteration order over an
+   already-fully-specified set). Permitted, because it decides nothing
+   the authority source left open.
+3. **A missing policy value** — the authority source is silent on a
+   value the decision needs, and no default is authorized. Not
+   permitted to invent; see below.
+4. **An undelegated value judgment** — two or more authorized
+   considerations conflict (examples below) with no authorized
+   ordering between them. Not permitted to resolve by invention; see
+   below.
+
+Cases 3 and 4 must resolve to `PARK` (where an A1-style eligibility
+mechanism already governs the decision) or to the A5 planner outcome
+`ESCALATE_UNDEFINED` (§9) (where no such mechanism applies) — never to
+a silently manufactured value. §16 applies this same rule to planning
+specifically.
+
+Examples of undelegated value judgments:
 
 - speed versus cost without an authorized priority;
 - cost versus quality without an authorized priority;
@@ -296,7 +415,7 @@ Examples:
 - conflicting authorized instructions.
 
 The system must use the appropriate existing parking/escalation
-semantics.
+semantics, per the bright-line rule above.
 
 ## 15. Objective Selection
 
@@ -329,31 +448,44 @@ A5 must not expand:
 - reversibility constraints.
 
 If A2 cannot resolve a decision because authority is insufficient, A5
-must not invent the missing policy.
+must not invent the missing policy. This is the same bright-line rule
+§14 states for value judgments, applied to planning: a missing policy
+value is a case-3 gap under §14, not an invitation to supply a
+"reasonable default." Where A2's own `validate_plan()` returns
+`ValidationOutcome.ESCALATE` or `ValidationOutcome.PARK`, see §10 for
+how A2's outcome vocabulary is reconciled against A5's own — it is not
+renamed or absorbed into A5's vocabulary.
 
 ## 17. Execution
 
 A5 does not directly authorize execution.
 
 Consequential execution must continue through the existing independent
-enforcement boundary.
+enforcement boundary: `MissionRunner.run_step()`.
 
-Conceptually:
+A5 invokes this boundary as a single, opaque, already-governed
+execution primitive. A5 does not implement a parallel execution gate
+chain. A5 does not reproduce, reconstruct, or reorder
+`MissionRunner`'s internal gate logic — including its authorization,
+scope, safety, approval, idempotency, and recovery-admission
+checks — inside any A5-owned component. The internal ordering and
+interleaving of those checks belongs entirely to `MissionRunner` and
+is not this contract's concern: it may change inside `MissionRunner`
+without requiring any change here, precisely because A5 depends only
+on its outcome, never on its internal sequence.
+
+Conceptually, and only conceptually — the diagram below is not a build
+specification, and nothing in it should be read as prescribing an
+internal gate ordering:
 
 ```
 A5 decision
   ↓
-existing authorization
-  ↓
-scope enforcement
-  ↓
-safety enforcement
-  ↓
-idempotency
-  ↓
-recovery controls
-  ↓
-MissionRunner / execution machinery
+MissionRunner.run_step() — opaque, already-governed boundary
+  (authorization, scope, safety, approval, idempotency, and
+   recovery-admission checks are internal to this call; their
+   ordering and interleaving is MissionRunner's concern, not
+   reproduced, reordered, or reconstructed by A5)
   ↓
 worker
 ```
@@ -408,7 +540,39 @@ UNKNOWN → FAILURE
 unless authorized evidence establishes the corresponding state.
 
 `UNKNOWN` must remain `UNKNOWN` until sufficient evidence changes that
-state.
+state, with one explicit, narrowly scoped, evidence-verified exception
+stated here rather than left for an implementer to discover:
+
+**Exception — RecoveryGuard's internal admission bookkeeping.** The
+existing A4 recovery machinery A5 binds to via `RECOVER` (§10, §21)
+treats a raising, malformed, or timed-out post-action health probe as
+"not recovered" for the sole purpose of the recovery guard's own
+internal breaker/debounce counters. This was directly verified against
+repository evidence, not assumed: the guard's post-attempt bookkeeping
+call mutates only the guard's own future-admission state
+(consecutive-failure count, breaker transitions); it is invoked from
+exactly one site, and its result is never passed to the audit log,
+never included in the returned step outcome, and never exposed to any
+external caller as a factual claim that the recovery action failed.
+The step's own externally-visible outcome (dispatched/failed, and the
+audit OUTCOME row) is governed solely by whether the dispatch call
+itself raised — entirely independent of the probe result. This
+separation is not incidental: it is proven by an existing, passing
+test whose own docstring states the guard "must be told
+`recovered=False`, never inferred success from the command's own exit
+code," and which asserts the externally-visible step outcome remains
+dispatched even while the guard's internal failure counter tightens.
+
+This is therefore internal, evidence-supported, control-plane state,
+not an externally asserted factual claim about the world — and the
+direction of the collapse is always toward a MORE conservative
+admission policy (tightening, never loosening), consistent with this
+system's fail-closed design throughout. A5 accepts this exact,
+narrowly scoped behavior as-is, unmodified, because it is what
+`RECOVER` binds to (§21) — but A5 must not extend this reasoning by
+analogy to justify any other UNKNOWN-collapse anywhere else in its own
+design. Every other UNKNOWN case A5 encounters is governed by this
+section's general rule without exception.
 
 ## 21. Recovery
 
@@ -419,15 +583,29 @@ A5 must not create a second recovery architecture.
 Recovery remains within the original authority envelope.
 
 Recovery must not gain additional authority merely because an earlier
-action failed or became `UNKNOWN`.
+action failed or became `UNKNOWN`. See §20's narrowly scoped exception
+for how a failed post-action health probe is handled internally by the
+existing guard, and see §23 for the separate, unresolved dependency on
+whether that guard's cumulative admission state persists across
+process restarts. The two are related but distinct claims: `RECOVER`
+binding to operational, tested machinery (this section) is not the
+same claim as that machinery's cumulative state being sufficiently
+durable for A5's continuous-operation requirement (§23).
 
 ## 22. Continuous Operation
 
-A5 defines continuous operation as repeated bounded decision cycles:
+A5 defines continuous operation as repeated bounded decision cycles,
+described here at the level of abstraction relevant to what
+"continuous" means and what it does not:
 
 ```
 observe → evaluate → decide → act or refrain → verify → persist → observe again
 ```
+
+This is the same lifecycle §11 describes in architectural detail — see
+§11's explicit stage-by-stage mapping. This section and §11 describe
+one cycle, not two: an implementer must not treat this abstracted view
+as license to skip, reorder, or reinterpret any stage §11 requires.
 
 Each cycle remains bounded by:
 
@@ -463,6 +641,51 @@ The contract identifies state that must survive:
 A5 must not create a competing persistence mechanism without explicit
 architectural authorization.
 
+**Explicit dependency — recovery-admission cumulative state.** "A4's
+existing recovery machinery exists and is operational" is a verified
+fact: the recovery authorizer and recovery guard are real, tested, and
+correctly enforce their policies within a single process. That is not
+the same claim as "A4's cumulative recovery-admission state is
+sufficiently persistent for A5's unattended continuous-operation
+requirement" — and repository evidence directly contradicts the second
+claim as things currently stand. Specifically, verified against the
+actual source (not assumed from the machinery's existence):
+
+- The runtime construction that builds the recovery authorizer gives
+  it no persistence path at all — unlike the kill switch, the autonomy
+  dial, and the audit log, constructed in the same place, which all
+  take one. The recovery authorizer's blast-radius rolling window is
+  in-memory only.
+- The recovery guard does define serialization methods capable of
+  saving and restoring its cumulative counters (consecutive-unhealthy
+  count, consecutive-failed-recoveries count, breaker state), but no
+  production code path anywhere in this repository calls them, and no
+  production code path calls the method that would feed its debounce
+  counter either — both are exercised only by tests.
+- The real production entry point that drives one mission step per
+  process is documented, by its own design, to construct a fresh
+  runtime and therefore a fresh, empty-state recovery guard on every
+  single invocation.
+- This is not a new finding invented for this contract: it is a
+  pre-existing, self-documented, explicitly not-yet-authorized-to-fix
+  regression marker already present in this repository's own test
+  suite.
+
+Consequence for A5: A5 cannot claim that its intended recovery bounds
+(debounce, breaker, blast-radius window) hold across process restarts
+unless the required cumulative recovery-admission state is durably
+preserved, or an equally strong externally persistent mechanism
+performs the same role — and as things currently stand in this
+repository, neither exists. A5 must not implement its own persistence
+for this state (that would be the competing persistence mechanism this
+section already forbids, and would also mean A5 quietly taking over
+policy that belongs to A4). This is recorded here as an explicit,
+named, blocking dependency for A5's unattended continuous-operation
+claim — not generic future work, and not something A5 may resolve,
+work around, or silently redefine its own recovery-bound claims to
+avoid. Resolving it is a separate, A4-scoped decision outside this
+contract's authority.
+
 ## 24. Idempotency and Duplicate Work
 
 Continuous operation creates repeated opportunities for duplicate
@@ -490,7 +713,9 @@ The contract addresses:
 - persistence races.
 
 A5 must not assume that one process automatically provides a
-concurrency guarantee.
+concurrency guarantee. See §23 for the specific, currently unresolved
+persistence dependency this section's guarantees rely on for
+recovery-admission state.
 
 ## 26. Interruptibility and Stop Conditions
 
@@ -526,7 +751,10 @@ The contract requires explicit limits for relevant:
 
 If a necessary bound is not currently established by A0–A4, it is
 identified as an explicit dependency/gap rather than an invented
-implementation behavior here.
+implementation behavior here. Recovery-attempt bounds specifically
+depend on §23's named recovery-admission persistence dependency — a
+bound that resets on every process restart is not the bound this
+section requires.
 
 ## 28. Auditability
 
