@@ -4348,3 +4348,113 @@ open limitation, not folded into this closure.
 A4 has **not** begun, is not designed, and is not scaffolded, and was
 not touched by this session. The next stage, if any, is a decision for
 the operator, not this session.
+
+---
+
+## 30. Tracked Finding — LocalDispatcher hardlink-unaware containment (NOT YET INVESTIGATED — separate from A1)
+
+**This is not part of A1 and does not affect A1's CLOSED disposition
+above.** Found incidentally while §29's pre-commit gate traced the real
+call graph for `ScopeGuard.check_path()`/`is_allowed()` (checking
+whether any real execution path validates a path and then separately
+accesses it by pathname later — the A3 TOCTOU lesson). It is recorded
+here, undispositioned, for a future session to pick up. **No repair, no
+disposition (OPEN/CLOSED/DEFERRED), and no further investigation was
+performed beyond what is described below.**
+
+### 30.1 — What is confirmed (empirically reproduced)
+
+`capabilities/local_dispatcher.py`'s `LocalDispatcher` class implements
+its own, entirely separate pathname-containment check, `_confine()`
+(line ~400) — it does **not** call `ScopeGuard` at all (no import, no
+reference beyond docstring commentary). `_confine()` is realpath +
+`workdir`-prefix containment only; like `ScopeGuard.check_path()` before
+§29's fix, it has no device/inode (hardlink) awareness.
+
+**Read path — CONFIRMED, reproduced this session** (disposable tempdirs,
+real repo untouched; script not committed, was in this session's
+scratchpad):
+
+```
+gov = app_root/permissions.yaml  (content: "REAL-GOVERNANCE-SECRET-CONTENT")
+link = workdir/innocuous.yaml    (hardlink to gov, os.link())
+LocalDispatcher(workdir=workdir, app_root=app_root, ...)(
+    {"action": "read_file", "args": {"path": "innocuous.yaml"}}
+)
+-> {'content': 'REAL-GOVERNANCE-SECRET-CONTENT', 'path': '...\\innocuous.yaml'}
+```
+
+`read_file` through an allowed-looking hardlinked path discloses the
+actual content of a file entirely outside `workdir` (standing in for a
+governance file in `app_root` — `__post_init__` guarantees `workdir`
+cannot be or contain `app_root`, so a governance file is always reached
+this way only via a pre-existing hardlink, never a plain path). This is
+a genuine, reproduced confidentiality gap.
+
+**Write path — NOT YET EMPIRICALLY TESTED. Do not trust the following as
+a disposition; it is what §29's pre-commit gate observed by reading code
+only, explicitly flagged by the operator as insufficient and requiring
+empirical verification:**
+
+`write_file` (line ~777) writes content to a `tempfile.mkstemp()`-created
+sibling in the same directory, then calls `os.replace(tmp_path, target)`.
+By analogy to A3's own destructive-hardlink fix (§27.4) — `os.replace()`
+repoints a directory entry rather than truncating through the existing
+inode — a naive reading suggests the externally-aliased inode's content
+would not be corrupted. **This has not been tested.** The next session
+must empirically establish, for a `target` that is a pre-existing
+hardlink to a file outside `workdir`:
+
+1. Does the external aliased inode's content remain unchanged after
+   `write_file` targets the hardlinked path?
+2. Is the `workdir`-side directory entry (`target`) successfully
+   repointed to the new content?
+3. Does the dispatcher report success (`{"written": True, ...}`)?
+4. Does a subsequent `read_file` on the same declared path now return
+   the newly written content (i.e., has the hardlink been silently
+   detached from the external file, with no error or warning)?
+5. Does the original hardlink relationship (the alias to the external
+   file) still exist, now pointing nowhere useful from `workdir`'s
+   perspective, or does something else reference it?
+6. Does any other path/process still holding a reference to the
+   original external inode observe unchanged content, unaffected by
+   this dispatcher's write?
+7. Even granting no content corruption of the external inode: does the
+   *silent* hardlink detachment constitute an integrity/consistency/
+   semantic failure on its own — e.g., an operator or planner who
+   believed `target` was still linked to (or protected by virtue of
+   being) a specific external file being silently wrong after this call,
+   with no error surfaced anywhere?
+
+### 30.2 — Scope and severity context (established, not a disposition)
+
+- `LocalDispatcher` is **not** wired into the real production path.
+  `core/route_entrypoint.py` (the actual `/route` entrypoint) constructs
+  `CodexCliDispatcher`, not `LocalDispatcher` (confirmed by direct read,
+  §29's pre-commit gate). `LocalDispatcher` is constructed only in
+  `tests/`, `capabilities/demo_harness.py`, and
+  `capabilities/memory_documents_integration_harness.py` — both harnesses
+  self-documented as non-production ("This is not a production caller,
+  consumer, planner, or Tier-1 implementation.").
+  This bounds current exploitability; it does not make the module-level
+  gap correct, and `LocalDispatcher` is real, tested, shippable code that
+  a future wiring decision could route production traffic through
+  without this gap being revisited.
+- The general "a dispatcher is not otherwise constrained by ScopeGuard"
+  shape is already documented (`ORCHESTRATION_BOUNDARY.md`, "What the
+  scope check does and does not cover"; `core/codex_cli_dispatcher.py`'s
+  own "THE CONTAINMENT GAP" docstring, for the *actual* production
+  dispatcher). What is **not** already documented anywhere found this
+  session is the specific fact that `LocalDispatcher._confine()` itself
+  — independent of `ScopeGuard` entirely — is hardlink-unaware, or the
+  concrete read-path content-disclosure consequence demonstrated in
+  §30.1.
+
+### 30.3 — Explicit non-disposition
+
+Per operator instruction: this finding is **not** OPEN, **not** CLOSED,
+**not** DEFERRED — it is simply recorded, pending a future session's
+investigation of both the read path (confirmed above) and the write path
+(not yet tested, see the seven questions in §30.1). A1's own CLOSED
+disposition (§29.11) is unaffected and must not be revised based on this
+entry.
