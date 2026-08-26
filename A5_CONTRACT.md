@@ -413,9 +413,27 @@ specifies the consequence of each:
   treated the same as `Ineligible` above: A5 must not proceed to
   consequential action under an objective whose current authority it
   cannot confirm, without asserting the objective is in fact revoked.
-  If this condition does not resolve on a subsequent cycle but
-  persists, it is an "unrecoverable dependency failure" under §26, and
-  A5 follows §26's stopping behavior on that basis.
+
+  **"Persists" is defined precisely here, as an explicit closure
+  decision for this contract (§14 case 1: an explicitly authorized
+  default, not a claim that A0–A4 already supplies this number):** A5
+  counts consecutive cycles, for the active objective, in which this
+  check resolves to `Cannot be reliably established`. The count
+  applies only to consecutive `UNKNOWN` results for that objective; it
+  resets to zero the moment a cycle's check instead resolves to
+  `Eligible` or to `Ineligible`, and the newly established state then
+  governs that cycle per the bullets above. Each counted cycle remains
+  individually `UNKNOWN` — never `FAILURE`, never treated as
+  revoked — and A5 refrains from consequential action on every one of
+  them, exactly as already required above. Only on the THIRD
+  consecutive such cycle does the condition qualify as "persists": it
+  is then an "unrecoverable dependency failure" under §26, and A5
+  follows §26's existing stopping behavior on that basis — the same
+  stopping behavior as `Ineligible` invokes, not a different or lesser
+  one. As with `Ineligible` above, A5 must not create replacement
+  authority and must not silently select another objective on account
+  of this, and the `DecisionLedger` claim row is not mutated by any of
+  this counting, per the ELIGIBILITY paragraph above.
 
 *AUTHORITY — A2's planning/validation call*, reached only when
 ELIGIBILITY above resolves to Eligible. This placement (stage 3, not
