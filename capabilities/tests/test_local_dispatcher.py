@@ -171,6 +171,146 @@ def test_symlink_inside_workdir_pointing_outside_is_not_followed(dispatcher, tmp
 
 
 # ---------------------------------------------------------------------------
+# LocalDispatcher hardlink audit (HANDOVER.md SS30/31): unlike the symlink
+# case immediately above, a hardlink is a second directory entry for the
+# SAME inode -- there is no symlink-style target for realpath() to resolve
+# through, so `_confine()`'s pathname/realpath containment is structurally
+# blind to it (the same class of gap A1's ScopeGuard hardlink audit found
+# and closed in security/scope_guard.py, in a different module). Hardlinks
+# are independently creatable on this Windows host (unlike symlinks, which
+# need SeCreateSymbolicLinkPrivilege), so these tests are NOT privilege-
+# gated and must run unconditionally.
+# ---------------------------------------------------------------------------
+
+def test_read_file_hardlink_to_external_file_is_blocked(dispatcher, tmp_path):
+    external = tmp_path / "app" / "external_secret.dat"
+    external.write_text("TOP SECRET - outside workdir, aliased via hardlink")
+
+    link_path = os.path.join(str(dispatcher.workdir), "innocuous_looking_file.dat")
+    os.link(str(external), link_path)
+
+    with pytest.raises(LocalDispatchError, match="multiply-linked"):
+        dispatcher({"action": "read_file", "args": {"path": "innocuous_looking_file.dat"}})
+
+    # Real proof nothing leaked through, not just that an exception fired.
+    assert external.read_text() == "TOP SECRET - outside workdir, aliased via hardlink"
+
+
+def test_read_file_ordinary_single_link_file_still_succeeds(dispatcher):
+    dispatcher({"action": "write_file", "args": {"path": "plain.txt", "content": "hello"}})
+    result = dispatcher({"action": "read_file", "args": {"path": "plain.txt"}})
+    assert result["content"] == "hello"
+
+
+def test_read_file_security_decision_is_bound_to_the_opened_fd_not_a_separate_stat(
+    dispatcher, monkeypatch
+):
+    """Object-identity binding, demonstrated deterministically (not via a
+    probabilistic race): read_file's hardlink check must be performed via
+    os.fstat() on the exact fd subsequently read from, never via a separate
+    os.stat()/os.path.getsize() call on the path string -- a separate
+    pathname-based check would reopen the same TOCTOU window a symlink/
+    hardlink race already exploits elsewhere in this campaign (A3's own
+    lesson: a check bound to a pathname, not an already-open descriptor,
+    cannot be race-resistant). Patching os.stat/os.path.getsize to fail
+    loudly and confirming an ordinary read still succeeds proves neither is
+    on the read_file execution path at all."""
+    dispatcher({"action": "write_file", "args": {"path": "plain2.txt", "content": "hello again"}})
+
+    def _boom(*a, **k):
+        raise AssertionError(
+            "read_file must not call a separate pathname-based stat; the "
+            "identity check must be bound to the already-open fd"
+        )
+
+    monkeypatch.setattr(os, "stat", _boom)
+    monkeypatch.setattr(os.path, "getsize", _boom)
+
+    result = dispatcher({"action": "read_file", "args": {"path": "plain2.txt"}})
+    assert result["content"] == "hello again"
+
+
+def test_write_file_to_hardlinked_destination_is_rejected(dispatcher, tmp_path):
+    external = tmp_path / "app" / "external_target.dat"
+    external.write_text("ORIGINAL-EXTERNAL-CONTENT")
+    external_ino_before = os.stat(str(external)).st_ino
+
+    link_path = os.path.join(str(dispatcher.workdir), "looks_like_a_normal_file.dat")
+    os.link(str(external), link_path)
+
+    with pytest.raises(LocalDispatchError, match="REJECTED"):
+        dispatcher(
+            {
+                "action": "write_file",
+                "args": {"path": "looks_like_a_normal_file.dat", "content": "ATTACKER-CONTROLLED"},
+            }
+        )
+
+    # The anomaly must not be silently converted into ordinary write
+    # semantics: external content AND inode identity both survive, and the
+    # workdir-side directory entry must not have been repointed either --
+    # the whole point of REJECTED is that nothing observable changed.
+    assert external.read_text() == "ORIGINAL-EXTERNAL-CONTENT"
+    assert os.stat(str(external)).st_ino == external_ino_before
+    assert os.path.samefile(str(external), link_path)
+    with open(link_path, "r", encoding="utf-8") as f:
+        assert f.read() == "ORIGINAL-EXTERNAL-CONTENT"
+
+
+def test_write_file_ordinary_existing_single_link_file_can_still_be_overwritten(dispatcher):
+    dispatcher({"action": "write_file", "args": {"path": "existing.txt", "content": "v1"}})
+    result = dispatcher({"action": "write_file", "args": {"path": "existing.txt", "content": "v2"}})
+    assert result["written"] is True
+    read_back = dispatcher({"action": "read_file", "args": {"path": "existing.txt"}})
+    assert read_back["content"] == "v2"
+
+
+def test_write_file_ordinary_new_file_still_succeeds(dispatcher):
+    result = dispatcher({"action": "write_file", "args": {"path": "brand_new.txt", "content": "v1"}})
+    assert result["written"] is True
+
+
+def test_write_file_hardlink_entirely_within_workdir_is_also_rejected_known_conservative_tradeoff(
+    dispatcher,
+):
+    """Disclosed, deliberate false-positive: the precondition is a
+    conservative st_nlink != 1 signal (mirroring core/executor.py's own
+    precondition exactly), not a precise external-vs-internal inode
+    classifier -- LocalDispatcher has no forbidden-target list to compare
+    against the way security/scope_guard.py does, so it cannot distinguish
+    "hardlinked to something outside workdir" from "hardlinked to another
+    file that happens to also be inside workdir" using this signal alone.
+    Both are refused. This is the same conservative trade-off A3's own
+    precondition accepts."""
+    dispatcher({"action": "write_file", "args": {"path": "inside_a.txt", "content": "x"}})
+    inside_a = os.path.join(str(dispatcher.workdir), "inside_a.txt")
+    inside_b = os.path.join(str(dispatcher.workdir), "inside_b.txt")
+    os.link(inside_a, inside_b)
+
+    with pytest.raises(LocalDispatchError, match="REJECTED"):
+        dispatcher({"action": "write_file", "args": {"path": "inside_b.txt", "content": "y"}})
+
+
+def test_read_file_hardlink_entirely_within_workdir_is_also_rejected_known_conservative_tradeoff(
+    dispatcher,
+):
+    """Read-side mirror of the write-side test immediately above -- flagged
+    by independent adversarial review as an undocumented gap: the same
+    conservative st_nlink != 1 signal applies to read_file too, so two files
+    hardlinked to each other entirely inside workdir are also refused on
+    read, not just on write. Disclosed here explicitly so this is a known,
+    accepted trade-off rather than an unexplained refusal a future reader
+    has to re-discover."""
+    dispatcher({"action": "write_file", "args": {"path": "inside_c.txt", "content": "x"}})
+    inside_c = os.path.join(str(dispatcher.workdir), "inside_c.txt")
+    inside_d = os.path.join(str(dispatcher.workdir), "inside_d.txt")
+    os.link(inside_c, inside_d)
+
+    with pytest.raises(LocalDispatchError, match="multiply-linked"):
+        dispatcher({"action": "read_file", "args": {"path": "inside_d.txt"}})
+
+
+# ---------------------------------------------------------------------------
 # Landed from FABLE_ADVERSARIAL_REPORT_2026-08-21.md Finding F-04: no test
 # proved run_python actually executes in a genuinely separate OS process
 # (vs. an in-process `exec()`, which would satisfy every other existing

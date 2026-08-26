@@ -4351,7 +4351,7 @@ the operator, not this session.
 
 ---
 
-## 30. Tracked Finding — LocalDispatcher hardlink-unaware containment (NOT YET INVESTIGATED — separate from A1)
+## 30. Tracked Finding — LocalDispatcher hardlink-unaware containment (SUPERSEDED — see §31 for current disposition and the corrected write-path evidence; this section is preserved as the original finding record, not rewritten)
 
 **This is not part of A1 and does not affect A1's CLOSED disposition
 above.** Found incidentally while §29's pre-commit gate traced the real
@@ -4450,11 +4450,222 @@ hardlink to a file outside `workdir`:
   concrete read-path content-disclosure consequence demonstrated in
   §30.1.
 
-### 30.3 — Explicit non-disposition
+### 30.3 — Explicit non-disposition [SUPERSEDED — see §31]
 
-Per operator instruction: this finding is **not** OPEN, **not** CLOSED,
-**not** DEFERRED — it is simply recorded, pending a future session's
-investigation of both the read path (confirmed above) and the write path
-(not yet tested, see the seven questions in §30.1). A1's own CLOSED
-disposition (§29.11) is unaffected and must not be revised based on this
-entry.
+Per operator instruction at the time: this finding was recorded as
+**not** OPEN, **not** CLOSED, **not** DEFERRED, pending a future
+session's investigation of both the read path (confirmed above) and the
+write path (at the time, not yet tested — the seven questions in §30.1
+were later answered empirically in a subsequent disposition-only audit,
+then closed by repair; see §31). A1's own CLOSED disposition (§29.11)
+was, and remains, unaffected by this entry.
+
+---
+
+## 31. Session Update — LocalDispatcher Hardlink Repair: Both Findings CLOSED
+
+### 31.1 — Corrects §30's stale write-path statement
+
+§30.1 states the write path was "NOT YET EMPIRICALLY TESTED." That was
+accurate when written. A later disposition-only audit session (not this
+one) empirically answered all seven of §30.1's questions and formally
+classified both the read-path and write-path findings **OPEN** (not
+UNDISPOSITIONED — sufficient evidence existed by that point) before any
+repair was authorized. That audit is not separately reproduced here;
+this section records the subsequent repair session's own independent
+verification and the resulting evidence, per this repair session's own
+governance requirement to verify repository state directly rather than
+trust prior sessions' claims.
+
+### 31.2 — Continuity verified fresh, this session
+
+`git rev-parse HEAD` = `7991a64` (unchanged from §30), branch `master`,
+clean working tree apart from the same three pre-existing untracked
+paths. `git show --stat 474e76a` reconfirmed the A1 repair commit's
+content matches its claim. `git log --oneline -- <file>` reconfirmed
+exactly one commit each for `core/decision_ledger.py` (A0),
+`core/objective_selector.py`/`configs/objectives.json` (A1 original),
+`security/scope_guard.py` (A1 original + the A1 hardlink repair only),
+`core/planner.py` (A2), `core/executor.py` (A3) — none touched since
+their respective freezes.
+
+### 31.3 — Repair, scope-limited to the two authorized findings
+
+Both fixes mirror `core/executor.py`'s own already-established
+`st_nlink != 1` anomaly-precondition pattern (§27.4/§27.6), applied
+using `capabilities/local_dispatcher.py`'s own existing error vocabulary
+(`LocalDispatchError`) — no new exception type, no cross-module
+dependency on A3, no change to A3 itself.
+
+- **Read path** (`capabilities/local_dispatcher.py`, `read_file`
+  branch): the pathname-based `open(target, "r")` was replaced with
+  `fd = os.open(target, os.O_RDONLY)` followed by `os.fstat(fd)` — the
+  hardlink-identity check (`st_nlink != 1`) and the size-cap check are
+  both now read from the same already-open `fd` that is subsequently
+  wrapped (`os.fdopen(fd, ...)`) and read from. This closes the
+  check-then-open race the audit's own §5 explicitly required closing:
+  the object inspected is provably the exact object read, not a
+  separately-resolved pathname.
+- **Write path** (`write_file` branch): a precondition was added
+  immediately before the existing temp-file/`os.replace()` mechanism —
+  `os.stat(target).st_nlink != 1` (only when `target` pre-exists; a
+  `FileNotFoundError` is an ordinary new-file write, not an anomaly) —
+  that raises `LocalDispatchError` containing the literal word
+  `REJECTED` before any write is attempted. The existing
+  crash-safe temp-file/`os.replace()` write mechanism itself is
+  byte-for-byte unchanged.
+
+Diff confined to the `write_file`/`read_file` branches inside
+`capabilities/local_dispatcher.py`'s shared
+`if action in ("write_file", "read_file"):` block; `list_dir`,
+`delete_file`, `move_file`, `run_python`, and every other action are
+untouched (confirmed by direct diff inspection and independently
+re-confirmed by the adversarial reviewer, §31.6).
+
+### 31.4 — Evidence: both attacks blocked, ordinary behavior preserved
+
+Reproduced fresh (own script, disposable tempdirs) before AND after the
+repair:
+
+```
+BEFORE repair (attack succeeds):
+  read_file() on hardlinked path  -> external content disclosed
+  write_file() on hardlinked path -> {'written': True, ...}; hardlink
+                                      silently detached, no signal
+
+AFTER repair:
+  read_file()  -> LocalDispatchError: ... multiply-linked file (st_nlink=2)
+                  — refusing
+  write_file() -> LocalDispatchError: ... target ... is REJECTED:
+                  pre-existing multiply-linked destination (st_nlink=2)
+  external file content: unchanged; external inode: unchanged;
+  os.path.samefile(external, link) still True (nothing detached)
+```
+
+Ordinary behavior confirmed unaffected: a fresh single-link file writes
+and reads correctly; overwriting an existing single-link file still
+succeeds and returns the new content.
+
+Disclosed, deliberate trade-off (not a defect): the precondition is a
+conservative `st_nlink != 1` signal, not a precise external-vs-internal
+classifier — `LocalDispatcher` has no forbidden-target list to compare
+inode identity against the way `security/scope_guard.py` does. Two
+files hardlinked to each other **entirely inside** `workdir` are also
+refused, on both read and write. Covered by dedicated tests
+(`test_write_file_hardlink_entirely_within_workdir_is_also_rejected_known_conservative_tradeoff`,
+`test_read_file_hardlink_entirely_within_workdir_is_also_rejected_known_conservative_tradeoff`
+— the read-side test and its matching source comment were added after
+independent adversarial review flagged this side as tested/disclosed
+only for write, not read; see §31.6).
+
+### 31.5 — Permanent regression tests
+
+8 tests added to `capabilities/tests/test_local_dispatcher.py`:
+`test_read_file_hardlink_to_external_file_is_blocked`,
+`test_read_file_ordinary_single_link_file_still_succeeds`,
+`test_read_file_security_decision_is_bound_to_the_opened_fd_not_a_separate_stat`
+(monkeypatches `os.stat`/`os.path.getsize` to raise, proving neither is
+on the `read_file` execution path — a deterministic proof of
+descriptor-binding, not a probabilistic race test, per the audit's
+explicit instruction not to manufacture one),
+`test_write_file_to_hardlinked_destination_is_rejected`,
+`test_write_file_ordinary_existing_single_link_file_can_still_be_overwritten`,
+`test_write_file_ordinary_new_file_still_succeeds`,
+`test_write_file_hardlink_entirely_within_workdir_is_also_rejected_known_conservative_tradeoff`,
+`test_read_file_hardlink_entirely_within_workdir_is_also_rejected_known_conservative_tradeoff`.
+
+### 31.6 — Mutation/reversion and independent adversarial review
+
+Both new checks were independently disabled (`if False:` substitution,
+scratch-only) and restored:
+
+- Write precondition disabled → both
+  `test_write_file_to_hardlinked_destination_is_rejected` and
+  `test_write_file_hardlink_entirely_within_workdir_is_also_rejected_known_conservative_tradeoff`
+  failed (`DID NOT RAISE`), reproducing the original vulnerability.
+- Read precondition disabled → `test_read_file_hardlink_to_external_file_is_blocked`
+  failed (`DID NOT RAISE`), reproducing the original leak.
+- Both restored; `git diff` inspected directly afterward shows no
+  mutation residue.
+
+A fresh, independent subagent reviewer — given only the diff and
+`core/executor.py` as a reference, not told the expected verdict — ran
+its own instrumentation and scripts (not reusing this session's) and
+independently confirmed: read-path identity check is genuinely fd-bound
+(traced actual `os.open`/`os.fstat` calls, confirmed no `os.stat`/
+`os.path.getsize` call occurs); both attacks reproduce and are blocked
+post-repair; ordinary files unaffected; the check is immune to pathname
+tricks (absolute/relative/case-variant paths to the same hardlink all
+blocked identically, since the check is inode-based); Windows NTFS
+`st_nlink` behaves correctly on this host; the write-side precondition
+*can* be raced (hardlink injected between the precondition check and
+`os.replace()`, via a monkeypatched `os.makedirs`) but the external
+file's content and inode survive completely untouched even when raced —
+empirically confirming `os.replace()`'s rename-only semantics, matching
+`core/executor.py`'s own documented reasoning for the identical residual
+window in that module; no scope creep into other actions; both checks
+raise the existing `LocalDispatchError` type, not a new type or a
+disguised-success result. **Reviewer's independent verdict: both
+findings CLOSED.** The one new item the reviewer surfaced — the
+read-side internal-hardlink false positive was untested/undocumented
+while the write-side twin was — was addressed within this same session
+(§31.4/§31.5), not deferred, since it was a test-coverage gap for
+already-safe behavior, not a new defect.
+
+### 31.7 — Full regression
+
+`pytest capabilities/tests/test_local_dispatcher.py -q`: 110 passed, 1
+skipped (symlink-privilege, `WinError 1314`, pre-existing/expected), 1
+deselected. Full repository suite (`pytest -q`): **658 passed, 2
+skipped, 5 deselected, 0 failures** — exactly the pre-repair baseline of
+650 plus the 8 new tests, same 2 symlink-privilege skips as always, same
+5 live-test deselections. No unexplained deviation.
+
+### 31.8 — A0–A3 non-contamination
+
+`git diff -- core/decision_ledger.py core/objective_selector.py
+configs/objectives.json security/scope_guard.py core/planner.py
+core/executor.py` is empty. Working tree shows exactly two files
+modified: `capabilities/local_dispatcher.py`,
+`capabilities/tests/test_local_dispatcher.py`.
+
+### 31.9 — Remaining limitations (disclosed, not silently closed)
+
+- **Write-side check-then-replace race** (not a new finding — inherent
+  to `os.replace()`'s pathname-based nature, shared with
+  `core/executor.py`'s identical precondition): a hardlink injected
+  between the precondition's `os.stat()` and the later `os.replace()`
+  can cause a false negative (the anomaly goes undetected on this one
+  call), but — empirically confirmed by the independent reviewer, not
+  merely asserted — can never corrupt the externally-aliased file's
+  content or inode, because `os.replace()` never writes through the
+  destination inode. This mirrors `core/executor.py`'s own disclosed
+  reasoning exactly and was not introduced by this repair.
+- **Internal-hardlink false positive** (disclosed, deliberate,
+  low-severity): two files hardlinked to each other entirely inside
+  `workdir` are refused on both read and write, because the signal used
+  (`st_nlink != 1`) cannot distinguish "aliases something outside
+  workdir" from "aliases another in-workdir file" without a
+  forbidden-target list, which this module does not have.
+- **A3's own write-window external-linkability finding remains
+  untouched, unmerged, and still DEFERRED/OPEN** — not affected by, and
+  not conflated with, this repair.
+- **`LocalDispatcher` remains non-production** — this repair does not
+  change, and was not motivated by, production reachability; it closes
+  a real defect in real, tested, shippable code that a future wiring
+  decision could otherwise route production traffic through unrepaired.
+
+### 31.10 — Status
+
+**LocalDispatcher hardlink read-path finding: CLOSED. LocalDispatcher
+hardlink write-path finding: CLOSED (write-path outcome for a
+pre-existing multiply-linked destination is REJECTED, not silently
+detached-and-succeeded).** Neither disposition is a claim that
+`LocalDispatcher` is generally secure — `run_python`'s documented lack
+of sandboxing (module docstring), the disclosed residual race in
+§31.9, and A3's own separate write-window finding all remain exactly as
+disclosed elsewhere in this file. A1's CLOSED disposition (§29.11) is
+unaffected. A4 remains not started, not designed, not scaffolded, and
+was not touched by this session.
+
+**Not yet committed — awaiting explicit operator authorization.**

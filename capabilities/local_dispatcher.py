@@ -774,6 +774,38 @@ class LocalDispatcher:
                         f"bytes) exceeds max_file_bytes={self.max_file_bytes} "
                         f"— refusing"
                     )
+                # Hardlink-containment precondition (LocalDispatcher hardlink
+                # audit, HANDOVER.md §30/§31): a pre-existing multiply-linked
+                # object at `target` may be a hardlink whose OTHER directory
+                # entry lives outside `workdir` (e.g. in `app_root`) —
+                # `_confine()`'s realpath/prefix containment cannot see this,
+                # since a hardlink has no symlink-style target to resolve
+                # through. Mirrors core/executor.py's `_write_chunks()`
+                # pre-existing-path precondition exactly (same reasoning,
+                # same st_nlink != 1 signal, same pattern): reject BEFORE any
+                # write, rather than silently detaching the alias via
+                # os.replace() and reporting ordinary success. os.replace()
+                # would not corrupt the external file's content either way —
+                # this precondition exists to keep an anomalous destination
+                # from being indistinguishable from an anomaly-free one, not
+                # because the replace itself is unsafe.
+                try:
+                    existing_nlink = os.stat(target).st_nlink
+                except FileNotFoundError:
+                    pass  # no pre-existing object at `target` -- an ordinary new-file write
+                else:
+                    if existing_nlink != 1:
+                        raise LocalDispatchError(
+                            f"LocalDispatcher: write_file target {path!r} is "
+                            f"REJECTED: pre-existing multiply-linked "
+                            f"destination (st_nlink={existing_nlink}) — "
+                            f"refusing (fail-closed). A multiply-linked "
+                            f"object at this path may alias a file outside "
+                            f"workdir that pathname/realpath containment "
+                            f"cannot detect; this precondition rejects the "
+                            f"write rather than silently detaching the alias "
+                            f"and reporting ordinary success."
+                        )
                 try:
                     dir_ = os.path.dirname(target)
                     os.makedirs(dir_, exist_ok=True)
@@ -810,24 +842,67 @@ class LocalDispatcher:
                     "path": target,
                     "bytes": len(content.encode("utf-8")),
                 }
+            # Hardlink-containment precondition, object-identity-bound (not
+            # a separate pathname stat): opened once, by the exact fd that
+            # is then read from, so the anomaly check and the actual read
+            # refer to the identical filesystem object with no window for a
+            # later hardlink/replace to change what "target" resolves to
+            # between the check and the read (the A3 TOCTOU lesson --
+            # core/executor.py binds its own check to an already-open fd via
+            # os.fstat() for the same reason). A stat() on the path string,
+            # done separately before open(), would not have this property.
+            # Same disclosed conservative trade-off as write_file's own
+            # precondition below: st_nlink != 1 is a signal, not a precise
+            # external-vs-internal classifier, so two files hardlinked to
+            # each other entirely inside workdir are also refused here, not
+            # only on write (see the paired tests in
+            # tests/test_local_dispatcher.py).
             try:
-                # Checked before opening, not after reading: the point of a
-                # size cap is to avoid pulling an arbitrarily large file into
-                # memory in the first place (same reasoning as research.py's
-                # mid-read size cap, F-C5-3).
-                size = os.path.getsize(target)
-                if size > self.max_file_bytes:
+                fd = os.open(target, os.O_RDONLY)
+            except OSError as exc:
+                raise LocalDispatchError(
+                    f"LocalDispatcher: read_file failed for {path!r}: {exc}"
+                ) from exc
+            fd_owned = True
+            try:
+                st = os.fstat(fd)
+                if st.st_nlink != 1:
+                    raise LocalDispatchError(
+                        f"LocalDispatcher: read_file target {path!r} is a "
+                        f"multiply-linked file (st_nlink={st.st_nlink}) — "
+                        f"refusing (fail-closed). A pre-existing hardlink "
+                        f"inside workdir may alias a file outside workdir; "
+                        f"pathname/realpath containment alone cannot detect "
+                        f"this. Checked via os.fstat() on the same file "
+                        f"descriptor being read, not a separate pathname "
+                        f"stat, so this cannot race against what is "
+                        f"actually read."
+                    )
+                # Checked before reading, not after: the point of a size cap
+                # is to avoid pulling an arbitrarily large file into memory
+                # in the first place (same reasoning as research.py's
+                # mid-read size cap, F-C5-3). Reading st_size from the same
+                # fd, for the same object-identity-binding reason as above.
+                if st.st_size > self.max_file_bytes:
                     raise LocalDispatchError(
                         f"LocalDispatcher: read_file target {path!r} "
-                        f"({size} bytes) exceeds max_file_bytes="
+                        f"({st.st_size} bytes) exceeds max_file_bytes="
                         f"{self.max_file_bytes} — refusing"
                     )
-                with open(target, "r", encoding="utf-8") as f:
+                f = os.fdopen(fd, "r", encoding="utf-8")
+                fd_owned = False  # f now owns fd and will close it
+                with f:
                     content = f.read()
             except OSError as exc:
                 raise LocalDispatchError(
                     f"LocalDispatcher: read_file failed for {path!r}: {exc}"
                 ) from exc
+            finally:
+                if fd_owned:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
             return {"content": _excerpt(content), "path": target}
 
         if action == "list_dir":
