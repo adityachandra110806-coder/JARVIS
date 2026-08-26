@@ -83,23 +83,51 @@ here.
 
 ## 5. Relationship to A0–A4
 
-A5 composes the established milestones:
+A5 composes the established milestones — with one repository fact this
+section states plainly rather than softens:
 
 - **A0** — durable decision/state persistence
 - **A1** — authorized objective eligibility and autonomous selection
 - **A2** — bounded planning within delegation
-- **A3** — bounded execution through independent gates
 - **A4** — recovery and uncertainty handling
 
 A5 combines these into continuous operation.
+
+**A3 is not composed by A5 in the way A0/A1/A2/A4 are, and this is a
+verified repository fact, not a wording choice.** The commit literally
+tagged `a3:` introduced `core/executor.py` — a real, tested, narrow
+proof of bounded-execution safety properties (hardlink containment,
+atomic write, `UNKNOWN` as a first-class outcome distinct from
+`FAILED`). Verified directly: `core/executor.py` has zero production
+callers anywhere in this repository; it is exercised only by its own
+tests. The execution boundary A5 actually depends on —
+`MissionRunner.run_step()` (§17) — is real, tested, and already used
+by A4 for this identical purpose, but git history shows it was
+introduced before the A0–A4 milestone numbering existed at all (in
+this repository's "Pre-Tier-1 Foundation freeze" and "Tier-1
+Dispatcher" commits, which precede the first `a0:`-labeled commit) and
+is never itself labeled A0–A4 anywhere in this repository's history.
+There is no repository-recognized "A3" deliverable that A5's execution
+path composes. A3's own deliverable (`core/executor.py`) remains a
+validated, standing proof that bounded execution's safety properties
+are achievable — it is simply not the artifact A5, or A4 before it,
+executes through. A5 depends on `MissionRunner.run_step()` as
+pre-existing, already-governed infrastructure, following exactly the
+precedent A4 already established, not as an A0–A4 milestone deliverable
+in its own right.
 
 A5 must NOT redefine:
 
 - A1 eligibility;
 - A1 selection semantics;
 - A2 planning authority;
-- A3 execution authorization;
 - A4 recovery semantics.
+
+A5 must not treat `MissionRunner.run_step()`'s pre-campaign origin as
+license to reinterpret, reconstruct, or hold to a lesser standard than
+any other governed boundary this contract binds to — see §17: it is
+consumed as an opaque, already-governed primitive regardless of which
+part of this repository's history produced it.
 
 ## 6. Core A5 Authority Boundary
 
@@ -135,6 +163,18 @@ planner outcome is:
 > `ESCALATE_UNDEFINED`
 
 It must not silently map the condition to the nearest known event class.
+
+**Multiple-class matches and conflicting observations.** If one
+observation matches more than one defined event class, or two
+observations produce conflicting classifications, this is an
+undelegated value judgment under §14 — indistinguishable in kind from
+"competing objectives without authorized ordering," already listed
+there. No priority ordering between event classes is authorized by
+this contract merely because having one would be convenient. Absent an
+explicit, authorized ordering, this resolves to `PARK` (where an
+A1-style eligibility mechanism governs the decision) or the planner
+outcome `ESCALATE_UNDEFINED` (§9) — never to a silently invented
+precedence rule.
 
 ## 8. Observation
 
@@ -265,16 +305,20 @@ whether — it relates to the other two.
    category — it belongs entirely to A2's internal plan-validation
    layer.
 
-   Where A5 invokes A2's existing planning machinery as its own
-   planning step, a `ValidationOutcome.ESCALATE` result from that call
-   is one more OBSERVED FACT (§8) that A5's own classification must
-   evaluate — it does not automatically become, and must not be
+   A5 invokes A2's existing planning machinery as part of EVALUATE
+   ELIGIBILITY / AUTHORITY (§11 stage 3) — before PLANNER OUTCOME (§11
+   stage 4) is decided, never after. A `ValidationOutcome.ESCALATE`
+   result from that call is therefore one more OBSERVED FACT (§8)
+   available to A5's classification at the time PLANNER OUTCOME is
+   decided — it does not automatically become, and must not be
    silently renamed to, A5's `ESCALATE_UNDEFINED` or `ESCALATE`. If
-   A5's own judgment, having observed that A2 could not validate a
-   plan for this reason, independently concludes the condition does
-   not fit its closed event model, THAT independent judgment — not
-   A2's signal by itself — is what produces `ESCALATE_UNDEFINED`,
-   which A5 may then choose to pair with an `ESCALATE` response.
+   A5's own judgment, informed by A2's inability to validate a plan for
+   this reason, concludes the condition does not fit its closed event
+   model, THAT judgment — not A2's signal by itself — is what produces
+   `ESCALATE_UNDEFINED`, which A5's outcome→response mapping (§11) then
+   pairs with an `ESCALATE` response. Because this resolution happens
+   before PLANNER OUTCOME is reached, no already-decided A5 outcome is
+   ever revised, superseded, or rolled back on account of it.
 
    A5 must not rename, alias, or otherwise modify A2's existing
    `ValidationOutcome` enum to make its terminology align more closely
@@ -301,12 +345,14 @@ OBSERVE
 CLASSIFY AUTHORIZED EVENT
   ↓
 EVALUATE ELIGIBILITY / AUTHORITY
+  (includes invoking A2's existing planning/validation machinery,
+   per §16 — its result is an input here, before PLANNER OUTCOME)
   ↓
 PLANNER OUTCOME
   ↓
 AUTHORIZED RESPONSE
   ↓
-EXISTING A1/A2/A3/A4 MACHINERY
+EXECUTE VIA MISSIONRUNNER (§17)
   ↓
 OBSERVE RESULT
   ↓
@@ -314,6 +360,69 @@ PERSIST STATE
   ↓
 CONTINUE / STOP / ESCALATE
 ```
+
+**A2's planning/validation call belongs to EVALUATE ELIGIBILITY /
+AUTHORITY (stage 3), not to EXECUTE VIA MISSIONRUNNER (stage 6).**
+This placement is required, not stylistic — it is what closes the
+ESCALATE-feedback question §10 raises, and it follows directly from
+how A2's real, existing machinery actually behaves: A2's
+`run_planning_cycle()` either (a) produces and durably commits an
+authoritative Plan, only when validation succeeds, or (b) produces no
+Plan and durably records an audit-only outcome —
+`ValidationOutcome.REJECT`, `PARK`, or `ESCALATE` — for every other
+case, using its own existing audit trail. Case (b) is therefore known,
+and already recorded, before A5 ever reaches PLANNER OUTCOME (stage
+4): a `ValidationOutcome.ESCALATE` result is an input EVALUATE
+ELIGIBILITY / AUTHORITY (stage 3) consumes, exactly like any other
+OBSERVED FACT (§8) — not a signal arriving after PLANNER OUTCOME has
+already been decided. There is no case in which A5 must retroactively
+revise an already-decided PLANNER OUTCOME because of a late-arriving
+A2 signal, because A2's planning/validation call completes, and its
+result is known, before PLANNER OUTCOME is reached — not after. No
+rollback, supersession, or invalidation of any already-committed
+decision — A5's own, or the underlying `DecisionLedger` rows A0/A1/A2
+write to — is required, needed, or authorized by this contract; none
+of A0's, A1's, or A2's existing decision machinery provides such a
+mechanism, and this lifecycle placement is what makes that
+unnecessary rather than a gap to be filled later. See §16 for A2's
+role restated in planning terms, and §10 for the ESCALATE vocabulary
+this placement makes operationally concrete rather than merely
+distinct in prose.
+
+**EXECUTE VIA MISSIONRUNNER (stage 6) is exclusively the carrying out
+of an already-decided, already-validated response**, through the
+opaque boundary §17 defines. It does not re-invoke A2's
+planning/validation machinery, does not re-derive PLANNER OUTCOME, and
+is not a second planning pass. (This stage was previously labeled
+"EXISTING A1/A2/A3/A4 MACHINERY"; corrected here — see §5 for why "A3"
+does not belong in that label, and why `MissionRunner` is not itself
+A0–A4-labeled infrastructure.)
+
+**Outcome → response mapping.** Each planner outcome has a required
+minimum response, derived from requirements this contract already
+states elsewhere — not invented here:
+
+- `NO_ACTION_WARRANTED` → `RECORD` (mandatory). §28 already requires
+  every consequential A5 decision, including a decision that no action
+  is warranted, to leave reconstructible evidence; nothing beyond
+  `RECORD` is warranted by the outcome's own definition (§9).
+- `ESCALATE_UNDEFINED` → `RECORD` (mandatory) + `ESCALATE`
+  (mandatory). §9 defines this outcome as a condition that "cannot
+  safely be resolved within the closed A5 event model or authority
+  envelope" — escalating it is not an additional policy choice; it is
+  what the outcome's own definition already requires.
+- `PROPOSE_ACTION` → `RECORD` (mandatory) + `RECOVER` (the response
+  that actually carries out the proposal). `RECOVER` is the only
+  response category that constitutes attempting a proposed action, and
+  §3 already scopes A5's domain to service recovery; no other response
+  category names "do the proposed thing."
+
+`NOTIFY` is not mandatorily triggered by any planner outcome above.
+Nothing elsewhere in this contract establishes when notification is
+warranted beyond the mandatory pairings above — a decision about
+additional notification thresholds or urgency is an undelegated policy
+value under §14, and must be explicitly authorized elsewhere before an
+implementer wires any outcome to `NOTIFY`.
 
 This is the SAME lifecycle §22 describes at a coarser grain, for the
 same one continuous cycle — not a second, independently authoritative
@@ -323,9 +432,9 @@ and no implementation may treat the two as separately governing:
 | §22 (coarse)   | §11 (this section, detailed)                                 |
 |----------------|---------------------------------------------------------------|
 | observe        | OBSERVE                                                        |
-| evaluate       | CLASSIFY AUTHORIZED EVENT + EVALUATE ELIGIBILITY / AUTHORITY   |
+| evaluate       | CLASSIFY AUTHORIZED EVENT + EVALUATE ELIGIBILITY / AUTHORITY (incl. A2) |
 | decide         | PLANNER OUTCOME                                                |
-| act or refrain | AUTHORIZED RESPONSE + EXISTING A1/A2/A3/A4 MACHINERY           |
+| act or refrain | AUTHORIZED RESPONSE + EXECUTE VIA MISSIONRUNNER                |
 | verify         | OBSERVE RESULT                                                 |
 | persist        | PERSIST STATE                                                  |
 | observe again  | CONTINUE / STOP / ESCALATE (leading into the next cycle's OBSERVE) |
@@ -455,6 +564,13 @@ value is a case-3 gap under §14, not an invitation to supply a
 `ValidationOutcome.ESCALATE` or `ValidationOutcome.PARK`, see §10 for
 how A2's outcome vocabulary is reconciled against A5's own — it is not
 renamed or absorbed into A5's vocabulary.
+
+A5's invocation of A2's planning/validation machinery occurs as part
+of §11's EVALUATE ELIGIBILITY / AUTHORITY stage (stage 3), before
+PLANNER OUTCOME (stage 4) is decided — see §11 for why this specific
+placement is what allows a `ValidationOutcome.ESCALATE` or `PARK`
+result to inform A5's own outcome without ever requiring A5 to revise,
+supersede, or roll back an already-decided outcome.
 
 ## 17. Execution
 
