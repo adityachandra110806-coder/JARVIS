@@ -345,8 +345,12 @@ OBSERVE
 CLASSIFY AUTHORIZED EVENT
   ↓
 EVALUATE ELIGIBILITY / AUTHORITY
-  (includes invoking A2's existing planning/validation machinery,
-   per §16 — its result is an input here, before PLANNER OUTCOME)
+  (ELIGIBILITY: re-verify the active objective's continued eligibility
+   via A1's load_objectives(), every cycle — see below.
+   AUTHORITY: invoke A2's existing planning/validation machinery,
+   per §16 — its result is an input here, before PLANNER OUTCOME.
+   ELIGIBILITY is evaluated first; AUTHORITY is reached only if it
+   resolves to Eligible.)
   ↓
 PLANNER OUTCOME
   ↓
@@ -361,9 +365,61 @@ PERSIST STATE
 CONTINUE / STOP / ESCALATE
 ```
 
-**A2's planning/validation call belongs to EVALUATE ELIGIBILITY /
-AUTHORITY (stage 3), not to EXECUTE VIA MISSIONRUNNER (stage 6).**
-This placement is required, not stylistic — it is what closes the
+**Stage 3 has two parts, evaluated in order: ELIGIBILITY, then
+AUTHORITY.**
+
+*ELIGIBILITY — continued objective eligibility, re-verified every
+cycle.* A1's objective-selection/claim machinery
+(`run_cycle()`/`select_candidate()`) runs once to establish the active
+objective (§15) and is not re-invoked here. Instead, on EVERY
+continuous-operation cycle, this part of stage 3 re-verifies the
+active objective's CURRENT eligibility using A1's existing, plain,
+side-effect-free `load_objectives()` function: it re-reads the
+externally-authored objectives source and checks whether the active
+objective's entry is still present and marked eligible. This creates
+no new A1 claim, performs no objective re-selection, and never
+mutates or supersedes the existing `DecisionLedger` claim row — that
+row remains a permanent, accurate historical fact ("this objective was
+validly claimed at that time"), unaffected by any later change in
+current eligibility. §8 already draws exactly this distinction: an
+OBSERVED FACT about the past does not change because an INFERRED
+STATE about the present does.
+
+This check has exactly three possible resolutions, and this contract
+specifies the consequence of each:
+
+- **Eligible** — the active objective's entry is present in the
+  current objectives source and marked eligible. Stage 3 proceeds to
+  AUTHORITY, below.
+- **Ineligible** — the active objective's entry is present and marked
+  ineligible, or is absent from the current objectives source
+  entirely. A5 must not proceed to consequential action under this
+  objective. This is authority revocation, and is governed by §26's
+  existing "authority revocation" stop condition: A5 follows §26's
+  stopping behavior. A5 must not create replacement authority and must
+  not silently select another objective — a further objective
+  selection, if one occurs at all, is a fresh, explicit A1 selection
+  act (§15), never an automatic consequence of this check.
+- **Cannot be reliably established** — `load_objectives()` raises, or
+  its result cannot be parsed into a trustworthy answer about the
+  active objective's current entry. This is `UNKNOWN`, governed by
+  §20: it is neither confirmation of continued eligibility nor proof
+  of revocation. A5 must not collapse this into "still eligible"
+  merely because no evidence says otherwise (the `UNKNOWN → SUCCESS`
+  collapse §20 forbids), and must not assert the objective IS revoked
+  merely because it isn't confirmed eligible either — that would be
+  exactly the INFERRED-STATE-as-FACT substitution §8 prohibits. For
+  consequential-action purposes THIS cycle, `UNKNOWN` eligibility is
+  treated the same as `Ineligible` above: A5 must not proceed to
+  consequential action under an objective whose current authority it
+  cannot confirm, without asserting the objective is in fact revoked.
+  If this condition does not resolve on a subsequent cycle but
+  persists, it is an "unrecoverable dependency failure" under §26, and
+  A5 follows §26's stopping behavior on that basis.
+
+*AUTHORITY — A2's planning/validation call*, reached only when
+ELIGIBILITY above resolves to Eligible. This placement (stage 3, not
+stage 6) is required, not stylistic — it is what closes the
 ESCALATE-feedback question §10 raises, and it follows directly from
 how A2's real, existing machinery actually behaves: A2's
 `run_planning_cycle()` either (a) produces and durably commits an
@@ -432,7 +488,7 @@ and no implementation may treat the two as separately governing:
 | §22 (coarse)   | §11 (this section, detailed)                                 |
 |----------------|---------------------------------------------------------------|
 | observe        | OBSERVE                                                        |
-| evaluate       | CLASSIFY AUTHORIZED EVENT + EVALUATE ELIGIBILITY / AUTHORITY (incl. A2) |
+| evaluate       | CLASSIFY AUTHORIZED EVENT + EVALUATE ELIGIBILITY / AUTHORITY (A1 eligibility re-check, then A2) |
 | decide         | PLANNER OUTCOME                                                |
 | act or refrain | AUTHORIZED RESPONSE + EXECUTE VIA MISSIONRUNNER                |
 | verify         | OBSERVE RESULT                                                 |
@@ -538,6 +594,23 @@ Eligibility is externally authored.
 Selection occurs within that envelope.
 
 A5 must not create new objectives merely because they appear useful.
+
+**Selection is a one-time act per objective; continued eligibility is
+re-verified every cycle, and the two use different existing A1
+mechanisms.** A1's objective-selection/claim machinery
+(`run_cycle()`/`select_candidate()`) durably claims an objective once;
+its own claim-exclusion semantics mean re-invoking it merely because a
+new event arrived would not re-affirm the objective already
+active — it would either claim a different eligible objective or
+return no decision, neither of which continues work under the
+objective already established. A5 must NOT re-invoke `run_cycle()` or
+`select_candidate()` during continuous operation merely because a new
+event cycle begins. Once A1 has established/claimed an objective, A5
+retains it as the active objective for the campaign, and its continued
+eligibility is re-verified on every cycle by a different, existing,
+side-effect-free A1 mechanism — see §11 stage 3 for exactly how, and
+for what happens when that re-verification finds the objective no
+longer eligible or cannot reliably determine an answer.
 
 ## 16. Planning
 
@@ -851,6 +924,12 @@ At minimum, stopping behavior must exist for:
 - explicit human stop.
 
 Continuation is not permitted when a stop condition is active.
+
+"Authority revocation" explicitly includes the active objective
+becoming ineligible, and "unrecoverable dependency failure" explicitly
+includes a persistent inability to determine that objective's current
+eligibility — see §11 stage 3 and §15 for the re-verification mechanism
+and the exact resolution of each case.
 
 ## 27. Resource and Time Bounds
 
