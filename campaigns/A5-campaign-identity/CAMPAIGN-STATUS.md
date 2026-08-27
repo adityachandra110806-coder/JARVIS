@@ -46,9 +46,13 @@ reflected here with a real commit hash.**
 |---|---|---|---|
 | G0 | **PASS** | `G0-design.md` | `c5023ea` |
 | G1 | **PASS** (one disclosed gap, closed by G1-v2 below) | `G1-review.md` | `36ab10d` |
-| G1-v2 | **PASS** — closes the G1 evidence gap | `G1-review-v2.md` | (pending — this commit) |
-| G2 | **PAUSED — awaiting explicit human confirmation** | — | — |
+| G1-v2 | **PASS** — closes the G1 evidence gap | `G1-review-v2.md` | `8bca699` |
+| G2 | **NOT STARTED — eligible on technical grounds, blocked only by the unresolved governance question below (no council, self-certification conflict), not by any open technical/evidence gap** | — | — |
 | G3 | NOT STARTED | — | — |
+
+**Attack #15 (original process vs. in-progress recovery race): CLOSED**
+— see `G1-review-v2.md` (commit `8bca699`) and "Gap Closure History"
+below. No open technical evidence gap remains from G0/G1/G1-v2.
 
 ## Gap Closure History (auditable, not overwritten)
 
