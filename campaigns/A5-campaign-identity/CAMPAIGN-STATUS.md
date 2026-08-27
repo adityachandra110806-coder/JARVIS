@@ -55,7 +55,7 @@ reflected here with a real commit hash.**
 | G3-v2 | **FAIL** — new finding (TOCTOU: concurrent `abandon_stuck_registration()` racing an in-flight `recover()`) | `G3-review-v2.md` | (pending — this commit) |
 | G0-v3 | **DESIGN DECISION RECORDED** | `G0-design-v3.md` | (pending — this commit) |
 | G1-v4 | **PASS** — fix verified across all 3 reachable final states (natural-timing + deterministic reproduction) | `G1-review-v4.md` | (pending — this commit) |
-| G2-v3 | IN PROGRESS | — | — |
+| G2-v3 | **COMPLETE, pending G3-v3** — 28/28 new tests pass, full hermetic suite clean (one unrelated flaky A3 test, classified, unaffected by this campaign) | `G2-implementation-v3.md` | (pending — this commit) |
 | G3-v3 | NOT STARTED | — | — |
 
 ## G3-v2 Finding (new, distinct from the two G3/G0-v2 already closed)

@@ -472,3 +472,95 @@ def test_register_against_terminal_campaign_is_refused(tmp_path):
     assert total == 0, "an abandoned campaign must never gain a DecisionLedger row via register()"
     assert committed == 0
     cs.close(); ledger.close()
+
+
+# --------------------------------------------------- G3-review-v2.md regression tests
+#
+# Reproduces, deterministically, the TOCTOU an independent adversarial
+# review (campaigns/A5-campaign-identity/G3-review-v2.md) found: a
+# concurrent abandon_stuck_registration() landing between recover()'s
+# DecisionLedger commit and its final CONFIRMED transition. Fixed per
+# campaigns/A5-campaign-identity/G0-design-v3.md.
+
+def test_abandon_racing_in_flight_recovery_reports_honestly(tmp_path, monkeypatch):
+    """Deterministic reproduction: fires a real, independent
+    abandon_stuck_registration() call at the exact instant between
+    DecisionLedger.commit() landing and recover()'s final CAS attempt,
+    via a monkeypatched DecisionLedger.commit(). Confirms the outcome
+    is the new, honest "registered_but_campaign_terminated" -- never
+    the old, misleading "confirmed_lost_race" -- and that the accepted
+    DecisionLedger commit (per G0-design-v3.md's Question 1) is
+    retained while is_authorized() stays correctly False."""
+    cs = CampaignStateStore(str(tmp_path / "cs.db"))
+    ledger = DecisionLedger(str(tmp_path / "dl.db"))
+    campaign_id = "TOCTOU-1"
+    resource_key = resource_key_for(campaign_id)
+    payload = {"campaign_id": campaign_id, "objective_scope": ["O1"], "authorized_by": "op"}
+    cs.create(resource_key, REGISTERING,
+              {"phase": "intent", "decision_id": decision_id_for(campaign_id), "decision_payload": payload})
+
+    real_commit = DecisionLedger.commit
+    fired = {"done": False}
+
+    def commit_then_abandon(self, decision_key):
+        won = real_commit(self, decision_key)
+        if won and not fired["done"]:
+            fired["done"] = True
+            abandon_cs = CampaignStateStore(str(tmp_path / "cs.db"))
+            row = abandon_cs.read(resource_key)
+            result = abandon_cs.transition(
+                resource_key, row.generation, REGISTERING, TERMINAL,
+                {"phase": "abandoned", "reason": "operator-initiated"},
+            )
+            assert result is not None, "test setup: abandon must win deterministically here"
+            abandon_cs.close()
+        return won
+
+    monkeypatch.setattr(DecisionLedger, "commit", commit_then_abandon)
+    outcome = recover(cs, ledger, campaign_id)
+    monkeypatch.undo()
+
+    assert outcome == "registered_but_campaign_terminated"
+    assert is_authorized(cs, campaign_id) is False
+    assert cs.read(resource_key).state == TERMINAL
+    total, committed = _decision_ledger_truth(tmp_path / "dl.db", campaign_id)
+    assert total == 1 and committed == 1, (
+        "the DecisionLedger commit is an accepted historical fact (G0-design-v3.md "
+        "Question 1) -- it must NOT be duplicated or lost, only honestly reported"
+    )
+    cs.close(); ledger.close()
+
+
+def test_abandon_racing_in_flight_recovery_via_register_delegation(tmp_path, monkeypatch):
+    """Same TOCTOU, reached through register()'s public entry point
+    (which delegates to recover()) rather than calling recover()
+    directly."""
+    cs = CampaignStateStore(str(tmp_path / "cs.db"))
+    ledger = DecisionLedger(str(tmp_path / "dl.db"))
+    campaign_id = "TOCTOU-2"
+    resource_key = resource_key_for(campaign_id)
+    payload = {"campaign_id": campaign_id, "objective_scope": ["O1"], "authorized_by": "op"}
+
+    real_commit = DecisionLedger.commit
+    fired = {"done": False}
+
+    def commit_then_abandon(self, decision_key):
+        won = real_commit(self, decision_key)
+        if won and not fired["done"]:
+            fired["done"] = True
+            abandon_cs = CampaignStateStore(str(tmp_path / "cs.db"))
+            row = abandon_cs.read(resource_key)
+            abandon_cs.transition(
+                resource_key, row.generation, REGISTERING, TERMINAL,
+                {"phase": "abandoned", "reason": "operator-initiated"},
+            )
+            abandon_cs.close()
+        return won
+
+    monkeypatch.setattr(DecisionLedger, "commit", commit_then_abandon)
+    outcome = register(cs, ledger, campaign_id, payload)  # first call -- writes INTENT itself
+    monkeypatch.undo()
+
+    assert outcome == "registered_but_campaign_terminated"
+    assert is_authorized(cs, campaign_id) is False
+    cs.close(); ledger.close()

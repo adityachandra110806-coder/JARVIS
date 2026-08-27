@@ -54,6 +54,32 @@ first registration attempt.** On any later call for an existing
 authoritative and the caller's freshly-supplied payload is never
 consulted -- a caller needing to register a genuinely different
 campaign must use a different `campaign_id`.
+
+Disclosed limitation: `abandon_stuck_registration()` racing an
+in-flight `recover()`/`register()` call
+-----------------------------------------------------------------------
+A second independent adversarial review
+(`campaigns/A5-campaign-identity/G3-review-v2.md`) found that
+`recover()`'s terminal check runs once, at entry -- a concurrent
+`abandon_stuck_registration()` call can still land after that check
+passes but before `recover()`'s own `DecisionLedger` commit, producing
+a `DecisionLedger` COMMITTED row for a campaign that ends up
+`terminal`. This is an ACCEPTED, DISCLOSED design decision
+(`campaigns/A5-campaign-identity/G0-design-v3.md`), not an oversight:
+the commit reflects a fact that was genuinely true at the instant
+`recover()` observed it (the campaign really was `registering`, not
+`terminal`, at that moment) -- consistent with this repository's
+existing precedent that an OBSERVED FACT about the past does not
+change because an INFERRED STATE about the present does. `is_authorized()`
+remains correct in every case (`False` once the campaign is
+`terminal`, regardless of this race). What IS guaranteed is an honest
+return value: `recover()`/`register()` report
+`"registered_but_campaign_terminated"` for this case, never the
+misleading `"confirmed_lost_race"` an earlier version returned.
+Eliminating the underlying race (rather than accepting and honestly
+reporting it) would require a lease/mutex mechanism this primitive
+does not provide -- the same "lease vs. generation semantics" question
+the original design campaign left explicitly unresolved.
 """
 
 from __future__ import annotations
@@ -90,8 +116,15 @@ def recover(cs: CampaignStateStore, ledger: DecisionLedger, campaign_id: str) ->
     campaign -- see `abandon_stuck_registration()` -- checked FIRST,
     before any DecisionLedger call is attempted), "intent_incomplete",
     "already_confirmed", "confirmed_this_call", "confirmed_lost_race"
-    (a concurrent writer won first -- the campaign is still correctly
-    confirmed; this call just wasn't the one that did it).
+    (a concurrent writer won first -- the campaign IS correctly
+    confirmed; this call just wasn't the one that did it), or
+    "registered_but_campaign_terminated" (a concurrent
+    `abandon_stuck_registration()` call landed AFTER this call's
+    DecisionLedger commit but before its own CONFIRMED transition --
+    see the module docstring's TOCTOU section. NOT a success: the
+    campaign ends up `terminal`, `is_authorized()` is `False`, but the
+    DecisionLedger COMMITTED row is retained as an accepted historical
+    fact per `campaigns/A5-campaign-identity/G0-design-v3.md`).
     """
     resource_key = resource_key_for(campaign_id)
     decision_id = decision_id_for(campaign_id)
@@ -127,7 +160,26 @@ def recover(cs: CampaignStateStore, ledger: DecisionLedger, campaign_id: str) ->
         resource_key, latest.generation, REGISTERING, REGISTERED,
         {"phase": "confirmed", "decision_id": decision_id, "decision_payload": decision_payload},
     )
-    return "confirmed_this_call" if result is not None else "confirmed_lost_race"
+    if result is not None:
+        return "confirmed_this_call"
+
+    # The CAS failed. Per campaign_state.py's own guarantees, a failed
+    # transition from REGISTERING with a freshly-read generation can
+    # only mean the row is no longer REGISTERING -- it is either
+    # REGISTERED (someone else's CONFIRMED write won) or TERMINAL (a
+    # concurrent abandon_stuck_registration() landed between our
+    # DecisionLedger commit above and this transition attempt -- see
+    # module docstring's "register() delegates to recover()" section
+    # and campaigns/A5-campaign-identity/G0-design-v3.md). Re-read to
+    # report which, honestly -- never assume the pre-fix default.
+    final_row = cs.read(resource_key)
+    if final_row.state == TERMINAL:
+        return "registered_but_campaign_terminated"
+    if final_row.payload.get("phase") == "confirmed":
+        return "confirmed_lost_race"
+    raise RuntimeError(
+        f"unexpected final state after failed CONFIRMED transition: {final_row!r}"
+    )
 
 
 def register(
