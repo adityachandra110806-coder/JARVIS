@@ -274,7 +274,8 @@ def abandon_stuck_registration(cs: CampaignStateStore, campaign_id: str) -> Opti
     never automatic and never timeout-triggered by this module --
     see G0-design.md section 9.5. Transitions registering -> terminal
     directly; returns None if the row isn't in a state this applies to
-    (already registered, already terminal, or generation stale)."""
+    (never registered at all -- no row exists yet; already registered;
+    already terminal; or generation stale)."""
     resource_key = resource_key_for(campaign_id)
     row = cs.read(resource_key)
     if row is None or row.state != REGISTERING:
