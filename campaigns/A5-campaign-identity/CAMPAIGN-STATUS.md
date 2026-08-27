@@ -47,8 +47,16 @@ reflected here with a real commit hash.**
 | G0 | **PASS** | `G0-design.md` | `c5023ea` |
 | G1 | **PASS** (one disclosed gap, closed by G1-v2 below) | `G1-review.md` | `36ab10d` |
 | G1-v2 | **PASS** — closes the G1 evidence gap | `G1-review-v2.md` | `8bca699` |
-| G2 | **NOT STARTED — eligible on technical grounds, blocked only by the unresolved governance question below (no council, self-certification conflict), not by any open technical/evidence gap** | — | — |
-| G3 | NOT STARTED | — | — |
+| G2 | **COMPLETE, pending G3** | `G2-implementation.md` | (pending — recorded after commit) |
+| G3 | NOT STARTED — requires genuinely independent review (see D6) | — | — |
+
+**Governance note superseding the "PAUSED" line above**: per
+`DECISIONS.md` D6, G2/G3's independence requirement is satisfied by a
+blind Fable adversarial review of the real implementation (a genuinely
+separate model, fresh context, no access to Claude's authoring
+reasoning) rather than by a nonexistent "ChatGPT Council" or by
+self-certification. G2 (implementation) proceeded on that basis. G3
+has not yet run.
 
 **Attack #15 (original process vs. in-progress recovery race): CLOSED**
 — see `G1-review-v2.md` (commit `8bca699`) and "Gap Closure History"

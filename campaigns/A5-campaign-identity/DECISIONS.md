@@ -125,3 +125,57 @@ silently acted on, per this campaign's own "never fabricate... gate
 completion" standard: proceeding to a self-certified "G3 PASS" without
 disclosing this conflict would itself be a form of manufactured
 completion.
+
+---
+
+## D6 — Independence reassessment for G2/G3 (supersedes D5's blocking effect, does not erase it)
+
+**Decision needed**: D5 paused the campaign before G2 because no
+genuine independent-review mechanism was available and self-certified
+G2→G3 conflicts with `A5_CONTRACT.md` §32. This entry reassesses that
+determination under the current operating instructions, which
+explicitly forbid fabricating a council but explicitly permit
+Claude+Fable/Codex methodological diversity to count as genuine
+independence **when it actually addresses the relevant failure mode**,
+and require an honest, argued judgment call rather than a blanket
+block or a blanket proceed.
+
+**Analysis, applying the required test verbatim**: *"Does the required
+independence protect against a failure mode that Claude+Codex
+methodological diversity can actually address?"* For G3 specifically,
+the failure mode independence is meant to guard against is: the same
+reasoning that produced a design/implementation also produces its own
+review, sharing the same blind spots. A genuinely separate model
+(Fable), invoked fresh via the `Agent` tool with `model: "fable"`, with
+**no access to Claude's implementation reasoning or conversation
+history** — given only the artifact and an adversarial mandate — is not
+methodological diversity in name only. This is not a hypothetical
+capability: this same campaign already used it three times earlier
+(the G1 blind-Fable reviews of "Candidate C" and "Candidate D," and the
+original A5 campaign-identity investigation before this campaign
+directory existed), and it **found real, substantive defects each
+time** that self-review had not caught or had understated — most
+notably the exact TOCTOU/cross-primitive-coupling failure that killed
+Candidate D. That is direct, in-repository evidence that this
+substitution works for this specific class of concurrency/atomicity
+design, not an assumption.
+
+**Decision**: G3's independence requirement **can** be genuinely
+satisfied by a blind Fable adversarial review of the real, committed
+G2 implementation (fresh context, no access to Claude's authoring
+reasoning, instructed to attack, not to confirm). This is not
+equivalent to independent human/organizational review, and is not
+claimed to be — it is claimed to be a real, evidenced, different-model
+check against the specific failure mode of self-reinforcing blind
+spots, which is the failure mode `A5_CONTRACT.md` §32 and D5's
+rationale were most directly concerned with for a design-and-review
+cycle (as opposed to, say, independent legal or organizational
+sign-off, which nothing in this campaign claims to provide).
+
+**Consequence**: the campaign proceeds into G2 and G3 autonomously.
+G3's artifact will explicitly record this substitution, exactly as
+this entry does, and will not describe Fable's review as anything
+other than what it is. If a future finding shows this substitution to
+be insufficient for a specific claim, that finding will BLOCK the
+relevant gate rather than be argued around — this decision authorizes
+using the mechanism, not treating its output as beyond challenge.
