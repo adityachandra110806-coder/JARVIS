@@ -56,7 +56,10 @@ reflected here with a real commit hash.**
 | G0-v3 | **DESIGN DECISION RECORDED** | `G0-design-v3.md` | (pending — this commit) |
 | G1-v4 | **PASS** — fix verified across all 3 reachable final states (natural-timing + deterministic reproduction) | `G1-review-v4.md` | (pending — this commit) |
 | G2-v3 | **COMPLETE, pending G3-v3** — 28/28 new tests pass, full hermetic suite clean (one unrelated flaky A3 test, classified, unaffected by this campaign) | `G2-implementation-v3.md` | `f35494c` |
-| G3-v3 | NOT STARTED | — | — |
+| G3-v3 | **FAIL** — 2 disclosed, non-safety-critical findings (return-value docs/coverage gap; precedent citation overstated) | `G3-review-v3.md` | (pending — this commit) |
+| G0-v4 | IN PROGRESS — correct the precedent citation (no code change) | — | — |
+| G2-v4 | NOT STARTED — close the docs/coverage gap | — | — |
+| G3-v4 | NOT STARTED — final confirmation pass | — | — |
 
 ## G3-v2 Finding (new, distinct from the two G3/G0-v2 already closed)
 
