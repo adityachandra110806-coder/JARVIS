@@ -67,4 +67,6 @@ classification requirement, not silently omitted.
 
 ## Commit
 
-(recorded after commit)
+`f35494c` — 4 files changed, 218 insertions / 4 deletions.
+`core/campaign_state.py`, `core/decision_ledger.py`, `A5_CONTRACT.md`
+unchanged.
