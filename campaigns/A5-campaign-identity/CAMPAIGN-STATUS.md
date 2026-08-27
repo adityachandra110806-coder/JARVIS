@@ -49,7 +49,10 @@ reflected here with a real commit hash.**
 | G1-v2 | **PASS** — closes the G1 evidence gap | `G1-review-v2.md` | `8bca699` |
 | G2 | **COMPLETE** (superseded findings routed back for revision — see below) | `G2-implementation.md` | `6d9a23d` |
 | G3 | **FAIL** — 2 real findings, classified design-level | `G3-review.md` | (pending — this commit) |
-| G0-v2 | IN PROGRESS — narrow revision to close G3's findings | — | — |
+| G0-v2 | **DESIGN REVISION COMPLETE** — narrow, does not touch `campaign_state.py` | `G0-design-v2.md` | (pending — this commit) |
+| G1-v3 | NOT STARTED — must attack the G0-v2 correction fresh | — | — |
+| G2-v2 | NOT STARTED — implement G0-v2's fix | — | — |
+| G3-v2 | NOT STARTED — fresh independent review of the fixed code | — | — |
 
 ## G3 Findings Requiring Design Revision (not silently patched)
 
