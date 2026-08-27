@@ -47,7 +47,7 @@ reflected here with a real commit hash.**
 | G0 | **PASS** | `G0-design.md` | `c5023ea` |
 | G1 | **PASS** (one disclosed gap, closed by G1-v2 below) | `G1-review.md` | `36ab10d` |
 | G1-v2 | **PASS** — closes the G1 evidence gap | `G1-review-v2.md` | `8bca699` |
-| G2 | **COMPLETE, pending G3** | `G2-implementation.md` | (pending — recorded after commit) |
+| G2 | **COMPLETE, pending G3** | `G2-implementation.md` | `6d9a23d` |
 | G3 | NOT STARTED — requires genuinely independent review (see D6) | — | — |
 
 **Governance note superseding the "PAUSED" line above**: per

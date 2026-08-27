@@ -151,4 +151,8 @@ before any pytest test was written against them).
 
 ## Commit
 
-(recorded after commit — see `CAMPAIGN-STATUS.md` for the final hash)
+`6d9a23d` — 8 files changed (5 new source/test files, `G2-implementation.md`
+itself, and updates to `DECISIONS.md`/`CAMPAIGN-STATUS.md`), 1315
+insertions. `core/decision_ledger.py`, `A5_CONTRACT.md`,
+`core/objective_selector.py` unchanged (verified via `git diff --stat`
+before commit).
