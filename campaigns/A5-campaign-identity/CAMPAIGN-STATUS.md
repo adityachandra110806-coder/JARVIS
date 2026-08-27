@@ -52,7 +52,22 @@ reflected here with a real commit hash.**
 | G0-v2 | **DESIGN REVISION COMPLETE** — narrow, does not touch `campaign_state.py` | `G0-design-v2.md` | (pending — this commit) |
 | G1-v3 | **PASS** — both G3 findings confirmed closed by direct reproduction | `G1-review-v3.md` | (pending — this commit) |
 | G2-v2 | **COMPLETE, pending G3-v2** — 26/26 new tests pass (3 new, regression-guard the exact G3 findings), full hermetic suite 741 passed | `G2-implementation-v2.md` | `47987ff` |
-| G3-v2 | NOT STARTED — fresh independent review of the fixed code | — | — |
+| G3-v2 | **FAIL** — new finding (TOCTOU: concurrent `abandon_stuck_registration()` racing an in-flight `recover()`) | `G3-review-v2.md` | (pending — this commit) |
+| G0-v3 | IN PROGRESS — adjudicate + fix | — | — |
+
+## G3-v2 Finding (new, distinct from the two G3/G0-v2 already closed)
+
+Both `G3-review.md` findings stayed closed under a second, independent
+review, including a strengthened simultaneous-first-caller race the
+first review didn't try. But this round found a new, highly
+reproducible (30/30 under natural timing) gap: `recover()` checks
+`state == TERMINAL` once, at entry, then proceeds to commit to
+`DecisionLedger` with no re-check — a concurrent
+`abandon_stuck_registration()` landing mid-flight can still result in
+a `DecisionLedger` COMMITTED row for a campaign that ends up
+`terminal`, and `recover()`'s return value (`"confirmed_lost_race"`)
+falsely claims the campaign is confirmed. `is_authorized()` never
+leaks in any reproduction. Full detail: `G3-review-v2.md`.
 
 ## G3 Findings Requiring Design Revision (not silently patched)
 
