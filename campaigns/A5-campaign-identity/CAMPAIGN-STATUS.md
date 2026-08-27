@@ -45,16 +45,28 @@ reflected here with a real commit hash.**
 | Gate | Status | Artifact | Commit |
 |---|---|---|---|
 | G0 | **PASS** | `G0-design.md` | `c5023ea` |
-| G1 | **PASS** (one disclosed gap, see `G1-review.md`) | `G1-review.md` | (pending — this commit) |
+| G1 | **PASS** (one disclosed gap, closed by G1-v2 below) | `G1-review.md` | `36ab10d` |
+| G1-v2 | **PASS** — closes the G1 evidence gap | `G1-review-v2.md` | (pending — this commit) |
 | G2 | **PAUSED — awaiting explicit human confirmation** | — | — |
 | G3 | NOT STARTED | — | — |
 
+## Gap Closure History (auditable, not overwritten)
+
+`G1-review.md` (`36ab10d`) disclosed one open evidence gap: attack #15,
+"original process vs. recovery process race," specifically the
+ordering where recovery starts while the original is still
+mid-sequence. `G1-review-v2.md` closes this gap with 80 fresh,
+real-concurrency trials across 6 distinct race orderings (A-F) plus a
+post-race re-confirmation check (invariant 8), 0 unexpected failures.
+One test-harness defect (a schema-creation race in the test scaffolding
+itself, not the reviewed design) was found, diagnosed, and fixed during
+this pass — recorded in `G1-review-v2.md` rather than silently
+corrected. `G1-review.md` is preserved unmodified as the original
+record; `G1-review-v2.md` is the superseding closure for this one gap
+only, not a full re-review.
+
 ## Unresolved Findings Carried Forward
 
-- Attack #15 (original process vs. in-progress recovery race, the
-  specific "recovery starts before the original even finishes"
-  ordering) was not independently re-executed with fresh evidence in
-  G1. Must be covered explicitly in G2's test suite before G3.
 - Canonicalization policy for turning an external authorization request
   into a `resource_key` remains open (`G0-design.md` §14.1).
 - `RecoveryGuard`/A4 sharing question remains a recommendation, not a
@@ -63,13 +75,15 @@ reflected here with a real commit hash.**
 
 ## Next Required Action
 
-**Human confirmation required before G2.** Two structural issues were
-disclosed at campaign start (no "ChatGPT Council" tool exists; running
-G2→G3 as a fully self-certified loop conflicts with `A5_CONTRACT.md`
-§32's "no agent may certify its own safety"). G0 and G1 (design +
-adversarial design review, no code shipped) were completed
-autonomously as instructed. G2 (implementing and committing new
-production infrastructure to a safety-kernel repository) and G3
-(adversarial review of that implementation) were intentionally paused
-rather than self-executed. Awaiting the user's explicit direction on
-how to proceed.
+**Human confirmation still required before G2** — unchanged by this
+gap closure. Two structural issues were disclosed at campaign start (no
+"ChatGPT Council" tool exists; running G2→G3 as a fully self-certified
+loop conflicts with `A5_CONTRACT.md` §32's "no agent may certify its
+own safety"). G0 and G1 (design + adversarial design review, no code
+shipped) were completed autonomously as instructed, and G1's one
+disclosed evidence gap is now closed (`G1-review-v2.md`). G2
+(implementing and committing new production infrastructure to a
+safety-kernel repository) and G3 (adversarial review of that
+implementation) remain intentionally paused rather than self-executed.
+Awaiting the user's explicit direction on how to proceed. This gap
+closure does not constitute or imply G2 authorization.
