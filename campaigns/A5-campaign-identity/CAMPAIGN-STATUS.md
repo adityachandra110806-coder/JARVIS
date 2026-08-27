@@ -44,13 +44,32 @@ reflected here with a real commit hash.**
 
 | Gate | Status | Artifact | Commit |
 |---|---|---|---|
-| G0 | IN PROGRESS | `G0-design.md` | (pending) |
-| G1 | NOT STARTED | — | — |
-| G2 | NOT STARTED (blocked pending human check-in, see above) | — | — |
+| G0 | **PASS** | `G0-design.md` | `c5023ea` |
+| G1 | **PASS** (one disclosed gap, see `G1-review.md`) | `G1-review.md` | (pending — this commit) |
+| G2 | **PAUSED — awaiting explicit human confirmation** | — | — |
 | G3 | NOT STARTED | — | — |
+
+## Unresolved Findings Carried Forward
+
+- Attack #15 (original process vs. in-progress recovery race, the
+  specific "recovery starts before the original even finishes"
+  ordering) was not independently re-executed with fresh evidence in
+  G1. Must be covered explicitly in G2's test suite before G3.
+- Canonicalization policy for turning an external authorization request
+  into a `resource_key` remains open (`G0-design.md` §14.1).
+- `RecoveryGuard`/A4 sharing question remains a recommendation, not a
+  binding decision (`G0-design.md` §14.2) — out of this campaign's
+  scope regardless.
 
 ## Next Required Action
 
-Complete G0, commit. Then execute G1 (adversarial design review) with
-fresh, real, artifact-backed evidence. Then **pause for human
-confirmation** before G2, per the disclosed structural gaps above.
+**Human confirmation required before G2.** Two structural issues were
+disclosed at campaign start (no "ChatGPT Council" tool exists; running
+G2→G3 as a fully self-certified loop conflicts with `A5_CONTRACT.md`
+§32's "no agent may certify its own safety"). G0 and G1 (design +
+adversarial design review, no code shipped) were completed
+autonomously as instructed. G2 (implementing and committing new
+production infrastructure to a safety-kernel repository) and G3
+(adversarial review of that implementation) were intentionally paused
+rather than self-executed. Awaiting the user's explicit direction on
+how to proceed.
