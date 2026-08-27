@@ -57,4 +57,6 @@ environmental, not a product defect.
 
 ## Commit
 
-(recorded after commit)
+`ed3ff96` — 4 files changed, 204 insertions / 23 deletions.
+`core/campaign_state.py`, `core/decision_ledger.py`, `A5_CONTRACT.md`
+unchanged.
