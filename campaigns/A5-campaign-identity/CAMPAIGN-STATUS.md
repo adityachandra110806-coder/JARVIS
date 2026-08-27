@@ -53,7 +53,10 @@ reflected here with a real commit hash.**
 | G1-v3 | **PASS** — both G3 findings confirmed closed by direct reproduction | `G1-review-v3.md` | (pending — this commit) |
 | G2-v2 | **COMPLETE, pending G3-v2** — 26/26 new tests pass (3 new, regression-guard the exact G3 findings), full hermetic suite 741 passed | `G2-implementation-v2.md` | `47987ff` |
 | G3-v2 | **FAIL** — new finding (TOCTOU: concurrent `abandon_stuck_registration()` racing an in-flight `recover()`) | `G3-review-v2.md` | (pending — this commit) |
-| G0-v3 | IN PROGRESS — adjudicate + fix | — | — |
+| G0-v3 | **DESIGN DECISION RECORDED** | `G0-design-v3.md` | (pending — this commit) |
+| G1-v4 | NOT STARTED | — | — |
+| G2-v3 | NOT STARTED | — | — |
+| G3-v3 | NOT STARTED | — | — |
 
 ## G3-v2 Finding (new, distinct from the two G3/G0-v2 already closed)
 
