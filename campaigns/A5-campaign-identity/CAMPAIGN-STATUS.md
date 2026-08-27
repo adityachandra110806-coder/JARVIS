@@ -48,18 +48,27 @@ reflected here with a real commit hash.**
 | G1 | **PASS** (one disclosed gap, closed by G1-v2 below) | `G1-review.md` | `36ab10d` |
 | G1-v2 | **PASS** — closes the G1 evidence gap | `G1-review-v2.md` | `8bca699` |
 | G2 | **COMPLETE** (superseded findings routed back for revision — see below) | `G2-implementation.md` | `6d9a23d` |
-| G3 | **FAIL** — 2 real findings, classified design-level | `G3-review.md` | (pending — this commit) |
-| G0-v2 | **DESIGN REVISION COMPLETE** — narrow, does not touch `campaign_state.py` | `G0-design-v2.md` | (pending — this commit) |
-| G1-v3 | **PASS** — both G3 findings confirmed closed by direct reproduction | `G1-review-v3.md` | (pending — this commit) |
-| G2-v2 | **COMPLETE, pending G3-v2** — 26/26 new tests pass (3 new, regression-guard the exact G3 findings), full hermetic suite 741 passed | `G2-implementation-v2.md` | `47987ff` |
-| G3-v2 | **FAIL** — new finding (TOCTOU: concurrent `abandon_stuck_registration()` racing an in-flight `recover()`) | `G3-review-v2.md` | (pending — this commit) |
-| G0-v3 | **DESIGN DECISION RECORDED** | `G0-design-v3.md` | (pending — this commit) |
-| G1-v4 | **PASS** — fix verified across all 3 reachable final states (natural-timing + deterministic reproduction) | `G1-review-v4.md` | (pending — this commit) |
-| G2-v3 | **COMPLETE, pending G3-v3** — 28/28 new tests pass, full hermetic suite clean (one unrelated flaky A3 test, classified, unaffected by this campaign) | `G2-implementation-v3.md` | `f35494c` |
-| G3-v3 | **FAIL** — 2 disclosed, non-safety-critical findings (return-value docs/coverage gap; precedent citation overstated) | `G3-review-v3.md` | (pending — this commit) |
-| G0-v4 | **CORRECTED** — narrower, directly-checkable justification; decision unchanged | `G0-design-v4.md` | (pending — this commit) |
-| G2-v4 | **COMPLETE, pending G3-v4** — 30/30 new tests pass, full hermetic suite 745 passed, 0 failures | `G2-implementation-v4.md` | `ed3ff96` |
-| G3-v4 | **PASS** — 1 trivial docstring nit found, fixed inline, no new cycle warranted | `G3-review-v4.md` | (pending — this commit) |
+| G3 | **FAIL** — 2 real findings, classified design-level | `G3-review.md` | `bc98d98` |
+| G0-v2 | **DESIGN REVISION COMPLETE** — narrow, does not touch `campaign_state.py` | `G0-design-v2.md` | `79b2526` |
+| G1-v3 | **PASS** — both G3 findings confirmed closed by direct reproduction | `G1-review-v3.md` | `92385b0` |
+| G2-v2 | **COMPLETE** — 26/26 new tests pass (3 new, regression-guard the exact G3 findings), full hermetic suite 741 passed | `G2-implementation-v2.md` | `47987ff` |
+| G3-v2 | **FAIL** — new finding (TOCTOU: concurrent `abandon_stuck_registration()` racing an in-flight `recover()`) | `G3-review-v2.md` | `bc4991e` |
+| G0-v3 | **DESIGN DECISION RECORDED** | `G0-design-v3.md` | `f4e3288` |
+| G1-v4 | **PASS** — fix verified across all 3 reachable final states (natural-timing + deterministic reproduction) | `G1-review-v4.md` | `01d1514` |
+| G2-v3 | **COMPLETE** — 28/28 new tests pass, full hermetic suite clean (one unrelated flaky A3 test, classified, unaffected by this campaign) | `G2-implementation-v3.md` | `f35494c` |
+| G3-v3 | **FAIL** — 2 disclosed, non-safety-critical findings (return-value docs/coverage gap; precedent citation overstated) | `G3-review-v3.md` | `7833080` |
+| G0-v4 | **CORRECTED** — narrower, directly-checkable justification; decision unchanged | `G0-design-v4.md` | `a2c5a56` |
+| G2-v4 | **COMPLETE** — 30/30 new tests pass, full hermetic suite 745 passed, 0 failures | `G2-implementation-v4.md` | `ed3ff96` |
+| G3-v4 | **PASS** — 1 trivial docstring nit found, fixed inline, no new cycle warranted | `G3-review-v4.md` | `61074ce` |
+
+## CAMPAIGN COMPLETE
+
+**Final status: G3-v4 PASS.** See `FINAL-REPORT.md` for the complete
+closeout — every gate, every commit, every finding and its resolution,
+tests, evidence, and disclosed limitations. This status file's
+narrative sections below (from earlier in the campaign) are preserved
+as historical record and are superseded, where they conflict, by
+`FINAL-REPORT.md` and the gate table above.
 
 ## G3-v2 Finding (new, distinct from the two G3/G0-v2 already closed)
 
@@ -130,15 +139,12 @@ only, not a full re-review.
 
 ## Next Required Action
 
-**Human confirmation still required before G2** — unchanged by this
-gap closure. Two structural issues were disclosed at campaign start (no
-"ChatGPT Council" tool exists; running G2→G3 as a fully self-certified
-loop conflicts with `A5_CONTRACT.md` §32's "no agent may certify its
-own safety"). G0 and G1 (design + adversarial design review, no code
-shipped) were completed autonomously as instructed, and G1's one
-disclosed evidence gap is now closed (`G1-review-v2.md`). G2
-(implementing and committing new production infrastructure to a
-safety-kernel repository) and G3 (adversarial review of that
-implementation) remain intentionally paused rather than self-executed.
-Awaiting the user's explicit direction on how to proceed. This gap
-closure does not constitute or imply G2 authorization.
+**None — campaign complete.** (This section is preserved as historical
+record: at the point it was written, G2/G3 were paused pending human
+awareness of the no-council/self-certification governance gap. That
+gap was resolved via `DECISIONS.md` D6 — a genuinely independent model,
+not self-certification — and the campaign proceeded through G2 and
+four full G3 review rounds to `G3-v4 PASS`. See `FINAL-REPORT.md` for
+the actual final disposition and remaining out-of-scope items — there
+is no A5-campaign-identity work outstanding beyond what that report
+names as deliberately out of scope.)
