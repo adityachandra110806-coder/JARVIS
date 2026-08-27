@@ -58,4 +58,8 @@ nothing else changed).
 
 ## Commit
 
-(recorded after commit)
+`47987ff` — 4 files changed (`core/campaign_registration.py`,
+`tests/test_campaign_registration.py`, this artifact,
+`CAMPAIGN-STATUS.md`), 227 insertions / 49 deletions.
+`core/campaign_state.py`, `core/decision_ledger.py`, `A5_CONTRACT.md`
+unchanged (verified via `git diff --stat` before commit).

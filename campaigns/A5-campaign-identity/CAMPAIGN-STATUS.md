@@ -51,7 +51,7 @@ reflected here with a real commit hash.**
 | G3 | **FAIL** — 2 real findings, classified design-level | `G3-review.md` | (pending — this commit) |
 | G0-v2 | **DESIGN REVISION COMPLETE** — narrow, does not touch `campaign_state.py` | `G0-design-v2.md` | (pending — this commit) |
 | G1-v3 | **PASS** — both G3 findings confirmed closed by direct reproduction | `G1-review-v3.md` | (pending — this commit) |
-| G2-v2 | **COMPLETE, pending G3-v2** — 26/26 new tests pass (3 new, regression-guard the exact G3 findings), full hermetic suite 741 passed | `G2-implementation-v2.md` | (pending — this commit) |
+| G2-v2 | **COMPLETE, pending G3-v2** — 26/26 new tests pass (3 new, regression-guard the exact G3 findings), full hermetic suite 741 passed | `G2-implementation-v2.md` | `47987ff` |
 | G3-v2 | NOT STARTED — fresh independent review of the fixed code | — | — |
 
 ## G3 Findings Requiring Design Revision (not silently patched)
