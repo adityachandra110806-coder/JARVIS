@@ -47,8 +47,27 @@ reflected here with a real commit hash.**
 | G0 | **PASS** | `G0-design.md` | `c5023ea` |
 | G1 | **PASS** (one disclosed gap, closed by G1-v2 below) | `G1-review.md` | `36ab10d` |
 | G1-v2 | **PASS** — closes the G1 evidence gap | `G1-review-v2.md` | `8bca699` |
-| G2 | **COMPLETE, pending G3** | `G2-implementation.md` | `6d9a23d` |
-| G3 | NOT STARTED — requires genuinely independent review (see D6) | — | — |
+| G2 | **COMPLETE** (superseded findings routed back for revision — see below) | `G2-implementation.md` | `6d9a23d` |
+| G3 | **FAIL** — 2 real findings, classified design-level | `G3-review.md` | (pending — this commit) |
+| G0-v2 | IN PROGRESS — narrow revision to close G3's findings | — | — |
+
+## G3 Findings Requiring Design Revision (not silently patched)
+
+An independent (blind Fable) review of the real, committed
+implementation found that `register()` — `core/campaign_registration.py`'s
+*other* public entry point, distinct from `recover()` — does not
+enforce the same payload-fidelity/state-check discipline `recover()`
+correctly does. Reproduced twice (sequential retry, true concurrency):
+calling `register()` a second time with a divergent payload, or against
+an already-`terminal` row, produces a second, independently-COMMITTED
+`DecisionLedger` row for one logical campaign. `is_authorized()` itself
+never returns a false positive in any state constructed — the
+sanctioned consumer gate holds — but the module's own documented
+"DecisionLedger COMMITTED is the sole authoritative fact" invariant is
+violated at the `DecisionLedger` level. Full detail: `G3-review.md`.
+**Classified design-level** (`G0-design.md` specified this discipline
+for the recovery path only, not for `register()`'s retry case) — being
+routed to a `G0-design-v2.md` revision, not patched invisibly in G2.
 
 **Governance note superseding the "PAUSED" line above**: per
 `DECISIONS.md` D6, G2/G3's independence requirement is satisfied by a
