@@ -65,15 +65,20 @@ A second independent adversarial review
 passes but before `recover()`'s own `DecisionLedger` commit, producing
 a `DecisionLedger` COMMITTED row for a campaign that ends up
 `terminal`. This is an ACCEPTED, DISCLOSED design decision
-(`campaigns/A5-campaign-identity/G0-design-v3.md`), not an oversight:
-the commit reflects a fact that was genuinely true at the instant
-`recover()` observed it (the campaign really was `registering`, not
-`terminal`, at that moment) -- consistent with this repository's
-existing precedent that an OBSERVED FACT about the past does not
-change because an INFERRED STATE about the present does. `is_authorized()`
-remains correct in every case (`False` once the campaign is
-`terminal`, regardless of this race). What IS guaranteed is an honest
-return value: `recover()`/`register()` report
+(`campaigns/A5-campaign-identity/G0-design-v3.md`, justification
+corrected in `campaigns/A5-campaign-identity/G0-design-v4.md`), not an
+oversight. The justification is narrower than "this is philosophically
+correct by analogy": a third independent review
+(`campaigns/A5-campaign-identity/G3-review-v3.md`) found the
+originally-cited precedent doesn't actually apply to this module's own
+state machine, so the decision rests instead on what has been directly
+and repeatedly verified about *this system*: `is_authorized()` -- the
+one sanctioned consumer boundary -- has never been observed to return
+a false positive under this race, across roughly 250 cumulative trials
+spanning three independent review rounds, and no code in this
+repository currently reads `DecisionLedger` in a way an orphaned commit
+could mislead (verified by repository-wide search). What IS guaranteed
+is an honest return value: `recover()`/`register()` report
 `"registered_but_campaign_terminated"` for this case, never the
 misleading `"confirmed_lost_race"` an earlier version returned.
 Eliminating the underlying race (rather than accepting and honestly
@@ -112,19 +117,49 @@ def recover(cs: CampaignStateStore, ledger: DecisionLedger, campaign_id: str) ->
     concurrent callers -- including as the sole logic `register()`
     delegates to below.
 
-    Returns one of: "no_row", "terminal" (a permanently abandoned
-    campaign -- see `abandon_stuck_registration()` -- checked FIRST,
-    before any DecisionLedger call is attempted), "intent_incomplete",
-    "already_confirmed", "confirmed_this_call", "confirmed_lost_race"
-    (a concurrent writer won first -- the campaign IS correctly
-    confirmed; this call just wasn't the one that did it), or
-    "registered_but_campaign_terminated" (a concurrent
-    `abandon_stuck_registration()` call landed AFTER this call's
-    DecisionLedger commit but before its own CONFIRMED transition --
-    see the module docstring's TOCTOU section. NOT a success: the
-    campaign ends up `terminal`, `is_authorized()` is `False`, but the
-    DecisionLedger COMMITTED row is retained as an accepted historical
-    fact per `campaigns/A5-campaign-identity/G0-design-v3.md`).
+    Returns one of (8 outcomes; the exact-value distinction between
+    "confirmed_lost_race" and "already_confirmed_by_someone_else"
+    matters and is tested by name -- see
+    tests/test_campaign_registration.py -- do not conflate them when
+    extending this function):
+
+    - "no_row" -- nothing durable exists yet for this campaign_id.
+    - "terminal" -- a permanently abandoned campaign (see
+      `abandon_stuck_registration()`); checked FIRST, before any
+      DecisionLedger call is attempted.
+    - "intent_incomplete" -- an INTENT row exists but carries no
+      decision_payload; nothing to recover.
+    - "already_confirmed" -- this row was already confirmed before
+      this call started (read at entry).
+    - "already_confirmed_by_someone_else" -- a concurrent writer
+      confirmed the row between this call's own DecisionLedger commit
+      and its re-read just before attempting the CONFIRMED transition
+      -- this call never attempted that transition at all.
+    - "confirmed_this_call" -- this call itself won the CONFIRMED
+      transition.
+    - "confirmed_lost_race" -- this call's own CONFIRMED transition
+      attempt failed because a concurrent writer's CONFIRMED write won
+      first (the row IS `registered`/confirmed on re-read) -- the
+      campaign IS correctly confirmed; this call just wasn't the one
+      that did it. Distinct from "already_confirmed_by_someone_else"
+      only in *when* the race was detected (before vs. at the
+      transition attempt); both mean the campaign ended up confirmed.
+    - "registered_but_campaign_terminated" -- this call's own CONFIRMED
+      transition attempt failed because a concurrent
+      `abandon_stuck_registration()` call landed AFTER this call's
+      DecisionLedger commit but before its own CONFIRMED transition --
+      see the module docstring's "Disclosed limitation" section. NOT a
+      success: the campaign ends up `terminal`, `is_authorized()` is
+      `False`, but the DecisionLedger COMMITTED row is retained as an
+      accepted fact (`campaigns/A5-campaign-identity/G0-design-v4.md`).
+
+    Raises `RuntimeError` if the final CONFIRMED transition fails for
+    any reason other than the two cases above -- per
+    `core/campaign_state.py`'s own CAS guarantees, a failed transition
+    from `REGISTERING` with a freshly-read generation can only mean
+    the row became `REGISTERED` or `TERMINAL`; any other observed state
+    is a genuine integrity failure, never papered over with an
+    invented default.
     """
     resource_key = resource_key_for(campaign_id)
     decision_id = decision_id_for(campaign_id)

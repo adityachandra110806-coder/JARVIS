@@ -564,3 +564,89 @@ def test_abandon_racing_in_flight_recovery_via_register_delegation(tmp_path, mon
     assert outcome == "registered_but_campaign_terminated"
     assert is_authorized(cs, campaign_id) is False
     cs.close(); ledger.close()
+
+
+# --------------------------------------------------- G3-review-v3.md regression tests
+#
+# recover() has 8 distinct string outcomes; an independent adversarial
+# review (campaigns/A5-campaign-identity/G3-review-v3.md) found that
+# "confirmed_lost_race" and "already_confirmed_by_someone_else" -- the
+# two outcomes this whole TOCTOU-fix round depends on correctly
+# distinguishing from "registered_but_campaign_terminated" -- were
+# never exercised by exact value through recover()'s own branch logic.
+# These two tests close that gap, deterministically, through the real
+# function (not by bypassing it with a direct cs.transition() call).
+
+def test_recover_returns_already_confirmed_by_someone_else_by_exact_value(tmp_path, monkeypatch):
+    """Forces a concurrent recover() to fully confirm the row between
+    this call's own DecisionLedger commit and its pre-transition
+    re-read of campaign-state."""
+    cs = CampaignStateStore(str(tmp_path / "cs.db"))
+    ledger = DecisionLedger(str(tmp_path / "dl.db"))
+    campaign_id = "ACBSE-1"
+    resource_key = resource_key_for(campaign_id)
+    payload = {"campaign_id": campaign_id, "objective_scope": ["O1"], "authorized_by": "op"}
+    cs.create(resource_key, REGISTERING,
+              {"phase": "intent", "decision_id": decision_id_for(campaign_id), "decision_payload": payload})
+
+    real_commit = DecisionLedger.commit
+    fired = {"done": False}
+
+    def commit_then_confirm_elsewhere(self, decision_key):
+        won = real_commit(self, decision_key)
+        if won and not fired["done"]:
+            fired["done"] = True
+            other_cs = CampaignStateStore(str(tmp_path / "cs.db"))
+            other_ledger = DecisionLedger(str(tmp_path / "dl.db"))
+            other_outcome = recover(other_cs, other_ledger, campaign_id)
+            assert other_outcome == "confirmed_this_call"
+            other_cs.close(); other_ledger.close()
+        return won
+
+    monkeypatch.setattr(DecisionLedger, "commit", commit_then_confirm_elsewhere)
+    outcome = recover(cs, ledger, campaign_id)
+    monkeypatch.undo()
+
+    assert outcome == "already_confirmed_by_someone_else"
+    assert is_authorized(cs, campaign_id) is True
+    total, committed = _decision_ledger_truth(tmp_path / "dl.db", campaign_id)
+    assert total == 1 and committed == 1
+    cs.close(); ledger.close()
+
+
+def test_recover_returns_confirmed_lost_race_by_exact_value(tmp_path, monkeypatch):
+    """Forces a concurrent recover() to win the CONFIRMED transition
+    in the narrower window between this call's own pre-transition
+    re-read and its actual transition() call -- distinct from the
+    "already_confirmed_by_someone_else" case above only in exactly
+    when the race lands."""
+    cs = CampaignStateStore(str(tmp_path / "cs.db"))
+    ledger = DecisionLedger(str(tmp_path / "dl.db"))
+    campaign_id = "CLR-1"
+    resource_key = resource_key_for(campaign_id)
+    payload = {"campaign_id": campaign_id, "objective_scope": ["O1"], "authorized_by": "op"}
+    cs.create(resource_key, REGISTERING,
+              {"phase": "intent", "decision_id": decision_id_for(campaign_id), "decision_payload": payload})
+
+    real_transition = CampaignStateStore.transition
+    fired = {"done": False}
+
+    def transition_hook(self, key, expected_generation, required_current_state, new_state, new_payload):
+        if key == resource_key and new_state == REGISTERED and not fired["done"]:
+            fired["done"] = True
+            other_cs = CampaignStateStore(str(tmp_path / "cs.db"))
+            other_ledger = DecisionLedger(str(tmp_path / "dl.db"))
+            other_outcome = recover(other_cs, other_ledger, campaign_id)
+            assert other_outcome == "confirmed_this_call"
+            other_cs.close(); other_ledger.close()
+        return real_transition(self, key, expected_generation, required_current_state, new_state, new_payload)
+
+    monkeypatch.setattr(CampaignStateStore, "transition", transition_hook)
+    outcome = recover(cs, ledger, campaign_id)
+    monkeypatch.undo()
+
+    assert outcome == "confirmed_lost_race"
+    assert is_authorized(cs, campaign_id) is True
+    total, committed = _decision_ledger_truth(tmp_path / "dl.db", campaign_id)
+    assert total == 1 and committed == 1
+    cs.close(); ledger.close()
