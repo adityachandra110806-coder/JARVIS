@@ -60,7 +60,7 @@ def test_normal_registration_end_to_end(tmp_path):
 
     assert is_authorized(cs, "NORMAL-1") is False
     outcome = register(cs, ledger, "NORMAL-1", payload)
-    assert outcome == "registered"
+    assert outcome == "confirmed_this_call"  # register() now delegates to recover()'s vocabulary
     assert is_authorized(cs, "NORMAL-1") is True
 
     total, committed = _decision_ledger_truth(tmp_path / "dl.db", "NORMAL-1")
@@ -380,3 +380,95 @@ def test_permanently_registering_never_authorizes_and_can_be_abandoned(tmp_path)
     resurrect = cs.transition(resource_key, row.generation, TERMINAL, REGISTERING, {})
     assert resurrect is None
     cs.close()
+
+
+# --------------------------------------------------- G3-review.md regression tests
+#
+# These reproduce, verbatim, the two failing traces an independent
+# adversarial review (campaigns/A5-campaign-identity/G3-review.md)
+# found against the pre-G0-v2 implementation, and assert they no
+# longer succeed against the corrected register()->recover() delegation
+# (campaigns/A5-campaign-identity/G0-design-v2.md,
+# campaigns/A5-campaign-identity/G1-review-v3.md).
+
+def test_register_retry_with_divergent_payload_does_not_duplicate(tmp_path):
+    """G3 Finding 1, sequential form. A second register() call for an
+    existing campaign, with a payload that differs from the one stored
+    in INTENT, must never produce a second DecisionLedger row -- the
+    stored payload is authoritative, the second call's payload is
+    ignored."""
+    cs = CampaignStateStore(str(tmp_path / "cs.db"))
+    ledger = DecisionLedger(str(tmp_path / "dl.db"))
+    payload_a = {"campaign_id": "DIVERGE-1", "objective_scope": ["O1"], "authorized_by": "A"}
+    payload_b = {"campaign_id": "DIVERGE-1", "objective_scope": ["O2"], "authorized_by": "B"}
+
+    r1 = register(cs, ledger, "DIVERGE-1", payload_a)
+    r2 = register(cs, ledger, "DIVERGE-1", payload_b)  # divergent payload, ordinary retry shape
+
+    assert r1 == "confirmed_this_call"
+    assert r2 == "already_confirmed"
+    total, committed = _decision_ledger_truth(tmp_path / "dl.db", "DIVERGE-1")
+    assert total == 1, "a divergent retry payload must never create a second registration"
+    assert committed == 1
+    cs.close(); ledger.close()
+
+
+def test_register_retry_with_divergent_payload_under_true_concurrency(tmp_path):
+    """G3 Finding 1, concurrent form."""
+    cs_db = tmp_path / "cs.db"
+    dl_db = tmp_path / "dl.db"
+    CampaignStateStore(str(cs_db)).close()
+    DecisionLedger(str(dl_db)).close()
+    payload_a = {"campaign_id": "DIVERGE-2", "objective_scope": ["O1"], "authorized_by": "A"}
+    payload_b = {"campaign_id": "DIVERGE-2", "objective_scope": ["O2"], "authorized_by": "B"}
+
+    errors = []
+    barrier = threading.Barrier(2)
+
+    def worker(payload):
+        try:
+            cs = CampaignStateStore(str(cs_db))
+            ledger = DecisionLedger(str(dl_db))
+            barrier.wait(timeout=10)
+            register(cs, ledger, "DIVERGE-2", payload)
+            cs.close(); ledger.close()
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    t1 = threading.Thread(target=worker, args=(payload_a,))
+    t2 = threading.Thread(target=worker, args=(payload_b,))
+    t1.start(); t2.start()
+    t1.join(timeout=10); t2.join(timeout=10)
+
+    assert not errors, errors
+    total, committed = _decision_ledger_truth(dl_db, "DIVERGE-2")
+    assert total == 1
+    assert committed == 1
+
+
+def test_register_against_terminal_campaign_is_refused(tmp_path):
+    """G3 Finding 2. register() against an already-abandoned campaign
+    must not touch DecisionLedger at all, must not authorize, and must
+    report the true outcome ("terminal"), not a false "success"."""
+    cs = CampaignStateStore(str(tmp_path / "cs.db"))
+    ledger = DecisionLedger(str(tmp_path / "dl.db"))
+    campaign_id = "ABANDONED-1"
+    resource_key = resource_key_for(campaign_id)
+    original_payload = {"campaign_id": campaign_id, "objective_scope": ["O1"], "authorized_by": "op"}
+
+    cs.create(resource_key, REGISTERING,
+              {"phase": "intent", "decision_id": decision_id_for(campaign_id),
+               "decision_payload": original_payload})
+    row = cs.read(resource_key)
+    assert abandon_stuck_registration(cs, campaign_id) is not None
+    assert cs.read(resource_key).state == TERMINAL
+
+    retry_payload = {"campaign_id": campaign_id, "objective_scope": ["O-NEW"], "authorized_by": "retry"}
+    outcome = register(cs, ledger, campaign_id, retry_payload)
+
+    assert outcome == "terminal", "register() must not falsely report success for an abandoned campaign"
+    assert is_authorized(cs, campaign_id) is False
+    total, committed = _decision_ledger_truth(tmp_path / "dl.db", campaign_id)
+    assert total == 0, "an abandoned campaign must never gain a DecisionLedger row via register()"
+    assert committed == 0
+    cs.close(); ledger.close()
