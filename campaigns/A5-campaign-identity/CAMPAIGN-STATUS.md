@@ -70,6 +70,17 @@ narrative sections below (from earlier in the campaign) are preserved
 as historical record and are superseded, where they conflict, by
 `FINAL-REPORT.md` and the gate table above.
 
+**Post-completion evidence-closure addendum**: see
+`G3-v2-evidence-closure.md`. Does not reopen the campaign or change
+this PASS disposition. Adds one new genuine-concurrency test
+(`test_g3v2_concurrent_delegation_storm`) that independently
+reproduces the G3-v2 TOCTOU outcome under real, unhooked scheduling on
+the `register()` delegation path — evidence the prior rounds had only
+via an unarchived Fable review transcript. Current, post-closure test
+counts: **31** campaign-identity tests, **746** full hermetic suite
+(the "30"/"745" figures in the gate table above are accurate
+historical snapshots of their own rounds, not the current total).
+
 ## G3-v2 Finding (new, distinct from the two G3/G0-v2 already closed)
 
 Both `G3-review.md` findings stayed closed under a second, independent

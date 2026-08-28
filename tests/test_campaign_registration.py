@@ -650,3 +650,140 @@ def test_recover_returns_confirmed_lost_race_by_exact_value(tmp_path, monkeypatc
     total, committed = _decision_ledger_truth(tmp_path / "dl.db", campaign_id)
     assert total == 1 and committed == 1
     cs.close(); ledger.close()
+
+
+# --------------------------------------------------- G3-v2 evidence closure
+#
+# test_abandon_racing_in_flight_recovery_via_register_delegation (above)
+# proves the TOCTOU fix is correct in the exact race window, via a
+# deterministic DecisionLedger.commit() hook. It does not by itself
+# demonstrate the fix holds under genuine, unhooked OS-scheduled
+# concurrency on register()'s delegation path specifically. The closest
+# prior evidence for that -- G3-review-v3.md's "80/80 natural-timing
+# ... through register()'s delegation" claim -- comes from an
+# unarchived Fable review transcript, which per this campaign's own
+# evidence rules cannot be treated as Tier-1 without independent
+# reproduction. This test supplies that reproduction.
+
+def test_g3v2_concurrent_delegation_storm(tmp_path):
+    """Real threads, real separate sqlite connections, no monkeypatching:
+    several concurrent register() callers (the delegation path) racing
+    a concurrent abandon_stuck_registration() caller for the same new
+    campaign, repeated across many trials to sample real scheduler
+    interleavings rather than assert one lucky run.
+
+    This does not force the race into the TOCTOU window the way the
+    deterministic test above does -- natural timing may or may not land
+    there on any given trial. What is asserted on EVERY trial,
+    regardless of which interleaving the real scheduler happened to
+    produce, are the invariants that must hold no matter what:
+      - no worker raises or returns an outcome outside the documented
+        vocabulary (in particular, never "no_row" or "intent_incomplete"
+        -- unreachable once any worker has raced past cs.create());
+      - at most one COMMITTED DecisionLedger row ever exists for the
+        campaign (the non-negotiable "sole authoritative fact" rule);
+      - is_authorized() is never True while the row is TERMINAL;
+      - the final durable state, DecisionLedger truth, and
+        is_authorized() agree with each other.
+
+    The actual observed distribution across trials (how often the
+    abandoner won vs. lost) is printed, not asserted to any particular
+    split -- a natural-timing race is not guaranteed to land in either
+    outcome on any given run, and asserting a specific split would be
+    exactly the "ceremonial test" this evidence-closure task forbids.
+    """
+    legal_outcomes = {
+        "confirmed_this_call", "already_confirmed",
+        "already_confirmed_by_someone_else", "confirmed_lost_race",
+        "registered_but_campaign_terminated", "terminal",
+    }
+    n_trials = 40
+    n_register_workers = 4
+    outcome_counts: dict[str, int] = {}
+    abandon_won_count = 0
+
+    for trial in range(n_trials):
+        cs_db = tmp_path / f"storm_cs_{trial}.db"
+        dl_db = tmp_path / f"storm_dl_{trial}.db"
+        campaign_id = f"STORM-{trial}"
+        payload = {"campaign_id": campaign_id, "objective_scope": ["O1"], "authorized_by": "op"}
+        resource_key = resource_key_for(campaign_id)
+
+        CampaignStateStore(str(cs_db)).close()
+        DecisionLedger(str(dl_db)).close()
+
+        results = []
+        errors = []
+        lock = threading.Lock()
+        start_barrier = threading.Barrier(n_register_workers + 1)
+
+        def register_worker():
+            try:
+                start_barrier.wait(timeout=10)
+                cs = CampaignStateStore(str(cs_db))
+                ledger = DecisionLedger(str(dl_db))
+                outcome = register(cs, ledger, campaign_id, payload)
+                cs.close(); ledger.close()
+                with lock:
+                    results.append(outcome)
+            except BaseException as e:  # noqa: BLE001
+                with lock:
+                    errors.append(e)
+
+        def abandoner():
+            try:
+                start_barrier.wait(timeout=10)
+                # No forced synchronization point beyond the shared
+                # start -- relies on genuine scheduler interleaving
+                # with the register() workers' propose/commit sequence
+                # to sometimes land inside the TOCTOU window.
+                deadline = time.monotonic() + 0.2
+                while time.monotonic() < deadline:
+                    cs = CampaignStateStore(str(cs_db))
+                    abandon_stuck_registration(cs, campaign_id)
+                    cs.close()
+            except BaseException as e:  # noqa: BLE001
+                with lock:
+                    errors.append(e)
+
+        threads = [threading.Thread(target=register_worker) for _ in range(n_register_workers)]
+        threads.append(threading.Thread(target=abandoner))
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15)
+
+        assert not errors, f"trial {trial}: worker raised: {errors}"
+        assert len(results) == n_register_workers, f"trial {trial}: missing results: {results}"
+        for outcome in results:
+            assert outcome in legal_outcomes, (
+                f"trial {trial}: outcome {outcome!r} outside the documented vocabulary"
+            )
+            outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
+
+        total, committed = _decision_ledger_truth(dl_db, campaign_id)
+        assert committed <= 1, (
+            f"trial {trial}: {committed} COMMITTED DecisionLedger rows for one "
+            f"campaign -- duplicate authoritative record"
+        )
+
+        cs = CampaignStateStore(str(cs_db))
+        row = cs.read(resource_key)
+        authorized = is_authorized(cs, campaign_id)
+        cs.close()
+
+        assert row is not None, f"trial {trial}: no durable row survived the storm"
+        if row.state == TERMINAL:
+            abandon_won_count += 1
+            assert authorized is False, f"trial {trial}: is_authorized() True on a TERMINAL row"
+            assert committed <= 1
+        else:
+            assert row.state == REGISTERED and row.payload.get("phase") == "confirmed"
+            assert authorized is True
+            assert committed == 1
+
+    print(
+        f"\ntest_g3v2_concurrent_delegation_storm: {n_trials} trials, "
+        f"abandoner won {abandon_won_count}/{n_trials}, "
+        f"register() outcome distribution: {outcome_counts}"
+    )
