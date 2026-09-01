@@ -5195,3 +5195,73 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 37. Session Update — 2026-09-01 — Decision B Approved and Closed: Evidence-Closure Artifact Committed
+
+### 37.1 — Context
+
+Following a dedicated independent review of Decision B (Decision 4
+governance-record provenance sufficiency), which found the `committed_at`
+collision claim in §35.2 unreproducible from the committed repository
+alone, and a direct textual contradiction between `A5_CONTRACT.md` §23
+("Independent review of this mechanism under §32 remains outstanding")
+and this document's own §34.2, Council approved Decision B and
+commissioned a proportionate evidence-closure artifact -- explicitly
+scoped by the independent reviewer as a single closure document (matching
+`campaigns/A5-campaign-identity/G3-v2-evidence-closure.md`'s own prior
+precedent for this exact category of gap), not a full re-review campaign.
+
+### 37.2 — What was produced
+
+`campaigns/A5-decision4-evidence-closure/`:
+
+- `committed_at_collision_probe.py` -- real, runnable code (not
+  documentation) reproducing the collision experiment against a real,
+  unmocked, on-disk `DecisionLedger`, using only its existing public API.
+- `EVIDENCE-CLOSURE.md` -- the closure document: three independent runs'
+  actual output (51.4%, 55.1%, 55.2% collision rates -- confirming, not
+  merely approximating, the originally-reported >50% figure), an
+  empirical clock-resolution measurement explaining *why* (this host's
+  `time.time()` changes roughly once per 15,000-16,600 raw calls,
+  ~0.3-1.0ms granularity), and a precise reconciliation of the
+  `A5_CONTRACT.md` §23 / §34.2 contradiction (§23's "remains outstanding"
+  refers specifically to the full §32 four-model-instance standard, which
+  neither the original review nor this closure document itself claims to
+  satisfy).
+
+Neither file modifies `core/eligibility_streak.py`, `core/a5_gate.py`, or
+`A5_CONTRACT.md`. No frozen file was touched.
+
+### 37.3 — Independence, stated precisely
+
+This closure document was authored within the same Council session as
+the decisions it documents -- it is explicitly **not** represented as
+independent Fable review, and does not claim to satisfy `A5_CONTRACT.md`
+§32's full standard. What it supplies is Tier-1 reproducible evidence
+(real, rerunnable code and real output) in place of the previously
+unarchived Tier-3 claim, per this repository's own established
+evidence-tier vocabulary. Whether a further, genuinely independent
+verification pass is separately warranted remains open.
+
+### 37.4 — Authorization boundary, restated
+
+This closure does not upgrade F4 from PARTIALLY CLOSED to CLOSED, does
+not authorize A5 implementation, and does not constitute the §32
+four-model-instance independent review still named as outstanding in
+`A5_CONTRACT.md` §23. A5 remains NOT AUTHORIZED. A5 IMPLEMENTATION
+remains STOPPED. M8 remains NOT STARTED.
+
+### 37.5 — Governance state after this entry
+
+```
+Decision A: APPROVED (§36.2)
+Decision B: APPROVED AND CLOSED -- evidence-closure artifact committed (campaigns/A5-decision4-evidence-closure/)
+Decision C: PENDING
+Decision D: APPROVED, commissioned (§36.3)
+F4: PARTIALLY CLOSED -- ACCEPTED AS BOUNDED, DISCLOSED RESIDUAL RISK
+F2: OPEN -- implementation-time obligation, not a blocker
+Decision 4: RESOLVED -- ACCEPT PARTIAL CLOSURE
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
