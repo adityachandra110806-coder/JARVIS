@@ -6027,3 +6027,90 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 47. Session Update — 2026-09-02 — Decision C, §6: Self-Transition Fix Found Insufficient, Re-Diagnosed and Re-Fixed at the Correct Boundary
+
+### 47.1 — Context
+
+The independent G1 pass over `G0-design-v2.md` §1's atomic self-transition
+fix is complete: **PASS WITH DISCLOSED GAP(S) -- gap materially larger
+than disclosed, not yet ready to be treated as closing the original
+race**. Committed as `campaigns/A5-continuous-cycle/G1-review-v2.md`.
+Council approved commissioning a further revision, produced as
+`campaigns/A5-continuous-cycle/G0-design-v3.md`.
+
+### 47.2 — What G1-review-v2 found, and why it matters
+
+The self-transition fix genuinely closed the *original* race shape (a
+release landing *before* the loop's self-transition attempt). But it
+mischaracterized its own residual risk: `G0-design-v2.md` §1's "vanishingly-narrow"
+description named the pre-AUTHORITY-call gap, when the real exploitable
+window was the *entire duration of the AUTHORITY call itself* --
+`run_planning_cycle()` has zero coupling to occupancy, so the
+self-transition only proves exclusivity at one instant, not across the
+call it precedes. The reviewer proved this with real `DecisionLedger`
+inspection: two independently committed plan rows for the same
+objective, 100% reproducible when a competing release+reacquire was
+timed to land even *after* the loop's own AUTHORITY call had already
+begun executing, and 7.5% under pure, untargeted thread-scheduling
+variance. This session's own record of a prior self-authored risk
+characterization being wrong when actually tested is recorded here
+plainly rather than minimized.
+
+### 47.3 — The re-diagnosis and re-fix
+
+The v2 fix gated the wrong boundary: it protected entry into AUTHORITY,
+when the actual irreversible, real-world-affecting step in this pipeline
+is EXECUTE (`MissionRunner.run_step()`), not AUTHORITY's `DecisionLedger`
+commit. `G0-design-v3.md` retains the pre-AUTHORITY self-transition
+unchanged and adds a second one immediately before EXECUTE -- the actual
+dispatch call. If this second check fails, the plan AUTHORITY already
+committed is **not discarded** (DecisionLedger commits are permanent) --
+it is simply never acted upon, an orphaned-but-honest historical fact,
+directly reusing this repository's own already-reviewed precedent for
+exactly this situation: `core/campaign_registration.py`'s accepted
+abandon/recover TOCTOU disposition (accept the commit, ensure only the
+reported outcome is honest).
+
+**Why this actually closes the race rather than relocating it a second
+time**: the design does not rely on protecting *both* competing plans
+from ever coexisting in `DecisionLedger` -- it relies on neither
+competing path reaching `MissionRunner.run_step()` without its own
+final, immediately-preceding check. The external `/route`-side path
+already has this discipline, independently, in the already-ratified M7
+external-handoff protocol (`~/.claude/skills/route/SKILL.md` §2A's
+mandatory fresh `evaluate_cycle()` re-check before dispatch) -- this
+revision adds the equivalent gate to the continuous loop's own side,
+which previously lacked one. Cited, read-only; that skill file is
+unmodified.
+
+**Explicitly not repeated**: the new EXECUTE-side gate's own residual gap
+(self-transition success -> actual dispatch) is named but deliberately
+**not** characterized as small or negligible this time -- the prior
+mistake of asserting a residual-gap size without measuring it is not
+repeated. A future G1 pass is explicitly required to empirically attempt
+the same class of attack against this new, narrower boundary before any
+claim about its safety is made.
+
+No production file was modified. `core/coordinator.py`,
+`core/campaign_state.py`, `core/decision_ledger.py`, `core/planner.py`,
+and `core/mission_runner.py` are all verified byte-identical to before
+this work. `~/.claude/skills/route/SKILL.md` was read, not altered.
+
+### 47.4 — Authorization boundary, restated
+
+A5 remains NOT AUTHORIZED. A5 IMPLEMENTATION remains STOPPED. M8 remains
+NOT STARTED.
+
+### 47.5 — Governance state after this entry
+
+```
+Decision C: APPROVED, commissioned -- Section 6's concurrency disposition has now gone through two G1-adversarial rounds; round 1's fix (gate AUTHORITY entry) was found insufficient by round 2, which reproduced double authorization 100% under direct targeting; round 2's fix (gate EXECUTE, accept orphaned AUTHORITY commits as harmless history per the campaign_registration.py precedent, rely on /route's own already-ratified pre-dispatch re-check for the external side) has not yet received its own G1 pass; its own residual gap is explicitly named, not sized
+Decision D: unchanged (§44)
+F4: PARTIALLY CLOSED -- ACCEPTED AS BOUNDED, DISCLOSED RESIDUAL RISK
+F2: OPEN -- implementation-time obligation, not a blocker
+Decision 4: RESOLVED -- ACCEPT PARTIAL CLOSURE
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
