@@ -5684,3 +5684,97 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 43. Session Update — 2026-09-02 — Decision D, Second Sub-Problem: G1 Review Committed, Four Gaps Closed (One Safety-Relevant, Fixed Not Disclosed)
+
+### 43.1 — Context
+
+The independent G1-equivalent adversarial review of
+`campaigns/A4-recovery-authorizer-persistence/G0-design.md` is complete:
+**PASS WITH DISCLOSED GAPS**, one of which (Gap A) was safety-relevant,
+not merely a data-loss edge case. Committed as
+`campaigns/A4-recovery-authorizer-persistence/G1-review.md`. Council
+approved commissioning the addendum, produced as
+`campaigns/A4-recovery-authorizer-persistence/G0-design-v2.md`.
+
+### 43.2 — What G1 found
+
+Confirmed exact, zero citation drift: claims 1-4 (the docstring's own
+self-documented persistence TODO, `record_recovery()`'s append-only
+behavior and `_trim()`'s call sites, the WIDTH/TOTAL check locations, and
+`bootstrap.py`'s no-persistence-path construction).
+
+**Gap A, safety-relevant**: the design's decision not to override
+`authorize()` -- reasoned from the one-shot-per-process model -- was
+empirically refuted. `route_entrypoint.py` builds a fresh `Runtime()`
+**per step**, not per mission, and `mission_runner.py:1104`'s
+`fresh_authorization` recheck exists specifically, per its own comment,
+because blast-radius state can change during a real, potentially
+hours-long human-approval wait. The reviewer reproduced end to end: a
+sibling process exhausts the shared blast-radius window during another
+process's approval wait; the waiting process's un-overridden `authorize()`
+recheck reads stale state and returns `AUTO_APPROVED` when the true
+persisted state is `REQUIRES_APPROVAL` -- silently defeating the exact
+recheck built to prevent this.
+
+Also found: clock-skew eviction (a skewed writer can permanently evict
+another writer's real-time-fresh event from the shared window -- narrower
+in effect and requires an actual infrastructure anomaly to trigger,
+unlike Gap A); a misleading "append is simpler" framing (a naive append
+implementation was shown exactly as vulnerable to lost updates as the
+sibling design's replace-in-place case); and a citation gap
+(`authorize()`'s two production call sites were never cited, despite the
+refuted claim being entirely about its production behavior). Also
+confirmed, disconfirming the sibling review's pattern: `authorize()` does
+have real production callers (unlike `RecoveryGuard.observe()`).
+
+### 43.3 — What the addendum does, and the safety-vs-disclosure distinction it draws explicitly
+
+**Gap A is fixed, not accepted as disclosed risk** -- `authorize()` is now
+overridden to refresh from a fresh `CampaignStateStore` read before
+computing, closing the recheck-defeat directly. This is explicitly
+distinguished from how Gap B is handled: Gap A silently defeats an
+existing safety recheck under *routine* operation (a normal approval
+wait), which this session treats as requiring a fix, not a disclosure --
+in contrast to F4 and now Gap B, both of which require an operational
+*anomaly* to trigger and both of which are conservative-direction only.
+
+**Gap B is dispositioned as accepted, disclosed residual risk** -- not
+fixed -- on the explicit basis that it requires actual writer clock
+disagreement (an infrastructure anomaly) and can only ever undercount
+recoveries, never fabricate them or reopen an exhausted window,
+mirroring the same conservative-direction reasoning already established
+for F4.
+
+Gaps C and D closed by correcting the design's framing and adding the
+missing citations.
+
+No production file was modified. `core/recovery_authorization.py`,
+`core/bootstrap.py`, `core/mission_runner.py`, and
+`core/route_entrypoint.py` are all verified byte-identical to before this
+work.
+
+### 43.4 — What this does not do
+
+Design only. The revised `authorize()` override is new logic since G1's
+own pass and has not itself been adversarially tested -- disclosed
+explicitly, matching the `RecoveryGuard` leg's own precedent for this
+exact situation -- and requires its own G1-equivalent review before any
+implementation.
+
+### 43.5 — Authorization boundary, restated
+
+A5 remains NOT AUTHORIZED. A5 IMPLEMENTATION remains STOPPED. M8 remains
+NOT STARTED.
+
+### 43.6 — Governance state after this entry
+
+```
+Decision D: APPROVED, commissioned -- RecoveryGuard leg complete through G0-design-v2 (§39-41); RecoveryAuthorizer/BlastRadius leg: G0 design + G1 review (PASS WITH DISCLOSED GAPS, one safety-relevant) + G0-design-v2 addendum (Gap A fixed, Gap B accepted as disclosed residual risk, Gaps C/D closed); the addendum's new authorize() override logic awaits its own G1 pass before any implementation
+F4: PARTIALLY CLOSED -- ACCEPTED AS BOUNDED, DISCLOSED RESIDUAL RISK
+F2: OPEN -- implementation-time obligation, not a blocker
+Decision 4: RESOLVED -- ACCEPT PARTIAL CLOSURE
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
