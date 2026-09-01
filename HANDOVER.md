@@ -5617,3 +5617,70 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 42. Session Update — 2026-09-01 — Decision D, Second Sub-Problem: RecoveryAuthorizer/BlastRadius G0 Design Produced
+
+### 42.1 — Context
+
+Continuing Decision D's originally-deferred second sub-problem (named in
+`campaigns/A4-recovery-admission-persistence/G0-design.md` §5 as
+"a separate, second G0 design exercise, not bundled into" the
+`RecoveryGuard` document), the same design-then-review treatment was
+applied to `core/recovery_authorization.py`'s `RecoveryAuthorizer`/
+`BlastRadius` persistence gap, producing
+`campaigns/A4-recovery-authorizer-persistence/G0-design.md` directly.
+
+### 42.2 — What was produced
+
+Grounded in a full read of `core/recovery_authorization.py`: the only
+state needing persistence is `_events: Deque[Tuple[float, str]]`, a
+single shared rolling log of `(timestamp, service)` pairs -- the class's
+own docstring (line 91) already states "Persist `_events` alongside the
+guard state," making this design an implementation of an existing,
+self-documented gap rather than a newly invented requirement.
+
+The design identifies a structural difference from the `RecoveryGuard`
+leg: `_events` is append-only (trimmed, never field-replaced), so the
+concurrency-safety property needed is append-safety, not the
+replace-in-place race `G0-design-v2.md` closed for `RecoveryGuard` --
+though the same underlying discipline (read fresh, reapply real logic,
+CAS-write, retry-by-rereading rather than resubmitting stale state,
+fail-closed on exhaustion) still applies, adapted to an append rather
+than a mutation-in-place.
+
+Proposes `PersistentRecoveryAuthorizer(RecoveryAuthorizer)`, a subclass
+in a new consumer module -- `core/recovery_authorization.py` remains
+unmodified. Names one frozen-file touch point (`core/bootstrap.py`'s
+`Runtime.__init__`), sharing the same `CampaignStateStore` instance the
+`RecoveryGuard` leg's own wiring already needs. Explicitly notes the
+one-shot-per-process production model means blast-radius limits are, as
+things currently stand, only ever checked against a window of size at
+most one -- the exact failure the class's own docstring anticipated.
+
+No production file was modified. `core/recovery_authorization.py`,
+`core/bootstrap.py`, `core/mission_runner.py`, and
+`core/route_entrypoint.py` are all verified byte-identical to before this
+design work.
+
+### 42.3 — What this does not do
+
+Design only. Requires its own independent G1-equivalent adversarial
+review before any implementation, matching every prior increment this
+session -- not yet performed as of this entry.
+
+### 42.4 — Authorization boundary, restated
+
+A5 remains NOT AUTHORIZED. A5 IMPLEMENTATION remains STOPPED. M8 remains
+NOT STARTED.
+
+### 42.5 — Governance state after this entry
+
+```
+Decision D: APPROVED, commissioned -- RecoveryGuard leg complete through G0-design-v2 (§39-41); RecoveryAuthorizer/BlastRadius leg now has a G0 design (campaigns/A4-recovery-authorizer-persistence/G0-design.md), G1 review pending
+F4: PARTIALLY CLOSED -- ACCEPTED AS BOUNDED, DISCLOSED RESIDUAL RISK
+F2: OPEN -- implementation-time obligation, not a blocker
+Decision 4: RESOLVED -- ACCEPT PARTIAL CLOSURE
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
