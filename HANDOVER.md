@@ -5349,3 +5349,86 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 39. Session Update — 2026-09-01 — Decision D: Recovery-Admission Persistence G0 Design Produced
+
+### 39.1 — Context
+
+Following Decision D's commissioning (§36.3), the same "commission a
+design document, not code" treatment applied to Decision C was applied
+here: `campaigns/A4-recovery-admission-persistence/G0-design.md` was
+produced directly, grounded in direct inspection of
+`infrastructure/guards.py`, `core/mission_runner.py`,
+`core/route_entrypoint.py`, `core/bootstrap.py`, and
+`core/recovery_authorization.py` -- not assumed from `A5_CONTRACT.md`
+§23's prose alone.
+
+### 39.2 — What was produced, and its central finding
+
+The design's first contribution is a correction to §23's framing: what the
+contract describes as one "recovery-admission cumulative state" gap is, on
+direct code inspection, two distinct sub-problems with different
+implementation costs:
+
+- **`RecoveryGuard` cumulative counters** (`infrastructure/guards.py`,
+  not a frozen file): already has working, tested serialization
+  (`to_dict()`/`from_dict()`), and `core/mission_runner.py` already has a
+  ready-made extension point for it (`guard_provider`, an optional
+  constructor callable, consulted in `_guard_for()`). Verified directly:
+  `core/route_entrypoint.py:318-323` constructs `MissionRunner(...)`
+  without ever passing this argument -- confirmed as the entire mechanism
+  of this half of the gap. Mostly a wiring problem, not a new-capability
+  problem.
+- **`RecoveryAuthorizer`/`BlastRadius` rolling window**
+  (`core/recovery_authorization.py`, a frozen file): verified to have
+  **no serialization capability at all**, not merely unwired. A materially
+  larger design task, deliberately left unscoped in this document and
+  recommended as its own separate, future G0 exercise rather than being
+  rushed alongside the more mechanical `RecoveryGuard` leg.
+
+For the `RecoveryGuard` leg, the design specifies: reuse
+`core.campaign_state.CampaignStateStore` (already reviewed, zero defects
+across four rounds) rather than a new schema, in a new consumer module
+matching `core/eligibility_streak.py`'s own established pattern; names
+exactly two frozen-file touch points required to wire it in
+(`core/route_entrypoint.py`'s `MissionRunner(...)` call site,
+`core/bootstrap.py`'s `Runtime.__init__`), explicitly not modified by this
+document and requiring their own separate Council authorization before any
+G2 work touches them; and flags one genuinely open implementation question
+(the post-step save mechanism) for G1.
+
+No production file was modified. `infrastructure/guards.py`,
+`core/mission_runner.py`, `core/route_entrypoint.py`, `core/bootstrap.py`,
+and `core/recovery_authorization.py` are all verified byte-identical to
+before this design work.
+
+### 39.3 — What this does not do
+
+Design only. Does not implement anything, does not authorize touching any
+frozen file, and does not claim to close `A5_CONTRACT.md` §23 in full --
+only the `RecoveryGuard` half. The `RecoveryAuthorizer`/`BlastRadius` half
+remains fully open, recommended as a separate future design exercise.
+Requires independent G1-equivalent adversarial review before any further
+step, matching this session's established precedent.
+
+### 39.4 — Authorization boundary, restated
+
+A5 remains NOT AUTHORIZED. A5 IMPLEMENTATION remains STOPPED. M8 remains
+NOT STARTED. This design does not authorize implementation of either
+recovery-admission sub-problem, and does not authorize touching any
+frozen file.
+
+### 39.5 — Governance state after this entry
+
+```
+Decision A: APPROVED (§36.2)
+Decision B: APPROVED AND CLOSED (§37)
+Decision C: APPROVED, commissioned -- G0 design produced, G1 review in progress (§38)
+Decision D: APPROVED, commissioned -- G0 design produced for the RecoveryGuard sub-problem only (campaigns/A4-recovery-admission-persistence/G0-design.md); RecoveryAuthorizer/BlastRadius sub-problem remains fully open, no design yet
+F4: PARTIALLY CLOSED -- ACCEPTED AS BOUNDED, DISCLOSED RESIDUAL RISK
+F2: OPEN -- implementation-time obligation, not a blocker
+Decision 4: RESOLVED -- ACCEPT PARTIAL CLOSURE
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
