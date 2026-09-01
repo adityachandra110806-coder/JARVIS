@@ -5525,3 +5525,95 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 41. Session Update — 2026-09-01 — Decision D: G1 Review Committed, Four Gaps Closed by G0-Design-v2 Addendum
+
+### 41.1 — Context
+
+The independent G1-equivalent adversarial review of
+`campaigns/A4-recovery-admission-persistence/G0-design.md` (commissioned
+per Decision D) is complete: **PASS WITH DISCLOSED GAPS**. Committed as
+`campaigns/A4-recovery-admission-persistence/G1-review.md`, matching
+Decision C's own discipline of committing real review evidence rather
+than leaving it narrated. Council then approved commissioning the
+addendum, produced directly as
+`campaigns/A4-recovery-admission-persistence/G0-design-v2.md`.
+
+### 41.2 — What G1 found
+
+Confirmed exact, with zero line-citation drift: `RecoveryGuard.to_dict()`/
+`from_dict()`'s round-trip correctness, the `guard_provider` extension
+point's exact location and fallback behavior, `route_entrypoint.py`'s
+confirmed omission of it, `CampaignStateStore.read()`'s fail-closed
+corruption handling, and the no-serialization claim for
+`RecoveryAuthorizer`/`BlastRadius`.
+
+Found, via real threaded races against a real scratch implementation
+built from the design's own spec, a genuine lost-update bug: the
+design's whole-object `save_guard(cs, guard) -> None` shape has nowhere
+to carry the generation observed at load, and its "obvious"
+implementation silently loses updates -- reproduced twice, including a
+safety-relevant HEALTHY reset overwritten by a slower concurrent
+writer's stale snapshot. Also found the load-mutate-save window is large
+by the design's own defaults (120s cooldown / 24h lease, not
+theoretical), that the "orthogonal reservation store" framing overstated
+its protection (it covers a different concurrency concern entirely), and
+-- a genuinely new discovery, not something asked for -- that
+`consecutive_unhealthy` has no production writer anywhere in this
+codebase (`grep .observe( core/mission_runner.py` returns nothing; a
+pre-existing gap already documented in `tests/test_route_entrypoint.py`),
+so persisting it as originally scoped would be a no-op for the
+debounce-across-restarts problem §23 actually names.
+
+### 41.3 — What the addendum does
+
+Withdraws the whole-object `load_guard()`/`save_guard()` shape in favor
+of a `PersistentRecoveryGuard(RecoveryGuard)` subclass, defined entirely
+in the new consumer module -- `infrastructure/guards.py` remains
+unmodified. Each mutation (`observe()`, `end_attempt()`) becomes its own
+atomic read-generation -> reapply-real-logic-via-`super()` ->
+CAS-write -> bounded-retry-then-fail-closed operation against
+freshly-read state, never a stale snapshot overwrite -- adopting G1's own
+recommended third option rather than choosing between its two original,
+now-superseded save-point options. Corrects the reservation-store framing
+to state plainly that it provides zero protection for this persistence
+race. Explicitly scopes `consecutive_unhealthy` out: this design persists
+it correctly once produced, but does not and does not attempt to wire an
+`observe()` caller into production -- named as a distinct, separate,
+unaddressed future dependency, not silently assumed solved.
+
+No production file was modified. `infrastructure/guards.py`,
+`core/mission_runner.py`, `core/route_entrypoint.py`,
+`core/bootstrap.py`, and `core/recovery_authorization.py` are all
+verified byte-identical to before this design work.
+
+### 41.4 — What this does not do
+
+Design only. The addendum's own new subclass design has not itself been
+adversarially reviewed and requires its own G1-equivalent pass before any
+implementation, per this session's established precedent -- this
+addendum's correctness rests on `G1-review.md`'s completed findings, not
+on any new review of the fix itself. Does not wire a health-probe
+`observe()` caller. Does not touch §0.2
+(`RecoveryAuthorizer`/`BlastRadius`), which remains fully open.
+
+### 41.5 — Authorization boundary, restated
+
+A5 remains NOT AUTHORIZED. A5 IMPLEMENTATION remains STOPPED. M8 remains
+NOT STARTED. This closure does not authorize G2 implementation of either
+recovery-admission sub-problem.
+
+### 41.6 — Governance state after this entry
+
+```
+Decision A: APPROVED (§36.2)
+Decision B: APPROVED AND CLOSED (§37)
+Decision C: APPROVED, commissioned -- G0 design + G1 review (PASS WITH DISCLOSED GAPS) + G0-design-v2 addendum closing all three gaps (§38-40); §6 remains the next, undesigned increment
+Decision D: APPROVED, commissioned -- G0 design + G1 review (PASS WITH DISCLOSED GAPS, campaigns/A4-recovery-admission-persistence/G1-review.md) + G0-design-v2 addendum closing all four gaps (campaigns/A4-recovery-admission-persistence/G0-design-v2.md); the new subclass design itself awaits its own G1 pass before any implementation; consecutive_unhealthy's missing observe() caller remains a named, separate, unaddressed dependency; RecoveryAuthorizer/BlastRadius sub-problem remains fully open
+F4: PARTIALLY CLOSED -- ACCEPTED AS BOUNDED, DISCLOSED RESIDUAL RISK
+F2: OPEN -- implementation-time obligation, not a blocker
+Decision 4: RESOLVED -- ACCEPT PARTIAL CLOSURE
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
