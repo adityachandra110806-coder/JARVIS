@@ -5931,3 +5931,99 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 46. Session Update — 2026-09-02 — Decision C, §6: G1 Review Committed, TOCTOU Race Fixed, Two Gaps Named
+
+### 46.1 — Context
+
+The independent G1-equivalent adversarial review of
+`campaigns/A5-continuous-cycle/G0-design.md` is complete: **PASS WITH
+DISCLOSED GAPS -- not yet ready for Council acceptance as written**.
+Committed as `campaigns/A5-continuous-cycle/G1-review.md`. Council
+approved commissioning the revision, produced as
+`campaigns/A5-continuous-cycle/G0-design-v2.md`.
+
+### 46.2 — What G1 found
+
+Confirmed exact: OBSERVE RESULT's `StepOutcome` claim, the `MalformedHandoff`
+reproduction (with the design's proposed remedy -- an operator runbook
+note -- judged sufficient), the audit-record schema round-trip, and the
+core occupancy CAS-exclusivity guarantee itself (25/25 and 15/15 clean
+across two threaded-race shapes).
+
+**Gap A, safety-relevant, reproduced 10/10 trials**: the design's
+read-only occupancy check, performed as a step separate from the
+following AUTHORITY call, is not atomic. The reviewer called the real,
+public `release_occupancy()` against a still-running loop's hold and
+showed an external `/route` cycle winning the freed slot while the
+loop's own AUTHORITY call was in flight -- an exact reproduction of the
+original pipeline-wiring double-authorization race, 10/10 times. The
+design had treated this and the `MalformedHandoff` risk as two
+independent, low-stakes questions; the reviewer showed they compose into
+a live gap. Because this document's own §0 placed a concurrency
+disposition explicitly in scope (unlike its predecessor), the reviewer's
+verdict was explicit: this needs an actual fix, not a disclosure.
+
+Also found: two of §26's seven stop conditions ("undefined event,"
+"campaign completion") were left unmapped to any cited signal despite the
+design's blanket claim to introduce no undisclosed logic; one cosmetic
+citation error; and one undisclosed pseudocode assumption (single-step-only
+dispatch, never reaching steps 2..N of a multi-step plan).
+
+### 46.3 — What the addendum does
+
+**Gap A is fixed, not disclosed** -- matching how this session already
+distinguished routine-operation safety defeats from operational-anomaly
+residual risks (Decision D's Gap A vs. Gap B). The separate
+check-then-act sequence is replaced by a single atomic self-transition,
+reusing `CampaignStateStore.transition()`'s existing, already-proven CAS
+guarantee unmodified: the loop re-verifies its own occupancy generation
+and commits to proceeding in the same SQL statement immediately before
+each cycle's AUTHORITY call, eliminating the application-level gap
+`G1-review.md` exploited. A failed self-transition now STOPS the loop
+rather than skip-and-retry, avoiding a new, undesigned retry policy. This
+also supersedes the operational-invariant question `G1-review.md` raised
+as an alternative -- the atomic fix provides real protection even if that
+convention is violated.
+
+**Gap B is named, not resolved**: the two unmapped stop conditions are
+explicitly tied to already-known, still-open dependencies (the
+event-class taxonomy; campaign identity) rather than given invented
+detection logic.
+
+**Gap D is likewise named, not resolved**: whether the loop replans fresh
+every cycle or should walk a committed multi-step plan across cycles is
+recorded as a genuine, undecided architectural choice, not silently
+picked either way.
+
+Gap C is corrected by removing the erroneous citation.
+
+No production file was modified. `core/coordinator.py`,
+`core/campaign_state.py`, `core/decision_ledger.py`, `core/a5_gate.py`,
+`core/planner.py`, and `core/mission_runner.py` are all verified
+byte-identical to before this work.
+
+### 46.4 — What this does not do
+
+Design only. The revised self-transition mechanism is new since G1's own
+pass and has not itself been adversarially tested -- disclosed
+explicitly, requires its own G1-equivalent review before any
+implementation.
+
+### 46.5 — Authorization boundary, restated
+
+A5 remains NOT AUTHORIZED. A5 IMPLEMENTATION remains STOPPED. M8 remains
+NOT STARTED.
+
+### 46.6 — Governance state after this entry
+
+```
+Decision C: APPROVED, commissioned -- pipeline wiring (§38-40) and Section 6 continuous-cycle driver (§45-46) both design-complete through their own G1 review + addendum cycle; Section 6's new self-transition occupancy fix awaits its own G1 pass; two stop conditions (undefined event, campaign completion) and the single-vs-multi-step dispatch model remain named, unresolved architectural questions
+Decision D: unchanged (§44)
+F4: PARTIALLY CLOSED -- ACCEPTED AS BOUNDED, DISCLOSED RESIDUAL RISK
+F2: OPEN -- implementation-time obligation, not a blocker
+Decision 4: RESOLVED -- ACCEPT PARTIAL CLOSURE
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
