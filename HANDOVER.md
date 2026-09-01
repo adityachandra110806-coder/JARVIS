@@ -6196,3 +6196,76 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 49. Session Update — 2026-09-02 — §6 Architecture Feasibility Gate: re-diagnosis, no new primitive proposed
+
+### 49.1 Context
+
+Decision C, "§6 Architecture Feasibility Gate": before designing a fourth
+mutual-exclusion mechanism, determine whether Section 6's problem is
+solvable as framed, and find the smallest architecture that actually
+provides the guarantee, rather than assuming a new execution-ownership
+primitive is required. Written up as
+`campaigns/A5-continuous-cycle/G0-execution-ownership.md`, committed
+alongside this entry.
+
+### 49.2 — Re-diagnosis
+
+The three prior attempts (§45-§48) failed because they tried to stop two
+*already-distinct* `mission_id`s from both reaching EXECUTE, using a
+mechanism (`CampaignStateStore.transition()`) checked but never coupled
+to which mission identity would exist. Repository inspection found that
+`core.coordinator.run_coordinator_cycle()` (frozen, M7) already solves the
+actual problem correctly: its occupancy CAS and its handoff (mission_id)
+publication are the *same* atomic write, so a losing caller never gets to
+publish its own mission_id at all. Continuous A5's driver design never
+called this function -- it reimplemented AUTHORITY directly
+(`run_planning_cycle()`) and bolted point-in-time gates onto the
+uncoupled result. `run_coordinator_cycle()` has no production caller
+today (confirmed by repo-wide search: only its own tests and this
+campaign's documents reference it).
+
+### 49.3 — Proposed unification (design only, not implemented)
+
+Continuous A5 becomes a repeated caller of the existing
+`run_coordinator_cycle()` (AUTHORITY + publication) and the existing
+`core.route_entrypoint.run_one_step()` (EXECUTE) -- the same two frozen
+entry points `/route` already uses for its own external-handoff branch.
+No new class, table, or CAS resource. At EXECUTE, a same-mission-id
+collision between continuous A5 and a concurrent human `/route` session
+is already handled atomically by `core.idempotency.IdempotencyLedger
+.claim()` (frozen, already reviewed) -- confirmed deterministic
+(`step_payload()` has no caller identity or timestamp), so two
+independent callers dispatching the same handoff-derived step collide at
+the identical ledger key by construction.
+
+### 49.4 — Named, not solved
+
+`core.coordinator.translate_plan_to_steps()` never sets `risk_tier`, so
+every coordinator-originated step is Tier-3 (human-approval-gated) by
+`Step`'s own fail-closed default -- meaning unattended continuous EXECUTE
+is structurally blocked by existing frozen code today, independent of
+this design. Not resolved here; named as a real, pre-existing obstacle.
+`infrastructure/guards.py`'s RecoveryGuard/A4 machinery (Decision D) is
+confirmed NOT engaged by coordinator-originated steps (no `service`
+field is ever set) -- verified absence, not assumed. Authorizing
+continuous A5 as `run_coordinator_cycle()`'s production trigger is
+identified as its own required Council governance decision, not made by
+this document.
+
+### 49.5 — Authorization boundary, restated
+
+A5 remains NOT AUTHORIZED. A5 IMPLEMENTATION remains STOPPED. M8 remains
+NOT STARTED.
+
+### 49.6 — Governance state after this entry
+
+```
+Decision C: G0-execution-ownership.md produced -- proposes unifying continuous A5 onto existing frozen run_coordinator_cycle() + run_one_step() + IdempotencyLedger.claim(), no new primitive; not yet independently reviewed
+Section 6 concurrency: re-diagnosed, candidate architecture named, PENDING G1
+Tier-3 default for coordinator-originated steps: named as a separate unresolved obstacle to unattended EXECUTE, not solved
+Decision D: unchanged (§44); confirmed no interaction surface with this design
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
