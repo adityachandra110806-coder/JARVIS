@@ -5265,3 +5265,87 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 38. Session Update — 2026-09-01 — Decision C Approved and Commissioned: Bounded Pipeline-Wiring G0 Design Produced
+
+### 38.1 — Context
+
+Following a dedicated independent review of Decision C, which found
+`core/a5_gate.py`'s "AUTHORITY does not exist anywhere in this repository"
+claim stale -- `core/coordinator.py`, ratified as M7, already implements a
+tested composition matching §11's AUTHORITY definition -- and recommended
+a narrower scope than full-pipeline design, Council approved Decision C
+for that narrower scope: AUTHORITY/`coordinator.py` reconciliation, PLANNER
+OUTCOME derivation, the `NO_ACTION_WARRANTED`/`ESCALATE_UNDEFINED`
+response legs, and MissionRunner handoff-shape confirmation -- explicitly
+excluding the `RECOVER` leg (pending Decision D) and all event-class
+content (per §14's bright-line rule).
+
+### 38.2 — What was produced
+
+`campaigns/A5-pipeline-wiring/G0-design.md` -- a design document, not
+code, matching this repository's own `campaigns/A5-campaign-identity/
+G0-design.md` structural precedent (non-goals, precise derivation
+specification, rejected alternatives, unresolved questions carried
+forward rather than silently closed).
+
+Its central contents:
+
+- Documents, with citations, that `core/coordinator.py` already composes
+  ELIGIBILITY -> AUTHORITY via `evaluate_cycle()` -> `run_planning_cycle()`,
+  and that `A5_CONTRACT.md` has never referenced `coordinator.py` anywhere
+  -- a real gap this design closes.
+- Recommends the continuous A5 loop's AUTHORITY step call
+  `core.planner.run_planning_cycle()` directly rather than routing through
+  `core.coordinator.run_coordinator_cycle()`, with reasoning (coordinator's
+  occupancy-CAS semantics serve a structurally different, external-handoff
+  purpose), flagged for G1 confirmation.
+- A full `A5GateVerdict` x `ValidationOutcome` -> PLANNER OUTCOME
+  derivation table, grounded directly in `core/planner.py`'s actual
+  `PARK`/`REJECT`/`ESCALATE`/`VALID` trigger conditions (verified by
+  reading `run_planning_cycle()`'s source, not assumed).
+- One open question carried forward rather than resolved unilaterally:
+  whether `WITHHELD` (A5-gate UNKNOWN-this-cycle) has any planner-outcome
+  status at all -- two candidate treatments presented, neither selected.
+- The `PROPOSE_ACTION -> RECOVER` leg is explicitly stubbed, not
+  specified, pending Decision D's own G0.
+- No event-class content of any kind appears in the document -- only the
+  §7-required shape a taxonomy must satisfy.
+
+No production file was modified. `core/a5_gate.py`, `core/coordinator.py`,
+`core/planner.py`, and `A5_CONTRACT.md` are all unchanged.
+
+### 38.3 — What this does not do
+
+This is a design document only. It does not implement anything, does not
+authorize G2 implementation, and carries no authority until an
+independent (G1-equivalent), memory-less reviewer adversarially tests its
+derivation table and its `coordinator.py`-reconciliation claim against the
+real code -- matching `campaigns/A5-campaign-identity/G1-review.md`'s own
+precedent of building a scratch implementation and running real attacks,
+not a prose-only critique. Even a PASSed G1 review does not authorize
+implementation on its own; per §32/§34, human Council authorization
+remains separately required. §30's readiness-review criterion 5 (event
+classes closed and explicit) remains untouched by this document.
+
+### 38.4 — Authorization boundary, restated
+
+A5 remains NOT AUTHORIZED. A5 IMPLEMENTATION remains STOPPED. M8 remains
+NOT STARTED. Commissioning and producing this design does not constitute,
+and must not be read as, progress toward implementation authorization
+beyond exactly what §38.2 describes.
+
+### 38.5 — Governance state after this entry
+
+```
+Decision A: APPROVED (§36.2)
+Decision B: APPROVED AND CLOSED (§37)
+Decision C: APPROVED, commissioned -- narrower-scope G0 design produced (campaigns/A5-pipeline-wiring/G0-design.md), independent G1 review required before any further step
+Decision D: APPROVED, commissioned, no G0 yet (§36.3)
+F4: PARTIALLY CLOSED -- ACCEPTED AS BOUNDED, DISCLOSED RESIDUAL RISK
+F2: OPEN -- implementation-time obligation, not a blocker
+Decision 4: RESOLVED -- ACCEPT PARTIAL CLOSURE
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
