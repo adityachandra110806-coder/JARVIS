@@ -4669,3 +4669,406 @@ unaffected. A4 remains not started, not designed, not scaffolded, and
 was not touched by this session.
 
 **Not yet committed — awaiting explicit operator authorization.**
+
+## 32. Session Update — 2026-08-26 — A5 Closeout: Unsafe Contract Revision Discarded, Campaign-Identity Gap Handed Over
+
+### 32.1 — Checkpoint
+
+`git rev-parse HEAD` = `4a2dacdcf47cf42e3a232e06bf8430b185da86ec` (short
+`4a2dacd`), unchanged by this session. This is the last clean,
+committed `A5_CONTRACT.md` state.
+
+### 32.2 — What was discarded, and why
+
+A subsequent, uncommitted working-tree revision to `A5_CONTRACT.md`
+had attempted to introduce:
+
+- durable active-objective state
+- durable UNKNOWN-streak reconstruction
+- `DecisionLedger`-backed persistence
+- immutable eligibility-resolution rows
+- restart-safe replay
+
+That revision was architecturally compatible with `DecisionLedger`'s
+existing append-only design, but was found UNSAFE by a fresh
+independent readiness review (real-code tracing plus a blind Fable
+attack, both converging) and was discarded via `git checkout --
+A5_CONTRACT.md` this session. `A5_CONTRACT.md` now matches HEAD exactly
+(`git diff -- A5_CONTRACT.md` empty).
+
+**Important: the `DecisionLedger` persistence mechanism itself was NOT
+rejected.** The following were verified and remain sound findings:
+
+- `DecisionLedger`'s schema is generic and requires no schema
+  modification for additional caller-owned decision-id prefixes.
+- Existing A1 and A2 decision-id prefixes already coexist in the same
+  ledger.
+- `DecisionLedger` committed rows remain immutable.
+- A mutable UNKNOWN integer counter is incompatible with the existing
+  ledger primitives (no update-in-place operation exists).
+- Persisting each eligibility resolution as an immutable ledger row
+  and deriving the trailing UNKNOWN streak by replay IS compatible
+  with the existing ledger architecture.
+
+The failure was specifically that the replay and active-objective
+state had no campaign-scoping identity.
+
+### 32.3 — A5 review status
+
+Five rounds of substantive adversarial review (Claude self-test plus
+independent Fable attacks) have converged on the previously targeted
+contract properties. Verified sound:
+
+- A5 judgment model
+- ESCALATE/A2 timing
+- A3 identity
+- event-class conflict handling
+- one-time A1 objective selection
+- every-cycle eligibility re-verification
+- 3-cycle UNKNOWN threshold arithmetic
+- UNKNOWN ≠ revocation
+- RECOVER binding to A4
+- no automatic replacement-objective selection
+- DecisionLedger immutability
+
+### 32.4 — Current blocking architectural issue: no campaign identity
+
+A5 has no defined runtime concept of CAMPAIGN IDENTITY. "Campaign" is
+used throughout the (discarded) revision as a scoping concept but is
+not formally defined in `A5_CONTRACT.md` and has no corresponding
+`campaign_id`/runtime-identity primitive anywhere in A0–A4.
+
+This blocks two separate mechanisms:
+
+1. **Active-objective recovery** — A5 cannot safely determine which
+   historical active-objective marker belongs to the campaign being
+   resumed when multiple campaigns exist.
+2. **Eligibility-replay isolation** — A5 cannot safely reconstruct the
+   UNKNOWN streak without knowing which campaign's
+   eligibility-resolution rows belong to the current campaign.
+
+Concrete demonstrated failure:
+
+```
+Campaign A:
+    O1 → UNKNOWN → UNKNOWN → campaign stops
+
+Later Campaign B:
+    O1 → UNKNOWN
+```
+
+Without campaign-scoped identity, replay can observe `UNKNOWN(A)`,
+`UNKNOWN(A)`, `UNKNOWN(B)` and falsely conclude that Campaign B has
+reached UNKNOWN × 3. Therefore the replay must eventually be scoped by
+campaign identity as well as active-objective identity.
+
+### 32.5 — Next session
+
+Do NOT modify `A5_CONTRACT.md` until campaign identity is designed and
+adversarially reviewed. The central architectural question is: how is
+an immutable `campaign_id` established and supplied/recovered? Two
+candidate designs remain open, neither yet accepted:
+
+- **Option A — externally supplied.** The actor/authority that starts
+  or resumes an A5 campaign supplies an immutable `campaign_id`
+  through the authorization/invocation boundary, potentially via
+  `route_entrypoint.py`. Advantage: restart recovery is explicit
+  rather than inferred. Cost: the caller/authorization boundary
+  acquires a new obligation and trust surface.
+- **Option B — self-established.** A5 generates and durably records
+  its own `campaign_id` at campaign start. Risk: restart recovery may
+  recreate the same "which historical marker is mine?" ambiguity one
+  level higher.
+
+Current lean: externally supplied `campaign_id` appears safer because
+identity becomes an authoritative input rather than an inference.
+**This is not yet an accepted architectural decision.** The next
+session must subject both options to the same discipline this campaign
+has used throughout: a fresh repository read, real-code tracing, a
+replay-isolation attack, a restart attack, an authority-boundary
+attack, a concurrency attack, a same-objective-across-campaigns
+attack, and a blind independent Fable review. Only after that review
+may the campaign-identity model be accepted.
+
+### 32.6 — Separate A4 dependency, unaffected
+
+`RecoveryAuthorizer`/`RecoveryGuard` restart persistence (§23 of
+`A5_CONTRACT.md`) remains an independent, real implementation gap. It
+may ultimately share infrastructure with A5's durable state, but this
+does not justify assuming a shared mechanism exists today.
+
+### 32.7 — Status
+
+**A5 implementation: NOT AUTHORIZED.** No A5 implementation work may
+begin until the campaign-identity model, durable-state model, and
+replay isolation have been contractually resolved and subsequently
+authorized.
+
+## 33. Session Update — 2026-09-01 — Read-Only Orientation Audit: M7 Independently Verified, Two Provenance Discrepancies Flagged
+
+### 33.1 — Session scope
+
+This session performed a read-only orientation audit only, per an explicit
+Council directive. No implementation, no cleanup, no commits. This entry
+records the audit's findings for the next session.
+
+### 33.2 — M7 status, independently verified
+
+1. M7 is formally RATIFIED and COMMITTED at
+   `103e777b75453dd02d586c3d4faee3f62768cc18`.
+2. The M7 commit contains exactly `core/coordinator.py` and
+   `tests/test_coordinator.py`.
+3. M6.5 remains Completed/Frozen.
+4. M6.6 remains Architecture Accepted.
+5. M7 remains RATIFIED.
+6. A5 remains NOT AUTHORIZED.
+7. M8 remains NOT STARTED.
+
+The audit independently verified, by running real commands rather than
+accepting prior claims:
+
+- `tests/test_coordinator.py`: 21/21 passed.
+- Full hermetic suite: 796 passed, 2 skipped, 5 deselected, 0 failed.
+- All 14 frozen safety/execution files (`core/route_entrypoint.py`,
+  `core/mission_runner.py`, `core/plan_safety.py`, `core/a5_gate.py`,
+  `core/campaign_state.py`, `core/decision_ledger.py`, `core/planner.py`,
+  `core/bootstrap.py`, `core/executor.py`, `security/scope_guard.py`,
+  `core/recovery_authorization.py`, `core/identity.py`,
+  `core/codex_cli_dispatcher.py`) remain byte-for-byte unchanged
+  (`git diff HEAD --name-only` empty across all 14).
+- No commits exist after `103e777`.
+- No external `HandoffSnapshot` consumers were found in the repository.
+- M7's Attack-13 (HandoffSnapshot mutability) condition remains closed.
+
+### 33.3 — Discrepancy: provenance of `core/a5_gate.py` / commit `32ddbb4`
+
+`core/a5_gate.py` was introduced in commit
+`32ddbb4 feat(a5): implement objective-scoped authorization gate`, the
+direct parent of the M7 commit. It is real A5 eligibility/authorization
+logic — its own docstring states it implements `A5_CONTRACT.md` Section
+11 stage 3 ELIGIBILITY. `core/coordinator.py` (M7, ratified) imports and
+executes it (`from core.a5_gate import A5GateResult, A5GateVerdict,
+evaluate_cycle`).
+
+The orientation audit found no independent G0–G3/Fable review evidence
+for commit `32ddbb4` anywhere in the repository — no `campaigns/`
+artifacts reference it, and it carries no Co-Authored-By/Claude-Session
+trailer, unlike the adjacent `a5-campaign:` commits and the M7 commit
+itself.
+
+This is recorded as an unresolved provenance/authorization question
+requiring Council disposition — **not** as a declaration that the
+commit is unauthorized.
+
+### 33.4 — Discrepancy: uncommitted A5-related working-tree material
+
+The following pre-existing working-tree state was found, unrelated to
+M7 and not modified by this session:
+
+- `A5_CONTRACT.md` has an uncommitted modification.
+- `core/eligibility_streak.py` is untracked.
+- `tests/test_eligibility_streak.py` is untracked.
+- `tests/_eligibility_streak_worker.py` is untracked.
+
+§32.5 above previously instructed: do not modify `A5_CONTRACT.md` until
+campaign identity is designed and adversarially reviewed. The current
+uncommitted material itself states that independent review remains
+outstanding.
+
+This material was not discarded, not modified, and is not treated as
+authorized A5 implementation. Its disposition requires a separate
+Council decision.
+
+### 33.5 — Required Council decisions
+
+A. Determine the authorization/review provenance and disposition of
+   commit `32ddbb4` / `core/a5_gate.py`.
+B. Determine the disposition of the uncommitted `A5_CONTRACT.md` +
+   `core/eligibility_streak.py` material.
+C. Determine whether additional independent review is required before
+   any of this material can be relied upon as part of A5.
+
+### 33.6 — Authorization boundary
+
+**A5 implementation remains NOT AUTHORIZED. M7 ratification does not
+authorize A5. No agent may infer A5 authorization from M7 completion.**
+
+### 33.7 — Status
+
+This session's orientation audit performed no implementation, no
+cleanup, and no commits. This HANDOVER entry is the sole file change
+made this session.
+
+## 34. Session Update — 2026-09-01 — Governance Closure: Decisions 1/2/3/5 Resolved, M7 Reproducibility Restored, Decision 4 Remains Open
+
+### 34.1 — What this entry closes out
+
+Continuing the same session §33 began. Following §33's orientation audit,
+this session ran a Council governance-decision sequence (Decisions 1
+through 5) to disposition the material §33.4/§33.5 left open: the
+provenance and disposition of `core/a5_gate.py` (commit `32ddbb4`), the
+uncommitted `core/eligibility_streak.py` material, the uncommitted
+`A5_CONTRACT.md` revision, the campaign-identity architecture question,
+and M7's reproducibility gap. That sequence concluded with an
+independent review and a Council-authorized commit. This entry records
+the outcome.
+
+### 34.2 — Independent review (evidence for Decisions 1 and 2)
+
+A fresh Fable 5 instance, with no memory of this session's prior
+reasoning, independently reviewed `core/a5_gate.py` and
+`core/eligibility_streak.py` together (they are functionally
+inseparable — the former cannot be imported without the latter). It
+read both files and their dependencies fresh, ran the tests for real,
+and formed its own judgment rather than accepting this session's framing.
+
+**Verdict: PASS WITH DISCLOSED CONDITIONS**, for both files jointly.
+
+- 29/29 targeted tests (`tests/test_a5_gate.py` + `tests/test_eligibility_streak.py`)
+  passed, independently assessed as non-vacuous (real forced CAS races,
+  real subprocess hard-kills, structural non-authorization proofs — not
+  decorative).
+- No new correctness defect found beyond the two already-disclosed
+  conditions (F4, F2 — see §34.4).
+- Traced `core/a5_gate.py`'s `evaluate_cycle()` and found the F4/F2
+  exposure to be safety-conservative-only: a stale or double-counted
+  streak can only ever cause a premature Section-26 stop, never a false
+  `PROCEED` — the `ELIGIBLE`/`INELIGIBLE` branches are computed fresh
+  every cycle, independent of streak state.
+- Identified and this session corrected one stale docstring claim in
+  `core/a5_gate.py` (it wrongly stated no operational entry point called
+  it; `core/coordinator.py` already does, via `evaluate_cycle()`).
+- Searched independently for authorization/provenance evidence for
+  commit `32ddbb4` and found none — confirming, not merely repeating,
+  §33.3's finding. No hidden authorization trail exists.
+- Flagged, independently, the same tension §33.4 already identified:
+  the `A5_CONTRACT.md` revision was written despite HANDOVER §32.5's
+  standing instruction not to modify that file before campaign identity
+  was resolved. Campaign identity was not resolved (see §34.5) — the
+  disclose-and-accept path was taken as an alternative instead. The
+  review found this an acceptable alternative given how tightly the
+  disclosed conditions were bounded, not an oversight, but flagged it as
+  a deviation Council should be aware it was ratifying.
+
+### 34.3 — Commit `f9f41468094c1faffd7d64c5152a6ddd04a97925`
+
+Following the independent review, Council authorized committing exactly
+five files, verified individually before staging (nothing else was
+staged; `HANDOVER.md` and the unrelated untracked `codex` file were
+explicitly excluded from this commit):
+
+- `core/eligibility_streak.py` (new)
+- `tests/test_eligibility_streak.py` (new)
+- `tests/_eligibility_streak_worker.py` (new)
+- `A5_CONTRACT.md` (the disclosure diff, unchanged from the reviewed
+  version — §11/§23/§25 additions documenting the streak mechanism and
+  its F4/F2 conditions)
+- `core/a5_gate.py` (docstring correction only, 10 lines — no logic
+  change; confirmed by diff before commit)
+
+Tests re-run immediately before commit: 29/29 passed (same benign
+`PytestUnhandledThreadExceptionWarning`/SQLite-lock-contention warnings
+the independent review already characterized as environmental, not a
+defect — non-fatal, no test failure). The separately-flagged flaky
+`tests/test_a3_bounded_execution.py` passed cleanly (27/27) this run,
+consistent with its known load-dependent nature and confirming this
+commit did not touch or affect it.
+
+**M7 reproducibility was verified restored, not merely asserted**: a
+genuine fresh `git worktree` was built detached at HEAD (a separate
+checkout, not the working directory) and `import core.coordinator`
+succeeded cleanly from it, then the worktree was removed. A clean
+checkout of this repository at HEAD now imports and runs M7's ratified
+coordinator without depending on any uncommitted file.
+
+`core/a5_gate.py` had previously been treated, in this session's earlier
+audits, as one of the 14 "frozen" M7-era safety/execution files. This
+commit's docstring-only edit to it was an explicit, narrowly-scoped
+Council authorization — the first and only deliberate exception to that
+boundary this session, not a routine or unauthorized modification.
+
+### 34.4 — What remains open (deliberately not closed by this commit)
+
+**F4** — `core/eligibility_streak.py`'s persistence is keyed by
+`objective_id` only, not campaign-scoped. If `DecisionLedger` and
+`CampaignStateStore` (two independent SQLite files) ever become
+lifecycle-desynchronized (e.g., one reset/restored independently of the
+other), a new logical campaign reusing an `objective_id` could inherit a
+stale streak from an unrelated prior campaign. No closure primitive for
+this exists anywhere in this repository — confirmed by a dedicated,
+twice-repeated, differently-worded primitive search this session (this
+session's own Decision 4 record, immediately below, is the full
+evidence trail). Independently re-confirmed by the Fable review as
+safety-conservative-only in its failure direction (premature stop, never
+false proceed).
+
+**F2** — no mechanism anywhere in this repository establishes
+exactly-once ownership of an objective's eligibility evaluation across
+multiple genuinely concurrent, independent loops.
+
+Both are disclosed, accepted residual risks — not fixed, not
+code-enforced, and not claimed to be. **F4 and F2 remain technically
+unresolved after this commit; only their disclosure and M7's
+reproducibility are resolved, not the underlying gaps themselves.**
+
+### 34.5 — Decision 4: campaign identity, UNRESOLVED, unchanged
+
+This session ran an extensive, multi-round Primitive Closure Audit
+comparing an objective-only "store-pair provenance" candidate against a
+campaign-scoped-identity candidate for closing F4. Both were found
+**disqualified** on current evidence: no existing repository primitive
+(searched directly, twice, with different terms, across `core/`,
+`security/`, `infrastructure/`, `capabilities/`) closes either
+candidate's residual assumption. `core/campaign_registration.py` (a
+separate, already four-round-independently-reviewed primitive from an
+earlier campaign, G3-v4 PASS) was specifically inspected and found not
+to close the gap either — it has no novelty enforcement for
+caller-supplied identity (Option A) and no durable cross-restart
+recovery mechanism exists anywhere in this repository for a
+self-generated alternative (Option B); `infrastructure/guards.py`'s
+`RecoveryReservationStore` was inspected and ruled out as a candidate
+for that recovery role (it issues a fresh, in-process-only lease token
+on every call, by design — not durable cross-restart identity).
+`core/audit_log.py`'s hash-chain-plus-checkpoint mechanism was inspected
+as the closest analogous existing primitive and found to solve a
+different problem (single-log tamper/deletion detection, itself
+dependent on non-code-enforced external OS configuration for its
+strongest guarantee) — not cross-store lineage pairing.
+
+**Decision 4 remains UNRESOLVED.** This is an analytical finding, not
+merely absence of investigation — both candidate architectures were
+searched for and not found, not merely not yet attempted.
+
+### 34.6 — Authorization boundary, restated
+
+**A5 implementation remains NOT AUTHORIZED.** Nothing in commit
+`f9f4146` — the independent review, the disclosure, or the restored
+reproducibility — constitutes or implies A5 implementation
+authorization. M8 remains NOT STARTED. No architecture change, no F4/F2
+remediation, and no campaign-identity mechanism was implemented this
+session.
+
+### 34.7 — Governance state at close of this session
+
+```
+M7: RATIFIED
+M7 REPRODUCIBILITY: RESTORED (verified via fresh git worktree checkout)
+Decision 1: RESOLVED — core/a5_gate.py committed as reviewed (f9f4146)
+Decision 2: RESOLVED — core/eligibility_streak.py committed as reviewed (f9f4146)
+Decision 3: RESOLVED — A5_CONTRACT.md disclosure diff committed as-is (f9f4146)
+Decision 4: UNRESOLVED — campaign identity vs. objective-only, both
+            candidates disqualified on current evidence; F4/F2 remain
+            open, disclosed, accepted residual risks
+Decision 5: RESOLVED — M7 reproducibility restored and verified
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
+
+### 34.8 — Working-tree artifacts, final state this session
+
+`HANDOVER.md` (this entry) is the only file this session's governance
+closure modifies. The untracked, unrelated `codex` file (0 bytes) was
+left untouched throughout, as in every prior entry this session — its
+provenance remains unknown and it was never part of any reviewed or
+authorized change set.
