@@ -5778,3 +5778,77 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 44. Session Update — 2026-09-02 — Decision D: authorize() Fix Independently Confirmed, Gap E Disclosed
+
+### 44.1 — Context
+
+The independent G1 pass over `G0-design-v2.md` §1's `authorize()`
+fresh-read fix (the fix flagged there as itself not yet adversarially
+tested) is complete: **PASS WITH DISCLOSED GAP**. Committed as
+`campaigns/A4-recovery-authorizer-persistence/G1-review-v2.md`. Council
+approved disclosing its one finding (Gap E), produced as
+`campaigns/A4-recovery-authorizer-persistence/G0-design-v3.md`.
+
+### 44.2 — What G1-review-v2 confirmed
+
+**Gap A (the safety-relevant finding from round 1) is genuinely closed**,
+by real re-execution, not by trusting the fix's own prose: the exact
+WIDTH-exhaustion-during-approval-wait race that previously produced a
+stale `auto_approved` was re-run on both the old and new `authorize()`
+code paths side by side -- old reproduced the bug, new correctly returned
+`requires_approval`, on both the WIDTH and TOTAL axes, at both real
+`mission_runner.py` call sites (899, 1104). No torn reads across ~30,000+
+calls under heavy contention. No double-counting when `authorize()` and
+`record_recovery()` run in sequence within one process.
+`record_recovery()` needed no changes to compose with the fix.
+
+**Gap E (new)**: `authorize()`'s added read traffic shares
+`record_recovery()`'s CAS-write contention domain, measurably increasing
+`record_recovery()`'s retry-exhaustion rate under stress (0/18 -> 5/18
+writer-runs in a controlled A/B). Traced through `mission_runner.py`'s
+real exception handling and confirmed conservative-direction only --
+resolves to `BLOCKED` via the existing fail-closed wrapper at the
+pre-dispatch call sites; one post-dispatch call site could propagate an
+exception via an already-existing, pre-dating-this-design "raise rather
+than swallow" discipline, made somewhat more probable, not newly
+introduced, by the fix's added reads.
+
+### 44.3 — What the disclosure adds
+
+Gap E is disclosed in `G0-design-v3.md`, matching Gap B's precedent
+exactly: not fixed, because it never widens the authorization boundary
+and only affects the probability of reaching an already-safe fail-closed
+path. Names a concrete implementation-time requirement not previously
+stated anywhere in this campaign: `record_recovery()`'s eventual CAS
+retry loop needs a generously-bounded retry with jitter/backoff, sized
+with `authorize()`'s added read frequency in mind -- not designed
+further here.
+
+No production file was modified. `core/recovery_authorization.py`,
+`core/bootstrap.py`, `core/mission_runner.py`, and `core/campaign_state.py`
+are all verified byte-identical to before this work.
+
+### 44.4 — What this does not do
+
+Design/disclosure only. Does not specify the retry/backoff policy itself
+-- named as a future implementation requirement. Does not authorize
+implementation of anything in the `A4-recovery-authorizer-persistence/`
+campaign, now comprising four documents (G0, G1, G0-v2, G1-v2, G0-v3).
+
+### 44.5 — Authorization boundary, restated
+
+A5 remains NOT AUTHORIZED. A5 IMPLEMENTATION remains STOPPED. M8 remains
+NOT STARTED.
+
+### 44.6 — Governance state after this entry
+
+```
+Decision D: APPROVED, commissioned -- RecoveryGuard leg complete through G0-design-v2 (§39-41); RecoveryAuthorizer/BlastRadius leg: design complete through G0-design-v3, both adversarial rounds (Gap A safety-relevant, Gap E contention-probability) closed or disclosed; both legs' new/fixed logic has now received at least one independent G1 pass; implementation of either leg remains unauthorized
+F4: PARTIALLY CLOSED -- ACCEPTED AS BOUNDED, DISCLOSED RESIDUAL RISK
+F2: OPEN -- implementation-time obligation, not a blocker
+Decision 4: RESOLVED -- ACCEPT PARTIAL CLOSURE
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
