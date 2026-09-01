@@ -6114,3 +6114,85 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 48. Session Update — 2026-09-02 — §6 EXECUTE-side gate: G1-v3 FAIL; CAS/self-transition disqualified as an execution mutex
+
+### 48.1 Context
+
+Decision C, "same treatment for the EXECUTE-side gate": a fresh,
+independent G1 review of `G0-design-v3.md` §2's second self-transition
+(the gate placed immediately before `MissionRunner.run_step()`). Written
+up as `campaigns/A5-continuous-cycle/G1-review-v3.md`, committed alongside
+this entry.
+
+### 48.2 — Result: FAIL
+
+The reviewer built a real `MissionRunner` via `core.bootstrap.Runtime()`
+(real dispatcher, real kill switch, autonomy check, scope guard,
+idempotency ledger, audit log -- not a stand-in) and directly attacked the
+new gate. Measured: AUTHORITY call median 737us; the newly-named gap
+(2nd self-transition success -> `run_step()` invocation) median 4.7ms;
+the EXECUTE call itself (`run_step()`'s full gate sequence + dispatch)
+median **141.8ms** (range 67.7ms-325ms).
+
+Results: competitor fired immediately after the 2nd self-transition
+succeeds -- 20/20 (100%) double EXECUTION. Competitor gated to start only
+after `run_step()` had already begun -- 20/20 (100%) double EXECUTION.
+Natural, untargeted thread scheduling, 25 trials, no deliberate timing --
+24/25 (96%) double EXECUTION. Direct `DecisionLedger.reconstruct()`
+inspection confirmed two independently committed `a2-plan:*` rows for the
+same objective, both independently reaching real `StepStatus.DISPATCHED`.
+The `record_withheld_due_to_occupancy_conflict()` schema and the
+`campaign_registration.py` orphaned-commit precedent were both
+independently re-confirmed accurate (the latter noted as an empirical
+repo-wide-search finding, not a permanently enforced invariant).
+
+### 48.3 — Why this is worse than relocated, not just relocated
+
+`MissionRunner.run_step()` has zero coupling to occupancy state, exactly
+as `run_planning_cycle()` did in the prior round. A self-transition
+immediately before a call proves exclusivity only at the instant of the
+CAS -- it provides no protection for the duration of the call that
+follows. Because EXECUTE's real duration (141.8ms) is two to three orders
+of magnitude larger than AUTHORITY's (737us), ordinary non-adversarial
+scheduling now lands inside the unprotected window on nearly every trial
+(96%, up from 7.5% at the AUTHORITY boundary). Moving the gate to a
+"more real" boundary did not shrink the exploitable window -- it moved
+the gate behind an operation whose own duration dwarfs the mechanism
+guarding it.
+
+The design itself is not judged dishonest: per the prior round's
+correction, it explicitly declined to characterize this gap as small
+before measurement. The measurement it called for now disqualifies the
+mechanism outright rather than merely sizing a residual sliver.
+
+### 48.4 — Disqualified pattern, stated for future reference
+
+Two consecutive attempts to use `CampaignStateStore.transition()` as a
+point-in-time gate immediately before an occupancy-uncoupled call (first
+at AUTHORITY, now at EXECUTE) have both been empirically disqualified as
+execution mutexes, under real adversarial and real natural-scheduling
+conditions, using real repository machinery. This pattern should not be
+revived under different terminology without addressing the underlying
+structural gap: neither `run_planning_cycle()` nor `run_step()` is
+coupled to the occupancy primitive being reused to guard them.
+
+**Section 6 concurrency (cross-runner mutual exclusion for continuous A5
+vs. `/route`) remains OPEN.** No mechanism proposed so far in this
+campaign has been shown to close it.
+
+### 48.5 — Authorization boundary, restated
+
+A5 remains NOT AUTHORIZED. A5 IMPLEMENTATION remains STOPPED. M8 remains
+NOT STARTED.
+
+### 48.6 — Governance state after this entry
+
+```
+Decision C: G1-v3 = FAIL -- EXECUTE-side self-transition does not prevent double EXECUTION (100%/100%/96% reproduction, real MissionRunner, real DecisionLedger evidence)
+Section 6 concurrency: OPEN -- CAS/self-transition-as-point-in-time-gate is empirically disqualified at two boundaries (AUTHORITY, EXECUTE); no remaining proposal on the table
+Decision D: unchanged (§44)
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
