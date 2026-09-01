@@ -5852,3 +5852,82 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 45. Session Update — 2026-09-02 — Decision C, §6: Continuous-Cycle Driver G0 Design Produced
+
+### 45.1 — Context
+
+Continuing Decision C's pipeline-wiring work into its own deferred §6
+increment (named in `campaigns/A5-pipeline-wiring/G0-design.md` and
+`G0-design-v2.md` as carrying two blocking dependencies), the same
+design-then-review treatment was applied, producing
+`campaigns/A5-continuous-cycle/G0-design.md` directly.
+
+### 45.2 — What was produced
+
+A bounded continuous-loop structure (`A5_CONTRACT.md` §22/§11) that
+introduces no new AUTHORITY, PLANNER OUTCOME, or EXECUTE logic -- every
+stage reuses already-designed-or-reviewed pieces as black boxes. Two
+genuinely new contributions close the pipeline-wiring addendum's named
+dependencies:
+
+- **OBSERVE RESULT requires no new mechanism**: `MissionRunner.run_step()`'s
+  existing `StepOutcome` return type (verified this turn,
+  `core/mission_runner.py:548-560`) already carries everything this stage
+  needs.
+- **The ESCALATE/NO_ACTION_WARRANTED/WITHHELD audit-record schema** (Gap 2
+  from `G0-design-v2.md`) is now concretely specified: a new
+  `DecisionLedger` entry under `a5-planner-outcome:{cycle_id}`, citing
+  A2's existing `a2-audit:*` row rather than duplicating it -- one uniform
+  mechanism for all three cases.
+- **The coordinator-bypass concurrency race** (Gap 1) is given a proposed
+  disposition, explicitly flagged as the document's single most novel
+  claim requiring the heaviest adversarial scrutiny: the continuous loop
+  reuses `core.coordinator`'s existing occupancy CAS as a mutual-exclusion
+  signal (a new purpose for an existing, unmodified primitive), skipping
+  a cycle's AUTHORITY step rather than racing when an external `/route`
+  cycle already holds occupancy. Two specific risks are named for G1 to
+  attack, not asserted as resolved: `read_handoff()`'s existing
+  `MalformedHandoff` fail-closed path would fire with a misleading reason
+  string when a continuous loop holds occupancy without a handoff
+  payload; and whether a stopped loop should auto-release its own held
+  occupancy is left open, given `release_occupancy()`'s existing
+  operator-only design.
+
+Restart/resume across process death, campaign identity, `RECOVER`'s full
+specification (pending Decision D's still-unimplemented G2), and the
+event-class taxonomy are all explicitly named as further, later
+increments -- not attempted here.
+
+No production file was modified. `core/a5_gate.py`, `core/coordinator.py`,
+`core/planner.py`, `core/mission_runner.py`, `core/decision_ledger.py`,
+`core/campaign_state.py`, `core/safety.py`, `core/audit_log.py`, and
+`A5_CONTRACT.md` are all verified byte-identical to before this design
+work.
+
+### 45.3 — What this does not do
+
+Design only. Requires independent G1-equivalent adversarial review before
+any implementation, with the occupancy-reuse proposal (§3) as the
+priority attack target, matching this session's consistent finding that
+"reuse an existing primitive for a new purpose" claims have hidden real
+bugs every time they were actually tested this session -- not yet
+performed as of this entry.
+
+### 45.4 — Authorization boundary, restated
+
+A5 remains NOT AUTHORIZED. A5 IMPLEMENTATION remains STOPPED. M8 remains
+NOT STARTED.
+
+### 45.5 — Governance state after this entry
+
+```
+Decision C: APPROVED, commissioned -- pipeline wiring complete through G0-design-v2 (§38-40); Section 6 (continuous-cycle driver) now has a G0 design (campaigns/A5-continuous-cycle/G0-design.md), G1 review pending, with the occupancy-reuse concurrency disposition as its central untested claim
+Decision D: unchanged (§44)
+F4: PARTIALLY CLOSED -- ACCEPTED AS BOUNDED, DISCLOSED RESIDUAL RISK
+F2: OPEN -- implementation-time obligation, not a blocker
+Decision 4: RESOLVED -- ACCEPT PARTIAL CLOSURE
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
