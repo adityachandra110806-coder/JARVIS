@@ -5072,3 +5072,82 @@ closure modifies. The untracked, unrelated `codex` file (0 bytes) was
 left untouched throughout, as in every prior entry this session — its
 provenance remains unknown and it was never part of any reviewed or
 authorized change set.
+
+## 35. Session Update — 2026-09-01 — Decision 4 Resolved: F4 Accepted as Bounded, Disclosed Residual Risk
+
+### 35.1 — Supersedes §34.5's "UNRESOLVED" status
+
+§34.5 above recorded Decision 4 as UNRESOLVED, based on this session's
+Primitive Closure Audit finding both the objective-only and
+campaign-scoped candidates disqualified on then-available evidence.
+Following that, an independent review (fresh Fable 5 instance, no
+memory of this session) proposed and empirically tested an
+objective-scoped `committed_at` provenance-binding candidate against the
+real, unmodified primitives, entirely inside its own scratchpad, never
+touching this repository. Council then adjudicated the resulting
+evidence. §34.5 is preserved unmodified below as the original finding
+record; this entry records the subsequent resolution, not a rewrite of
+that finding.
+
+### 35.2 — F4: PARTIALLY CLOSED — ACCEPTED AS BOUNDED, DISCLOSED RESIDUAL RISK
+
+Two genuinely distinct incarnations could, following an out-of-band
+asymmetric `DecisionLedger`/`CampaignStateStore` reset, receive identical
+`time.time()`-derived `committed_at` values and therefore appear
+provenance-equivalent. The provenance-binding candidate provides
+practical mitigation for realistically time-separated incarnations but
+is not a strict incarnation-identity guarantee — its collision obligation
+was empirically falsified (>50% collision rate across 2,000
+rapid-succession `propose()`/`commit()` cycles on a real host).
+
+Council accepted this as a bounded, disclosed residual risk rather than
+requiring strict closure, on the combined weight of: the demonstrated
+conservative failure direction (discard/delay only — no evidenced
+false-PROCEED or unauthorized-action path); this repository's own direct
+precedent for accepting an equivalently-shaped disclosed race
+(`core/campaign_registration.py`'s TOCTOU, per
+`campaigns/A5-campaign-identity/`); the narrow, compound nature of the
+trigger condition (requires both the out-of-band desync and a
+clock-tick collision); and that A5 implementation remains independently
+blocked regardless of this disposition.
+
+### 35.3 — F2 remains OPEN and independent of F4
+
+F2 remains OPEN and independent of F4. The F4 disposition does not
+close, narrow, or otherwise resolve F2. No mechanism examined this
+session — provenance binding included — establishes exactly-once
+ownership of an objective's eligibility evaluation across concurrent
+independent loops.
+
+### 35.4 — Decision 4: RESOLVED — ACCEPT PARTIAL CLOSURE
+
+### 35.5 — Candidate implementation firewall
+
+Acceptance of the F4 residual risk does not authorize implementation of
+the `committed_at` provenance-binding candidate. It remains an analyzed,
+tested-in-isolation candidate, not code in `core/eligibility_streak.py`
+or `core/a5_gate.py`. Any future implementation of it would require its
+own separately authorized design and independent review, per
+`A5_CONTRACT.md` §23's binding requirement, unchanged by this entry.
+
+### 35.6 — A5 and M8 firewall, restated
+
+A5 remains NOT AUTHORIZED. A5 IMPLEMENTATION remains STOPPED. M8 remains
+NOT STARTED. Nothing in this entry — the F4 disposition, the
+provenance-binding analysis, or this record itself — constitutes or
+implies A5 implementation authorization.
+
+### 35.7 — Governance state after this entry
+
+```
+F4: PARTIALLY CLOSED — ACCEPTED AS BOUNDED, DISCLOSED RESIDUAL RISK
+F2: OPEN
+Decision 4: RESOLVED — ACCEPT PARTIAL CLOSURE
+Decision 1: RESOLVED (commit f9f4146)
+Decision 2: RESOLVED (commit f9f4146)
+Decision 3: RESOLVED (commit f9f4146)
+Decision 5: RESOLVED — M7 reproducibility restored and verified
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
