@@ -433,7 +433,37 @@ specifies the consequence of each:
   one. As with `Ineligible` above, A5 must not create replacement
   authority and must not silently select another objective on account
   of this, and the `DecisionLedger` claim row is not mutated by any of
-  this counting, per the ELIGIBILITY paragraph above.
+  this counting, per the ELIGIBILITY paragraph above. See §23 for the
+  technically verified (not yet independently reviewed under §32)
+  durable mechanism this count now relies on for restart-safe
+  reconstruction, for that mechanism's explicitly disclosed
+  limitations, and for the binding requirement to use it — this
+  paragraph's requirement is unchanged by that verification; only its
+  durability status is new evidence.
+
+  **Evaluation-ordering requirement for the THIRD-consecutive-cycle
+  determination (not previously specified; closes an ordering ambiguity
+  a subsequent independent review found).** The streak value that
+  governs this paragraph's THIRD-consecutive-cycle determination for a
+  given cycle is exactly the return value of that cycle's own call to
+  `record_eligibility_result()` (§23) — the same atomic transition that
+  durably recorded this cycle's result. A5 must evaluate the persists
+  condition (`streak == 3`) against that return value only — never
+  against a value read before that call for this cycle, and never
+  against a separately-timed `current_streak()` call taken after it
+  returns: a separate read could observe a different writer's
+  intervening update (§25) and produce a stop decision one cycle early
+  or late. The sole exception is restart recovery: immediately after
+  process restart, before this process's first new cycle has recorded a
+  result, A5 may call `current_streak()` once to reconstruct the streak
+  inherited from the last durably committed cycle, and that
+  reconstructed value carries the same authority for evaluating the
+  persists condition for that already-recorded cycle as
+  `record_eligibility_result()`'s own return value would have — both
+  read the identical durable fact, before any further write from this
+  process occurs (§23). Once this process's next cycle records its own
+  result, that call's return value — not a further `current_streak()`
+  call — again becomes the sole authoritative source.
 
 *AUTHORITY — A2's planning/validation call*, reached only when
 ELIGIBILITY above resolves to Eligible. This placement (stage 3, not
@@ -893,6 +923,136 @@ work around, or silently redefine its own recovery-bound claims to
 avoid. Resolving it is a separate, A4-scoped decision outside this
 contract's authority.
 
+**Verified mechanism — UNKNOWN-streak durable reconstruction.** The
+consecutive-cycle count §11 requires (the "Persists" paragraph) has a
+technically verified, durable implementation, distinct from the
+recovery-admission dependency immediately above and not a resolution of
+it. A narrow consumer, `core/eligibility_streak.py`, is built entirely
+on the existing, unmodified `CampaignStateStore` primitive
+(`core/campaign_state.py`) already used elsewhere in this repository.
+No new SQLite table, schema, independent counter, or identity mechanism
+was introduced to build it. The mechanism underwent rigorous
+same-session adversarial self-testing — including real-process crash
+injection, real concurrent-writer races, and mutation testing targeted
+at the specific defect of a stale compare-and-set retry reapplying a
+superseded computation. This technical verification is real and this
+contract relies on it, but it was performed within the same agent and
+session that authored the implementation, not by a genuinely separate
+reviewer — it therefore does NOT constitute independent review under
+§32's "no agent may certify its own safety" standard (the standard this
+repository's own `campaigns/A5-campaign-identity/FINAL-REPORT.md`
+satisfies via four separately-invoked model instances with no memory of
+prior rounds; this mechanism has not yet undergone anything equivalent).
+**Independent review of this mechanism under §32 remains outstanding.**
+That technical verification established, and this contract relies on,
+exactly the following, no more:
+
+- the persisted streak is durable state, reconstructible after process
+  death and restart from `CampaignStateStore` alone, with no dependence
+  on process-local memory, a cached value, or replay of an append-only
+  observation log;
+- a failed compare-and-set transition never applies a computation
+  derived from state read before the failure; the caller must, and the
+  verified implementation does, discard that computation, re-read
+  durable state, and recompute before retrying;
+- `CampaignStateStore`'s existing `generation` field serves exclusively
+  as the durable optimistic-concurrency/version authority for this
+  per-objective state. **It is not, and must not be read as, an A5
+  cycle identifier.** No equivalence between a `generation` value and
+  any particular A5 decision cycle is established, implied, or relied
+  upon anywhere in this mechanism or this contract;
+- the durability actually established is scoped to process death (real,
+  verified hard-kill termination) — not to arbitrary machine failure or
+  power loss. `CampaignStateStore` relies on the same SQLite WAL
+  behavior already relied upon by every other durable-write module in
+  this repository, and no stronger guarantee is claimed here than is
+  claimed for any of them;
+- this state is scoped per active objective (keyed by `objective_id`),
+  the same identity §15 already recognizes as the active objective — no
+  additional campaign, process, or loop identity is introduced by this
+  mechanism, and none is authorized by this paragraph;
+- one property remains explicitly unresolved and is NOT established by
+  this mechanism: whether two genuinely independent, concurrently
+  active continuous-operation loops could each durably record a result
+  that in fact represents the same single logical eligibility
+  observation, causing it to be counted twice. The mechanism supplies
+  no cycle identifier, request identifier, loop identifier, or
+  deduplication primitive to distinguish that case from two genuinely
+  separate observations, and this contract does not introduce one. See
+  §25.
+
+**Binding requirement.** Every property enumerated above attaches to
+this specific, named artifact — `core/eligibility_streak.py` — not to
+any implementation that merely resembles it in prose. A5 implementation
+must persist and reconstruct this count exclusively through that
+module's existing public interface, `record_eligibility_result()` and
+`current_streak()`, used unmodified, exactly as §17 binds consequential
+execution to the single, named boundary `MissionRunner.run_step()`
+rather than to any component that is merely "also durable" or "also
+CAS-based." A5 must not reimplement this mechanism's logic
+independently, in whole or in part, inside any A5-owned component, and
+must not substitute a different persistence approach on the grounds
+that it satisfies the same general description. Should this mechanism
+ever need to be replaced or materially modified, the replacement is a
+different implementation and is not covered by the verification
+recorded above; it requires its own separately authorized design,
+implementation, and adversarial verification — and, per the
+independence gap disclosed above, genuinely independent review — before
+this contract may be understood to rely on it. This binding is a
+specification requirement for whenever A5 implementation is separately
+authorized; stating it here does not itself authorize that
+implementation — see §31.
+
+**Deployment invariant — shared store lifecycle (required; not yet
+code-enforced; a subsequent independent review found this undisclosed).**
+This mechanism's `objective_id`-only scoping is safe only because of an
+invariant this contract now makes explicit: the `DecisionLedger`
+database backing A1's `objective_id` claims (§15) and the
+`CampaignStateStore` database backing this streak mechanism — two
+independent files/paths, nothing in either module's code ties their
+lifecycles together — MUST be provisioned together and, if either is
+ever reset, reprovisioned, or migrated, reset together, never
+independently, for any given deployment. This is not a new invariant
+invented here; it is the precise mechanism by which §15's own
+already-established claim permanence (a `DecisionLedger`-committed
+`a1-claim:{objective_id}` row can never be re-claimed) transitively
+protects this streak mechanism: as long as one continuously-operated
+`DecisionLedger` persists, the same `objective_id` cannot be
+re-selected by a later campaign at all, so a stale streak for that
+`objective_id` can never be observed by a genuinely new campaign.
+**If this shared-lifecycle invariant is ever violated — for example, the
+`DecisionLedger` is reset or migrated in a way that permits re-claiming
+an `objective_id` while the corresponding `CampaignStateStore` is not
+correspondingly reset — this mechanism's `objective_id`-only scoping is
+NOT safe, and A5 must not rely on it in that configuration.** This
+contract does not, and — per the binding requirement above and the
+production-code boundary this contract operates under — cannot yet
+require a code-enforced fix: `core/campaign_registration.py` already
+provides an independently-reviewed, `campaign_id`-scoped
+`is_authorized()` primitive that is the available path to closing this
+gap in code, but it is not wired to `core/eligibility_streak.py` today,
+and wiring it would modify the verified artifact the binding requirement
+above protects — that is a different implementation, requiring its own
+separately authorized design, implementation, and adversarial
+verification before this contract may rely on it, exactly as the
+binding requirement already states for any change to this mechanism.
+Until such a gate closes this in code, satisfying the shared-lifecycle
+invariant stated above is a mandatory precondition — not optional, not
+a deployment convenience — for relying on this mechanism at all.
+
+This mechanism satisfies this section's general durable-state
+requirement for the one specific count §11 defines; it does not extend
+to, substitute for, or otherwise affect the separate recovery-admission
+dependency named above. It required no modification to `RecoveryGuard`,
+`DecisionLedger`, or any other governed component, and none was made.
+It does not implement §28 auditability for eligibility observations —
+that remains a separate, unimplemented, and not-yet-authorized concern,
+to be addressed, if at all, by its own future gate. Most importantly:
+the existence of this verified persistence mechanism does not itself
+implement A5, does not authorize A5 orchestration, event observation,
+planning, execution, or recovery, and does not grant, expand, or imply
+any autonomous-operation authority beyond what §31 already governs.
+
 ## 24. Idempotency and Duplicate Work
 
 Continuous operation creates repeated opportunities for duplicate
@@ -923,6 +1083,19 @@ A5 must not assume that one process automatically provides a
 concurrency guarantee. See §23 for the specific, currently unresolved
 persistence dependency this section's guarantees rely on for
 recovery-admission state.
+
+Separately: §23's UNKNOWN-streak durable-reconstruction mechanism
+provides verified atomic, race-safe compare-and-set updates to its own
+per-objective state — concurrent writers cannot lose or corrupt an
+update, and a stale writer cannot overwrite newer state. This does NOT
+establish, and this contract does not claim, exactly-once logical-cycle
+ownership across multiple genuinely concurrent active loops for that
+same mechanism — see §23's own disclosure of this unresolved property.
+Whether multiple such loops can be concurrently active over the same
+objective at all, and if so how logical-cycle ownership between them
+would be established, remains open. This contract does not resolve it
+here, and no implementer may treat the mechanism's proven atomicity as
+proof of the separate, unresolved ownership property.
 
 ## 26. Interruptibility and Stop Conditions
 

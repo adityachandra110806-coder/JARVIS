@@ -30,10 +30,12 @@ None of those exist anywhere in this repository yet, and building them was
 never part of the authorization-identity architecture the acceptance-gate
 campaign reviewed and accepted -- that architecture is specifically about
 which identity is authoritative and how objective-scoped bounded state is
-kept, not about the rest of A5's behavioral pipeline. There is currently no
-operational entry point anywhere in this repository that calls this
-module; it is delivered as a standalone, fully tested primitive for a
-future orchestrator, exactly as `core.eligibility_streak` was.
+kept, not about the rest of A5's behavioral pipeline. `core.coordinator`
+(the M7-ratified coordinator) is the one operational entry point in this
+repository that calls this module today, via `evaluate_cycle()`, as the
+first step of its bounded coordination cycle -- it does not, on its own,
+build any of the AUTHORITY/PLANNER-OUTCOME/EXECUTE pipeline stages listed
+above, which remain unimplemented.
 
 Central invariant this module exists to make possible for any future
 caller:
