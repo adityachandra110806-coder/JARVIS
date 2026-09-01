@@ -5432,3 +5432,96 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 40. Session Update — 2026-09-01 — Decision C: G1 Review Committed, Three Gaps Closed by G0-Design-v2 Addendum
+
+### 40.1 — Context
+
+The independent G1-equivalent adversarial review of `campaigns/A5-pipeline-wiring/G0-design.md`
+(commissioned per Decision C) is complete: **PASS WITH DISCLOSED GAPS**.
+Matching the same discipline Decision B established -- do not leave real
+review evidence uncommitted -- the review itself is now committed as
+`campaigns/A5-pipeline-wiring/G1-review.md`, not merely narrated here.
+Council then approved commissioning the addendum G1 recommended, produced
+directly as `campaigns/A5-pipeline-wiring/G0-design-v2.md`.
+
+### 40.2 — What G1 actually did and found
+
+Not a prose critique: a real scratch implementation of the derivation
+table was run against all 20 verdict x outcome combinations (7 correctly
+accepted, 13 correctly rejected); `evaluate_cycle()` and
+`run_coordinator_cycle()` were driven live against real SQLite-backed
+`DecisionLedger`/`CampaignStateStore`, reproducing every claimed state;
+`tests/test_coordinator.py` was re-run (21/21). Claims about
+`core/coordinator.py` already implementing part of AUTHORITY, `PARK`'s
+exact trigger condition, and `translate_plan_to_steps()`'s safety for
+reuse were all independently confirmed exact.
+
+Two real gaps found via live adversarial probes, not review of prose:
+
+- **Gap 1**: a genuinely reproduced double-authorization race -- a
+  continuous loop calling `run_planning_cycle()` directly (as
+  `G0-design.md` recommended) has no synchronization with a concurrent
+  external `/route`-triggered `run_coordinator_cycle()` call on the same
+  `objective_id`; both independently commit separate plan rows. Neither
+  `IdempotencyLedger` nor anything else covers this.
+- **Gap 2**: the design's claim that A5's `ESCALATE_UNDEFINED`
+  determination is auditably distinguishable from A2's raw
+  `ValidationOutcome.ESCALATE` signal has no implementing mechanism --
+  the actual persisted `a2-audit:*` payload is A2's raw value, unadorned.
+
+A third finding was an adjudication, not a gap: the design's own
+`WITHHELD` open question was resolved by G1 using the design's own
+stage-ordering argument, applied more consistently than the design itself
+had applied it.
+
+### 40.3 — What the addendum (G0-design-v2.md) does
+
+- **Gap 3 (WITHHELD) -- closed**: adopts G1's resolution outright.
+  `WITHHELD` is a fourth, pre-PLANNER-OUTCOME procedural state, not one
+  of the three closed outcomes.
+- **Gap 1 (concurrency race) -- dispositioned, not solved**: explicitly
+  named as a blocking dependency for the still-unbuilt §6 continuous-
+  cycle increment, using the identical pattern already established for
+  the `RECOVER` leg's dependency on Decision D. The original
+  coordinator-bypass recommendation is not withdrawn, but its "rejected
+  alternative" framing for routing through `coordinator.py` is downgraded
+  to "deferred pending §6's synchronization disposition" -- not
+  foreclosed. Inventing a fix was explicitly declined as outside a narrow
+  addendum's proper scope.
+- **Gap 2 (ESCALATE audit differentiation) -- closed via principle, not
+  full schema**: specifies that the differentiation is produced by the
+  not-yet-built PLANNER OUTCOME layer writing its own new record citing
+  A2's existing audit entry -- never by modifying `core/planner.py`'s
+  frozen `_audit()` payload. The exact record schema is deliberately left
+  to whichever future increment implements that layer, since over-
+  specifying it now would exceed this addendum's narrow scope.
+
+No production file was modified by either the G1 review or the addendum.
+`core/a5_gate.py`, `core/coordinator.py`, `core/planner.py`, and
+`A5_CONTRACT.md` are all verified byte-identical to before this work.
+
+### 40.4 — Authorization boundary, restated
+
+A5 remains NOT AUTHORIZED. A5 IMPLEMENTATION remains STOPPED. M8 remains
+NOT STARTED. A PASS-with-disclosed-gaps G1 verdict, and this addendum
+closing those gaps, do not authorize G2 implementation on their own --
+per §32/§34, human Council authorization remains separately required, and
+the addendum itself names further undesigned prerequisites (§6's
+synchronization disposition, the ESCALATE record schema) before any G2
+work on this pipeline could even be scoped.
+
+### 40.5 — Governance state after this entry
+
+```
+Decision A: APPROVED (§36.2)
+Decision B: APPROVED AND CLOSED (§37)
+Decision C: APPROVED, commissioned -- G0 design (§38) + G1 review (PASS WITH DISCLOSED GAPS, campaigns/A5-pipeline-wiring/G1-review.md) + G0-design-v2 addendum closing all three gaps (campaigns/A5-pipeline-wiring/G0-design-v2.md); §6 (continuous-cycle mechanics) remains the next, undesigned increment, now carrying two named blocking dependencies
+Decision D: APPROVED, commissioned -- G0 design produced for the RecoveryGuard sub-problem only (§39); RecoveryAuthorizer/BlastRadius sub-problem remains fully open
+F4: PARTIALLY CLOSED -- ACCEPTED AS BOUNDED, DISCLOSED RESIDUAL RISK
+F2: OPEN -- implementation-time obligation, not a blocker
+Decision 4: RESOLVED -- ACCEPT PARTIAL CLOSURE
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
