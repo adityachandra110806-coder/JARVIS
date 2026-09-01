@@ -5151,3 +5151,47 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 36. Session Update — 2026-09-01 — Council Decisions A and D Approved (B and C Still Pending)
+
+### 36.1 — Context
+
+Following the §30 readiness audit (recorded implicitly across §34-35's evidence trail) and an independent Fable 5 review of the four resulting Council questions (A: F2 contractual weight; B: Decision 4 provenance sufficiency; C: bounded A5 design commission; D: A4 recovery-admission prerequisite), the human Council reviewed that independent recommendation and explicitly approved Decisions A and D. Decisions B and C were not addressed this turn and remain open.
+
+### 36.2 — Decision A: APPROVED — F2 is NOT a precondition to A5 implementation authorization
+
+F2 (no exactly-once ownership of eligibility evaluation across concurrent independent loops) is confirmed as an explicit **implementation-time obligation**, not a pre-authorization blocker. This follows the independent reviewer's reading of `A5_CONTRACT.md` §25's own restrained language ("this contract does not resolve it here") against §23's explicit "blocking dependency" language for the A4 gap -- a deliberate textual distinction, not an oversight.
+
+**Binding condition attached to this approval, per the independent reviewer's own recommendation and adopted here:** any future A5 implementation's initial scope must be **explicitly bounded to single-loop operation per `objective_id`** -- nothing in this repository runs concurrent independent loops today, so this is the "smallest implementation surface" `A5_CONTRACT.md` §31 already requires, not an invented workaround. That scope-bound must itself be stated explicitly in whatever design/implementation authorization eventually follows -- per §14's bright-line rule, it may not be assumed silently. F2 remains open and must still be addressed before any implementation scope is widened beyond single-loop operation.
+
+### 36.3 — Decision D: APPROVED — A4 recovery-admission persistence work is commissioned
+
+The separate A4-owned recovery-admission cumulative-state persistence gap (`A5_CONTRACT.md` §23) is commissioned to proceed, independent of and not sequenced behind Decisions A/B/C -- confirmed by the independent reviewer to have no dependency relationship with them.
+
+**This commissioning does NOT itself authorize or perform any implementation.** `core/recovery_authorization.py` and the `RecoveryAuthorizer`/`RecoveryGuard` machinery in `infrastructure/guards.py` are among the 14 frozen M7-era safety/execution files. Per the independent reviewer's explicit scoping note, adopted here: this work must proceed through the same G0 (design) -> G1 (independent design review) -> G2 (implementation) -> G3 (independent implementation review) discipline `campaigns/A5-campaign-identity/` already established in this repository -- not as an ad-hoc patch to a frozen file. No G0 design has been produced by this commissioning; that remains a separate, future step.
+
+### 36.4 — Decisions B and C: still PENDING
+
+Not addressed by this approval. Recorded here so the next session does not conflate "A and D approved" with "all four resolved":
+
+- **Decision B** (Decision 4 provenance sufficiency) -- the independent reviewer recommended committing a retroactive artifact (with actual experiment code/output, not just the resulting statistic) to bring the `a5_gate.py`/`eligibility_streak.py` review record up to the standard `campaigns/A5-campaign-identity/` already set. Not yet decided.
+- **Decision C** (bounded A5 design commission) -- the independent reviewer recommended proceeding, with pipeline-wiring design treated as safe to draft now and the event-class taxonomy treated as a distinct sub-track requiring explicit human/operator ratification before being used as authoritative input. Not yet decided.
+
+### 36.5 — Authorization boundary, restated
+
+**A5 implementation remains NOT AUTHORIZED.** Approving Decisions A and D changes the governance record about what F2 requires and commissions future A4-scoped work -- it authorizes neither A5 implementation, nor A4 implementation, nor M8. No code was written or modified as part of this approval. A5 IMPLEMENTATION remains STOPPED. M8 remains NOT STARTED.
+
+### 36.6 — Governance state after this entry
+
+```
+Decision A (F2 contractual weight): APPROVED -- F2 is an implementation-time obligation, not a pre-authorization blocker, conditional on single-loop-per-objective initial scope
+Decision B (Decision 4 provenance): PENDING
+Decision C (bounded A5 design commission): PENDING
+Decision D (A4 recovery-admission prerequisite): APPROVED -- commissioned, to proceed via G0->G1->G2->G3 discipline, no design yet produced
+F4: PARTIALLY CLOSED -- ACCEPTED AS BOUNDED, DISCLOSED RESIDUAL RISK
+F2: OPEN -- now explicitly classified as an implementation-time obligation (§36.2), not a blocker
+Decision 4: RESOLVED -- ACCEPT PARTIAL CLOSURE
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
