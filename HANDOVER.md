@@ -6531,3 +6531,123 @@ Previous CAS/self-transition mutex pattern: DISQUALIFIED
 Decision D: UNCHANGED
 M8: NOT STARTED
 ```
+
+## 52. Session Update — 2026-09-02 — Decision D, RecoveryAuthorizer leg: Gap B CLOSED after three failed design attempts, fourth independently PASSES
+
+### 52.1 Context
+
+A prior static readiness assessment this session characterized the
+RecoveryAuthorizer/BlastRadius persistence leg as "READY WITH DISCLOSED
+GAPS." An independent "same treatment" re-verification
+(`G1-review-v3.md`) refuted that: Gap B's disclosed disposition ("clock-
+skew eviction cannot make an already-exhausted window appear available")
+was found factually false -- a real four-writer scenario produced 20/20
+wrongful `AUTO_APPROVED` verdicts. This opened a four-round design/review
+sub-thread, all committed to `campaigns/A4-recovery-authorizer-persistence/`:
+
+- **`G0-design-v4.md`** (reject-on-skew, anchored to a self-reported
+  high-water mark) -- **`G1-review-v4.md`: FAIL.** Fully defeated by
+  decomposition (a 109-hop ratchet, each hop under tolerance, fully
+  reproduced the original attack). Independently, the same flaw meant it
+  could not distinguish clock skew from an ordinary quiet period between
+  recoveries -- routine, zero-skew gaps were wrongly rejected, and the
+  one call site where that rejection propagates uncaught
+  (`mission_runner.py`'s `_close_recovery` `finally` block) crashes the
+  dispatch subprocess on every attempted recovery. The design's own
+  backward-skew disclosure was also found false.
+- **`G0-design-v5.md`** (never read the injectable `self.clock`;
+  always call `time.time()` directly) -- **`G1-review-v5.md`: PARTIAL
+  FAIL.** `record_recovery()`'s half was genuinely fixed (closed the
+  original attack, the ratchet, routine gaps, backward skew, and
+  survived 35,829 combined calls under contention -- confirmed clean
+  and never revised again). `authorize()`'s half was not:
+  its override computed a trusted timestamp but then delegated to
+  `super().authorize()`, whose frozen implementation
+  (`core/recovery_authorization.py:127-128`) computes its own
+  `now = self.clock()` independently -- reintroducing exactly the
+  injectable-clock dependency the design claimed to remove. Reproduced
+  on two axes: a skewed instance's `authorize()` call wrongly returned
+  `AUTO_APPROVED` against a genuinely exhausted window, and separately
+  bypassed the `allowed_hours` TIME-of-day check.
+- **`G0-design-v6.md`** (fixes `authorize()` via a throwaway,
+  never-shared `RecoveryAuthorizer` snapshot constructed with
+  `clock=lambda: trusted_now`, delegated to instead of `self` --
+  reuses the frozen decision logic verbatim without duplicating it or
+  mutating shared instance state) -- **`G1-review-v6.md`: PASS.**
+  Both attacks that broke v5's `authorize()` closed at 0/100 each. Full
+  regression sweep across every attack this sub-thread accumulated
+  (original scenario, ratchet, routine gaps, backward skew, real
+  threaded contention) clean across roughly 70,000 combined calls. The
+  design's own two self-flagged uncertainties -- whether the redundant
+  trim is a true no-op, and whether snapshot construction introduces a
+  new Gap-E-shaped contention effect -- were independently verified
+  directly (structurally confirmed no-op; construction cost ~0.324
+  microseconds, negligible; the A/B contention test reproduced Gap E's
+  already-known numbers exactly, attributable to existing SQLite
+  contention, not the new construction). The review also empirically
+  proved *why* the rejected alternative (mutating `self.clock`) would
+  have been wrong: a forced-interleaving test showed genuine
+  cross-thread contamination under that approach, which the snapshot
+  approach is structurally immune to.
+
+### 52.2 — One new, unrelated finding
+
+`G1-review-v6.md` found that sharing a single `PersistentRecoveryAuthorizer`
+instance (and therefore one `CampaignStateStore`/SQLite connection)
+across OS threads crashes with `sqlite3.ProgrammingError` (SQLite
+objects are thread-confined; `CampaignStateStore.__init__` does not pass
+`check_same_thread=False`). This is a property of the shared, unmodified
+`CampaignStateStore` primitive itself -- present identically in every
+version of this leg since v2, unrelated to Gap B's clock-trust question.
+Production's actual wiring (a fresh `Runtime()`, and therefore a fresh
+authorizer instance, per step-dispatch process, never shared across
+threads) already satisfies the constraint this implies. Named here as a
+documentation item for any future implementer, not a blocker.
+
+### 52.3 — Disposition
+
+**Gap B is CLOSED, both legs (`record_recovery()` and `authorize()`),
+via `G0-design-v6.md`'s mechanism, independently confirmed by
+`G1-review-v6.md`.** Gap A remains closed (independently re-confirmed
+three times total across this leg's history). Unchanged, still open: Gap
+E (disclosed, conservative-direction, concrete retry/backoff bound still
+unspecified); the `CampaignStateStore` cold-start connection race
+(`G1-review-v3.md`, out of this campaign's scope); genuine host-level OS
+clock correctness and multi-host deployment (named, permanent limitation
+of any purely application-layer mechanism, not this campaign's authority
+to close). The RecoveryGuard leg (the sibling half of Decision D,
+`campaigns/A4-recovery-admission-persistence/`) is unaffected by this
+entry and remains where it was: its own v2 design has never received an
+independent review.
+
+No production file was modified anywhere in this sub-thread.
+`core/recovery_authorization.py`, `core/mission_runner.py`,
+`core/route_entrypoint.py`, `core/bootstrap.py`,
+`infrastructure/guards.py`, and `core/campaign_state.py` remain
+byte-identical to before this work throughout all four rounds.
+
+### 52.4 — Authorization boundary, restated
+
+A5 overall remains PARTIALLY AUTHORIZED -- §6 ONLY. A5 full
+implementation remains NOT AUTHORIZED. This entry closes a design-level
+gap on one leg of one still-unauthorized future component (Decision D);
+it does not authorize, and must not be read as authorizing,
+implementation of anything in this campaign. M8 remains NOT STARTED.
+
+### 52.5 — Governance state after this entry
+
+```
+§6 concurrency architecture: G1 PASS WITH DISCLOSED GAPS
+§6 implementation: COMPLETE, merged (830dfa6)
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+A5 full implementation: NOT AUTHORIZED
+Decision D, RecoveryAuthorizer/BlastRadius leg: Gap A CLOSED, Gap B CLOSED (both legs, G0-design-v6.md / G1-review-v6.md PASS), Gap E OPEN (disclosed, bound unspecified); design-reviewed, implementation not authorized
+Decision D, RecoveryGuard leg: UNCHANGED -- own v2 design still awaiting its first independent review
+CampaignStateStore cold-start race: DISCLOSED, OUT OF SCOPE, NOT FIXED
+CampaignStateStore cross-thread-sharing constraint: NEWLY NAMED, satisfied by current production wiring, documentation item only
+Genuine host-level clock correctness / multi-host deployment: NAMED PERMANENT LIMITATION
+Coordinator Tier-3 default: OPEN / INTENTIONAL SAFETY INVARIANT / NO BYPASS AUTHORIZED
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+Previous CAS/self-transition mutex pattern: DISQUALIFIED
+M8: NOT STARTED
+```
