@@ -6418,3 +6418,116 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 51. Session Update — 2026-09-02 — A5 §6 Continuous-Cycle Driver: COMPLETE (implemented, independently reviewed twice, merged)
+
+### 51.1 Context
+
+Council authorized §6-only implementation of the reviewed
+execution-ownership architecture (§50). Implementation, an
+implementer-side self-audit checkpoint, two independent post-
+implementation adversarial reviews (fresh model instances, no shared
+memory, real threaded attacks against real code), and a Council
+ACCEPT & MERGE decision all followed in this same session. This entry
+records closure only.
+
+### 51.2 — What was implemented
+
+`core/continuous_cycle.py` (new): the §6 driver. No new
+execution-ownership primitive -- a repeated caller of
+`core.coordinator.run_coordinator_cycle()` (AUTHORITY + atomic
+occupancy/mission-identity publication, unmodified) and
+`core.route_entrypoint.run_one_step()` (unmodified) -- relying on the
+existing, frozen `IdempotencyLedger.claim()` for EXECUTE-level
+collision arbitration. `core/idempotency.py`: narrowly scoped
+`IdempotencyLedger.__init__()` cold-open hardening (bounded retry of
+the whole open-and-initialize sequence; the authorized `timeout=30.0`
+-only approach was tested and found insufficient before this fix was
+built). 18 new tests (`tests/test_continuous_cycle.py`,
+`tests/test_idempotency.py`). Full record:
+`campaigns/A5-continuous-cycle/IMPLEMENTATION-RECORD.md`.
+
+### 51.3 — Independent reviews (two, both PASS WITH DISCLOSED GAPS)
+
+Both performed by fresh model instances with no memory of the
+implementing session, each re-deriving every architectural and
+atomicity claim from real source and building its own real threaded
+adversarial harnesses (never mocking `sqlite3`, `CampaignStateStore`,
+`IdempotencyLedger`, or `MissionRunner`) rather than trusting the prior
+pass's account.
+
+Round 1: 215 real trials across cold-open (up to 40 threads), EXECUTE
+collision (targeted-immediately-after, targeted-mid-dispatch, natural
+scheduling, and a cross-code-path attack against a simulated `/route`
+consumer), crash/recovery, kill-switch propagation, and the Tier-3
+firewall. Zero safety-relevant failures.
+
+Round 2 (this session's final independent pass): reconfirmed all of
+the above with its own fresh harnesses plus explicit fault injection
+at each stage of the cold-open sequence (connect/WAL/schema), and
+found one new, non-blocking correctness finding neither prior pass
+surfaced: frozen `read_handoff()` raises an uncaught `AttributeError`
+(not the documented `MalformedHandoff`) for one specific malformed
+non-dict payload shape. Execution still fails closed in that case (0
+dispatches across all 5 malformed-payload trials) -- the signal is
+merely inconsistent with the module's own documented contract. This
+exists identically in `/route`'s own consumption path; not introduced,
+exacerbated, or newly reachable by this commit. Named for a future,
+separately authorized `coordinator.py` hardening pass -- not fixed
+here.
+
+Both rounds independently reproduced the full hermetic suite clean:
+814 passed, 0 failed.
+
+### 51.4 — Council decision and merge
+
+Council selected ACCEPT & MERGE. Merged `a5-s6-continuous-cycle-driver`
+into `master` via an explicit merge commit: **`830dfa6`**. Frozen-file
+boundary re-verified empty against the merge (`core/coordinator.py`,
+`core/route_entrypoint.py`, `core/mission_runner.py`, `core/a5_gate.py`,
+`core/autonomy.py`, `core/plan_safety.py`, `infrastructure/guards.py`,
+`A5_CONTRACT.md` all byte-identical to pre-merge `master`). Post-merge
+full hermetic suite on `master`: **814 passed, 2 skipped, 5 deselected,
+0 failed.** Working tree clean.
+
+### 51.5 — Disclosed, non-blocking findings (not fixed, not fixed by this closure either)
+
+1. `read_handoff()` malformed-payload exception-type inconsistency
+   (§51.3) -- pre-existing, frozen code, fails closed regardless.
+2. Implementation self-report claimed 19 tests; actual count is 18
+   (13 + 5) -- documentation-only.
+3. `campaign_state.py`'s `__init__()` shows the same class of cold-open
+   sensitivity `idempotency.py` had, under heavy load -- disclosed,
+   correctly left out of the §6-only authorization boundary.
+
+### 51.6 — Authorization boundary, restated
+
+This merge does not constitute authorization for full A5
+implementation, full A5 activation, production deployment, M8, or any
+A5 component not explicitly covered by the §6 authorization. F2
+remains OPEN and unresolved. Coordinator-originated Tier-3 behavior
+remains an intentional safety invariant -- no bypass authorized.
+Decision D remains unchanged. The previously disqualified
+CAS/self-transition execution-mutex pattern remains permanently
+disqualified. The next A5 component requires its own separate
+readiness review, governance review, and authorization before any
+implementation begins.
+
+### 51.7 — Governance state after this entry
+
+```
+§6 concurrency architecture: G1 PASS WITH DISCLOSED GAPS
+§6 architecture authorization: APPROVED
+§6 implementation: ACCEPTED
+§6 merge: COMPLETE -- 830dfa6
+A5 §6 continuous-cycle driver: COMPLETE
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+A5 full implementation: NOT AUTHORIZED
+Idempotency cold-open race: HARDENING IMPLEMENTED
+Coordinator Tier-3 default: OPEN / INTENTIONAL SAFETY INVARIANT / NO BYPASS AUTHORIZED
+read_handoff() malformed-payload exception: PRE-EXISTING / NON-BLOCKING / FUTURE SEPARATE HARDENING
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+Previous CAS/self-transition mutex pattern: DISQUALIFIED
+Decision D: UNCHANGED
+M8: NOT STARTED
+```
