@@ -6269,3 +6269,152 @@ A5: NOT AUTHORIZED
 A5 IMPLEMENTATION: STOPPED
 M8: NOT STARTED
 ```
+
+## 50. Session Update — 2026-09-02 — §6 Architecture Feasibility G1: PASS WITH DISCLOSED GAPS
+
+### 50.1 Context
+
+A fresh, independent G1 adversarial review was performed against
+`G0-execution-ownership.md`. The review was required to verify the
+design against real repository primitives rather than prose claims and
+to exercise the proposed architecture under real concurrency.
+
+The first review attempt terminated because of an external API/session
+rate limit. A retry subsequently encountered a connection-loss error.
+Neither produced a verdict or finding. The review was then resumed and
+completed successfully.
+
+### 50.2 — Result: PASS WITH DISCLOSED GAPS
+
+The completed G1 review independently verified the principal
+architectural claims in `G0-execution-ownership.md`.
+
+Verified against real source:
+
+- `run_coordinator_cycle()` couples occupancy acquisition and
+  mission-id/handoff publication in the same atomic write.
+- A losing concurrent coordinator caller therefore cannot publish its
+  own mission identity.
+- `run_coordinator_cycle()` currently has no production caller;
+  repository search found only tests and campaign/document references.
+- `IdempotencyLedger.claim()` provides the required single-writer
+  atomic claim behavior.
+- `step_payload()` is deterministic and contains neither caller
+  identity nor timestamp.
+- Dispatch occurs only after successful idempotency claim and remains
+  coupled to the same lease token through completion.
+- `run_one_step()` is the `/route`-side MissionRunner
+  construction/execution path and is callable in-process.
+- `/route` §2A consumes the mission identity and steps from the
+  handoff.
+- Coordinator-originated steps default to Tier-3 and therefore cannot
+  execute unattended without an approver; this was confirmed live even
+  at maximum autonomy.
+- `RecoveryGuard` is not engaged for coordinator-originated steps
+  because no `service` field is assigned.
+
+### 50.3 — Adversarial evidence
+
+The reviewer performed 130 real trials across five attack classes
+using actual repository primitives.
+
+Results:
+
+- 6-thread barrier-synchronized `run_coordinator_cycle()` races: 20/20
+  produced exactly one published mission and zero leaked losers into
+  `read_handoff()`.
+- Release/reacquisition collision: 20/20 clean.
+- Concurrent EXECUTE of the identical published mission through two
+  independent real MissionRunner/IdempotencyLedger connections: 20/20
+  produced exactly one real dispatch; the other caller correctly
+  escalated.
+- Crash during claim before completion/failure: recovery returned
+  `ESCALATE/VERIFY_FIRST`, never `RUN`.
+- Natural untargeted scheduling at both relevant boundaries: 25/25
+  clean at each boundary.
+
+Total: 130 trials, zero failures on the five named architectural
+attacks.
+
+This is the first §6 design in the campaign to survive the required
+adversarial concurrency testing.
+
+### 50.4 — Newly discovered disclosed gap
+
+G1 identified one additional residual risk not previously disclosed by
+the design:
+
+`IdempotencyLedger.__init__()` does not use a fail-closed SQLite
+connection timeout when two callers concurrently perform the
+first-ever cold-open of a not-yet-existing `jarvis_intent.db`.
+
+The reviewer reproduced `sqlite3.OperationalError: database is locked`
+in 7/10 fresh cold-open races.
+
+This is a real implementation-level failure mode: instead of returning
+a controlled HALT/DENIED-style outcome, the initialization race can
+currently raise an uncaught database-lock exception.
+
+The issue is limited to the concurrent first-open/cold-deployment
+condition. It does not invalidate the verified atomic `claim()`
+behavior once the ledger is operational.
+
+The repository already uses explicit SQLite connection timeouts in
+`campaign_state.py` and `decision_ledger.py`; `idempotency.py`
+currently does not.
+
+Record this as a disclosed residual risk. Do not silently remediate it
+in this entry.
+
+### 50.5 — Architectural disposition
+
+Section 6 concurrency is no longer blocked by the previously attempted
+CAS/self-transition designs.
+
+The evidence supports the following architectural conclusion:
+
+The correct abstraction is not a new cross-runner mutex. Continuous A5
+should converge on the existing coordinator/handoff execution
+architecture rather than independently recreate the occupancy and
+authority boundary.
+
+The candidate architecture remains DESIGN ONLY and requires its own
+governance authorization before any implementation or production
+caller is introduced.
+
+The following remain explicit:
+
+1. No new execution-ownership primitive is proposed.
+2. `CampaignStateStore.transition()` must not be reused as an
+   execution mutex.
+3. The existing `run_coordinator_cycle()` production-caller boundary
+   has not yet been authorized.
+4. The coordinator-originated Tier-3 default remains an unresolved
+   obstacle to unattended continuous execution.
+5. The newly discovered IdempotencyLedger cold-open race remains a
+   disclosed residual risk and is not closed by this G1.
+6. Decision D remains unchanged.
+
+### 50.6 — Authorization boundary
+
+A5 remains NOT AUTHORIZED.
+
+A5 IMPLEMENTATION remains STOPPED.
+
+M8 remains NOT STARTED.
+
+No production code was modified by the G1 review.
+
+### 50.7 — Governance state
+
+```
+Decision C: G1 of G0-execution-ownership.md = PASS WITH DISCLOSED GAPS
+Section 6 concurrency: candidate architecture survives adversarial review; governance authorization still required before implementation
+Previous CAS/self-transition-as-execution-mutex pattern: DISQUALIFIED
+New IdempotencyLedger cold-open database-lock race: DISCLOSED RESIDUAL RISK -- OPEN
+Coordinator-originated Tier-3 default: OPEN
+Decision D: unchanged
+A5: NOT AUTHORIZED
+A5 IMPLEMENTATION: STOPPED
+M8: NOT STARTED
+```
