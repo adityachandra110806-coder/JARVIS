@@ -6651,3 +6651,101 @@ F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 Previous CAS/self-transition mutex pattern: DISQUALIFIED
 M8: NOT STARTED
 ```
+
+## 53. Session Update — 2026-09-02 — Governing Charter adopted; RecoveryGuard G0-v3 reviewed (PASS WITH DISCLOSED GAPS); first Council Decision Record (CR-001): Decision D NOT YET AUTHORIZED, G-STRUCT-1 OPEN
+
+### 53.1 — Governing charter
+
+The human supplied a formal "JARVIS -- Governed Autonomy Campaign Charter"
+(Council -> Claude -> Codex -> Fablefy roles, Decision Record protocol,
+gap-disposition taxonomy, three-verdict review model, authority matrix)
+and attested it as the active governing charter for CAMPAIGN_ID
+JARVIS-A5-CAMPAIGN. Attestation recorded: CHARTER_HASH
+43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a
+(SHA-256 of the transcribed charter text; the charter was supplied as
+chat text, not a file, so byte-identity to any original source cannot
+be cryptographically proven -- disclosed, not hidden). Connectivity
+verified: no ChatGPT Council mechanism was initially connected
+(`COUNCIL_UNAVAILABLE` recorded per charter §41); no dedicated Codex
+worker existed beyond a stray empty file. The human then authenticated
+and connected a real OpenAI Codex CLI (v0.147.0, model `gpt-5.6-sol`,
+ChatGPT auth) and explicitly directed it be designated **Council** for
+this campaign -- an explicit human authority-model change, valid per
+the charter's own §1.1 (only the human may "authorize changes to the
+authority model itself").
+
+### 53.2 — RecoveryGuard G0-design-v3.md: first independent review
+
+Commissioned as `JARVIS-A5-CAMPAIGN-TRACK_A-RECOVERYGUARD-G1-v3` (Fable
+5, per this session's established independent-review practice, since
+the newly-connected Codex declined this specific task -- see 53.3).
+**Verdict: PASS_WITH_DISCLOSED_GAPS.** All three severe defects
+`campaigns/A4-recovery-admission-persistence/G1-review-v2.md` found
+(24h reservation-lease leak, lost cooldown/window state, same-process
+staleness) confirmed genuinely closed under real re-attack (24 attacks,
+real threads, real `CampaignStateStore`/`RecoveryReservationStore`, one
+simulated crash). Three new, disclosed, non-blocking gaps found:
+G-STRUCT-1 (no atomic boundary between the reservation-lease authority
+and the counter-persistence authority; a crash between them leaves an
+unreconciled, permanently-held lease -- fails safe/over-denies, no
+reconciliation path exists anywhere in the campaign); G-LOCKED-RESET
+(`_locked` silently resets on sync, due to a frozen-dataclass field
+asymmetry, currently non-exploitable since the real defense runs
+through the DB-backed reservation store independently); G-CAS-CAPACITY
+(`begin_attempt()`'s bounded retry is reachable under realistic
+contention, fails safe into a clean `BLOCKED`, confirmed by tracing the
+real `mission_runner.py` handler). Full report and harness paths in the
+session record; no repository file was modified.
+
+### 53.3 — Codex-as-reviewer attempt: blocked by Codex's own moderation, not a finding
+
+A parallel commission asking the newly-connected Codex to independently
+re-review the same design using adversarial/attack-framed language was
+blocked twice by OpenAI's own content-safety filter
+("flagged for possible cybersecurity risk") before reading a single
+file. No repository access occurred; nothing was modified. Recorded per
+charter §9 (Tooling Capability Gate) as a capability failure, not a
+technical finding -- the Fable-5 review above stands as the operative
+G1 result for this gate.
+
+### 53.4 — First Council Decision Record
+
+Council Request `JARVIS-A5-CAMPAIGN-CR-001` (evidence packet: both
+Decision D legs' full gap histories) submitted to the newly-designated
+Council (same Codex/ChatGPT connection, governance framing rather than
+adversarial framing -- completed without moderation issue this time).
+
+```
+DECISION_ID: JARVIS-A5-CAMPAIGN-CR-001-DEC-1
+DECISION: B -- Decision D is NOT ready for implementation authorization.
+GAP_DISPOSITIONS:
+  G-STRUCT-1: OPEN -- an indefinite operational lockout with no reconciliation conflicts materially with unattended continuous-operation purpose; not acceptable as an unbounded residual, despite being conservative-direction.
+  G-LOCKED-RESET: ACCEPTED_RESIDUAL_RISK -- not safety-authoritative; the durable reservation store independently enforces the relevant exclusion.
+  G-CAS-CAPACITY: ACCEPTED_RESIDUAL_RISK -- bounded, fails into the existing generic error handler, conservative-direction availability risk only.
+CONDITIONS: Before Decision D returns for implementation authorization, RecoveryGuard must specify a bounded recovery mechanism for the cross-store crash window (atomic boundary, compensating transaction, or deterministic reconciliation) and receive its own independent adversarial review re-testing crashes at each inter-store boundary plus the previously-passing scenarios.
+ISSUED_AT: 2026-09-02T22:27:20+05:30
+```
+
+Full evidence packet and decision text preserved outside the repository
+(scratch directory, this session); reproducible on request.
+
+### 53.5 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D remains NOT
+AUTHORIZED for implementation (now on an explicit Council record, not
+merely an absence of authorization). No production file was modified
+by any action in this entry. M8 remains NOT STARTED.
+
+### 53.6 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED (OpenAI Codex CLI / ChatGPT auth, human-designated) -- first Decision Record issued (CR-001-DEC-1)
+Codex (Worker): CONNECTED, functional; adversarial-review framing blocked by its own moderation, governance framing not
+Decision D, RecoveryAuthorizer/BlastRadius leg: Gap A CLOSED, Gap B CLOSED, Gap E OPEN (disclosed) -- unchanged
+Decision D, RecoveryGuard leg: G0-design-v3.md reviewed, PASS WITH DISCLOSED GAPS; G-STRUCT-1 OPEN (Council), G-LOCKED-RESET ACCEPTED_RESIDUAL_RISK (Council), G-CAS-CAPACITY ACCEPTED_RESIDUAL_RISK (Council)
+Decision D overall: NOT AUTHORIZED FOR IMPLEMENTATION (Council CR-001-DEC-1) -- pending a G-STRUCT-1 reconciliation design + its own independent review
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
