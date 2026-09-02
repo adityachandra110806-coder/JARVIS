@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import secrets
 import sqlite3
 import time
@@ -116,14 +117,82 @@ class ClaimResult:
     note: str = ""
 
 
+#: Cold-open hardening (A5 §6 implementation, see
+#: campaigns/A5-continuous-cycle/G1-review-execution-ownership.md and
+#: IMPLEMENTATION-RECORD.md). Bounded, not infinite -- a persistent failure
+#: after this many attempts is a real environment problem (e.g. the file's
+#: directory does not exist or is not writable) and must surface, not spin
+#: forever pretending to fail closed while never actually raising.
+_COLD_OPEN_MAX_ATTEMPTS = 6
+
+
 class IdempotencyLedger:
     def __init__(self, db_path: str = "jarvis_intent.db"):
-        self.conn = sqlite3.connect(db_path, isolation_level=None)
-        self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.executescript(SCHEMA)
-        self._migrate_lease_columns()
+        self.conn = self._open_with_retry(db_path)
 
-    def _migrate_lease_columns(self) -> None:
+    @staticmethod
+    def _open_with_retry(db_path: str) -> sqlite3.Connection:
+        """Open a connection, switch it to WAL, create the schema, and run
+        the additive lease-column migration -- retrying the WHOLE
+        sequence, not just the connect, on a lock collision.
+
+        `timeout=30.0` (matching the extended SQLite busy-timeout every
+        sibling durable-state module already uses --
+        `core/campaign_state.py`, `core/decision_ledger.py`,
+        `infrastructure/guards.py`) is necessary but, empirically, NOT
+        sufficient here: an independent G1 adversarial review
+        (campaigns/A5-continuous-cycle/G1-review-execution-ownership.md)
+        found that two callers racing to cold-open a not-yet-existing db
+        file still raised `sqlite3.OperationalError: database is locked`
+        even with `timeout=30.0` alone (11/15 trials, re-verified directly
+        during this implementation) -- worse than the 5.0s Python default's
+        own 4/10-7/10 rate, not better. `PRAGMA journal_mode=WAL`'s
+        exclusive mode-switch lock does not appear to fully participate in
+        sqlite3's ordinary busy-handler retry on this platform. A bounded
+        retry of the entire open-and-initialize sequence is the actual fix
+        -- not a timeout value alone.
+
+        `_migrate_lease_columns()` is deliberately run INSIDE this same
+        retried block, not as a separate unprotected step after this
+        method returns. It was originally separate; a full hermetic test
+        run under real system load (many other tests' processes/threads
+        competing for CPU) found that letting more racing threads survive
+        the earlier lock collision let them reach
+        `_migrate_lease_columns()`'s own pre-existing, independently racy
+        check-then-act (`PRAGMA table_info` then `ALTER TABLE ADD COLUMN`,
+        no `IF NOT EXISTS` in SQLite) concurrently, producing `duplicate
+        column name: lease_token`. This was not reachable before this fix,
+        because the earlier, unprotected connect+WAL+schema race almost
+        always failed FIRST -- fixing that race was what exposed this
+        second, previously-latent one underneath it. Never reproduced
+        against an already-existing ("warm") ledger file, and has no
+        bearing on `claim()`'s own already-verified atomicity, which only
+        ever runs against a connection that already survived this method.
+        """
+        last_exc: Optional[sqlite3.OperationalError] = None
+        conn: Optional[sqlite3.Connection] = None
+        for attempt in range(_COLD_OPEN_MAX_ATTEMPTS):
+            try:
+                conn = sqlite3.connect(db_path, isolation_level=None, timeout=30.0)
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.executescript(SCHEMA)
+                IdempotencyLedger._migrate_lease_columns(conn)
+                return conn
+            except sqlite3.OperationalError as exc:
+                last_exc = exc
+                if conn is not None:
+                    conn.close()
+                    conn = None
+                # Bounded exponential backoff with jitter -- short enough
+                # that a genuine cold-open collision (a one-time,
+                # first-ever-open event) resolves in well under a second
+                # total across all attempts, per the same trial data.
+                time.sleep(0.05 * (2 ** attempt) + random.uniform(0, 0.02))
+        assert last_exc is not None  # loop always raises or returns
+        raise last_exc
+
+    @staticmethod
+    def _migrate_lease_columns(conn: sqlite3.Connection) -> None:
         """Additive schema migration for the Blocker 1 claim()/lease fix.
         SQLite's ALTER TABLE ADD COLUMN has no IF NOT EXISTS, so existing
         columns are inspected first -- idempotent whether this runs against
@@ -131,12 +200,18 @@ class IdempotencyLedger:
         pre-fix row (created by begin(), or by a pre-migration claim) has
         lease_token=NULL, which complete()/fail()'s `lease_token IS ?`
         comparison treats correctly as "no token to check" rather than
-        "never matches" (plain `=` would never match a NULL column)."""
-        existing_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(execution_intent)")}
+        "never matches" (plain `=` would never match a NULL column).
+
+        Static (takes `conn` explicitly, not `self.conn`) so
+        `_open_with_retry()` can call it on its own local connection,
+        inside the same retried block, before that connection is ever
+        assigned to `self.conn` -- see that method's docstring for why
+        this must not run as a separate, unprotected step."""
+        existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(execution_intent)")}
         if "lease_token" not in existing_cols:
-            self.conn.execute("ALTER TABLE execution_intent ADD COLUMN lease_token TEXT")
+            conn.execute("ALTER TABLE execution_intent ADD COLUMN lease_token TEXT")
         if "lease_expires_at" not in existing_cols:
-            self.conn.execute("ALTER TABLE execution_intent ADD COLUMN lease_expires_at REAL")
+            conn.execute("ALTER TABLE execution_intent ADD COLUMN lease_expires_at REAL")
 
     # ------------------------------------------------------------------ write
 
