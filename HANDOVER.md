@@ -7833,4 +7833,58 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 68. Session Update — 2026-09-03 — Reconciliation scheduler design produced, independent review commissioned
+
+### 68.1 — Design produced
+
+`campaigns/A4-recovery-admission-persistence/G0-design-reconciliation-scheduler.md`,
+addressing Council `CR-005-DEC-1`'s required conditions. Key
+architectural finding, verified against real source rather than
+assumed: the already-implemented A5 §6 continuous-cycle driver
+(`core/continuous_cycle.py`) does not provide implicit periodicity for
+this problem -- its own docstring states it never engages
+`RecoveryGuard` at all, since coordinator-originated steps never set
+`service`. No existing mechanism in this repository re-attempts a
+failed service's recovery on any bounded schedule today.
+
+Proposed design, in two complementary parts: (1) a new standalone
+`core/reconciliation_sweep.py` entry point (no frozen file modified)
+sweeping the `RecoveryAuthorizer.pre_authorized` service list on a
+fixed interval, calling the already-twice-reviewed `reconcile_service()`
+for each; (2) a durable sweep-liveness heartbeat that a new
+`PersistentRecoveryGuard.may_recover()` override checks, failing
+closed (denying admission) if the heartbeat is missing or stale --
+making it structurally impossible, in code, for the guard to admit
+anything without reconciliation already confirmed alive, satisfying
+Council's integration-sequencing condition without relying on
+deployment discipline alone. Proposes concrete, rationale-backed
+values (`SWEEP_INTERVAL_SECONDS=300`, `RECONCILIATION_GRACE_SECONDS=90`,
+`SWEEP_STALENESS_BOUND_SECONDS=900`), yielding a combined worst-case
+unreconciled-crash bound of ~6.5 minutes under normal sweep operation
+-- a substantial improvement over both the 24h natural-lease-expiry
+fallback and an unbounded lazy-trigger-only approach.
+
+No production file modified. Independent review commissioned (fresh
+Fable-5 instance, no recommendation supplied, in progress).
+
+### 68.2 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D: both legs
+remain production-committed, unchanged. `core/route_entrypoint.py`
+modification remains NOT authorized. This entry is design work only,
+squarely within `CR-005-DEC-1`'s explicit authorization. No production
+file was modified by any action in this entry. M8 remains NOT STARTED.
+
+### 68.3 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-005-DEC-1 govern; no new Council request this entry
+Decision D, RecoveryAuthorizer/BlastRadius leg: unaffected, unchanged from §64 (production-committed)
+Decision D, RecoveryGuard leg: unaffected, unchanged from §59-60 (production-committed). Reconciliation scheduler: design produced, independent review IN PROGRESS. core/route_entrypoint.py modification remains NOT authorized pending that review and a future, separate Council decision.
+Decision D overall: BOTH LEGS PRODUCTION-COMMITTED (standalone). Neither wired into the live daemon.
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
 ```
