@@ -7659,3 +7659,53 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 65. Session Update — 2026-09-03 — G-ROUTEENTRYPOINT-PROPAGATION-1: design for `route_entrypoint.py`'s `ClaimReconciled` handling, per Council's design-only authorization
+
+### 65.1 — Design produced
+
+`campaigns/A4-recovery-admission-persistence/G0-design-route-entrypoint-propagation.md`,
+addressing `G-ROUTEENTRYPOINT-PROPAGATION-1` under `CR-004-DEC-1`'s
+explicit design-and-review-only authorization (actual modification of
+`core/route_entrypoint.py` remains separately unauthorized). Key
+finding from tracing the real, unmodified source: `MissionRunner`
+already exposes a `guard_provider` injection seam
+(`core/mission_runner.py:613`) that `route_entrypoint.py` simply never
+uses -- no frozen file needs a new parameter added. The proposed fix
+is two additive changes to `route_entrypoint.py` alone: (1) pass a
+`guard_provider` constructing `PersistentRecoveryGuard`, (2) add an
+`except ClaimReconciled` clause to `main()` alongside the existing
+`SystemHalted`/`InvalidId` handlers, with a new, distinct exit code
+(6) and a `reconciled: true` JSON key, preserving the module's
+documented "always prints JSON" contract. Traced the full real
+propagation path (`_close_recovery()` -> `run_step()`'s
+`state["dispatched"]`-gated re-raise -> uncaught in `main()`) against
+the live, unmodified `core/mission_runner.py` source. Scoped
+explicitly to exclude wiring the sibling RecoveryAuthorizer leg (not
+requested by `CR-004-DEC-1`).
+
+No production file modified. Independent review commissioned (fresh
+Fable-5 instance, no recommendation supplied, in progress) -- per this
+document's own §6, Council may not authorize actual modification of
+`core/route_entrypoint.py` until that review returns.
+
+### 65.2 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D: both legs
+remain production-committed, unchanged from §64. This entry is design
+work only, squarely within `CR-004-DEC-1`'s explicit authorization; it
+does not authorize, and must not be read as authorizing, any
+modification of `core/route_entrypoint.py`. M8 remains NOT STARTED.
+
+### 65.3 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001/CR-002/CR-003/CR-004-DEC-1 govern; no new Council request this entry
+Decision D, RecoveryAuthorizer/BlastRadius leg: unaffected, unchanged from §64 (production-committed)
+Decision D, RecoveryGuard leg: unaffected, unchanged from §59-60 (production-committed). G-ROUTEENTRYPOINT-PROPAGATION-1: design produced, independent review IN PROGRESS -- core/route_entrypoint.py modification remains NOT authorized pending that review and a future, separate Council decision.
+Decision D overall: BOTH LEGS PRODUCTION-COMMITTED (standalone). Neither wired into the live daemon.
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
