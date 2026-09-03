@@ -7202,3 +7202,85 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 59. Session Update — 2026-09-03 — Decision D, RecoveryGuard leg: implementation independently reviewed, one fidelity gap found and fixed, PRODUCTION-COMMITTED per Council's own condition
+
+### 59.1 — Implementation review: PASS_WITH_DISCLOSED_GAPS
+
+`G1-review-implementation.md` (fresh Fable-5 instance, no
+recommendation supplied) reviewed the actual committed code
+(`infrastructure/persistent_guards.py`, commit `b7bd3b9`), not merely
+the design document. Every core safety claim from the design-level
+review reconfirmed under fresh, independent real-thread/real-SQLite
+attack: no-clobber simultaneous admission (300 trials), all four named
+crash boundaries (400 trials), the `end_attempt()`-vs-reconciler race
+fix (400 trials, 11 genuine races, 0 divergence reproductions), and
+sustained mixed load (1045 claim rows, 0 anomalies at quiescence).
+Frozen files (`infrastructure/guards.py`, `core/campaign_state.py`,
+`core/mission_runner.py`, `core/route_entrypoint.py`,
+`core/bootstrap.py`) confirmed unmodified across the entire commit
+range via `git diff`, not merely at one point in time.
+
+**One real, new finding**: `end_attempt()` was missing the
+`try`/`finally` around release+cleanup that `G0-design-v8.md` §2's
+literal code specifies (the same section citing
+`RecoveryGuard.end_attempt()`'s own convention) -- a release()
+failure alone, not only a bookkeeping failure, could leave instance-
+level claim identity uncleared. Bounded severity (no double-admission,
+no counter divergence), but a real, confirmed divergence between the
+implementation and the already-reviewed design.
+
+### 59.2 — Fixed directly, verified, committed
+
+Fixed in commit `11ef4b3`: restored the `try`/`finally` exactly as
+`G0-design-v8.md` already specified -- this corrects an implementation
+slip against already-authorized design text, not a new design
+decision, so no fresh Council or full design-review cycle was sought
+for it. Docstring corrected to describe the narrower actual trigger.
+Added the Phase-1-to-Phase-2 crash-boundary test the review flagged as
+a coverage gap (distinct from the already-tested after-Phase-2 case)
+and a direct regression test for this fix (forces `release()` to raise,
+confirms instance state is still cleared). Verified: 12/12 repeated
+runs of the full test file (now 13 tests) and a full-suite re-run --
+**827 passed, 2 skipped, 0 failures** (144s). This specific fix was
+not independently re-reviewed as a fresh cycle -- disclosed in
+`G1-review-implementation.md`'s own text, not hidden; left for whoever
+next audits this leg to independently confirm if desired.
+
+### 59.3 — Production commitment
+
+Per Council's own condition on `CR-003-DEC-1` ("must receive
+real-primitive testing and independent review before production
+commitment"), both are now satisfied: `infrastructure/persistent_guards.py`
+is independently reviewed as implemented code (not only as design),
+the one finding that review produced is fixed and re-verified, and the
+full hermetic suite is green. **The RecoveryGuard leg of Decision D is
+now production-committed**, within the scope Council authorized: NOT
+wired into `core/route_entrypoint.py` (no injection seam exists there
+today; per Council's explicit condition, must not be until
+`G-ROUTEENTRYPOINT-PROPAGATION-1` is separately closed).
+
+### 59.4 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D, RecoveryGuard
+leg: G-STRUCT-1 CLOSED, implementation PRODUCTION-COMMITTED (scope:
+standalone `PersistentRecoveryGuard`/`reconcile_service()`, not wired
+into the live CLI entrypoint). Decision D, RecoveryAuthorizer/BlastRadius
+leg: unchanged, still design-only (Gap A CLOSED, Gap B CLOSED, Gap E
+OPEN/disclosed) -- no implementation authorization has been sought or
+given for that leg in this session. All five frozen production files
+remain unmodified. M8 remains NOT STARTED.
+
+### 59.5 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-003-DEC-1 governs; no new Council request this entry
+Decision D, RecoveryAuthorizer/BlastRadius leg: Gap A CLOSED, Gap B CLOSED, Gap E OPEN (disclosed) -- unchanged, still design-only, no implementation authorization sought
+Decision D, RecoveryGuard leg: G-STRUCT-1 CLOSED (Council). IMPLEMENTED and PRODUCTION-COMMITTED (infrastructure/persistent_guards.py, commits b7bd3b9/11ef4b3/40f5ee0) -- implementation independently reviewed (G1-review-implementation.md, PASS_WITH_DISCLOSED_GAPS), one fidelity finding fixed and re-verified, full suite green (827 passed, 0 failures). NOT wired into core/route_entrypoint.py (blocked on G-ROUTEENTRYPOINT-PROPAGATION-1, per Council condition -- this remains the one thing standing between this leg and being reachable from the real CLI).
+Decision D, RecoveryGuard leg, other gaps: G-LOCKED-RESET, G-CAS-CAPACITY, G-ENDATTEMPT-BOOKKEEPING-LEAK-1 all ACCEPTED_RESIDUAL_RISK (Council); G-ROUTEENTRYPOINT-PROPAGATION-1 OPEN (Council), blocks only CLI wiring
+Decision D overall: RecoveryGuard leg production-committed (standalone); RecoveryAuthorizer/BlastRadius leg remains design-only; neither leg wired into the live daemon
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
