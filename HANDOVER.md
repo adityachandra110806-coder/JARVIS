@@ -7106,3 +7106,99 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 58. Session Update — 2026-09-03 — Decision D, RecoveryGuard leg: PersistentRecoveryGuard IMPLEMENTED (first production code for this leg), full suite green, independent review of the implementation commissioned
+
+### 58.1 — Implementation
+
+`infrastructure/persistent_guards.py` (new file, commit `b7bd3b9`)
+implements `campaigns/A4-recovery-admission-persistence/G0-design-v8.md`
+verbatim, per Council's `CR-003-DEC-1` authorization: `PersistentRecoveryGuard`,
+`ClaimReconciled`, `reconcile_service()`, and the §7-disclosed read-only
+external helpers (`_scan_claim_rows`/`_current_owner`). Composes around
+the real, unmodified `infrastructure.guards.RecoveryGuard`/
+`RecoveryReservationStore` and `core.campaign_state.CampaignStateStore`
+-- neither file modified. Not wired into `core/route_entrypoint.py`
+(no injection seam exists there today) -- per Council's explicit
+condition, must not be until `G-ROUTEENTRYPOINT-PROPAGATION-1` is
+separately closed. The known `G-ENDATTEMPT-BOOKKEEPING-LEAK-1` residual
+is implemented exactly as reviewed and Council-accepted, not silently
+hardened beyond what was reviewed.
+
+`tests/test_persistent_recovery_guard.py` (new file, 11 tests): real
+threads, real SQLite, no mocking -- including a direct regression test
+for the exact reconciler-vs-live-caller divergence that failed
+independent review in v7 (`G-ENDATTEMPT-BOOKKEEPING-DIVERGENCE-1`).
+
+### 58.2 — A real deadlock found and fixed during test development (own test harness, not the implementation)
+
+While stress-testing the new suite, the 12-way concurrent-`begin_attempt()`
+test hung intermittently (reproduced 2/8 standalone runs, then
+reproduced identically mid-full-suite at test #737/827). Root-caused,
+not assumed: 12 threads each performed FIRST-TIME SQLite schema
+creation (fresh `CampaignStateStore`/`RecoveryReservationStore`
+construction) against the same not-yet-existing db files simultaneously,
+occasionally raising `sqlite3.OperationalError('database is locked')`
+in one thread before it reached a `threading.Barrier` -- stranding the
+other 11 indefinitely (Python's `Barrier.wait()` has no default timeout
+and no automatic detection of a party that never arrives). Fixed by
+pre-warming the schema once in the main thread before spawning workers
+-- which also matches real production topology, where a service's
+store files and schema already exist (created once, early, at
+bootstrap) before any concurrent admission race ever occurs -- plus
+defensive `wait(timeout=...)`/`join(timeout=...)` so a similar mistake
+can never hang the suite again. Confirmed via 30/30 clean stress runs
+post-fix (previously ~25-40% failure/hang rate depending on variant).
+This was a defect in the new *test's* setup pattern, not in
+`PersistentRecoveryGuard` or any frozen file.
+
+While investigating, the identical contention pattern (concurrent
+first-time `CampaignStateStore` construction racing a `threading.Barrier`)
+was observed to also exist in a pre-existing, unrelated test --
+`tests/test_a5_gate.py::test_concurrent_calls_never_produce_duplicate_a1_claims`
+-- which fired the same `OperationalError`/`BrokenBarrierError` as a
+background-thread warning during the full-suite run without failing
+the test outright. **Noted, not fixed** -- out of scope for this leg
+(different campaign track, pre-existing, not introduced by this
+session's work); flagged here for whoever next touches that test.
+
+### 58.3 — Full suite: green
+
+`python -m pytest -q`: **825 passed, 2 skipped, 5 deselected, 0
+failures** (241s). No frozen file modified by any part of this entry
+(`infrastructure/guards.py`, `core/campaign_state.py`,
+`core/mission_runner.py`, `core/route_entrypoint.py`,
+`core/bootstrap.py` all confirmed unchanged).
+
+### 58.4 — Independent review of the implementation commissioned
+
+Per Council's own condition ("must receive real-primitive testing and
+independent review before production commitment"), an independent
+review of the actual committed implementation (not merely the design
+document) has been commissioned -- fresh Fable-5 instance, no
+recommendation supplied, in progress.
+
+### 58.5 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D, RecoveryGuard
+leg: implementation exists (`infrastructure/persistent_guards.py`),
+committed, tested, full-suite-green -- **not yet independently
+reviewed as implementation**; per Council's own condition, production
+commitment (i.e., this being treated as the leg's settled, relied-upon
+state, and any further wiring) awaits that review. Not wired into
+`core/route_entrypoint.py`. All five frozen production files remain
+unmodified. M8 remains NOT STARTED.
+
+### 58.6 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-003-DEC-1 governs; no new Council request this entry
+Decision D, RecoveryAuthorizer/BlastRadius leg: Gap A CLOSED, Gap B CLOSED, Gap E OPEN (disclosed) -- unchanged, still design-only (not implemented)
+Decision D, RecoveryGuard leg: G-STRUCT-1 CLOSED (Council). IMPLEMENTED (infrastructure/persistent_guards.py, commit b7bd3b9) -- full suite green (825 passed, 0 failures) -- independent review of the implementation IN PROGRESS. Not wired into core/route_entrypoint.py (blocked on G-ROUTEENTRYPOINT-PROPAGATION-1, per Council condition).
+Decision D, RecoveryGuard leg, other gaps: G-LOCKED-RESET, G-CAS-CAPACITY, G-ENDATTEMPT-BOOKKEEPING-LEAK-1 all ACCEPTED_RESIDUAL_RISK (Council); G-ROUTEENTRYPOINT-PROPAGATION-1 OPEN (Council), blocks only CLI wiring
+Decision D overall: CONDITIONALLY AUTHORIZED FOR IMPLEMENTATION (Council CR-003-DEC-1) -- implementation done for the RecoveryGuard leg, pending its own independent review before production commitment
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
