@@ -8349,3 +8349,79 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 76. Session Update — 2026-09-03 — `G-ROUTEENTRYPOINT-PROPAGATION-1` CLOSED; RecoveryGuard leg fully production-committed and reachable from the real CLI entrypoint
+
+### 76.1 — Final review: PASS
+
+`G1-review-route-entrypoint-implementation.md` (fresh Fable-5 instance,
+no recommendation supplied) -- the most rigorously evidenced review in
+this leg's entire history, using real subprocess-level testing (actual
+`python -m core.route_entrypoint` and `python -m core.reconciliation_sweep`
+process invocations, real stdin/stdout/exit-code capture) rather than
+in-process simulation wherever feasible. All 11 real checks across the
+five scenarios Council `CR-006-DEC-1`'s conditions specifically named
+came back clean: missing/stale heartbeat refusals for both
+pre-authorized and Tier-3-approved services; a real fresh-sweep-then-
+dispatch happy path; a real forced post-dispatch crash-shaped race
+producing exit code 6 and the exact documented JSON shape (confirmed
+via real captured stdout, additive-only confirmed against the ordinary
+happy path's exit 0); real crash-and-resume reconciliation with no
+permanent lockout; and confirmation, both empirically and structurally
+(`_guard_for()` is only ever called `if service:`), that non-recovery
+routes are completely untouched. Frozen files confirmed unmodified
+across the full implementation span -- only `core/route_entrypoint.py`,
+its test file, and `HANDOVER.md` were touched by this leg's
+implementation work.
+
+One trivial, non-functional finding: `infrastructure/persistent_guards.py`'s
+module docstring still described the module as "NOT wired into the
+real CLI entrypoint" -- stale as of `bd89b06`. Fixed in the same
+commit as this review's own record (docstring only, no behavior
+change, re-verified via import and a targeted test run).
+
+### 76.2 — What this closes
+
+`G-ROUTEENTRYPOINT-PROPAGATION-1` -- open since `CR-003-DEC-1`
+(2026-09-03, this same overnight session) -- is now **CLOSED**. This
+was the last open item blocking the RecoveryGuard leg from being fully
+reachable from the real daemon. **Both legs of Decision D are now
+fully production-committed; the RecoveryGuard leg is additionally
+wired into the real CLI entrypoint**, gated end-to-end by its own
+per-claim identity mechanism (§59), its reconciliation scheduler
+(§74), and this propagation fix (this entry) -- three independently
+reviewed layers, each with real-primitive evidence, each traceable
+back through this HANDOVER's own record to the original G-STRUCT-1
+gap first identified in §53.
+
+**Not yet done, named explicitly, not silently assumed**: the
+RecoveryAuthorizer/BlastRadius leg (§64) remains a standalone,
+production-committed module -- it has not been wired into
+`core/route_entrypoint.py` or anywhere else; no design or Council
+request for that wiring exists. Deployment (the systemd timer/cron
+that must actually invoke `core/reconciliation_sweep.py` periodically
+in a real environment) remains entirely outside this campaign's scope,
+named as the operator's responsibility per this project's own
+established convention, not designed or authorized here.
+
+### 76.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D, RecoveryGuard
+leg: `core/route_entrypoint.py` modification independently reviewed,
+PASS -- **production-committed**. `G-ROUTEENTRYPOINT-PROPAGATION-1`
+CLOSED. No production file was modified by any action in this entry
+beyond the trivial docstring accuracy fix (already committed alongside
+the review record). M8 remains NOT STARTED.
+
+### 76.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-006-DEC-1 govern; no new Council request this entry
+Decision D, RecoveryAuthorizer/BlastRadius leg: production-committed (standalone, unchanged from §64) -- not wired into the live daemon, no such request pending
+Decision D, RecoveryGuard leg: FULLY PRODUCTION-COMMITTED AND WIRED INTO core/route_entrypoint.py (commits b7bd3b9 through bd89b06/21c31e8). G-STRUCT-1 CLOSED, all disclosed gaps ACCEPTED_RESIDUAL_RISK or CLOSED, G-ROUTEENTRYPOINT-PROPAGATION-1 CLOSED. A recovery step can now flow through the real CLI entrypoint with a durable, crash-recoverable, reconciliation-backed admission guard behind it, end to end.
+Decision D overall: RecoveryGuard leg reachable from the real CLI; RecoveryAuthorizer/BlastRadius leg remains standalone (unwired, no pending request). Deployment (systemd timer/cron for core/reconciliation_sweep.py) is explicitly out of this campaign's scope, operator's responsibility.
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
