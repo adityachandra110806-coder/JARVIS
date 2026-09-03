@@ -1,0 +1,181 @@
+"""
+reconciliation_sweep — the standalone, periodically-invoked companion to
+`infrastructure.persistent_guards`'s reconciliation mechanism.
+
+Implements `campaigns/A4-recovery-admission-persistence/G0-design-reconciliation-scheduler-v2.md`
+exactly, as independently reviewed (`G1-review-reconciliation-scheduler-v2.md`,
+PASS_WITH_DISCLOSED_GAPS) and authorized for implementation by Council
+Decision `JARVIS-A5-CAMPAIGN-CR-006-DEC-1`. Does not modify
+`core/route_entrypoint.py`, `core/mission_runner.py`,
+`core/campaign_state.py`, `infrastructure/guards.py`,
+`infrastructure/persistent_guards.py`, `core/recovery_authorization.py`,
+or `core/bootstrap.py` -- all are used exactly as they already exist.
+
+Why this exists
+----------------
+`infrastructure.persistent_guards.reconcile_service()` -- the mechanism
+that actively releases a crashed claim's lease and resolves its
+disposition -- had zero production callers in this repository before
+this module existed (`G1-review-route-entrypoint-propagation.md`). A
+`PersistentRecoveryGuard` wired into the real CLI without something
+periodically invoking `reconcile_service()` would leave a genuine
+process crash's claim durably locked with no automatic remediation --
+the exact "indefinite operational lockout" this whole campaign's own
+governing Council decision (`CR-001-DEC-1`) already ruled unacceptable.
+
+This script is that "something." It is intended to be invoked
+periodically by an operator-configured OS-level scheduler (systemd
+timer or cron, per this project's Ubuntu 24.04 LTS deployment target) --
+this module does not configure that scheduler itself, only the script
+it should invoke, matching `core/route_entrypoint.py`'s and
+`core/bootstrap.py`'s own established "one `python -m core.X` script,
+deployment wires up when it runs" pattern.
+
+What this script does, each pass
+-----------------------------------
+1. `rt.preflight()` -- refuses to run at all if the kill switch is
+   tripped or autonomy/scope preconditions are not met, matching every
+   other entry point in this repository.
+2. Scans `CampaignStateStore` directly for every service with at least
+   one real, non-terminal claim (`_scan_all_pending_claim_services()`) --
+   complete by construction, regardless of whether that claim came from
+   a pre-authorized (Tier-2) or a one-time-approved (Tier-3) admission.
+3. Calls the already-independently-reviewed `reconcile_service()` for
+   each -- unchanged, untouched, the exact function `G1-review-v8.md`
+   and `G1-review-implementation.md` already validated.
+4. Writes a durable heartbeat (`write_heartbeat()`) at the end of the
+   pass, REGARDLESS of individual per-service outcomes -- this is what
+   `PersistentRecoveryGuard.begin_attempt()`'s hard gate checks before
+   ever admitting a recovery; see that module's docstring for why a
+   missing or stale heartbeat means unconditional refusal.
+
+What this script does not do
+--------------------------------
+Does not implement any retry/backoff logic beyond what
+`reconcile_service()` already has internally -- a service whose
+reconciliation attempt raises this pass is simply retried automatically
+next pass, `SWEEP_INTERVAL_SECONDS` later. Does not abort the whole
+pass on one service's failure -- see `write_heartbeat()`'s own
+docstring for why the heartbeat updates regardless (avoiding an
+availability cascade where one persistently-misconfigured service
+denies admission for every other, healthy one). Does not implement its
+own process-restart logic -- inherited entirely from the OS-level
+scheduler, which already re-invokes a script on its next scheduled
+tick regardless of the previous invocation's outcome.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from typing import Any, Dict
+
+from core.bootstrap import Runtime
+from core.mission_runner import RECOVERY_GUARD_FILENAME
+from infrastructure.guards import RecoveryReservationStore
+from infrastructure.persistent_guards import (
+    RECOVERY_CLAIM_STATE_FILENAME,
+    RECONCILIATION_GRACE_SECONDS,
+    _open_campaign_state_with_retry,
+    _scan_all_pending_claim_services,
+    reconcile_service,
+    write_heartbeat,
+)
+
+# Consecutive-failure threshold for the persistent-failure marker in a
+# pass's JSON output -- see G0-design-reconciliation-scheduler-v2.md §6.
+# Proposed at 3 passes (~15 minutes at the default SWEEP_INTERVAL_SECONDS)
+# -- a real, if modest, strengthening of observability beyond a single
+# pass's own result, not a full alerting integration (named as a
+# remaining open item in that design document).
+PERSISTENT_FAILURE_THRESHOLD = 3
+_FAILURE_COUNTS_RESOURCE_KEY = "recovery_sweep_failure_counts"
+
+
+def claim_state_path(rt: Any) -> str:
+    return os.path.join(rt.data, RECOVERY_CLAIM_STATE_FILENAME)
+
+
+def reservation_path(rt: Any) -> str:
+    return os.path.join(rt.data, RECOVERY_GUARD_FILENAME)
+
+
+def _load_failure_counts(cs) -> Dict[str, int]:
+    row = cs.read(_FAILURE_COUNTS_RESOURCE_KEY)
+    if row is None:
+        return {}
+    return dict(row.payload.get("counts", {}))
+
+
+def _save_failure_counts(cs, counts: Dict[str, int]) -> None:
+    row = cs.read(_FAILURE_COUNTS_RESOURCE_KEY)
+    if row is None:
+        cs.create(_FAILURE_COUNTS_RESOURCE_KEY, "active", {"counts": counts})
+        return
+    cs.transition(_FAILURE_COUNTS_RESOURCE_KEY, row.generation, "active", "active",
+                   {"counts": counts})
+    # A lost CAS race here is a missed update to a diagnostic-only
+    # counter, not a safety-relevant value -- no retry needed, matching
+    # write_heartbeat()'s own "read-mostly liveness/diagnostic evidence,
+    # not an exactly-once ledger" reasoning.
+
+
+def run_one_sweep(rt: Any) -> Dict[str, Any]:
+    """The testable core, mirroring `core/route_entrypoint.py`'s own
+    `run_one_step(payload, rt=None)` convention: `rt` is normally
+    constructed fresh in production; tests inject a pre-built `rt`
+    pointed at a throwaway environment."""
+    preflight = rt.preflight()
+    if not preflight["go"]:
+        return {"preflight": preflight, "swept": False}
+
+    cs = _open_campaign_state_with_retry(claim_state_path(rt))
+    reservation_store = RecoveryReservationStore(reservation_path(rt))
+    now = time.time()
+
+    services = sorted(_scan_all_pending_claim_services(claim_state_path(rt)))
+    results: Dict[str, str] = {}
+    failure_counts = _load_failure_counts(cs)
+    persistent_failures = []
+
+    for service in services:
+        try:
+            reconcile_service(
+                cs, reservation_store,
+                claim_state_path(rt), reservation_path(rt),
+                service, now, RECONCILIATION_GRACE_SECONDS,
+            )
+            results[service] = "ok"
+            failure_counts[service] = 0
+        except Exception as exc:  # noqa: BLE001 -- one service's failure
+            # must not abort the pass for every other service.
+            results[service] = f"error: {exc}"
+            failure_counts[service] = failure_counts.get(service, 0) + 1
+            if failure_counts[service] >= PERSISTENT_FAILURE_THRESHOLD:
+                persistent_failures.append(service)
+
+    _save_failure_counts(cs, failure_counts)
+    # Heartbeat updates on completion of a full pass, regardless of
+    # individual per-service outcomes above -- see write_heartbeat()'s
+    # own docstring for why this is deliberate.
+    write_heartbeat(cs, now)
+
+    return {
+        "preflight": preflight,
+        "swept": True,
+        "results": results,
+        "persistent_failures": persistent_failures,
+    }
+
+
+def main(argv=None) -> int:
+    rt = Runtime()
+    result = run_one_sweep(rt)
+    print(json.dumps(result, default=str))
+    return 0 if result.get("swept", False) else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

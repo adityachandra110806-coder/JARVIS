@@ -56,16 +56,49 @@ unmodified `core/route_entrypoint.py`'s `main()` has no handler for it and
 no `guard_provider` injection seam to reach this class at all today --
 this module is NOT wired into the real CLI entrypoint, and per Council's
 explicit condition, must not be until that gap is separately closed.
+
+Reconciliation scheduler (`ReconciliationSweepStale`, the heartbeat
+mechanism, `_scan_all_pending_claim_services()`) implements
+`campaigns/A4-recovery-admission-persistence/G0-design-reconciliation-scheduler-v2.md`
+exactly, as independently reviewed (`G1-review-reconciliation-scheduler-v2.md`,
+PASS_WITH_DISCLOSED_GAPS) and authorized for implementation by Council
+Decision `JARVIS-A5-CAMPAIGN-CR-006-DEC-1`. `begin_attempt()`'s new
+heartbeat check is a hard gate -- it raises `ReconciliationSweepStale`
+(a `RecoveryInFlight` subclass) unconditionally, before Phase 0, when
+there is no evidence a `core/reconciliation_sweep.py` pass has run
+recently. This is enforced in `begin_attempt()`, not `may_recover()`,
+specifically because `core/mission_runner.py`'s real GATE 5 sequence
+only uses `may_recover()`'s verdict as an advisory reason for the
+approval flow -- a human approver can approve past an advisory DENY,
+but cannot approve past an exception `begin_attempt()` raises, since
+`begin_attempt()` runs unconditionally after the approval flow
+completes (`G1-review-reconciliation-scheduler.md`'s finding against
+the first, FAILED version of this mechanism; `G1-review-reconciliation-scheduler-v2.md`
+independently confirmed the fix with a real `MissionRunner`/`Runtime`
+gate-sequence test using an always-approving human, including a
+negative control proving the test methodology could actually catch the
+original bug).
+
+**Known, Council-accepted residuals for the scheduler
+(`CR-006-DEC-1`)**: a sequential sweep pass under heavy per-service
+contention can, in a degraded case, take long enough to push real
+staleness past the nominal ~6.5-minute bound (`SWEEP_INTERVAL_SECONDS`
++ `RECONCILIATION_GRACE_SECONDS`) -- disclosed, conservative-direction
+only (widens the lockout window, never permits unsafe admission).
+Observability beyond the per-service JSON result and a consecutive-
+failure counter (`core/reconciliation_sweep.py`) is deferred to
+deployment/operationalization, not designed here.
 """
 
 from __future__ import annotations
 
 import json
+import random
 import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Set
 
 from core.campaign_state import CampaignStateStore, ResourceRecord
 from infrastructure.guards import (
@@ -76,6 +109,43 @@ from infrastructure.guards import (
 )
 
 MAX_RETRIES = 8
+
+# Reconciliation scheduler constants -- see G0-design-reconciliation-
+# scheduler-v2.md for the sizing rationale (real headroom above SQLite's
+# own 30s busy-wait ceiling for grace; a sweep interval frequent enough
+# to bound lockout meaningfully; a staleness bound that tolerates one
+# missed sweep tick without an immediate fail-closed cascade).
+RECONCILIATION_GRACE_SECONDS = 90.0
+SWEEP_INTERVAL_SECONDS = 300.0
+SWEEP_STALENESS_BOUND_SECONDS = 3 * SWEEP_INTERVAL_SECONDS  # 900.0
+_HEARTBEAT_RESOURCE_KEY = "recovery_sweep_heartbeat"
+_COLD_OPEN_MAX_ATTEMPTS = 6  # matches core/idempotency.py's own established pattern
+
+# Shared filename, imported by core/reconciliation_sweep.py and (per the
+# sequenced authorization, CR-006-DEC-1) the future route_entrypoint.py
+# guard_provider -- both must point at the same claim-state db file.
+RECOVERY_CLAIM_STATE_FILENAME = "jarvis_recovery_claims.db"
+
+
+def _open_campaign_state_with_retry(db_path: str, max_attempts: int = _COLD_OPEN_MAX_ATTEMPTS) -> CampaignStateStore:
+    """Bounded retry around fresh `CampaignStateStore` construction,
+    reusing `core/idempotency.py`'s `IdempotencyLedger._open_with_retry()`
+    pattern by name, not reinventing it -- concurrent first-time SQLite
+    schema creation against a not-yet-existing db file can raise a real
+    `sqlite3.OperationalError('database is locked')`, independently
+    rediscovered twice this campaign (the RecoveryGuard leg's own test
+    suite, and again in the RecoveryAuthorizer leg's), and a third time
+    against this exact heartbeat mechanism
+    (`G1-review-reconciliation-scheduler.md`). Named up front here
+    rather than left for a fourth rediscovery."""
+    last_exc: Optional[sqlite3.OperationalError] = None
+    for attempt in range(max_attempts):
+        try:
+            return CampaignStateStore(db_path)
+        except sqlite3.OperationalError as exc:
+            last_exc = exc
+            time.sleep(0.05 * (2 ** attempt) + random.uniform(0, 0.02))
+    raise last_exc
 
 
 class ClaimReconciled(RecoveryInFlight):
@@ -88,6 +158,26 @@ class ClaimReconciled(RecoveryInFlight):
     new catch clause is required there. `end_attempt()` can also raise
     this -- see this module's docstring for the `core/route_entrypoint.py`
     caveat."""
+
+
+class ReconciliationSweepStale(RecoveryInFlight):
+    """Raised by `begin_attempt()` when there is no evidence a
+    `core/reconciliation_sweep.py` pass has run recently (missing or
+    stale heartbeat). Subclasses `RecoveryInFlight` deliberately --
+    identical propagation/handling to every other admission refusal in
+    this class, per `core/mission_runner.py`'s existing exception
+    handling. This check is enforced here, in `begin_attempt()`, and
+    NOT in `may_recover()` -- `may_recover()`'s verdict is only
+    advisory (it feeds the approval-prompt reason string), and a human
+    approver can approve past an advisory DENY; `begin_attempt()` runs
+    unconditionally after the approval flow completes, so raising here
+    cannot be bypassed by any approval decision
+    (`G1-review-reconciliation-scheduler.md`'s finding against the
+    first version of this mechanism; independently confirmed fixed by
+    `G1-review-reconciliation-scheduler-v2.md`'s real `MissionRunner`/
+    `Runtime` gate-sequence test with an always-approving human, plus a
+    negative control proving the test methodology could actually catch
+    the original bug)."""
 
 
 def _claim_resource_key(service: str, claim_id: str) -> str:
@@ -155,7 +245,7 @@ class PersistentRecoveryGuard(RecoveryGuard):
     def __post_init__(self) -> None:
         super().__post_init__()
         if self.campaign_state_db_path is not None:
-            self._cs = CampaignStateStore(self.campaign_state_db_path)
+            self._cs = _open_campaign_state_with_retry(self.campaign_state_db_path)
 
     def use_campaign_state(self, db_path: str) -> None:
         """Attach the shared store used by MissionRunner-created guards,
@@ -163,7 +253,7 @@ class PersistentRecoveryGuard(RecoveryGuard):
         if self.campaign_state_db_path == db_path and self._cs is not None:
             return
         self.campaign_state_db_path = db_path
-        self._cs = CampaignStateStore(db_path)
+        self._cs = _open_campaign_state_with_retry(db_path)
 
     # ------------------------------------------------------------- attempting
 
@@ -171,9 +261,22 @@ class PersistentRecoveryGuard(RecoveryGuard):
         if self._cs is None:
             super().begin_attempt()
             return
+        # Hard gate, enforced unconditionally, before Phase 0 and before
+        # the _locked check below -- deliberately the very first thing
+        # this method does. See ReconciliationSweepStale's own docstring
+        # for why this lives here (a hard raise) rather than in
+        # may_recover() (an advisory Decision a human approver could
+        # approve past).
+        now = self.clock()
+        heartbeat_row = self._cs.read(_HEARTBEAT_RESOURCE_KEY)
+        if heartbeat_row is None or (now - heartbeat_row.payload["last_swept_at"]) > SWEEP_STALENESS_BOUND_SECONDS:
+            raise ReconciliationSweepStale(
+                f"recovery admission for {self.service} refused: "
+                f"reconciliation sweep heartbeat missing or stale "
+                f"(no evidence reconciliation is running)"
+            )
         if self._locked:
             raise RecoveryInFlight(f"recovery already in flight for {self.service}")
-        now = self.clock()
         claim_id = uuid.uuid4().hex
         resource_key = _claim_resource_key(self.service, claim_id)
 
@@ -318,6 +421,59 @@ class PersistentRecoveryGuard(RecoveryGuard):
             self._reservation_token = None
             self._claim_id = None
             self._claim_resource_key = None
+
+
+def write_heartbeat(cs: CampaignStateStore, now: float) -> None:
+    """Called by `core/reconciliation_sweep.py` at the end of every
+    completed pass, REGARDLESS of individual per-service reconciliation
+    outcomes -- deliberate, not an oversight. If heartbeat freshness
+    were instead gated on every service succeeding, one persistently-
+    failing service would make the heartbeat go stale forever and DENY
+    admission for every OTHER, healthy service too -- an availability
+    cascade this design explicitly avoids. This proves only 'the sweep
+    process itself is alive and completing full passes on schedule',
+    which is exactly and only what `begin_attempt()`'s hard gate needs
+    to know; per-service reconciliation failures are the sweep's own
+    concern (its persistent-failure counter), not this gate's."""
+    row = cs.read(_HEARTBEAT_RESOURCE_KEY)
+    if row is None:
+        cs.create(_HEARTBEAT_RESOURCE_KEY, "active", {"last_swept_at": now})
+        return
+    won = cs.transition(_HEARTBEAT_RESOURCE_KEY, row.generation, "active", "active",
+                         {"last_swept_at": now})
+    if won is None:
+        # Lost the CAS race to a concurrent sweep process's own write --
+        # harmless, no retry needed. Either write proves the sweep is
+        # alive at approximately `now`, which is all this exists to
+        # prove; this is read-mostly liveness evidence, not an
+        # exactly-once ledger.
+        pass
+
+
+def _scan_all_pending_claim_services(campaign_state_db_path: str) -> Set[str]:
+    """Complete by construction: every real claim, however the caller
+    was admitted (pre-authorized Tier-2, or a one-time Tier-3 human
+    approval), gets its own durable row under the `recovery_claim:`
+    prefix. Scanning that prefix directly -- rather than any registry
+    of which services are ALLOWED to have claims -- cannot miss a
+    service that has a real, non-terminal claim, regardless of how it
+    was admitted (`G1-review-reconciliation-scheduler.md`'s finding
+    against sourcing this list from `RecoveryAuthorizer.pre_authorized`
+    instead; independently confirmed fixed by
+    `G1-review-reconciliation-scheduler-v2.md`)."""
+    conn = sqlite3.connect(campaign_state_db_path, isolation_level=None, timeout=30.0)
+    try:
+        rows = conn.execute(
+            "SELECT state_payload FROM resource_state "
+            "WHERE resource_key LIKE 'recovery\\_claim:%' ESCAPE '\\' AND state != 'terminal'"
+        ).fetchall()
+    finally:
+        conn.close()
+    services: Set[str] = set()
+    for (payload_raw,) in rows:
+        if payload_raw:
+            services.add(json.loads(payload_raw)["service"])
+    return services
 
 
 def reconcile_service(

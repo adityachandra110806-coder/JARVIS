@@ -26,8 +26,10 @@ from infrastructure.guards import BreakerState, GuardPolicy, ProbeOutcome, Recov
 from infrastructure.persistent_guards import (
     ClaimReconciled,
     PersistentRecoveryGuard,
+    ReconciliationSweepStale,
     _scan_claim_rows,
     reconcile_service,
+    write_heartbeat,
 )
 
 
@@ -35,8 +37,17 @@ from infrastructure.persistent_guards import (
 
 @pytest.fixture
 def paths(tmp_path):
+    """A fresh heartbeat is written up front, matching real production
+    topology where core/reconciliation_sweep.py runs before any guard
+    is ever constructed -- begin_attempt()'s new hard gate (see
+    tests/test_reconciliation_scheduler.py for its own dedicated tests)
+    would otherwise refuse every admission in this file, which is about
+    the already-reviewed begin_attempt()/end_attempt() logic, not the
+    heartbeat mechanism itself."""
+    cs_path = str(tmp_path / "campaign_state.db")
+    write_heartbeat(CampaignStateStore(cs_path), time.time())
     return {
-        "cs": str(tmp_path / "campaign_state.db"),
+        "cs": cs_path,
         "res": str(tmp_path / "reservation.db"),
     }
 
