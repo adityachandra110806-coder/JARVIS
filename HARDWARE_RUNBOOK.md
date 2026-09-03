@@ -388,16 +388,19 @@ Create `/etc/systemd/system/jarvis-reconciliation-sweep.timer`:
 Description=Run the JARVIS reconciliation sweep every 5 minutes
 
 [Timer]
-# Matches SWEEP_INTERVAL_SECONDS (infrastructure/persistent_guards.py) --
-# leaves a full 3x safety margin under SWEEP_STALENESS_BOUND_SECONDS
-# (900s) even if one pass runs long or is briefly delayed.
+# OnUnitActiveSec=5min alone, with no RandomizedDelaySec, gives an exact,
+# precisely-known 300s cadence -- matches SWEEP_INTERVAL_SECONDS
+# (infrastructure/persistent_guards.py) exactly, leaving a full, literal
+# 3x margin under SWEEP_STALENESS_BOUND_SECONDS (900s), not an
+# approximate one. OnBootSec=2min ensures a pass is attempted shortly
+# after every boot, independent of the recurring cadence below --
+# adequate on its own; no Persistent= directive is used here, since
+# Persistent= catches up missed CALENDAR-based (OnCalendar=) fires
+# across downtime, not monotonic OnBootSec=/OnUnitActiveSec= ones, and
+# claiming otherwise would be inaccurate (independent review,
+# Council CR-012-DEC-1).
 OnBootSec=2min
 OnUnitActiveSec=5min
-RandomizedDelaySec=15s
-# A missed pass (e.g. the host was down) runs on the next boot rather
-# than waiting a full 5 minutes -- reconcile_service() is idempotent per
-# claim, so an extra or slightly-late pass is always safe, never harmful.
-Persistent=true
 
 [Install]
 WantedBy=timers.target
@@ -405,38 +408,28 @@ WantedBy=timers.target
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now jarvis-reconciliation-sweep.timer
-systemctl status jarvis-reconciliation-sweep.timer
-systemctl list-timers jarvis-reconciliation-sweep.timer
+sudo systemctl enable jarvis-reconciliation-sweep.timer
+# do NOT start it yet -- see below; while /etc/jarvis/HALT exists
+# (Stage 2 through Stage 15), every fire refuses via ExecStartPre AND
+# independently via run_one_sweep()'s own preflight check, so enabling
+# it now would only log repeated, expected, harmless refusals with no
+# heartbeat ever written. `enable` (without `--now`) registers it to
+# start on future boots without starting it this moment.
 ```
 
-Unlike `jarvis.service` (Stage 9, deliberately not started until Stage 15's
-arming sequence), this timer is safe to enable and start immediately: sweeping
-an idle system with no pending claims is a no-op (`services` is an empty list,
-`run_one_sweep()` still writes a fresh heartbeat and returns `swept: True`),
-and the daemon itself is not yet running to create any claims for it to act
-on. Starting the timer here, before Stage 15, means the heartbeat is already
-warm — not stale — by the time recovery steps can actually be attempted.
-
-**Verify it actually ran** before moving on:
-
-```bash
-sudo -u jarvis env $(cat /etc/jarvis/jarvis.env | grep -v '^#' | xargs) \
-  /srv/jarvis/venv/bin/python -c "
-from core.bootstrap import Runtime
-from core.campaign_state import CampaignStateStore
-from core.reconciliation_sweep import claim_state_path
-from infrastructure.persistent_guards import _HEARTBEAT_RESOURCE_KEY
-rt = Runtime()
-cs = CampaignStateStore(claim_state_path(rt))
-row = cs.read(_HEARTBEAT_RESOURCE_KEY)
-print(row.payload if row else 'NO HEARTBEAT YET -- wait for the first timer fire')
-"
-```
-
-You want a `last_swept_at` timestamp within the last few minutes. If it's
-missing or stale, check `journalctl -u jarvis-reconciliation-sweep.service`
-before proceeding to Stage 10.
+**This service cannot succeed, and cannot write a heartbeat, while
+`/etc/jarvis/HALT` exists** -- exactly like `jarvis.service` itself
+(Stage 9), both `ExecStartPre` and `run_one_sweep()`'s own
+`rt.preflight()` check refuse it, independently, for as long as Stage 2's
+HALT file is present. Do not expect a heartbeat, and do not treat its
+absence as a fault, before Stage 15. Registering the unit now
+(`daemon-reload` + `enable`, deliberately without `--now`, so nothing is
+actively started this session) is still worthwhile: it confirms the unit
+files parse and load cleanly, and it means `enable`d — persisting across
+reboots — is already true by the time Stage 15 explicitly starts it.
+Stage 15 is what actually starts both the one-off first pass and the
+recurring timer, right after removing HALT and before the main daemon
+starts. See Stage 15 for that step and its own verification command.
 
 **What this stage does not do**: it does not authorize or configure any
 equivalent periodic task for the RecoveryAuthorizer/BlastRadius leg
@@ -582,6 +575,30 @@ Only when stages 0–13 pass:
 
 ```bash
 sudo rm /etc/jarvis/HALT
+
+# Only now can the reconciliation sweep (Stage 9b) succeed -- both its
+# ExecStartPre and its own preflight check refused it while HALT existed.
+# Trigger one immediate pass rather than waiting up to 5 minutes for the
+# timer's own cadence: any recovery step attempted before a fresh
+# heartbeat exists refuses with ReconciliationSweepStale.
+sudo systemctl start jarvis-reconciliation-sweep.service
+sudo systemctl start jarvis-reconciliation-sweep.timer   # arms the recurring 5-minute cadence
+
+# Verify the heartbeat is actually fresh before starting the daemon:
+sudo -u jarvis env $(cat /etc/jarvis/jarvis.env | grep -v '^#' | xargs) \
+  /srv/jarvis/venv/bin/python -c "
+from core.bootstrap import Runtime
+from core.campaign_state import CampaignStateStore
+from core.reconciliation_sweep import claim_state_path
+from infrastructure.persistent_guards import _HEARTBEAT_RESOURCE_KEY
+rt = Runtime()
+cs = CampaignStateStore(claim_state_path(rt))
+row = cs.read(_HEARTBEAT_RESOURCE_KEY)
+print(row.payload if row else 'NO HEARTBEAT -- check journalctl -u jarvis-reconciliation-sweep.service before continuing')
+"
+# You want a last_swept_at timestamp within the last few minutes before
+# proceeding.
+
 # set autonomy explicitly — it defaults to OBSERVE and should stay there for days
 sudo -u jarvis env $(cat /etc/jarvis/jarvis.env | xargs) \
   /srv/jarvis/venv/bin/python -c \

@@ -8863,3 +8863,96 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 84. Session Update — 2026-09-03 — Council CR-012-DEC-1: Stage 9b retroactively reviewed, three technical corrections found and applied; going-forward Council-review practice for deployment/scheduling documentation established
+
+### 84.1 — Retroactive Council review of §83's undisclosed-departure work
+
+Per direct human-operator instruction ("ask the council. and continue the
+charter"), §83's Stage 9b work was brought to Council after the fact for
+review and disposition, rather than left as a standing process exception.
+Council found the process disclosure itself acceptable (no frozen or
+production-code file touched, nothing deployed on any real host, the
+departure disclosed rather than concealed) but identified three real
+technical defects in the Stage 9b content:
+
+1. **HALT-sequencing contradiction**: Stage 9b claimed the heartbeat
+   would be "already warm" before Stage 15, but both the service's own
+   `ExecStartPre` and `run_one_sweep()`'s own `preflight()` check refuse
+   to run for as long as `/etc/jarvis/HALT` exists (Stage 2 through
+   Stage 15) -- the claimed sequence could never actually succeed.
+2. **`Persistent=true` claim**: does not catch up missed activations for
+   a timer using only monotonic directives (`OnBootSec`/`OnUnitActiveSec`)
+   -- that directive catches up missed *calendar*-based (`OnCalendar=`)
+   fires specifically. The "missed pass runs on next boot" claim and the
+   directive itself were both inaccurate for this timer's actual design.
+3. **`RandomizedDelaySec=15s`** meant the effective interval was not
+   exactly 300 seconds, undermining the "full 3x margin under
+   `SWEEP_STALENESS_BOUND_SECONDS`" claim, which was stated as literal
+   rather than approximate.
+
+### 84.2 — Corrections applied
+
+All three fixed directly in `HARDWARE_RUNBOOK.md`, per Council's own
+authorization to do so without a further request (since none alter
+production code or broaden operational scope):
+
+- The timer no longer starts (`enable`, not `enable --now`) during
+  Stage 9b itself -- it cannot succeed while HALT exists, and the
+  section now says so plainly rather than implying otherwise.
+- Stage 15's arming sequence gains the actual first-successful-sweep
+  step: `systemctl start jarvis-reconciliation-sweep.service` (one
+  immediate pass) and `.timer` (arms the recurring cadence), both
+  right after `rm /etc/jarvis/HALT` and before `systemctl start jarvis`
+  -- with the heartbeat-freshness verification command moved to sit
+  right there, where it can actually succeed.
+- `RandomizedDelaySec` removed entirely; `OnUnitActiveSec=5min` alone
+  now gives an exact, literal 300s cadence, making the "full 3x margin"
+  claim actually true rather than approximate.
+- `Persistent=true` removed along with its inaccurate catch-up claim;
+  replaced with an accurate statement that `OnBootSec=2min` alone
+  already ensures a pass shortly after every boot, independent of the
+  recurring cadence.
+
+Durable decision record: `.campaign/decisions/CR-012-DEC-1.md`. Not yet
+verified on a real Ubuntu/systemd target -- Council's own conditions
+require that verification (HALT-present failure case, post-HALT first
+successful sweep, heartbeat freshness before daemon start, reboot
+behavior, effective timer cadence) before this sequence is relied upon
+operationally; this session cannot perform it (no real hardware, no
+`systemctl`, per this session's own Windows dev-machine constraints,
+disclosed throughout).
+
+### 84.3 — Going-forward practice, Council's own words
+
+Established for this campaign, not merely for this instance: "Direct
+human-operator instruction is sufficient authority for ordinary
+documentation maintenance that does not design, authorize, or prescribe
+operational behavior. Deployment/scheduling runbook content is
+different: because it supplies executable operational configuration in
+an area CR-006 through CR-011 expressly reserved for a future
+governance request, it must route through Council before commitment
+even when no production code is touched. A human operator may
+explicitly supersede that campaign rule, but the instruction must be
+recorded as an express governance override -- not treated as falling
+within a general documentation-only exemption."
+
+### 84.4 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. No production code file was
+modified by this entry -- only `HARDWARE_RUNBOOK.md` and this HANDOVER
+entry. Decision D's own governance/implementation state (both legs
+production-committed) is unchanged. M8 remains NOT STARTED.
+
+### 84.5 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-012-DEC-1 govern
+Decision D, RecoveryGuard leg: unchanged -- production-committed and wired; Stage 9b deployment documentation corrected per CR-012-DEC-1, not yet verified on real hardware
+Decision D, RecoveryAuthorizer leg: unchanged -- production-committed and wired; no periodic component, no equivalent deployment gap
+Campaign process: deployment/scheduling documentation now requires Council review before commitment, subject to an explicitly-recorded human-operator override (CR-012-DEC-1)
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
