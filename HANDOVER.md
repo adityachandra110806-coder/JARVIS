@@ -8080,3 +8080,65 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 72. Session Update — 2026-09-03 — Sixth Council Decision: scheduler implementation AND route_entrypoint.py modification authorized, strictly sequenced (CR-006-DEC-1)
+
+### 72.1 — Sixth Council Decision Record
+
+```
+DECISION_ID: JARVIS-A5-CAMPAIGN-CR-006-DEC-1
+DECISION: Option A -- authorize implementation of both the scheduler mechanism and the core/route_entrypoint.py propagation fix, subject to strict scheduler-first sequencing.
+SCHEDULER_IMPLEMENTATION_STATUS: authorized -- implement the reviewed v2 mechanism, including the ReconciliationSweepStale hard gate in PersistentRecoveryGuard.begin_attempt(), claim-row-based service discovery, bounded cold-open retry, heartbeat handling, and persistent-failure reporting; actual code requires real-primitive testing and independent review before production commitment.
+ROUTE_ENTRYPOINT_MODIFICATION_STATUS: authorized conditionally -- core/route_entrypoint.py may be modified only after the scheduler implementation, including its fail-closed heartbeat gate, has passed real-code testing and independent review; the modification must then implement the already-reviewed guard_provider wiring and structured ClaimReconciled handling and receive its own integrated testing and independent review before production commitment.
+GAP_DISPOSITIONS:
+  sequential-sweep-timing-degraded-case: ACCEPTED_RESIDUAL_RISK -- conservative-direction availability degradation only; prolonged passes may widen lockout but cannot bypass the stale-heartbeat hard gate or cause unsafe admission. Implementation review must test delayed passes and confirm fail-closed behavior.
+  observability-gap: ACCEPTED_RESIDUAL_RISK_FOR_CODE_IMPLEMENTATION -- the reviewed JSON results and consecutive-failure counter are required. Full alerting integration is deferred to deployment/operationalization and must be addressed before any production scheduler deployment is authorized.
+  audit-wording-nicety: ACCEPTED_RESIDUAL_RISK -- both records are accurate, reconstruction resolves to DENIED, and the wording difference does not affect admission safety. The two-row interpretation should be documented for auditors.
+RATIONALE: CR-005-DEC-1 withheld route-entrypoint authorization because a correct but uninvoked reconcile_service() left crash lockout operationally unbounded. Scheduler v2 now supplies the required production-reachable periodic path and closes both v1 safety findings. Independent integration tests exercised the real MissionRunner/Runtime sequence, including an always-approving human, a non-pre-authorized approved claim, concurrency and cold-start behavior, and a negative control that reproduced the v1 bypass. Scheduler-first sequencing ensures PersistentRecoveryGuard cannot become reachable through the real CLI without the hard liveness gate already present.
+AUTHORITY_BASIS: The campaign Authority Matrix reserves implementation authorization, residual-risk disposition, integration sequencing, and modification of the frozen core/route_entrypoint.py entrypoint to Council. CR-003-DEC-1 and CR-004-DEC-1 expressly reserved the propagation modification for a later Council decision, and CR-005-DEC-1 established the scheduler evidence and bounded-recovery prerequisites now satisfied.
+DISSENT: none
+CONDITIONS: Implement and independently review the scheduler code first. That review must confirm the hard gate cannot be bypassed by approval, real non-pre-authorized claims are discovered, stale or missing heartbeat always fails closed, delayed sequential passes remain fail-closed, cold-start retry works with real SQLite contention, and existing per-claim ownership and reconciliation invariants remain intact. Only after a passing scheduler implementation review may core/route_entrypoint.py be modified. The integrated route review must cover missing, stale, and fresh heartbeat cases through the real CLI gate sequence; ClaimReconciled exit-code and JSON behavior; crash-and-resume reconciliation; and unchanged existing routes and exit contracts. Any implementation-review failure or material design divergence returns the affected authorization to Council. This decision does not authorize systemd/cron deployment, live-daemon wiring beyond the reviewed entrypoint change, or production operation of the scheduler.
+ISSUED_AT: 2026-09-03T15:50:03+05:30
+```
+
+### 72.2 — What this authorizes, precisely
+
+**Authorized now**: modifying `infrastructure/persistent_guards.py`
+(already-shipped, already-reviewed production code, not one of the
+five originally-frozen files) to add the `ReconciliationSweepStale`
+hard gate, heartbeat logic, and claim-row-based service discovery
+helper; creating the new standalone `core/reconciliation_sweep.py`.
+Both require real-primitive tests and their own independent review
+before being treated as production-committed.
+
+**Authorized, but blocked on the above completing first**: modifying
+`core/route_entrypoint.py` -- the first of this campaign's five
+originally-named frozen files ever authorized for modification. This
+must not begin until the scheduler implementation has its own passing
+independent review.
+
+**Not authorized by this decision**: systemd/cron deployment
+configuration, live-daemon wiring beyond the reviewed entrypoint
+change, or production operation of the scheduler.
+
+### 72.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D, RecoveryGuard
+leg: scheduler implementation AUTHORIZED (begin now); `core/route_entrypoint.py`
+modification AUTHORIZED BUT SEQUENCED (must wait for the scheduler's
+own implementation review to pass first). No production file has been
+modified by any action in this entry -- this entry is the Council
+decision record only. M8 remains NOT STARTED.
+
+### 72.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- sixth Decision Record issued (CR-006-DEC-1)
+Decision D, RecoveryAuthorizer/BlastRadius leg: unaffected, unchanged from §64 (production-committed)
+Decision D, RecoveryGuard leg: production-committed (unchanged). Scheduler implementation AUTHORIZED, not yet started. core/route_entrypoint.py modification AUTHORIZED but sequenced after the scheduler's own implementation review passes -- not yet started.
+Decision D overall: BOTH LEGS PRODUCTION-COMMITTED (standalone). Neither wired into the live daemon. First-ever authorization in this campaign to modify one of the five originally-frozen files (core/route_entrypoint.py), conditional on the scheduler implementation review passing first.
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
