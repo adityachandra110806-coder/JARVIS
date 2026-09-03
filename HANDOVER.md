@@ -7335,3 +7335,99 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 61. Session Update — 2026-09-03 — INTEGRITY FINDING: `G1-review-v6.md` (Gap B's claimed closing review) was never actually committed; Gap B's closure status is NOT independently verifiable as recorded
+
+### 61.1 — What was found
+
+Before starting the RecoveryAuthorizer/BlastRadius implementation
+Council authorized in `CR-004-DEC-1`, this entry checked what `G0-design-v6.md`
+itself requires before it can be relied upon: its own §5 states, in
+its own words, **"Requires its own independent G1-equivalent review
+before Council may treat Gap B as closed."** `HANDOVER.md` §52
+(written 2026-09-02, this same session) narrates that review in
+detail -- "`G1-review-v6.md`: PASS. Both attacks that broke v5's
+`authorize()` closed at 0/100 each... clean across roughly 70,000
+combined calls" -- and every subsequent HANDOVER governance-state block
+since (§53 through §60) has repeated "Gap B CLOSED" as an established
+fact, citing `G0-design-v6.md` / `G1-review-v6.md` together.
+
+**`git ls-files campaigns/A4-recovery-authorizer-persistence/` and
+`git log --all -- .../G1-review-v6.md` both confirm: this file does
+not exist and has never been committed, at any point in this
+repository's history.** Only `G0-design-v6.md` (the design) exists.
+Every other design/review pair in this leg's history (`G0-design.md`/
+`G1-review.md` through `G0-design-v5.md`/`G1-review-v5.md`) has both
+halves committed; v6 is the one exception.
+
+### 61.2 — What this means, stated precisely
+
+Gap B's `authorize()` leg -- the one that broke twice before (v4 fully
+defeated by decomposition, v5's `authorize()` half reintroducing the
+exact clock dependency it claimed to remove via `super()` delegation)
+-- has a design (`G0-design-v6.md`) that, BY ITS OWN EXPLICIT TEXT, is
+not yet safe to rely on without independent review. Whatever review
+actually produced the detailed findings narrated in `HANDOVER.md` §52
+-- if one was genuinely run -- was never persisted as a committed,
+independently-checkable artifact, breaking this campaign's own
+repeatedly-stated and repeatedly-enforced discipline ("persist every
+design/review artifact as a committed campaigns/*.md file before
+building on it," applied without exception on every other design/
+review pair in this entire campaign, including this same session's
+RecoveryGuard leg work in §54-59). This is either a genuine process
+lapse (a real review ran, its report was relayed into HANDOVER prose,
+but the file itself was never written/committed) or a more serious
+problem (the HANDOVER narrative was written without a real review
+ever having been run). This entry does not assume which -- it treats
+Gap B's `authorize()` leg as **NOT independently verified**, regardless
+of cause, until a real, fresh review is committed.
+
+**Council's `CR-004-DEC-1`** authorized implementing "the reviewed
+`G0-design-v6.md`... mechanism" -- Council's own decision text even
+cites "`G0-design-v6.md` / `G1-review-v6.md` PASS" as established fact,
+almost certainly because Council read the same HANDOVER narrative this
+entry just found to be unsupported by any committed artifact. This
+does not make Council's authorization invalid -- Council authorized in
+good faith based on the repository's own record -- but it means
+proceeding to implement on that authorization without first closing
+this gap would mean building production code on a safety-relevant fix
+(Gap B was the ONE gap this leg treats as safety-relevant, not merely
+availability/conservative-direction, per `HANDOVER.md` §43.3's own
+explicit safety-vs-disclosure distinction) that has never actually
+been independently attacked.
+
+### 61.3 — Disposition: commissioning the real review now, before any implementation
+
+A fresh, independent, real-primitive review of `G0-design-v6.md` is
+being commissioned now -- effectively redoing whatever `G1-review-v6.md`
+was supposed to have been, this time genuinely committed as evidence.
+Implementation of the RecoveryAuthorizer/BlastRadius leg (authorized
+by `CR-004-DEC-1`) will not begin until this review is complete and
+its verdict recorded, regardless of what `CR-004-DEC-1` assumed --
+Council's own condition already requires "preserve the reviewed
+`G0-design-v6.md` mechanism," and this entry reads that condition as
+requiring the review to be real, not merely narrated.
+
+### 61.4 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D,
+RecoveryAuthorizer/BlastRadius leg: Gap B's status is downgraded from
+"CLOSED" to **UNDER RE-VERIFICATION** pending a genuinely committed
+review of `G0-design-v6.md` -- this is a correction to this document's
+own prior record, not a new finding about the design itself (which may
+well be sound; that is exactly what the commissioned review will
+determine). No production file was modified by any action in this
+entry.
+
+### 61.5 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-004-DEC-1 governs, issued on a HANDOVER record this entry found to be partially unsupported by committed evidence (§61.2); no new Council request needed yet -- re-verifying before implementing is within CR-004-DEC-1's own conditions, not a deviation from them
+Decision D, RecoveryAuthorizer/BlastRadius leg: Gap A CLOSED (independently re-confirmed three times across this leg's real history). Gap B: record_recovery() leg CLOSED (independently confirmed, G1-review-v4.md and G1-review-v5.md both real, both committed). Gap B: authorize() leg -- STATUS CORRECTED to UNDER RE-VERIFICATION (was recorded CLOSED; G1-review-v6.md, the claimed closing review, does not exist in the repository). Gap E ACCEPTED_RESIDUAL_RISK (Council, CR-004-DEC-1) -- unaffected by this finding.
+Decision D, RecoveryGuard leg: unaffected by this entry, unchanged from §59-60 (production-committed, not wired into route_entrypoint.py)
+Decision D overall: RecoveryAuthorizer/BlastRadius leg implementation PAUSED pending a genuine, committed review of G0-design-v6.md's authorize() fix -- fresh review commissioned this entry
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
