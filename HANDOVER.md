@@ -8017,3 +8017,66 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 71. Session Update — 2026-09-03 — Reconciliation scheduler v2: PASS_WITH_DISCLOSED_GAPS, both root-cause findings closed with real integration evidence
+
+### 71.1 — v2 independently reviewed
+
+`G1-review-reconciliation-scheduler-v2.md` (fresh Fable-5 instance, no
+recommendation supplied). Both of `G1-review-reconciliation-scheduler.md`'s
+disqualifying findings confirmed genuinely closed:
+
+- **Finding (a)** (advisory-gate bypass): a real `MissionRunner`/
+  `Runtime` gate-sequence test, with an approver that always approves,
+  confirms `ReconciliationSweepStale` blocks dispatch regardless of
+  human approval, for both a pre-authorized and a Tier-3
+  non-pre-authorized service, with missing and stale heartbeats.
+  **Negative control**: a v1-shaped guard run through the identical
+  harness -- the dispatcher IS reached despite the always-approving
+  human, proving the test methodology genuinely reproduces the
+  original bug rather than being unable to detect it either way.
+- **Finding (b)** (incomplete service list): a real Tier-3,
+  non-pre-authorized service's claim (confirmed never added to
+  `pre_authorized`) is found by the new scan; terminal-only services
+  correctly excluded; SQL LIKE/ESCAPE semantics verified directly
+  against real SQLite, including a decoy-key rejection test.
+
+Cold-start fix confirmed effective (0/96 errors across 8 trials at
+16/40-thread scale, with a reproducing negative control on the same
+harness). v1's already-sound findings (heartbeat CAS race,
+N-concurrent-reconciler safety) re-confirmed unaffected. One minor,
+non-blocking audit-trail wording observation noted, not a safety
+defect. No production file modified.
+
+### 71.2 — Disposition
+
+This satisfies Council `CR-005-DEC-1`'s own condition ("a designed and
+independently reviewed production invocation path for
+`reconcile_service()`, followed by a separate Council authorization
+request"). A new Council request is being prepared next, presenting
+this evidence and asking whether to now authorize (a) implementation
+of the scheduler mechanism (the `ReconciliationSweepStale` hard gate
+addition to `infrastructure/persistent_guards.py`, plus the new
+standalone `core/reconciliation_sweep.py`) and (b) `core/route_entrypoint.py`
+modification for the already-reviewed propagation fix.
+
+### 71.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D: both legs
+remain production-committed, unchanged. `core/route_entrypoint.py`
+modification and the scheduler's own implementation both remain NOT
+authorized pending the next Council decision. No production file was
+modified by any action in this entry. M8 remains NOT STARTED.
+
+### 71.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-005-DEC-1 govern; CR-006 being prepared
+Decision D, RecoveryAuthorizer/BlastRadius leg: unaffected, unchanged from §64 (production-committed)
+Decision D, RecoveryGuard leg: unaffected, unchanged from §59-60 (production-committed). Reconciliation scheduler v2: PASS_WITH_DISCLOSED_GAPS, both root-cause findings closed with real integration evidence. core/route_entrypoint.py modification and scheduler implementation both remain NOT authorized pending a new Council decision.
+Decision D overall: BOTH LEGS PRODUCTION-COMMITTED (standalone). Neither wired into the live daemon.
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
