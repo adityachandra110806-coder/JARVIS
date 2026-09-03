@@ -8806,3 +8806,60 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 83. Session Update — 2026-09-03 — Reconciliation-sweep systemd timer documented (HARDWARE_RUNBOOK.md Stage 9b), per direct human-operator instruction
+
+### 83.1 — Deployment scope, done differently this time
+
+Per direct human-operator instruction, `HARDWARE_RUNBOOK.md` gains a new
+"STAGE 9b — RECONCILIATION SWEEP TIMER" section: real
+`jarvis-reconciliation-sweep.service`/`.timer` systemd unit content,
+closing the long-named gap that no scheduling configuration for
+`core/reconciliation_sweep.py` (RecoveryGuard leg) existed anywhere in
+this repository. Mirrors Stage 9's existing conventions exactly (same
+`jarvis` service account, `/etc/jarvis/jarvis.env`, the same OS-level
+`ProtectSystem=strict`-family hardening options), scoped to
+`ReadWritePaths=/srv/jarvis/data` only (this script never touches the
+workspace or backups). Timer cadence (`OnUnitActiveSec=5min`) matches
+`SWEEP_INTERVAL_SECONDS`, leaving the same 3x safety margin under
+`SWEEP_STALENESS_BOUND_SECONDS` the code itself already assumes. The
+verification snippet included in the runbook was functionally tested
+against a real, throwaway environment (simulated hardened preflight, a
+real `run_one_sweep()` call, then the exact documented read-back
+command) before being committed, not merely written to look plausible.
+
+**Explicitly disclosed, not self-authorized as a Decision D governance
+matter**: unlike every prior implementation step in this campaign, this
+one was not preceded by a Council request. The human operator gave a
+direct instruction and explicitly declined the offered "ask Council
+first" framing for this specific task, instead stating a going-forward
+preference to involve Council on future work. This is documentation of
+OS-level deployment configuration (systemd units embedded in a runbook,
+matching Stage 9's own existing pattern for the main daemon) — no
+change to `core/reconciliation_sweep.py`, `core/route_entrypoint.py`,
+or any of the five originally-frozen files. Also explicitly clarified
+during this exchange and recorded in the new section itself: the
+RecoveryAuthorizer/BlastRadius leg has no periodic/background
+component of any kind in its design (its `authorize()`/`record_recovery()`
+are synchronous, invoked inline per step) — there is nothing for it to
+be "wired into deployment scheduling" the way the RecoveryGuard leg's
+sweep can be, and this stage does not invent one.
+
+### 83.2 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. No production code file was
+modified by this entry -- only `HARDWARE_RUNBOOK.md` and this HANDOVER
+entry. Decision D's own governance/implementation state (both legs
+production-committed) is unchanged. M8 remains NOT STARTED.
+
+### 83.3 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-011-DEC-1 govern; no Council request this entry (see 83.1's explicit disclosure)
+Decision D, RecoveryGuard leg: unchanged -- production-committed and wired; its reconciliation-sweep deployment gap is now documented (HARDWARE_RUNBOOK.md Stage 9b) though not yet exercised on any real host
+Decision D, RecoveryAuthorizer leg: unchanged -- production-committed and wired; confirmed to have no periodic component and therefore no equivalent deployment gap
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```

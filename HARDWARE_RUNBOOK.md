@@ -326,6 +326,128 @@ Replace `-m main` with your repo's actual entry point.
 
 ---
 
+## STAGE 9b — RECONCILIATION SWEEP TIMER (RecoveryGuard leg)
+
+`core/reconciliation_sweep.py` exists, is tested, and is production-committed
+(Decision D, RecoveryGuard leg — see `HANDOVER.md` §74/§76) — but nothing in
+this repository has ever run it periodically. `PersistentRecoveryGuard.begin_attempt()`
+hard-gates every recovery admission on this sweep's own heartbeat
+(`infrastructure/persistent_guards.py`, `SWEEP_STALENESS_BOUND_SECONDS = 900.0`,
+three times the nominal `SWEEP_INTERVAL_SECONDS = 300.0`): without this timer
+actually running, `core/route_entrypoint.py` refuses every recovery step with
+`ReconciliationSweepStale` — fail-closed, not fail-open, but effectively
+disabling all autonomous recovery. This stage closes that gap. It does not
+touch `core/reconciliation_sweep.py`'s own code, `core/route_entrypoint.py`,
+or any of the five originally-frozen files — only OS-level scheduling
+configuration, exactly as Stage 9 is only OS-level service configuration.
+
+Create `/etc/systemd/system/jarvis-reconciliation-sweep.service`:
+
+```ini
+[Unit]
+Description=JARVIS reconciliation sweep (RecoveryGuard leg heartbeat)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=jarvis
+Group=jarvis
+EnvironmentFile=/etc/jarvis/jarvis.env
+WorkingDirectory=/srv/jarvis/app
+
+# Same belt-to-the-code's-braces pattern as jarvis.service (Stage 9):
+# run_one_sweep() already self-refuses on a halted/advisory-only preflight
+# (exit 2, no heartbeat written) — this is OS-level redundancy, not the
+# primary control.
+ExecStartPre=/bin/sh -c '! test -f /etc/jarvis/HALT'
+ExecStart=/srv/jarvis/venv/bin/python -m core.reconciliation_sweep
+
+# --- OS-level confinement, matching jarvis.service (Stage 9). Only
+# JARVIS_DATA is needed here -- this script never touches the workspace
+# or backups. ---
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/jarvis/data
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+MemoryMax=512M
+CPUQuota=50%
+TasksMax=32
+```
+
+Create `/etc/systemd/system/jarvis-reconciliation-sweep.timer`:
+
+```ini
+[Unit]
+Description=Run the JARVIS reconciliation sweep every 5 minutes
+
+[Timer]
+# Matches SWEEP_INTERVAL_SECONDS (infrastructure/persistent_guards.py) --
+# leaves a full 3x safety margin under SWEEP_STALENESS_BOUND_SECONDS
+# (900s) even if one pass runs long or is briefly delayed.
+OnBootSec=2min
+OnUnitActiveSec=5min
+RandomizedDelaySec=15s
+# A missed pass (e.g. the host was down) runs on the next boot rather
+# than waiting a full 5 minutes -- reconcile_service() is idempotent per
+# claim, so an extra or slightly-late pass is always safe, never harmful.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now jarvis-reconciliation-sweep.timer
+systemctl status jarvis-reconciliation-sweep.timer
+systemctl list-timers jarvis-reconciliation-sweep.timer
+```
+
+Unlike `jarvis.service` (Stage 9, deliberately not started until Stage 15's
+arming sequence), this timer is safe to enable and start immediately: sweeping
+an idle system with no pending claims is a no-op (`services` is an empty list,
+`run_one_sweep()` still writes a fresh heartbeat and returns `swept: True`),
+and the daemon itself is not yet running to create any claims for it to act
+on. Starting the timer here, before Stage 15, means the heartbeat is already
+warm — not stale — by the time recovery steps can actually be attempted.
+
+**Verify it actually ran** before moving on:
+
+```bash
+sudo -u jarvis env $(cat /etc/jarvis/jarvis.env | grep -v '^#' | xargs) \
+  /srv/jarvis/venv/bin/python -c "
+from core.bootstrap import Runtime
+from core.campaign_state import CampaignStateStore
+from core.reconciliation_sweep import claim_state_path
+from infrastructure.persistent_guards import _HEARTBEAT_RESOURCE_KEY
+rt = Runtime()
+cs = CampaignStateStore(claim_state_path(rt))
+row = cs.read(_HEARTBEAT_RESOURCE_KEY)
+print(row.payload if row else 'NO HEARTBEAT YET -- wait for the first timer fire')
+"
+```
+
+You want a `last_swept_at` timestamp within the last few minutes. If it's
+missing or stale, check `journalctl -u jarvis-reconciliation-sweep.service`
+before proceeding to Stage 10.
+
+**What this stage does not do**: it does not authorize or configure any
+equivalent periodic task for the RecoveryAuthorizer/BlastRadius leg
+(`core/persistent_recovery_authorizer.py`) — that leg's `authorize()`/
+`record_recovery()` are purely synchronous, invoked inline per recovery step
+via `core/route_entrypoint.py`'s `build_recovery_authorizer()`, with no
+periodic background component of any kind in this leg's design. There is
+nothing to schedule for it today.
+
+---
+
 ## STAGE 10 — DOCKER, FOR THE PRACTICE TARGETS ONLY
 
 ```bash
