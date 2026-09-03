@@ -7787,4 +7787,50 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 67. Session Update — 2026-09-03 — Fifth Council Decision: route_entrypoint.py modification BLOCKED pending a designed, reviewed reconcile_service() scheduler (CR-005-DEC-1)
+
+### 67.1 — Fifth Council Decision Record
+
+Council request `JARVIS-A5-CAMPAIGN-CR-005` presented the propagation
+design's evidence, its clean review, and the disclosed
+`reconcile_service()`-has-no-scheduler gap, with three options (ship
+now with the gap disclosed / require a scheduler first / both,
+sequenced) and no recommendation.
+
+```
+DECISION_ID: JARVIS-A5-CAMPAIGN-CR-005-DEC-1
+DECISION: Option B -- require a production-reachable reconcile_service() scheduler design and independent review before authorizing modification of core/route_entrypoint.py.
+RATIONALE: The reviewed propagation design satisfies CR-003-DEC-1 and CR-004-DEC-1's evidentiary bar and credibly solves G-ROUTEENTRYPOINT-PROPAGATION-1. However, enabling PersistentRecoveryGuard without any production reconciliation caller would introduce an unbounded-in-practice crash lockout. CR-001-DEC-1 expressly held that an indefinite operational lockout without reconciliation is unacceptable even when conservative-direction, and CR-002-DEC-1 required every acquired lease to have a demonstrable release or bounded recovery path. The existence of a correct but never-invoked reconciliation function does not satisfy that precedent. Unlike the bounded availability risks previously accepted under G-CAS-CAPACITY, G-ENDATTEMPT-BOOKKEEPING-LEAK-1, and Gap E, this gap presently has no operational bound.
+ROUTE_ENTRYPOINT_MODIFICATION_STATUS: not authorized -- pending a designed and independently reviewed production invocation path for reconcile_service(), followed by a separate Council authorization request
+SCHEDULER_GAP_DISPOSITION: REQUIRES_DESIGN_FIRST
+AUTHORITY_BASIS: The campaign Authority Matrix assigns Council responsibility for gap disposition, integration authorization, and changes to the frozen entrypoint. CR-003-DEC-1 and CR-004-DEC-1 explicitly reserved core/route_entrypoint.py modification for this separate Council decision; CR-001-DEC-1 and CR-002-DEC-1 establish the controlling bounded-recovery requirement.
+DISSENT: none
+CONDITIONS: Authorized next work is limited to designing and independently reviewing an automatic, production-reachable reconciliation path (e.g. a periodic sweep or a correctly ordered lazy admission trigger). The design must establish a finite recovery bound; preserve fail-closed admission and per-claim ownership invariants; address claimant/reconciler and concurrent-admission races; define retry, failure, observability, and restart behavior; and specify integration sequencing so PersistentRecoveryGuard cannot become reachable from the real CLI before, or independently of, its reconciliation path. Review must use real persistence and crash-and-resume testing. No modification of core/route_entrypoint.py, scheduler implementation, live-daemon wiring, or closure of G-ROUTEENTRYPOINT-PROPAGATION-1 is authorized by this decision.
+ISSUED_AT: 2026-09-03T15:20:03+05:30
+```
+
+### 67.2 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D: both legs
+remain production-committed, unchanged. `core/route_entrypoint.py`
+modification remains explicitly NOT authorized. A scheduler design
+(and its own independent review) is now the authorized next step for
+this gap -- design and review only, per Council's explicit conditions
+above; no implementation of a scheduler, no frozen-file modification,
+no live-daemon wiring. No production file was modified by any action
+in this entry. M8 remains NOT STARTED.
+
+### 67.3 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- fifth Decision Record issued (CR-005-DEC-1)
+Decision D, RecoveryAuthorizer/BlastRadius leg: unaffected, unchanged from §64 (production-committed)
+Decision D, RecoveryGuard leg: unaffected, unchanged from §59-60 (production-committed). G-ROUTEENTRYPOINT-PROPAGATION-1: propagation fix designed+reviewed but core/route_entrypoint.py modification BLOCKED (Council, CR-005-DEC-1) pending a designed+reviewed reconcile_service() scheduler with a finite recovery bound, per Council's detailed conditions.
+Decision D overall: BOTH LEGS PRODUCTION-COMMITTED (standalone). Neither wired into the live daemon. route_entrypoint.py wiring now additionally blocked on the scheduler gap, not merely on the propagation-handling gap (which is itself resolved).
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
 ```
