@@ -48,14 +48,20 @@ claim row is already durably `"terminal"` by this point) -- not a
 second, separate instance-state leak. Disclosed here exactly as
 reviewed, not silently patched beyond what was reviewed and accepted.
 
-**Known, Council-required-OPEN gap (`G-ROUTEENTRYPOINT-PROPAGATION-1`,
-per `CR-003-DEC-1`)**: `end_attempt()` can raise `ClaimReconciled` after
-the real recovery action has already dispatched. `core/mission_runner.py`
-propagates this safely (verified, `G1-review-v8.md` §3). The real,
-unmodified `core/route_entrypoint.py`'s `main()` has no handler for it and
-no `guard_provider` injection seam to reach this class at all today --
-this module is NOT wired into the real CLI entrypoint, and per Council's
-explicit condition, must not be until that gap is separately closed.
+**`G-ROUTEENTRYPOINT-PROPAGATION-1`: CLOSED.** `end_attempt()` can raise
+`ClaimReconciled` after the real recovery action has already
+dispatched. `core/mission_runner.py` propagates this safely (verified,
+`G1-review-v8.md` §3, re-confirmed for the live wiring below). As of
+Council Decision `JARVIS-A5-CAMPAIGN-CR-006-DEC-1` and the
+`core/route_entrypoint.py` implementation it authorized (commit
+`bd89b06`), this module IS wired into the real CLI entrypoint --
+`build_guard_provider()` there constructs `PersistentRecoveryGuard`
+instances, and `main()` has a dedicated `except ClaimReconciled`
+handler (exit code 6, a `{"error": ..., "reconciled": true}` JSON
+payload) preserving that module's documented "always prints JSON"
+contract. Independently re-verified end-to-end via real
+`python -m core.route_entrypoint` subprocess calls
+(`G1-review-route-entrypoint-implementation.md`).
 
 Reconciliation scheduler (`ReconciliationSweepStale`, the heartbeat
 mechanism, `_scan_all_pending_claim_services()`) implements
