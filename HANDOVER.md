@@ -7284,3 +7284,54 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 60. Session Update — 2026-09-03 — Fourth Council Decision: Gap E ACCEPTED_RESIDUAL_RISK; RecoveryAuthorizer/BlastRadius leg implementation authorized; route-entrypoint work limited to design/review only
+
+### 60.1 — Fourth Council Decision Record
+
+With the RecoveryGuard leg closed out (§59), Council request
+`JARVIS-A5-CAMPAIGN-CR-004` asked what to prioritize next: disposition
+Gap E and implement the sibling leg, pursue closing
+`G-ROUTEENTRYPOINT-PROPAGATION-1`, both, or hold for human review. No
+recommendation attached.
+
+```
+DECISION_ID: JARVIS-A5-CAMPAIGN-CR-004-DEC-1
+DECISION: Option C -- proceed with both workstreams. Disposition Gap E and authorize standalone implementation of the RecoveryAuthorizer/BlastRadius leg as the priority implementation track; route-entrypoint propagation design and review may proceed in parallel, but modification of core/route_entrypoint.py requires a separate Council request after that design exists.
+GAP_E_DISPOSITION: ACCEPTED_RESIDUAL_RISK
+RATIONALE: Gap E increases the probability of bounded retry exhaustion under extreme shared SQLite contention but does not widen the authorization boundary; pre-dispatch failures remain fail-closed. Matches the conservative-direction, availability-only risk accepted for G-CAS-CAPACITY in CR-001-DEC-1. Gap A and Gap B are independently closed, so Gap E need not block implementation, provided its retry/backoff obligation is implemented and tested. Allowing design and review of G-ROUTEENTRYPOINT-PROPAGATION-1 in parallel avoids leaving the production-committed RecoveryGuard mechanism indefinitely unreachable, but actual modification of the frozen entrypoint is premature without a reviewed design and must remain separately governed.
+NEXT_WORK_AUTHORIZED: Authorized: implement the reviewed G0-design-v6.md RecoveryAuthorizer/BlastRadius mechanism as standalone production code with real-primitive tests; develop and independently review a design for structured ClaimReconciled propagation through the real CLI path. Not authorized: wiring either persistence leg into the live daemon; modifying core/route_entrypoint.py, core/bootstrap.py, core/mission_runner.py, core/recovery_authorization.py, or core/campaign_state.py; treating G-ROUTEENTRYPOINT-PROPAGATION-1 as closed; or committing route-entrypoint integration without a subsequent Council decision.
+AUTHORITY_BASIS: The campaign Authority Matrix assigns Council responsibility and accountability for gap disposition, implementation authorization, and prioritization; CR-001/CR-002/CR-003-DEC-1 establish the applicable precedent and gates.
+DISSENT: none
+CONDITIONS: RecoveryAuthorizer/BlastRadius implementation must preserve the reviewed v6 mechanism, use a generously bounded CAS retry policy with jitter/backoff sized for authorize()'s read contention, document the existing no-cross-thread-instance-sharing constraint, test Gap E with real SQLite contention, and receive independent review of the actual implementation plus a green full suite before production commitment. Route-entrypoint work is limited to design, real-path test planning or scratch validation, and independent review until a separate Council request authorizes modification.
+ISSUED_AT: 2026-09-03T12:17:03+05:30
+```
+
+### 60.2 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D,
+RecoveryAuthorizer/BlastRadius leg: Gap E now ACCEPTED_RESIDUAL_RISK
+(Council) -- all three of that leg's gaps now dispositioned (Gap A
+CLOSED, Gap B CLOSED, Gap E ACCEPTED_RESIDUAL_RISK). Standalone
+implementation (matching the RecoveryGuard leg's own real-primitive-
+test + independent-review-before-production-commitment pattern) is now
+AUTHORIZED, subject to the specific conditions above. `core/route_
+entrypoint.py` and every other frozen file remain explicitly NOT
+authorized for modification -- design and review of the propagation
+gap may proceed, but wiring anything into the live CLI entrypoint
+requires a separate, future Council decision. No production file was
+modified by any action in this entry. M8 remains NOT STARTED.
+
+### 60.3 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- fourth Decision Record issued (CR-004-DEC-1)
+Decision D, RecoveryAuthorizer/BlastRadius leg: Gap A CLOSED, Gap B CLOSED, Gap E ACCEPTED_RESIDUAL_RISK (Council, CR-004-DEC-1) -- all gaps dispositioned. IMPLEMENTATION AUTHORIZED (standalone, conditions per 60.1), not yet started.
+Decision D, RecoveryGuard leg: G-STRUCT-1 CLOSED, IMPLEMENTED and PRODUCTION-COMMITTED (unchanged from §59). Not wired into core/route_entrypoint.py.
+Decision D, RecoveryGuard leg, other gaps: G-LOCKED-RESET, G-CAS-CAPACITY, G-ENDATTEMPT-BOOKKEEPING-LEAK-1 ACCEPTED_RESIDUAL_RISK (Council); G-ROUTEENTRYPOINT-PROPAGATION-1 OPEN (Council) -- design/review of a fix authorized, modification of core/route_entrypoint.py itself is NOT authorized pending a future separate Council decision
+Decision D overall: RecoveryGuard leg production-committed (standalone); RecoveryAuthorizer/BlastRadius leg implementation authorized, not yet started; neither leg wired into the live daemon
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
