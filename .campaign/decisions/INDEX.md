@@ -1,13 +1,20 @@
 # Council Decision Records — Index
 
-Minimal index. Not an elaborate governance architecture — six decision
-records, archived retroactively by a governance-repair operation on
-2026-09-03 after a forensic reconstruction found none of them had ever
-been durably committed to this repository. See each record's own
-PROVENANCE/DURABILITY section for the full caveat; the short version:
+Minimal index. Not an elaborate governance architecture. CR-001-DEC-1
+through CR-006-DEC-1 were archived retroactively by a governance-repair
+operation on 2026-09-03 after a forensic reconstruction found none of
+them had ever been durably committed to this repository. CR-007-DEC-1
+is the first decision in this campaign committed to the repository at
+decision time, same day, not retroactively — see each record's own
+PROVENANCE/DURABILITY section; the short version for CR-001–006:
 
 **DURABILITY: RETROACTIVELY ARCHIVED — NOT DURABLE AT ORIGINAL DECISION TIME.**
 **AUTHENTICITY/INDEPENDENCE: NOT ESTABLISHED BY THIS ARCHIVAL OPERATION.**
+
+CR-007-DEC-1 differs only on the first line: **DURABILITY: DURABLE AT
+ORIGINAL DECISION TIME.** Its authenticity/independence status is
+unchanged from every other record — prompt commitment closes the
+durability gap, not the independence gap.
 
 | Decision | Subject | Disposition | Original date | Record |
 |---|---|---|---|---|
@@ -17,6 +24,7 @@ PROVENANCE/DURABILITY section for the full caveat; the short version:
 | CR-004-DEC-1 | Gap E disposition, RecoveryAuthorizer authorization | ACCEPTED_RESIDUAL_RISK; authorized | 2026-09-03T12:17:03+05:30 | [CR-004-DEC-1.md](CR-004-DEC-1.md) |
 | CR-005-DEC-1 | route_entrypoint.py authorization (withheld) | NOT authorized — scheduler required first | 2026-09-03T15:20:03+05:30 | [CR-005-DEC-1.md](CR-005-DEC-1.md) |
 | CR-006-DEC-1 | Scheduler + route_entrypoint.py authorization | Authorized, sequenced | 2026-09-03T15:50:03+05:30 | [CR-006-DEC-1.md](CR-006-DEC-1.md) |
+| CR-007-DEC-1 | RecoveryAuthorizer wiring design v1 FAIL disposition | v2 authorized, mission_runner.py in scope | 2026-09-03T19:45:40+05:30 | [CR-007-DEC-1.md](CR-007-DEC-1.md) |
 
 **CR-002-DEC-1 anomaly**: two distinct, complete, differently-worded
 decision texts were found for this one decision ID during archival —

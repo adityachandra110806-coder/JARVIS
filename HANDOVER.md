@@ -8425,3 +8425,83 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 77. Session Update — 2026-09-03 — Governance durability repair (retroactive archival of CR-001 through CR-006, plus a schema-violation ruling); RecoveryAuthorizer wiring: G0-design v1 FAILED independent review, Council CR-007-DEC-1 authorizes v2 in scope of `core/mission_runner.py`
+
+### 77.1 — Governance durability repair (separate from Decision D work)
+
+A forensic reconstruction found that Council decisions CR-001-DEC-1
+through CR-006-DEC-1, though internally consistent and traceable, had
+never been durably committed to this repository -- they existed only
+as session-scratchpad text and HANDOVER quotations. A narrowly-bounded
+governance-repair operation, explicitly authorized by the human
+operator, archived all six as durable `.campaign/decisions/*.md`
+records (commit `896e3af`), preserving CR-002-DEC-1's two genuinely
+distinct candidate original texts side-by-side rather than resolving
+the discrepancy. A follow-on state-reconstruction pass found the six
+records fail a strict Charter-§2.1-style schema-completeness check (6
+of 14 nominal fields present); the human operator ruled this an
+accepted, disclosed limitation, not blocking (commit `010d9c0`, ruling
+record `52f65ad`). No production code, test, or prior HANDOVER content
+was touched by any of this. See `.campaign/decisions/INDEX.md` and
+`.campaign/audit/` for the full record.
+
+### 77.2 — RecoveryAuthorizer/BlastRadius leg: first wiring attempt, FAILED review
+
+Per direct human-operator instruction, design work began on wiring
+`PersistentRecoveryAuthorizer` into `core/route_entrypoint.py` --
+clarified as design-and-review authorization only, no implementation
+until a design passes independent review (the same class of
+authorization Council itself has granted without a full implementation
+decision, e.g. `CR-002-DEC-1`).
+
+`G0-design-route-entrypoint-wiring.md` (v1) proposed an attribute-
+replacement seam (`rt.recovery = build_recovery_authorizer(rt)`)
+avoiding any change to `core/bootstrap.py` or `core/mission_runner.py`.
+Independent review (fresh instance, no recommendation supplied) found
+**FAIL**: `core/mission_runner.py`'s `_close_recovery()` calls
+`record_recovery()` from inside a `finally` block, and the newly-
+raiseable `RecordRecoveryRetryExhausted` (Gap E's already-disclosed
+failure mode) can, by ordinary Python exception-replacement semantics,
+silently replace an already-propagating `SystemHalted` (kill-switch
+trip) or `ClaimReconciled` -- retroactively undermining the
+RecoveryGuard leg's already-shipped propagation guarantee
+(`G-ROUTEENTRYPOINT-PROPAGATION-1`, §76). Two lesser correctness
+findings also surfaced: no bounded-retry protection around the new
+`CampaignStateStore` construction (a SQLite lock race this codebase
+has hit three times before), and unconditional rather than lazy
+construction on every process. Full findings:
+`G1-review-route-entrypoint-wiring.md`.
+
+Per this campaign's own established precedent (`CR-002-DEC-1`: "A
+failed redesign review returns to Council and must not trigger another
+incremental patch automatically"), this was escalated to Council rather
+than revised unilaterally. **Council `CR-007-DEC-1`**: authorizes a v2
+design, now in scope to modify `core/mission_runner.py` to the minimal
+extent needed to preserve exception priority in `_close_recovery()`,
+plus the two lesser fixes -- design and one fresh independent review
+only, still no implementation authorized. The v1 design and its FAIL
+review are committed as historical record, clearly labeled FAILED/
+superseded, per Council's explicit disposition. Durable decision
+record: `.campaign/decisions/CR-007-DEC-1.md`.
+
+### 77.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. No production file
+(`core/route_entrypoint.py`, `core/mission_runner.py`, or any other)
+was modified by any action in this entry -- only campaign-owned design/
+review/decision-record markdown and this HANDOVER entry. RecoveryAuthorizer
+leg remains standalone, unwired. M8 remains NOT STARTED.
+
+### 77.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-007-DEC-1 govern
+Governance durability: CR-001..CR-006 retroactively archived (896e3af), schema-violation disclosed-limitation ruling recorded (010d9c0/52f65ad), CR-007 committed at decision time (first of its kind)
+Decision D, RecoveryAuthorizer/BlastRadius leg: production-committed (standalone, unchanged from §64) -- wiring design v1 FAILED review; v2 authorized (CR-007-DEC-1), in scope of core/mission_runner.py; not yet drafted
+Decision D, RecoveryGuard leg: unchanged from §76 -- fully production-committed and wired into core/route_entrypoint.py
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
