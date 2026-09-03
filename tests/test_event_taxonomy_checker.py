@@ -102,6 +102,38 @@ def test_jcs_canonicalize_preserves_array_order():
     assert a == b'["z","a","m"]'
 
 
+def test_jcs_canonicalize_sorts_by_utf16_code_unit_not_python_default_order():
+    """RFC 8785 §3.2.3 requires UTF-16 code-unit key sorting, which
+    diverges from Python's default (code-point) string sort exactly
+    for supplementary-plane characters. This schema's own field names
+    are fixed ASCII, so this divergence has no effect on any digest
+    this module will compute in practice -- but the sort function
+    itself must be genuinely correct, independent of whether today's
+    schema happens to exercise it, since a design review flagged this
+    as the single most scrutinized technical claim in this module's
+    whole review history (three rounds of RFC-citation corrections)."""
+    # U+10437 (a supplementary-plane character, encodes as a UTF-16
+    # surrogate pair, code point 0x10437) vs U+FFFF (a BMP character,
+    # code point 0xFFFF). Python's default string comparison sorts by
+    # code point: 0x10437 > 0xFFFF, so "\U00010437" > "￿" -- the
+    # opposite of UTF-16 code-unit order, where the surrogate pair's
+    # leading unit (0xD801) is LESS than 0xFFFF.
+    astral = "\U00010437"
+    high_bmp = "￿"
+    assert astral > high_bmp, "fixture assumption: Python code-point order"
+
+    python_default_order = sorted([high_bmp, astral])
+    assert python_default_order == [high_bmp, astral]
+
+    doc = {astral: "1", high_bmp: "2"}
+    canonical = jcs_canonicalize(doc)
+    # UTF-16-code-unit order must place the astral (surrogate-pair)
+    # key BEFORE the high-BMP key -- the reverse of Python's default.
+    assert canonical.index(json.dumps(astral, ensure_ascii=False).encode("utf-8")) < canonical.index(
+        json.dumps(high_bmp, ensure_ascii=False).encode("utf-8")
+    ), "keys must be sorted by UTF-16 code unit, not Python's default code-point order"
+
+
 def test_jcs_canonicalize_no_insignificant_whitespace():
     out = jcs_canonicalize({"a": ["1", "2"]})
     assert b" " not in out
@@ -161,6 +193,25 @@ def test_correct_content_digest_passes():
     digest_findings = [f for f in report["findings"] if f["field"] == "content_digest"]
     assert digest_findings == []
     assert report["structural_conformance"] == "PASS"
+
+
+def test_number_nested_inside_event_classes_is_reported_not_raised():
+    """`observable_inputs` is only type-checked as `list` (§4.1's
+    per-field check doesn't inspect element types), so a number
+    smuggled into it flows unhindered into digest computation and must
+    hit jcs_canonicalize's TypeError guard there -- caught and reported
+    as a content_digest finding, never propagated as an unhandled
+    exception out of check_submission()."""
+    cls = one_class(observable_inputs=[1, 2])  # numbers, not strings
+    doc = valid_doc(event_classes=[cls])
+    # content_digest deliberately NOT recomputed here -- the point is
+    # that compute_content_digest() itself cannot succeed on this input.
+    report = check_submission(doc)  # must not raise
+    assert report["structural_conformance"] == "FAIL"
+    digest_findings = [f for f in report["findings"] if f["field"] == "content_digest"]
+    assert len(digest_findings) == 1
+    assert digest_findings[0]["class_id"] is None
+    assert "could not compute" in digest_findings[0]["problem"]
 
 
 def test_wrong_content_digest_fails_as_document_level_finding():
