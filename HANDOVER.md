@@ -7431,3 +7431,71 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 62. Session Update — 2026-09-03 — Integrity gap closed: `G1-review-v6.md` genuinely committed (PASS_WITH_DISCLOSED_GAPS); Gap B fully CLOSED; a real, quantified answer to Gap E's long-open retry-bound question
+
+### 62.1 — The real review
+
+`campaigns/A4-recovery-authorizer-persistence/G1-review-v6.md` (fresh
+Fable-5 instance, no recommendation supplied) is now genuinely
+committed, closing the gap §61 identified. Both attacks that broke v4
+and v5 are confirmed closed at volume: WIDTH/TOTAL bypass via clock
+skew (200/200 bulk trials, both directions, `REQUIRES_APPROVAL`
+throughout), and the `allowed_hours` TIME-of-day bypass (skewed clock
+correctly inert -- the override never reads `self.clock` at all). Full
+`record_recovery()` regression against this leg's entire accumulated
+attack history: clean. All six frozen files `G0-design-v6.md` §5 names
+confirmed unmodified via `git diff` at both the start and end of the
+review.
+
+### 62.2 — A real, quantified answer to a question that has been open since `G0-design-v3.md`
+
+The review's own implementation choice for `record_recovery()`'s CAS-
+retry bound (`MAX_RETRIES=8`, borrowed from the sibling
+`persistent_guards.py` module, since `G0-design-v6.md` left the exact
+number unspecified) was itself stress-tested under 24-thread
+contention and found to **measurably lose data**: 9-108/960 events
+lost at `MAX_RETRIES=8`; 16 reduced this to 4/960; 32 eliminated it in
+tested trials. This gives Gap E's "concrete retry/backoff bound"
+question -- disclosed-but-unquantified since `G0-design-v3.md`, roughly
+three weeks of this leg's real history -- an actual, evidence-backed
+number for the first time. Also confirmed: the snapshot construction
+does measurably raise `record_recovery()`'s own CAS-exhaustion rate
+under concurrent `authorize()` load (0-1/360 -> 14/360, ~3.9%,
+consistent across 3 trials) -- a real, not merely theoretical,
+Gap-E-shaped effect. This is not a blocker; it is exactly the input
+Council's own `CR-004-DEC-1` conditions anticipated ("a generously
+bounded CAS retry policy with jitter/backoff sized for authorize()'s
+read contention") and now has real numbers to size against.
+
+### 62.3 — Disposition
+
+**Gap B is CLOSED, both legs** (`record_recovery()` -- independently
+confirmed across `G1-review-v4.md` and `G1-review-v5.md`, both real
+and committed; `authorize()` -- now independently confirmed by the
+genuinely-committed `G1-review-v6.md`). Gap A remains closed. Gap E
+remains ACCEPTED_RESIDUAL_RISK (Council, `CR-004-DEC-1`) -- now with a
+concrete, evidence-based retry/backoff sizing basis for implementation
+rather than an unspecified bound. The RecoveryGuard leg is unaffected,
+unchanged from §59-60.
+
+### 62.4 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D,
+RecoveryAuthorizer/BlastRadius leg: implementation, as authorized by
+`CR-004-DEC-1`, is no longer paused -- the review that decision assumed
+existed now genuinely does. No production file was modified by any
+action in this entry.
+
+### 62.5 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-004-DEC-1 governs; its assumed evidence (G1-review-v6.md) now genuinely exists
+Decision D, RecoveryAuthorizer/BlastRadius leg: Gap A CLOSED, Gap B CLOSED (both legs, both independently and now-genuinely reviewed), Gap E ACCEPTED_RESIDUAL_RISK (Council) with a real, quantified retry-bound basis (MAX_RETRIES=8 measurably loses data; 32 eliminated loss in tested trials -- implementation must use real headroom above this, with jitter/backoff, not a bare tight loop). IMPLEMENTATION AUTHORIZED and UNPAUSED, not yet started.
+Decision D, RecoveryGuard leg: unaffected, unchanged from §59-60 (production-committed, not wired into route_entrypoint.py)
+Decision D overall: RecoveryGuard leg production-committed; RecoveryAuthorizer/BlastRadius leg implementation authorized and ready to begin; neither leg wired into the live daemon
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
