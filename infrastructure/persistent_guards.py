@@ -33,12 +33,19 @@ identity are durably correlated rather than inferred. See the design
 document for the full safety argument; this module does not repeat it.
 
 **Known, Council-accepted residual (`G-ENDATTEMPT-BOOKKEEPING-LEAK-1`,
-ACCEPTED_RESIDUAL_RISK per `CR-003-DEC-1`)**: if the bookkeeping mutation
-inside `end_attempt()` itself raises (nothing in normal operation does
-this), the real reservation lease is not released and instance state is
-not cleared. Narrow (requires bookkeeping itself to fail) and
-conservative-direction (produces a bounded spurious lockout, never a
-double-admission or a silent divergence) -- disclosed here exactly as
+ACCEPTED_RESIDUAL_RISK per `CR-003-DEC-1`)**: if the bookkeeping
+mutation inside `end_attempt()` itself raises (nothing in normal
+operation does this) -- strictly before the release/cleanup
+`try`/`finally` below is reached -- the real reservation lease is not
+released and instance state is not cleared. Narrow (requires
+bookkeeping itself to fail) and conservative-direction (produces a
+bounded spurious lockout, never a double-admission or a silent
+divergence). A `release()` call that itself raises is a *different*,
+narrower case: the `try`/`finally` still clears instance state even
+then, so only the underlying SQLite lease may remain unreleased (already
+covered by `reconcile_service()`'s own bounded recovery path, since the
+claim row is already durably `"terminal"` by this point) -- not a
+second, separate instance-state leak. Disclosed here exactly as
 reviewed, not silently patched beyond what was reviewed and accepted.
 
 **Known, Council-required-OPEN gap (`G-ROUTEENTRYPOINT-PROPAGATION-1`,
@@ -277,13 +284,21 @@ class PersistentRecoveryGuard(RecoveryGuard):
             )
 
         # This call's CAS won -- the durable disposition IS this call's
-        # own `outcome`. Bookkeeping and release both proceed together,
-        # both licensed by the same `won is not None` fact. NOTE: per
-        # this module's docstring, if this block itself raises (nothing
-        # in normal operation does), the lease is not released and
-        # instance state is not cleared -- ACCEPTED_RESIDUAL_RISK,
-        # `CR-003-DEC-1`, disclosed not silently hardened beyond what was
-        # reviewed.
+        # own `outcome`. Bookkeeping proceeds first; release and instance-
+        # state cleanup are wrapped in try/finally per G0-design-v8.md
+        # §2's literal code, matching infrastructure/guards.py's own
+        # RecoveryGuard.end_attempt() convention of clearing token state
+        # unconditionally after resolving it either way
+        # (infrastructure/guards.py:294-299, unmodified). NOTE: per this
+        # module's docstring, if the bookkeeping mutation itself raises
+        # (nothing in normal operation does) -- BEFORE this try/finally
+        # is reached -- the lease is not released and instance state is
+        # not cleared -- ACCEPTED_RESIDUAL_RISK, `CR-003-DEC-1`,
+        # disclosed not silently hardened beyond what was reviewed. The
+        # try/finally below exists so that a failure in release() itself
+        # (e.g. a transient store I/O error) still clears instance state,
+        # rather than compounding the leak with stale in-memory claim
+        # identity as well.
         self._locked = False
         if recovered:
             self.consecutive_failed_recoveries = 0
@@ -296,11 +311,13 @@ class PersistentRecoveryGuard(RecoveryGuard):
                 self._open(self.clock())
             elif self.consecutive_failed_recoveries >= self.policy.open_after_consecutive_failures:
                 self._open(self.clock())
-        if self._reservation_store is not None:
-            self._reservation_store.release(self.service, claim_id, self.clock())
-        self._reservation_token = None
-        self._claim_id = None
-        self._claim_resource_key = None
+        try:
+            if self._reservation_store is not None:
+                self._reservation_store.release(self.service, claim_id, self.clock())
+        finally:
+            self._reservation_token = None
+            self._claim_id = None
+            self._claim_resource_key = None
 
 
 def reconcile_service(

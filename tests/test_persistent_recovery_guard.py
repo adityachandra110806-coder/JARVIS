@@ -231,6 +231,65 @@ def test_crash_after_phase2_lease_actively_released(paths):
     fresh.begin_attempt()  # a new caller must be admitted -- no permanent lockout
 
 
+def test_crash_between_phase1_and_phase2_lease_actively_released(paths):
+    """Between Phase 1 (the reservation lease is claimed) and Phase 2
+    (the claim row is confirmed 'admitted') -- the row is still
+    'pending' when the crash happens, distinct from the after-Phase-2
+    case above where it is already 'admitted'. reconcile_service() must
+    treat both identically once lease_owner == claim_id: actively
+    release the lease and terminate the row as reconciled_crashed."""
+    cs = CampaignStateStore(paths["cs"])
+    res = RecoveryReservationStore(paths["res"])
+    claim_id = "phase1to2crash"
+    resource_key = f"recovery_claim:svc:{claim_id}"
+    claimed_at = time.time() - 1000  # already past any reasonable grace
+    cs.create(resource_key, "pending",
+              {"service": "svc", "claim_id": claim_id, "claimed_at": claimed_at, "outcome": None})
+    assert res.claim("svc", claim_id, time.time(), lease_seconds=86400)  # Phase 1 succeeded
+    # Crash here: Phase 2's transition to "admitted" never ran -- row is
+    # still "pending", unlike the after-Phase-2 test above.
+
+    row_before = cs.read(resource_key)
+    assert row_before.state == "pending"
+    assert res.active("svc", time.time())
+
+    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", time.time(), grace_seconds=1.0)
+
+    final = cs.read(resource_key)
+    assert final.state == "terminal"
+    assert final.payload["outcome"] == "reconciled_crashed"
+    assert not res.active("svc", time.time()), "lease must be actively released, not left to expire"
+
+    fresh = make_guard(paths)
+    admit(fresh)
+    fresh.begin_attempt()  # a new caller must be admitted -- no permanent lockout
+
+
+def test_end_attempt_instance_state_cleared_even_if_release_raises(paths, monkeypatch):
+    """Regression for the fidelity gap the implementation review found:
+    end_attempt()'s release+cleanup must be wrapped in try/finally
+    (matching G0-design-v8.md's literal code and the base
+    RecoveryGuard.end_attempt() convention) so a release() failure alone
+    does not ALSO leave instance-level claim identity stale."""
+    g = make_guard(paths)
+    admit(g)
+    g.begin_attempt()
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("simulated transient store I/O error")
+
+    monkeypatch.setattr(g._reservation_store, "release", boom)
+    with pytest.raises(RuntimeError):
+        g.end_attempt(recovered=True)
+
+    assert g._reservation_token is None
+    assert g._claim_id is None
+    assert g._claim_resource_key is None
+    # Bookkeeping itself (which runs before the try/finally) must still
+    # have applied normally -- only the release step was forced to fail.
+    assert g.consecutive_failed_recoveries == 0
+
+
 # ---------------------------------------------- live caller vs. reconciler
 
 def test_end_attempt_after_reconciliation_raises_no_bookkeeping_applied(paths):
