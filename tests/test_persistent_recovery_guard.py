@@ -1,0 +1,376 @@
+"""Real-primitive tests for `infrastructure/persistent_guards.py`
+(`PersistentRecoveryGuard`, `ClaimReconciled`, `reconcile_service`) --
+the implementation of `campaigns/A4-recovery-admission-persistence/
+G0-design-v8.md`, authorized by Council Decision
+`JARVIS-A5-CAMPAIGN-CR-003-DEC-1`.
+
+Real SQLite (tmp_path-backed `CampaignStateStore`/`RecoveryReservationStore`),
+real `threading` for every concurrency claim -- no mocking, no hand-waved
+timing. Mirrors the independent review's own methodology
+(`G1-review-v7.md`, `G1-review-v8.md`) as a committed regression suite for
+the actual shipped code, not merely the design document's pseudocode.
+
+`infrastructure/guards.py` and `core/campaign_state.py` are used here,
+never modified.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+
+from core.campaign_state import CampaignStateStore
+from infrastructure.guards import BreakerState, GuardPolicy, ProbeOutcome, RecoveryReservationStore
+from infrastructure.persistent_guards import (
+    ClaimReconciled,
+    PersistentRecoveryGuard,
+    _scan_claim_rows,
+    reconcile_service,
+)
+
+
+# ------------------------------------------------------------------ fixtures
+
+@pytest.fixture
+def paths(tmp_path):
+    return {
+        "cs": str(tmp_path / "campaign_state.db"),
+        "res": str(tmp_path / "reservation.db"),
+    }
+
+
+def make_guard(paths, service="svc", clock=time.time, policy=None):
+    g = PersistentRecoveryGuard(
+        service=service,
+        policy=policy or GuardPolicy(consecutive_unhealthy_required=1, cooldown_seconds=0),
+        clock=clock,
+        reservation_db_path=paths["res"],
+        campaign_state_db_path=paths["cs"],
+    )
+    return g
+
+
+def admit(g: PersistentRecoveryGuard) -> None:
+    """Push a guard past its debounce/cooldown gates so begin_attempt()
+    is the only remaining question."""
+    g.observe(ProbeOutcome.UNHEALTHY)
+
+
+# --------------------------------------------------------- basic admission
+
+def test_begin_end_attempt_success_roundtrip(paths):
+    g = make_guard(paths)
+    admit(g)
+    g.begin_attempt()
+    assert g._locked is True
+    assert g._claim_id is not None
+    g.end_attempt(recovered=True)
+    assert g._locked is False
+    assert g._claim_id is None
+    assert g.consecutive_failed_recoveries == 0
+
+    rows = _scan_claim_rows(paths["cs"], g.service)
+    assert len(rows) == 1
+    assert rows[0].state == "terminal"
+    assert rows[0].payload["outcome"] == "succeeded"
+
+
+def test_begin_end_attempt_failure_increments_counter(paths):
+    g = make_guard(paths)
+    admit(g)
+    g.begin_attempt()
+    g.end_attempt(recovered=False)
+    assert g.consecutive_failed_recoveries == 1
+    rows = _scan_claim_rows(paths["cs"], g.service)
+    assert rows[0].payload["outcome"] == "failed"
+
+
+def test_no_campaign_state_falls_back_to_base_guard(paths):
+    g = PersistentRecoveryGuard(
+        service="svc",
+        policy=GuardPolicy(consecutive_unhealthy_required=1, cooldown_seconds=0),
+        reservation_db_path=paths["res"],
+    )
+    admit(g)
+    g.begin_attempt()
+    assert g._claim_id is None  # base-class path taken, no claim row created
+    g.end_attempt(recovered=True)
+    assert g._locked is False
+
+
+# ------------------------------------------------- G-MARKER-SLOT-CLOBBER-1 shape
+
+def test_simultaneous_begin_attempt_real_threads_no_clobber(paths):
+    """The defect that killed v6: two genuinely simultaneous callers for
+    the same service must never share or overwrite a claim row.
+
+    Each guard's SQLite connections must be opened in the same thread
+    that later calls begin_attempt() (sqlite3 connections are
+    same-thread-only), so construction cannot be hoisted out of the
+    worker and done once in the main thread ahead of time. That means a
+    transient failure during construction/admit() in any one worker
+    must not be allowed to silently strand the other 11 at the barrier
+    forever -- guard with a bounded wait() and an explicit abort() on
+    setup failure, and fail loud (assert) rather than hang or pass
+    vacuously if that ever happens.
+
+    Pre-warm the schema (construct the stores once, in the main thread,
+    before any worker starts) -- matching real production topology,
+    where a service's CampaignStateStore/RecoveryReservationStore files
+    and schema already exist (created once, early, at bootstrap) before
+    any concurrent admission race ever occurs. Twelve fresh guards all
+    performing FIRST-TIME `CREATE TABLE`/`PRAGMA journal_mode=WAL`
+    schema creation simultaneously against a not-yet-existing file is
+    not a scenario real deployments hit, and was observed to trigger
+    real `sqlite3.OperationalError('database is locked')` failures
+    under that specific (unrealistic) contention pattern -- a pre-
+    existing SQLite/Windows schema-creation robustness question in the
+    frozen `CampaignStateStore`/`RecoveryReservationStore` classes
+    themselves (out of scope to fix here; not a defect this leg's
+    design or review introduced), not exercised by this test."""
+    n = 12
+    CampaignStateStore(paths["cs"])
+    RecoveryReservationStore(paths["res"])
+    results = [None] * n
+    barrier = threading.Barrier(n)
+
+    def worker(i):
+        try:
+            g = make_guard(paths)
+            admit(g)
+        except Exception as exc:
+            results[i] = ("setup_failed", repr(exc))
+            barrier.abort()  # never let a setup failure hang the other 11
+            return
+        try:
+            barrier.wait(timeout=15)
+        except threading.BrokenBarrierError:
+            results[i] = ("barrier_broken", None)
+            return
+        try:
+            g.begin_attempt()
+            results[i] = ("admitted", g._claim_id)
+        except Exception as exc:  # RecoveryInFlight or ClaimReconciled
+            results[i] = ("refused", type(exc).__name__)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    still_alive = [t for t in threads if t.is_alive()]
+    assert not still_alive, f"{len(still_alive)} worker thread(s) still alive after join timeout"
+    failures = [r for r in results if r is not None and r[0] in ("setup_failed", "barrier_broken")]
+    assert not failures, f"setup/barrier failure(s) during the race: {failures}"
+
+    admitted = [r for r in results if r[0] == "admitted"]
+    assert len(admitted) == 1, f"exactly one caller must win admission, got {admitted}"
+
+    rows = _scan_claim_rows(paths["cs"], "svc")
+    claim_ids = {r.payload["claim_id"] for r in rows}
+    assert len(claim_ids) == n, "every caller must get its own, uncollided claim row"
+    admitted_states = [r.state for r in rows if r.payload["claim_id"] == admitted[0][1]]
+    assert admitted_states == ["admitted"]
+    refused_terminal = [r for r in rows if r.payload["claim_id"] != admitted[0][1]]
+    assert all(r.state == "terminal" and r.payload["outcome"] == "refused" for r in refused_terminal)
+
+
+# --------------------------------------------------------- crash boundaries
+
+def test_crash_before_phase0_nothing_persisted(paths):
+    CampaignStateStore(paths["cs"])  # initialize schema, matching real preconditions
+    rows = _scan_claim_rows(paths["cs"], "svc")
+    assert rows == []
+
+
+def test_crash_between_phase0_and_phase1_reconciled_as_abandoned(paths):
+    cs = CampaignStateStore(paths["cs"])
+    claim_id = "deadbeef"
+    resource_key = f"recovery_claim:svc:{claim_id}"
+    now = time.time() - 1000
+    cs.create(resource_key, "pending",
+              {"service": "svc", "claim_id": claim_id, "claimed_at": now, "outcome": None})
+    # No reservation claim() call ever happened -- simulates a crash
+    # strictly between Phase 0 and Phase 1.
+    res = RecoveryReservationStore(paths["res"])
+    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", time.time(), grace_seconds=1.0)
+    row = cs.read(resource_key)
+    assert row.state == "terminal"
+    assert row.payload["outcome"] == "abandoned_before_admission"
+    assert not res.active("svc", time.time())
+
+
+def test_crash_after_phase2_lease_actively_released(paths):
+    """Between Phase 2 confirmation and end_attempt() -- the lease must
+    be actively released by reconciliation, not merely left to expire."""
+    g = make_guard(paths)
+    admit(g)
+    g.begin_attempt()
+    claim_id = g._claim_id
+    # Simulate a crash: never call end_attempt(). Backdate claimed_at so
+    # reconciliation treats it as past grace without a real sleep.
+    cs = CampaignStateStore(paths["cs"])
+    row = cs.read(g._claim_resource_key)
+    cs.transition(g._claim_resource_key, row.generation, row.state, row.state,
+                  {**row.payload, "claimed_at": time.time() - 1000})
+
+    res = RecoveryReservationStore(paths["res"])
+    assert res.active("svc", time.time())  # lease genuinely held before reconciliation
+    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", time.time(), grace_seconds=1.0)
+
+    final = cs.read(g._claim_resource_key)
+    assert final.state == "terminal"
+    assert final.payload["outcome"] == "reconciled_crashed"
+    assert not res.active("svc", time.time()), "lease must be actively released, not left to expire"
+
+    fresh = make_guard(paths)
+    admit(fresh)
+    fresh.begin_attempt()  # a new caller must be admitted -- no permanent lockout
+
+
+# ---------------------------------------------- live caller vs. reconciler
+
+def test_end_attempt_after_reconciliation_raises_no_bookkeeping_applied(paths):
+    """Regression test for G-ENDATTEMPT-BOOKKEEPING-DIVERGENCE-1
+    (v7's finding, closed in v8): if reconciliation terminates this
+    claim before end_attempt() reads it, end_attempt() must raise and
+    must NOT mutate consecutive_failed_recoveries/breaker."""
+    g = make_guard(paths)
+    admit(g)
+    g.begin_attempt()
+    cs = CampaignStateStore(paths["cs"])
+    res = RecoveryReservationStore(paths["res"])
+    row = cs.read(g._claim_resource_key)
+    cs.transition(g._claim_resource_key, row.generation, row.state, row.state,
+                  {**row.payload, "claimed_at": time.time() - 1000})
+    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", time.time(), grace_seconds=1.0)
+
+    counters_before = g.consecutive_failed_recoveries
+    breaker_before = g.breaker
+    with pytest.raises(ClaimReconciled):
+        g.end_attempt(recovered=False)  # this caller believes it failed
+    assert g.consecutive_failed_recoveries == counters_before, "bookkeeping must not diverge"
+    assert g.breaker == breaker_before
+    assert g._locked is False
+    assert g._claim_id is None
+
+
+def test_end_attempt_cas_loss_real_thread_race(paths):
+    """Genuine, unforced OS-thread race between end_attempt() and a
+    concurrent reconciler -- confirms the v8 fix under real scheduling,
+    not only a hooked/forced interleaving. Each side opens its own
+    SQLite connections (matching real cross-process topology and
+    SQLite's same-thread-connection requirement) rather than sharing one
+    guard/store object across threads."""
+    reproductions = 0
+    trials = 40
+    for i in range(trials):
+        service = f"svc-{i}"
+        setup = make_guard(paths, service=service)
+        admit(setup)
+        setup.begin_attempt()
+        claim_id = setup._claim_id
+        resource_key = setup._claim_resource_key
+        row = setup._cs.read(resource_key)
+        setup._cs.transition(resource_key, row.generation, row.state, row.state,
+                              {**row.payload, "claimed_at": time.time() - 1000})
+
+        outcome = {}
+
+        def caller():
+            # Fresh guard instance, fresh connections, own thread --
+            # simulates the real process that legitimately holds this
+            # claim resuming to report its result.
+            g2 = make_guard(paths, service=service)
+            g2._locked = True
+            g2._claim_id = claim_id
+            g2._claim_resource_key = resource_key
+            g2._reservation_token = claim_id
+            try:
+                g2.end_attempt(recovered=True)
+                outcome["caller"] = "returned"
+            except ClaimReconciled:
+                outcome["caller"] = "raised"
+
+        def reconciler():
+            cs2 = CampaignStateStore(paths["cs"])
+            res2 = RecoveryReservationStore(paths["res"])
+            reconcile_service(cs2, res2, paths["cs"], paths["res"], service,
+                               time.time(), grace_seconds=1.0)
+
+        t1 = threading.Thread(target=caller)
+        t2 = threading.Thread(target=reconciler)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        if outcome.get("caller") == "returned":
+            final = _scan_claim_rows(paths["cs"], service)
+            assert len(final) == 1
+            if final[0].payload["outcome"] == "reconciled_crashed":
+                reproductions += 1  # divergence: caller returned but reconciler won
+
+    assert reproductions == 0, (
+        f"{reproductions}/{trials} divergence reproductions -- "
+        f"G-ENDATTEMPT-BOOKKEEPING-DIVERGENCE-1 regressed"
+    )
+
+
+# ------------------------------------------------------- retry exhaustion
+
+def test_terminate_own_claim_exhaustion_gives_up_silently(paths, monkeypatch):
+    g = make_guard(paths)
+    admit(g)
+    claim_id = "abc123"
+    resource_key = f"recovery_claim:{g.service}:{claim_id}"
+    g._cs.create(resource_key, "pending",
+                 {"service": g.service, "claim_id": claim_id, "claimed_at": time.time(), "outcome": None})
+
+    calls = {"n": 0}
+    real_transition = g._cs.transition
+
+    def always_lose(*args, **kwargs):
+        calls["n"] += 1
+        return None
+
+    monkeypatch.setattr(g._cs, "transition", always_lose)
+    g._terminate_own_claim(resource_key, "refused")  # must not raise
+    assert calls["n"] == 8  # MAX_RETRIES
+
+    monkeypatch.setattr(g._cs, "transition", real_transition)
+    row = g._cs.read(resource_key)
+    assert row.state == "pending"  # left for reconciliation, per design
+
+
+# ------------------------------------------------------------ regression
+
+def test_ordinary_refusal_never_orphans_a_marker(paths):
+    """G-PHASE0-ORPHAN-1 shape: an ordinary, live refusal must clean up
+    its own claim row immediately -- reconciliation must find nothing
+    to misattribute to the genuine holder."""
+    winner = make_guard(paths)
+    admit(winner)
+    winner.begin_attempt()
+
+    loser = make_guard(paths)
+    admit(loser)
+    with pytest.raises(Exception):
+        loser.begin_attempt()
+
+    rows = _scan_claim_rows(paths["cs"], "svc")
+    loser_rows = [r for r in rows if r.payload["claim_id"] != winner._claim_id]
+    assert all(r.state == "terminal" and r.payload["outcome"] == "refused" for r in loser_rows)
+
+    # Reconciliation must not touch the genuine holder's claim -- use a
+    # real grace window so the freshly-admitted claim reads as "too
+    # young to distinguish slow from crashed", not instantly stale.
+    cs = CampaignStateStore(paths["cs"])
+    res = RecoveryReservationStore(paths["res"])
+    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", time.time(), grace_seconds=60.0)
+    winner_row = cs.read(winner._claim_resource_key)
+    assert winner_row.state == "admitted", "genuine holder must be untouched by reconciliation"
+    winner.end_attempt(recovered=True)  # must still succeed normally
