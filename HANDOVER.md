@@ -7964,4 +7964,56 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 70. Session Update — 2026-09-03 — Reconciliation scheduler v2 produced, fixing both v1 FAIL findings; independent review commissioned
+
+### 70.1 — v2 design
+
+`campaigns/A4-recovery-admission-persistence/G0-design-reconciliation-scheduler-v2.md`.
+Fix (a): the heartbeat check moves from the advisory `may_recover()`
+into a hard gate inside `begin_attempt()` -- a new
+`ReconciliationSweepStale(RecoveryInFlight)` exception, raised
+unconditionally after the approval flow completes, matching exactly
+how every other admission invariant this class already enforces
+(`_locked`, reservation collision, reconciled-away claims). Fix (b):
+the sweep now discovers services by scanning real, non-terminal claim
+rows directly from `CampaignStateStore` (`recovery_claim:%` prefix),
+not from `RecoveryAuthorizer.pre_authorized` -- complete by
+construction regardless of how a claim was admitted. Also
+incorporates the review's three secondary findings: the cold-start
+SQLite fix reuses `core/idempotency.py`'s already-established
+`_open_with_retry()` pattern by name; the timing-bound degraded case
+is honestly disclosed as fail-closed-but-wider, not solved by adding
+new concurrency; a persistent-failure marker (3 consecutive failed
+passes) modestly strengthens observability without a full alerting
+redesign.
+
+No production file modified -- v2 proposes a change to
+`infrastructure/persistent_guards.py` (already-shipped,
+already-reviewed code, not one of the five originally-frozen files)
+but does not implement it. Independent review commissioned (fresh
+Fable-5 instance, no recommendation supplied, in progress) -- this
+time explicitly asked to test finding (a)'s fix with a real
+`MissionRunner`/`Runtime` gate-sequence integration test (an approver
+that always approves, confirming the new check is genuinely
+unbypassable), not merely an isolated exception-raising unit test.
+
+### 70.2 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D: both legs
+remain production-committed, unchanged. `core/route_entrypoint.py`
+modification remains NOT authorized. No production file was modified
+by any action in this entry. M8 remains NOT STARTED.
+
+### 70.3 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-005-DEC-1 govern; no new Council request this entry
+Decision D, RecoveryAuthorizer/BlastRadius leg: unaffected, unchanged from §64 (production-committed)
+Decision D, RecoveryGuard leg: unaffected, unchanged from §59-60 (production-committed). Reconciliation scheduler: v1 FAIL, v2 fixes both root causes, independent review IN PROGRESS (cycle 2 of 3 in this sub-thread's revision budget). core/route_entrypoint.py modification remains NOT authorized.
+Decision D overall: BOTH LEGS PRODUCTION-COMMITTED (standalone). Neither wired into the live daemon.
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
 ```
