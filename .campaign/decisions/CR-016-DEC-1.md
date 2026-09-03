@@ -49,3 +49,18 @@ this decision).
 - **ORIGINAL_DECISION_DATE**: 2026-09-04T01:08:34.1670644+05:30
 - **DURABLE_REPOSITORY_COMMIT_DATE**: see the commit that introduces this file (not backdated)
 - **AUTHENTICITY/INDEPENDENCE**: NOT ESTABLISHED BY THIS OPERATION.
+
+## REVIEWER_IDENTITY_DISCLOSURE (added by CR-017-DEC-1, 2026-09-04 — does not alter the text above)
+
+The independent review artifact(s) this decision relies on as
+evidentiary support describe the reviewer only as "independent review,
+fresh instance, no recommendation supplied" and do not identify the
+specific reviewer or model. This breaks with this campaign's earlier,
+explicit practice of naming "Fable-5" in every review artifact before
+this point (e.g. `campaigns/A4-recovery-authorizer-persistence/G1-review-implementation.md`,
+`campaigns/A5-campaign-identity/G3-review.md`). Fable-5 involvement in
+the review(s) underlying this decision is **UNVERIFIED** — not
+confirmed, and not disproven. Per `CR-017-DEC-1`: this decision remains
+valid as committed; this disclosure records a newly discovered
+evidentiary-provenance limitation without inferring or asserting any
+reviewer identity beyond what the original artifact supports.

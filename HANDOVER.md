@@ -9234,3 +9234,91 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 90. Session Update — 2026-09-04 — Frontier check (campaign-identity, continuous-cycle, M8 confirmed closed/gated); reviewer-identity evidentiary gap found and dispositioned (CR-017-DEC-1)
+
+### 90.1 — Frontier check: no further agent-executable A5 work exists
+
+Per the operator's standing instruction to keep progressing and ask
+Council rather than self-conclude, two previously-unverified items were
+checked directly against repository evidence rather than assumed:
+
+- `campaigns/A5-campaign-identity/`: `CAMPAIGN-STATUS.md` shows G0
+  through G3-v4 complete, **CAMPAIGN COMPLETE**, `G3-v4: PASS` at
+  commit `61074ce`, plus a post-completion evidence-closure addendum
+  already applied. Nothing outstanding beyond two disclosed,
+  permanently-out-of-scope items (`resource_key` canonicalization
+  policy; the RecoveryGuard/A4-sharing recommendation).
+- M8: not undefined -- a consistently-tracked flag appearing in every
+  HANDOVER entry back through this campaign. Its home track,
+  `campaigns/A5-continuous-cycle/` (§6 driver), looked like unmerged
+  work pending review (`IMPLEMENTATION-RECORD.md` states it does not
+  itself authorize merge), but `git log --merges` shows it was already
+  merged 2026-09-02 at `830dfa6` -- "IMPLEMENTATION ACCEPTED, MERGE
+  AUTHORIZED" -- following two further independent reviews beyond the
+  one anticipated in that record. M8 remaining NOT STARTED is a
+  deliberate, repeatedly-reaffirmed non-authorization (full A5
+  activation), not an open question requiring Council input.
+
+**Conclusion**: every A5 track is now either closed and merged, reserved
+to the human principal by standing Council decision (taxonomy content,
+ratification -- CR-013-DEC-1), or gated behind M8/full-activation,
+which nothing in this campaign has authorized starting. No live
+ambiguity remained to route to Council on this specific question.
+
+### 90.2 — Reviewer-identity evidentiary gap found and dispositioned
+
+A direct operator request for a strict, Fable-only accounting of what
+this campaign has achieved prompted a re-audit of every review artifact
+this session produced. Result: `campaigns/A4-recovery-authorizer-persistence/G1-review-route-entrypoint-wiring.md`
+(v1/v2/v3), `G1-review-authorizer-wiring-implementation.md`,
+`G1-review-authorizer-wiring-fix-delta.md`, and
+`campaigns/A5-event-class-taxonomy/G1-review-checker-contract.md`/
+`G1-review-checker-implementation.md` all describe their reviewer only
+as "independent review, fresh instance, no recommendation supplied" --
+never naming a specific model, unlike every review artifact in this
+campaign before this point (which explicitly name "Fable-5", e.g.
+`campaigns/A4-recovery-authorizer-persistence/G1-review-implementation.md`,
+`campaigns/A5-campaign-identity/G3-review.md`). This session's own
+prior descriptions of these reviews as "Fable-5" (in conversation, not
+in any committed artifact) were unsupported and have been retracted.
+
+Routed to Council as `CR-017` rather than self-resolved either
+direction. **Decision (`CR-017-DEC-1`)**: Option B -- accepted as a
+disclosed evidentiary-provenance limitation, comparable in treatment to
+the CR-001-006 durability gap. The nine affected decisions
+(`CR-007-DEC-1` through `CR-011-DEC-1`, `CR-013-DEC-1` through
+`CR-016-DEC-1`) remain valid as committed -- no reopening, re-review,
+or rollback required or authorized. Each now carries its own
+`REVIEWER_IDENTITY_DISCLOSURE` section stating plainly that Fable-5
+involvement is unverified (not confirmed, not disproven), added without
+altering the original decision text. `.campaign/decisions/INDEX.md`
+carries a corresponding disclosure. **Going-forward requirement**: any
+future review cited as Council evidence must itself state and verify
+the reviewer's identity, or be presented to Council explicitly as
+identity-unverified before reliance.
+
+### 90.3 — Authorization boundary, restated
+
+No production file (`core/`, `security/`, `infrastructure/`,
+`capabilities/`) was modified by this entry's work -- only
+`.campaign/decisions/CR-007-DEC-1.md` through `CR-011-DEC-1.md`,
+`CR-013-DEC-1.md` through `CR-016-DEC-1.md` (annotated), a new
+`CR-017-DEC-1.md`, `.campaign/decisions/INDEX.md`, and this HANDOVER
+entry. A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. M8 remains NOT
+STARTED.
+
+### 90.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-017-DEC-1 govern
+Event-class taxonomy: checker PRODUCTION-COMMITTED (CR-016-DEC-1). No taxonomy content exists; authorship reserved to the human principal (CR-013-DEC-1).
+Campaign-identity: CAMPAIGN COMPLETE (G3-v4 PASS, 61074ce). Continuous-cycle §6: merged (830dfa6). Neither has further outstanding work.
+Reviewer-identity gap (CR-007-011, CR-013-016): ACCEPTED_AS_DISCLOSED (CR-017-DEC-1), decisions stand, going-forward identity requirement established.
+Decision D: unchanged -- both legs production-committed and wired
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+No further agent-executable A5 work identified as of this entry.
+```

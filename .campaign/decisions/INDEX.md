@@ -35,6 +35,22 @@ independence gap.
 | CR-014-DEC-1 | Checker-contract design + 3-pass review disposition | Technical basis accepted; one fresh, uninvolved review required before implementation authorization | 2026-09-04T00:22:10+05:30 | [CR-014-DEC-1.md](CR-014-DEC-1.md) |
 | CR-015-DEC-1 | Checker-contract implementation authorization | AUTHORIZED (code + tests only); Council-eligibility gate revised to non-binding | 2026-09-04T00:32:16+05:30 | [CR-015-DEC-1.md](CR-015-DEC-1.md) |
 | CR-016-DEC-1 | Checker implementation production-commitment declaration | COMMITTED | 2026-09-04T01:08:34+05:30 | [CR-016-DEC-1.md](CR-016-DEC-1.md) |
+| CR-017-DEC-1 | Reviewer-identity gap in CR-007–CR-011, CR-013–CR-016's evidentiary basis | Accepted as disclosed, not reopened; going-forward reviewer-identity requirement established | 2026-09-04T01:42:53+05:30 | [CR-017-DEC-1.md](CR-017-DEC-1.md) |
+
+**CR-017-DEC-1 disclosure**: `CR-007-DEC-1` through `CR-011-DEC-1` and
+`CR-013-DEC-1` through `CR-016-DEC-1` each cite an "independent review,
+fresh instance" whose reviewer/model identity is not stated in the
+underlying artifact — unlike every review artifact in this campaign
+before that point, which explicitly names "Fable-5". Fable-5
+involvement in those nine decisions' underlying reviews is
+**UNVERIFIED** (not confirmed, not disproven). `CR-017-DEC-1` accepted
+this as a disclosed evidentiary-provenance limitation, comparable in
+treatment to the CR-001–006 durability gap: the nine decisions remain
+valid as committed, no re-review or rollback is required, and each
+affected record now carries its own `REVIEWER_IDENTITY_DISCLOSURE`
+section. Going forward, any review cited as Council evidence must
+itself state and verify the reviewer's identity, or be presented to
+Council explicitly as identity-unverified.
 
 **CR-002-DEC-1 anomaly**: two distinct, complete, differently-worded
 decision texts were found for this one decision ID during archival —
