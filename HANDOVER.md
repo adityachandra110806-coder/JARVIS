@@ -9125,3 +9125,55 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 88. Session Update — 2026-09-04 — Fresh review (Pass 4) clean; Council CR-015-DEC-1: checker implementation AUTHORIZED, Council-eligibility gate revised
+
+### 88.1 — Pass 4: PASS_WITH_DISCLOSED_GAPS, no HIGH/CRITICAL, no regressions
+
+A completely fresh reviewer, no context from Passes 1-3, independently
+re-verified every previously-flagged risk area from primary sources:
+content-authoring boundary (clean -- targeted domain-vocabulary search
+found zero matches), the RFC 8785 citation (fetched the actual RFC
+text directly; both claims verbatim and correctly located, confirming
+the earlier fix holds up), the `core/audit_log.py` citation (accurate),
+closure/non-overlap decidability reasoning (honest, no overclaiming),
+and the advisory-field non-gating property (no regression). Five LOW/
+LOW-MEDIUM specification-completeness gaps disclosed, none touching
+content or authority boundaries. Satisfies `CR-014-DEC-1`'s condition.
+Review committed: `campaigns/A5-event-class-taxonomy/G1-review-checker-contract.md`
+(commit `e06f196`).
+
+### 88.2 — Council CR-015-DEC-1: implementation authorized
+
+**Checker implementation (code + tests only) is now authorized** --
+the first implementation authorization for this track. The five
+disclosed gaps dispositioned `REQUIRED_IMPLEMENTATION_TIME_CORRECTION`
+(matching this campaign's established bar, e.g. `CR-009-DEC-1`), no
+further design cycle required. Critically, Council **rejected the
+design's own proposed Council-eligibility gate as written**: checker
+results may produce a non-binding readiness recommendation, but must
+never control whether Council can receive, inspect, or disposition a
+submission -- exactly the kind of self-imposed restriction on Council's
+own authority `CR-014-DEC-1` had already warned against. Real-primitive
+testing and a fresh independent implementation review remain required
+before production commitment; taxonomy content, ratification,
+deployment, and A5 activation remain entirely out of scope regardless.
+Durable decision record: `.campaign/decisions/CR-015-DEC-1.md`.
+
+### 88.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. No production file was
+modified by this entry itself. Implementation of the checker is now
+authorized and is the next work this HANDOVER will record. M8 remains
+NOT STARTED.
+
+### 88.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-015-DEC-1 govern
+Event-class taxonomy: checker implementation AUTHORIZED (CR-015-DEC-1), not yet started; five corrections + revised Council-eligibility treatment required; no taxonomy content exists
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
