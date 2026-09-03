@@ -7021,3 +7021,88 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 57. Session Update — 2026-09-03 — G-STRUCT-1 CLOSED; Decision D CONDITIONALLY AUTHORIZED FOR IMPLEMENTATION (CR-003-DEC-1)
+
+### 57.1 — Third Council Decision Record
+
+Council request `JARVIS-A5-CAMPAIGN-CR-003` (the full v7/v8 evidence
+trail, both new gaps, no recommendation attached) submitted to the
+connected Codex/ChatGPT Council, governance framing, `-s read-only`
+(succeeded on first submission, exit 0, no sandbox issue this time).
+
+```
+DECISION_ID: JARVIS-A5-CAMPAIGN-CR-003-DEC-1
+DECISION: Option D -- G-STRUCT-1 is CLOSED; accept the bookkeeping-leak gap as residual risk, retain the route-entrypoint propagation gap as OPEN, and conditionally authorize Decision D for implementation.
+GAP_DISPOSITIONS:
+  G-ENDATTEMPT-BOOKKEEPING-LEAK-1: ACCEPTED_RESIDUAL_RISK
+  G-ROUTEENTRYPOINT-PROPAGATION-1: OPEN
+RATIONALE: The v7/v8 evidence independently validates the durable per-claim identity architecture, ownership-conditional mutation and release, all named crash boundaries, and closure of the prior silent-divergence defect without regression. This satisfies CR-002-DEC-1 and closes G-STRUCT-1. The bookkeeping leak requires an anomalous bookkeeping failure, fails conservatively toward bounded lockout, and does not permit double admission or silent state divergence; accepting it is consistent with CR-001-DEC-1 precedent. The route-entrypoint gap cannot truthfully be marked CLOSED because the required handler does not exist. It is currently dormant and therefore does not block implementation of the mechanism, but it must remain OPEN until the handler is implemented and independently verified.
+DECISION_D_STATUS: conditionally authorized -- implementation may proceed, but PersistentRecoveryGuard must not be wired into the real CLI entrypoint until G-ROUTEENTRYPOINT-PROPAGATION-1 is CLOSED.
+AUTHORITY_BASIS: The campaign Authority Matrix assigns Council responsibility and accountability for dispositioning gaps at a blocking gate and authorizing Decision D implementation; CR-001-DEC-1 and CR-002-DEC-1 establish the applicable precedent and conditions.
+DISSENT: none
+CONDITIONS: Implementation remains a separately commissioned activity and must receive real-primitive testing and independent review before production commitment. Any route_entrypoint.py integration must first add structured ClaimReconciled handling that preserves the documented JSON-output contract, test the real CLI propagation path, and return evidence sufficient to change G-ROUTEENTRYPOINT-PROPAGATION-1 from OPEN to CLOSED. Implementation must preserve the reviewed per-claim identity and ownership-conditional invariants.
+ISSUED_AT: 2026-09-03T10:59:07+05:30
+```
+
+Full request and decision text preserved outside the repository
+(scratch directory, this session); reproducible on request.
+
+### 57.2 — What this authorizes, precisely
+
+Council explicitly separated "the mechanism is architecturally sound"
+from "the mechanism is safe to wire into the real CLI" -- treating
+`G-ROUTEENTRYPOINT-PROPAGATION-1` as a truthful OPEN rather than
+rounding it to CLOSED merely because it is currently unreachable.
+Concretely, what is now authorized:
+
+- **Authorized**: implementing `PersistentRecoveryGuard` (v8's exact
+  design: per-claim identity via `CampaignStateStore`, lease
+  owner-token == claim_id, `_terminate_own_claim()`,
+  `end_attempt()`'s CAS-gated bookkeeping+release, `reconcile_service()`)
+  as new production code, composed around the frozen
+  `infrastructure.guards.RecoveryGuard`/`RecoveryReservationStore` and
+  `core.campaign_state.CampaignStateStore` without modifying them --
+  with real-primitive tests and its own independent review, matching
+  every other implementation milestone in this campaign's history.
+- **NOT authorized by this decision**: modifying
+  `core/route_entrypoint.py` to actually wire `PersistentRecoveryGuard`
+  into the live CLI entrypoint's `guard_provider` -- that specific step
+  requires first closing `G-ROUTEENTRYPOINT-PROPAGATION-1` (adding the
+  missing `ClaimReconciled` handler, testing the real propagation path,
+  independent verification) as its own separately-evidenced gate.
+- **Still frozen, unaffected**: `infrastructure/guards.py`,
+  `core/campaign_state.py`, `core/mission_runner.py`,
+  `core/route_entrypoint.py`, `core/bootstrap.py`.
+
+### 57.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY, unchanged (Decision D is a
+separate track). **Decision D, RecoveryGuard leg: CONDITIONALLY
+AUTHORIZED FOR IMPLEMENTATION** as scoped in 57.2 above -- this is the
+first implementation authorization this leg has ever received, after
+five independently-reviewed design cycles (v4 FAIL, v5 FAIL, v6 FAIL,
+v7 FAIL, v8 PASS_WITH_DISCLOSED_GAPS) and three Council decisions
+(CR-001-DEC-1 held it open pending a reconciliation design;
+CR-002-DEC-1 ordered the redesign that produced v7/v8; CR-003-DEC-1
+closes G-STRUCT-1 and conditionally authorizes implementation).
+Decision D, RecoveryAuthorizer/BlastRadius leg remains unchanged (Gap
+A CLOSED, Gap B CLOSED, Gap E OPEN/disclosed). No production file has
+been modified by any action in this entry -- this entry is the
+Council decision record only; implementation itself is the next,
+separately-commissioned step per Council's own conditions. M8 remains
+NOT STARTED.
+
+### 57.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- third Decision Record issued (CR-003-DEC-1)
+Decision D, RecoveryAuthorizer/BlastRadius leg: Gap A CLOSED, Gap B CLOSED, Gap E OPEN (disclosed) -- unchanged
+Decision D, RecoveryGuard leg: G-STRUCT-1 CLOSED (Council, CR-003-DEC-1). G-ENDATTEMPT-BOOKKEEPING-LEAK-1 ACCEPTED_RESIDUAL_RISK (Council). G-ROUTEENTRYPOINT-PROPAGATION-1 OPEN (Council) -- dormant, blocks only the future route_entrypoint.py wiring step, not implementation of the mechanism itself.
+Decision D, RecoveryGuard leg, other gaps: G-LOCKED-RESET ACCEPTED_RESIDUAL_RISK (Council), G-CAS-CAPACITY ACCEPTED_RESIDUAL_RISK (Council) -- unchanged
+Decision D overall: CONDITIONALLY AUTHORIZED FOR IMPLEMENTATION (Council CR-003-DEC-1) -- PersistentRecoveryGuard implementation may proceed (real-primitive tests + independent review required before production commitment); wiring into core/route_entrypoint.py remains blocked until G-ROUTEENTRYPOINT-PROPAGATION-1 closes
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
