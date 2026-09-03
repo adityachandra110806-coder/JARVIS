@@ -8142,3 +8142,87 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 73. Session Update — 2026-09-03 — Reconciliation scheduler IMPLEMENTED (first modification to already-shipped `infrastructure/persistent_guards.py`), full suite green, independent review commissioned
+
+### 73.1 — Implementation
+
+`infrastructure/persistent_guards.py` (modified, commit `f5ee38a`) --
+the first change to this file since its own production commitment
+(§59). Adds `ReconciliationSweepStale(RecoveryInFlight)`, a hard gate
+enforced at the very top of `begin_attempt()` (before Phase 0, before
+the `_locked` check) that raises unconditionally when the
+reconciliation sweep's heartbeat is missing or stale -- deliberately
+NOT in `may_recover()`, per `G1-review-reconciliation-scheduler.md`'s
+FAIL finding that an advisory check there could be approved past by a
+human. Adds `write_heartbeat()`, `_scan_all_pending_claim_services()`
+(scans real, non-terminal claim rows -- complete by construction,
+fixing v1's `pre_authorized`-sourced incompleteness), and
+`_open_campaign_state_with_retry()` (reusing `core/idempotency.py`'s
+established cold-start pattern by name), applied to
+`__post_init__`/`use_campaign_state()` as well as the new heartbeat
+path.
+
+`core/reconciliation_sweep.py` (new file): standalone
+`python -m core.reconciliation_sweep` entry point, intended for
+periodic OS-level invocation (systemd timer/cron, not configured
+here). Sweeps real non-terminal claim rows, calls the already-twice-
+reviewed `reconcile_service()` per service, writes the heartbeat
+unconditionally on pass completion, tracks a persistent-failure
+marker (3 consecutive passes).
+
+`tests/test_reconciliation_scheduler.py` (new file, 17 tests): real
+threads, real SQLite, and -- for the single most important test per
+Council's own condition -- a real `MissionRunner`/`Runtime` gate
+sequence with an approver that always approves, confirming the hard
+gate blocks dispatch regardless of human approval, for both a pre-
+authorized and a Tier-3 one-time-approved service, missing and stale
+heartbeats. **A negative control** (a v1-shaped guard whose heartbeat
+check lives only in the advisory `may_recover()`, run through the
+identical harness) confirms the dispatcher IS reached in that case --
+proving the test methodology genuinely distinguishes the fixed and
+broken cases, not merely asserting the fix works.
+`tests/test_persistent_recovery_guard.py`'s existing suite updated
+(fresh heartbeat written in its shared fixture) to stay additive to
+the new hard gate rather than broken by it.
+
+### 73.2 — Full suite: green
+
+`python -m pytest -q`: **852 passed, 2 skipped, 5 deselected, 0
+failures** (255s). 30/30 repeated stress runs of the new and updated
+suites clean. `core/route_entrypoint.py` remains unmodified -- per
+Council's explicit scheduler-first sequencing, that change must wait
+for this implementation's own independent review to pass.
+
+### 73.3 — Independent review commissioned
+
+Per Council's own condition, an independent review of the actual
+committed implementation is commissioned next -- fresh Fable-5
+instance, no recommendation supplied, explicitly directed to confirm
+every specific item `CR-006-DEC-1`'s conditions name (hard-gate
+unbypassability, real non-pre-authorized claim discovery, fail-closed
+behavior under missing/stale/delayed conditions, cold-start retry
+under real contention, and that existing per-claim ownership/
+reconciliation invariants remain intact).
+
+### 73.4 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D, RecoveryGuard
+leg: scheduler mechanism implemented, committed, tested, full-suite-
+green -- **not yet independently reviewed as implementation**; per
+Council's own condition, `core/route_entrypoint.py` modification
+remains blocked until that review passes. `core/route_entrypoint.py`
+itself remains unmodified. M8 remains NOT STARTED.
+
+### 73.5 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-006-DEC-1 governs; no new Council request this entry
+Decision D, RecoveryAuthorizer/BlastRadius leg: unaffected, unchanged from §64 (production-committed)
+Decision D, RecoveryGuard leg: production-committed baseline unchanged; reconciliation scheduler IMPLEMENTED (infrastructure/persistent_guards.py modified, core/reconciliation_sweep.py new, commit f5ee38a) -- full suite green (852 passed, 0 failures) -- independent review of the implementation IN PROGRESS. core/route_entrypoint.py modification remains blocked pending that review passing.
+Decision D overall: BOTH LEGS PRODUCTION-COMMITTED (standalone). Scheduler mechanism implemented, pending its own implementation review. Neither leg wired into the live daemon.
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
