@@ -6937,3 +6937,87 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 56. Session Update — 2026-09-03 — G-STRUCT-1: v8 PASSES WITH DISCLOSED GAPS -- first non-FAIL verdict on this gate; returned to Council for gap disposition
+
+### 56.1 — v8 independently reviewed: PASS_WITH_DISCLOSED_GAPS
+
+`G1-review-v8.md` (fresh Fable-5 instance, no recommendation
+supplied). The targeted fix (`G-ENDATTEMPT-BOOKKEEPING-DIVERGENCE-1`)
+is genuinely closed: 150 real-threaded trials with an empirically
+calibrated window, 21 genuine reconciler-vs-live-caller races, 0
+reproductions of the divergence `G1-review-v7.md` found 1/150 times.
+Full regression against every scenario from v4 through v7's history:
+PASS -- all four crash boundaries, both earlier-generation defects,
+`G-MARKER-SLOT-CLOBBER-1`, retry exhaustion, and the owner-token/
+claim-id correlation invariant under sustained load all hold. This is
+the **first non-FAIL verdict in this gate's entire history** (v4, v5,
+v6, v7 were each independently reviewed FAIL).
+
+Two new gaps disclosed, both satisfying this campaign's own
+conservative-direction-AND-anomaly-triggered disclosure bar:
+
+- **`G-ENDATTEMPT-BOOKKEEPING-LEAK-1`**: v8 removed v7's enclosing
+  `try`/`finally` around the bookkeeping mutation. If that mutation
+  itself raises (e.g. an injected clock callable failing), the real
+  SQLite lease is never released and instance state never cleared --
+  a real lease leak, but narrow (requires bookkeeping itself to raise,
+  which nothing in normal operation does) and conservative (produces a
+  spurious lockout bounded by `lease_seconds`, never a double-admission
+  or silent divergence).
+- **`G-ROUTEENTRYPOINT-PROPAGATION-1`**: `end_attempt()`'s
+  `ClaimReconciled` has no handler anywhere in the real, unmodified
+  `core/route_entrypoint.py`'s `main()` (only `SystemHalted`/
+  `InvalidId` are caught) -- would break that module's "always prints
+  JSON" guarantee. Live-confirmed **currently dormant**:
+  `route_entrypoint.py` has no `guard_provider` injection seam today,
+  so `PersistentRecoveryGuard` cannot actually reach the real CLI
+  entrypoint yet -- this leg remains design-and-review only, nothing
+  wired in. Becomes live the moment a future integration step wires it
+  in; must be addressed at that time (e.g. an `except ClaimReconciled`
+  alongside `SystemHalted`), not assumed safe by symmetry with the
+  already-verified `begin_attempt()` path.
+
+`end_attempt()`'s `ClaimReconciled` propagation through the real,
+unmodified `core/mission_runner.py` (the open question named in
+`G0-design-v8.md` §3) was traced against live source and found safe:
+the exception propagates uncaught out of `run_step()` by that module's
+own deliberate "never claim a step didn't run when it may have"
+discipline, and every downstream effect (ledger `COMPLETED`,
+blast-radius recorded, audit resolves to `UNKNOWN` rather than a false
+DENIED/FAILED) is sound.
+
+No production file modified by any part of this cycle.
+
+### 56.2 — Returned to Council for gap disposition, not self-dispositioned
+
+Per this campaign's own precedent (`CR-001-DEC-1` dispositioned
+G-LOCKED-RESET/G-CAS-CAPACITY; gap disposition for a blocking gate is
+Council's call per the Authority Matrix) and per `CR-002-DEC-1`'s own
+stated condition ("must pass ... before G-STRUCT-1 or Decision D may
+close"), this evidence is being returned to Council rather than
+self-dispositioned. A new Council request (`CR-003`) presenting both
+new gaps, the full v7/v8 evidence trail, and no recommendation is
+being prepared next.
+
+### 56.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D remains NOT
+AUTHORIZED for implementation pending Council's disposition of the two
+new gaps and, separately, whatever Council decides about
+implementation authorization itself. No production file was modified
+by any action in this entry. M8 remains NOT STARTED.
+
+### 56.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-003 (gap disposition + implementation-authorization request) being prepared
+Decision D, RecoveryAuthorizer/BlastRadius leg: Gap A CLOSED, Gap B CLOSED, Gap E OPEN (disclosed) -- unchanged
+Decision D, RecoveryGuard leg: G-STRUCT-1 redesign track -- v8 (cycle 2) PASS_WITH_DISCLOSED_GAPS, first non-FAIL verdict this gate has had. Two new disclosed gaps (G-ENDATTEMPT-BOOKKEEPING-LEAK-1, G-ROUTEENTRYPOINT-PROPAGATION-1 [dormant]) awaiting Council disposition.
+Decision D, RecoveryGuard leg, other gaps: G-LOCKED-RESET ACCEPTED_RESIDUAL_RISK (Council), G-CAS-CAPACITY ACCEPTED_RESIDUAL_RISK (Council) -- unchanged
+Decision D overall: NOT AUTHORIZED FOR IMPLEMENTATION -- pending Council disposition of the two new v8 gaps and a Council decision on implementation authorization itself
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
