@@ -6749,3 +6749,108 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 54. Session Update — 2026-09-02/03 — G-STRUCT-1: three consecutive FAILs (v4/v5/v6) hit the charter's revision-budget cap; escalated to Council; Council orders redesign (CR-002-DEC-1)
+
+### 54.1 — Three more design/review rounds, each closing what it targeted and surfacing something new
+
+`G0-design-v4.md` introduced a "reconciliation" mechanism (a durable
+pending-claim marker, written before admission, cleared on success,
+swept by a lazy reconciler) to close G-STRUCT-1's originally-scoped
+crash window. Independent review found the crash window itself
+genuinely closed, but a new severe defect: when reconciliation raced a
+still-alive (not crashed) caller and won, `begin_attempt()` returned
+*silently* instead of raising -- the daemon dispatched a real recovery
+action anyway, the real reservation lease leaked, and a real success
+got silently overwritten as a phantom failure
+(`G-RECONCILE-COLLISION-1`, 19/20 real-threaded trials). **v4: FAIL.**
+
+`G0-design-v5.md` fixed this exactly -- the caller now raises
+`ClaimReconciled` instead of returning, confirmed 20/20 hand-timed and
+20/20 real-threaded trials, `self` never left half-synced. Independent
+review found a second, different defect: Phase 0's marker write runs
+*before* Phase 1's admission check, so an ordinary, correct, non-crash
+refusal (a different, genuinely-still-in-flight caller already holds
+the real lease) never reaches Phase 2 and leaves its own marker
+orphaned; reconciliation later misattributes a phantom failure to the
+*other*, genuinely-succeeding caller (`G-PHASE0-ORPHAN-1`). **v5: FAIL.**
+
+`G0-design-v6.md` fixed this exactly -- a refused, still-alive caller
+now clears its own marker (`_clear_own_marker()`) before propagating
+its refusal, confirmed 100/100 sequential and 41/50 threaded trials
+against the fixed scenario specifically. Independent review found a
+third, structurally different defect: the marker is a single,
+service-scoped slot with no per-claimant identity. Two genuinely
+simultaneous legitimate callers racing for the same service can have
+the second caller's routine bookkeeping silently overwrite the first
+caller's marker; the second caller's own correct cleanup then erases
+what is now the first caller's slot; the first caller -- who never
+crashed and genuinely won the real admission -- aborts as if
+reconciled away, and its real, legitimately-held lease leaks for the
+full 24h default with, in the common case, zero audit signal
+(`G-MARKER-SLOT-CLOBBER-1`, reproduced 55/300 = 18.3% of real-threaded
+trials under same-service concurrency). This finding strikes the
+actual *winner* of a legitimate race, not a refused or crashed party --
+qualitatively different from the first two (ordering/cleanup gaps vs.
+a core identity limitation in the architecture itself). **v6: FAIL.**
+
+All three rounds: fix independently verified correct for its own
+target; full historical regression suite passed every time; no
+production file modified at any point (design and independent review
+only throughout).
+
+### 54.2 — Revision-budget cap reached; escalated to Council (CR-002)
+
+Three consecutive FAIL cycles on one gate is this campaign's own
+charter §25 trigger (`REPEATED_FAILED_CONVERGENCE`) for mandatory
+Council escalation rather than a fourth incremental patch. Escalation
+`JARVIS-A5-CAMPAIGN-CR-002` was submitted with the full three-round
+history, no recommendation attached (Fablefy Commission Firewall
+discipline extended to Council requests), and the charter's own four
+options (A: redesign / B: relax the requirement / C: terminate the
+track / D: one further exceptionally-scoped cycle). First submission
+attempt was killed by a genuine Codex CLI Windows-sandbox helper crash
+(`orchestrator_helper_exit_nonzero`, access violation, using
+`-s workspace-write`) -- an environment/tooling failure, not a
+moderation block or a decision; retried with `-s read-only` (this task
+is read-only) and completed successfully.
+
+### 54.3 — Second Council Decision Record
+
+```
+DECISION_ID: JARVIS-A5-CAMPAIGN-CR-002-DEC-1
+DECISION: Option A -- Redesign. Retire the single service-scoped marker mechanism; do not attempt a fourth incremental patch to v6.
+RATIONALE: Three independently reviewed cycles each corrected its target but exposed another severe adjacent defect. The v6 failure demonstrates that the mechanism lacks the identity needed to correlate a marker, lease, claimant, cleanup, and reconciliation outcome. Its 18.3% reproduction rate under representative same-service concurrency, 24-hour default lock-leak consequence, and commonly absent audit signal preclude residual-risk acceptance. The issue is architectural rather than an isolated implementation gap.
+SCOPING: Develop a new G-STRUCT-1 design in which every admission claim has durable, immutable claimant identity and all mutation, cleanup, reconciliation, and lease-release operations are ownership-conditional. Explore either per-claim durable records/journaling or a unified transactional authority that atomically associates claim identity with lease ownership. A service-level active lease must never be attributed to an uncorrelated claim, one claimant must never overwrite or clear another claimant's state, and every acquired lease must have a demonstrable release or bounded recovery path. The design must explicitly cover simultaneous same-service callers, crashes at every persistence boundary, live claimant/reconciler races, refused-caller cleanup, retry exhaustion, auditability, and policy-bound lockout duration. Reusing v6's single mutable marker slot with additional ordering checks is out of scope.
+AUTHORITY_BASIS: The campaign Authority Matrix assigns campaign-stop, redesign, and requirement decisions to Council, and charter §25 requires Council escalation after three substantive failed revision/review cycles.
+DISSENT: None.
+CONDITIONS: This authorizes design and independent adversarial review only, not production implementation. The redesigned mechanism must pass deterministic invariant tests, real cross-process concurrent trials, crash-boundary testing, and the complete historical regression suite before G-STRUCT-1 or Decision D may close. Decision D remains blocked meanwhile. The RecoveryAuthorizer/BlastRadius leg and the existing dispositions of G-LOCKED-RESET and G-CAS-CAPACITY remain unchanged.
+ISSUED_AT: 2026-09-02T23:53:27+05:30
+```
+
+Full request and decision text preserved outside the repository
+(scratch directory, this session); reproducible on request.
+
+### 54.4 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D remains NOT
+AUTHORIZED for implementation. Council has now authorized a *redesign*
+of G-STRUCT-1's mechanism (design + independent review only, per
+CR-002-DEC-1's explicit conditions) -- this is not implementation
+authorization and does not change Decision D's blocked status. No
+production file was modified by any action in this entry. M8 remains
+NOT STARTED.
+
+### 54.5 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- second Decision Record issued (CR-002-DEC-1)
+Decision D, RecoveryAuthorizer/BlastRadius leg: Gap A CLOSED, Gap B CLOSED, Gap E OPEN (disclosed) -- unchanged
+Decision D, RecoveryGuard leg: G-STRUCT-1 mechanism v4/v5/v6 all FAIL (three consecutive independently-reviewed cycles) -- Council orders REDESIGN (CR-002-DEC-1), explicit scoping: durable per-claimant identity, ownership-conditional mutation/cleanup/reconciliation/release. v6's single mutable marker slot approach retired, not to be reused with further ordering patches.
+Decision D, RecoveryGuard leg, other gaps: G-LOCKED-RESET ACCEPTED_RESIDUAL_RISK (Council), G-CAS-CAPACITY ACCEPTED_RESIDUAL_RISK (Council) -- unchanged
+Decision D overall: NOT AUTHORIZED FOR IMPLEMENTATION -- pending a redesigned G-STRUCT-1 mechanism (per CR-002-DEC-1 scoping) + its own independent review
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
