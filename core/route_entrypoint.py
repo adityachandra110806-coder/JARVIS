@@ -119,14 +119,36 @@ Exit codes
     3  — malformed payload (bad JSON, missing a required field)
     4  — SystemHalted raised (kill switch tripped mid-call)
     5  — mission_id failed core.identity validation
+    6  — ClaimReconciled raised (a recovery step's admission claim was
+         independently resolved by the reconciliation sweep,
+         `core/reconciliation_sweep.py`, possibly after the real
+         action already dispatched -- see A4's section below)
+
+Recovery-admission persistence (A4, `core/reconciliation_sweep.py`) --
+2026-09-03
+------------------------------------------------------------------------
+Recovery-type steps now use `PersistentRecoveryGuard`
+(`infrastructure/persistent_guards.py`) via `build_guard_provider()`,
+not the base `RecoveryGuard` -- durable, crash-recoverable per-claim
+admission tracking. `PersistentRecoveryGuard.begin_attempt()` hard-
+gates on a reconciliation-sweep heartbeat: a recovery step cannot
+dispatch through this entry point unless
+`python -m core.reconciliation_sweep` (a separate, periodically-
+invoked, operator-scheduled script -- systemd timer or cron, not
+started by this process) has run recently. `ClaimReconciled` (a
+`RecoveryInFlight` subclass) can be raised from `begin_attempt()`
+(pre-dispatch -- already handled by the existing `RecoveryInFlight`
+refusal path, no change needed there) or from `end_attempt()`
+(post-dispatch -- handled by the new exit-code-6 case above).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from core.bootstrap import Runtime
 from core.codex_cli_dispatcher import CodexCliDispatcher
@@ -137,6 +159,12 @@ from core.mission_runner import (
 )
 from core.recovery_executor import RecoveryExecutor, SystemctlHealthCheck
 from core.safety import SystemHalted
+from infrastructure.guards import RecoveryGuard
+from infrastructure.persistent_guards import (
+    RECOVERY_CLAIM_STATE_FILENAME,
+    ClaimReconciled,
+    PersistentRecoveryGuard,
+)
 
 
 class FixedApprover:
@@ -260,6 +288,31 @@ def build_recovery_executor(config: Optional[Dict[str, Any]]) -> RecoveryExecuto
     )
 
 
+def build_guard_provider(rt: Any) -> Callable[[str], RecoveryGuard]:
+    """The only place a `PersistentRecoveryGuard` is constructed for
+    `/route`. `campaign_state_db_path` lives in `rt.data`, alongside
+    every other `JARVIS_DATA`-rooted store -- a distinct file from
+    `RecoveryGuard`'s own reservation-lease db (`_guard_for()` already
+    calls `use_reservation_store()` unconditionally on whatever this
+    provider returns, so that wiring needs no change here). Per
+    Council Decision `JARVIS-A5-CAMPAIGN-CR-006-DEC-1`'s explicit
+    scheduler-first sequencing: `PersistentRecoveryGuard`'s
+    `begin_attempt()` hard-gates on a reconciliation-sweep heartbeat
+    (`infrastructure/persistent_guards.py`, `core/reconciliation_sweep.py`)
+    -- a recovery step now genuinely cannot dispatch through this
+    entry point unless `python -m core.reconciliation_sweep` has run
+    recently, structurally, not merely by deployment discipline.
+    """
+    claim_state_path = os.path.join(rt.data, RECOVERY_CLAIM_STATE_FILENAME)
+
+    def _provider(service: str) -> PersistentRecoveryGuard:
+        return PersistentRecoveryGuard(
+            service=service,
+            campaign_state_db_path=claim_state_path,
+        )
+    return _provider
+
+
 def build_health_check(config: Optional[Dict[str, Any]]) -> SystemctlHealthCheck:
     """The only place a `SystemctlHealthCheck` is constructed for `/route`.
 
@@ -319,6 +372,7 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
             rt, mission_id, dispatcher,
             ledger=ledger, approver=approver,
             health_check=build_health_check(recovery_config),
+            guard_provider=build_guard_provider(rt),
             actor="route",
         )
         outcome: StepOutcome = runner.run_step(step, index)
@@ -360,6 +414,23 @@ def main(argv=None) -> int:
     except InvalidId as exc:
         print(json.dumps({"error": f"invalid mission_id: {exc}"}))
         return 5
+    except ClaimReconciled as exc:
+        # The real recovery action may have already dispatched --
+        # end_attempt() can raise this after dispatch, when a
+        # background reconciliation sweep independently resolved this
+        # claim as crashed. mission_runner.py's own ledger/audit/blast-
+        # radius accounting all resolve honestly regardless (see
+        # infrastructure/persistent_guards.py's module docstring); this
+        # handler's only job is to report that honestly in this
+        # script's own documented JSON contract instead of an unhandled
+        # traceback and no output at all. Not a SystemHalted (the kill
+        # switch is unaffected, autonomy is unaffected) -- a distinct
+        # signal, not folded into `halted`.
+        print(json.dumps({
+            "error": f"recovery admission reconciled during dispatch: {exc}",
+            "reconciled": True,
+        }))
+        return 6
 
     print(json.dumps(result, default=str))
     return 0 if result.get("dispatched", False) else 2

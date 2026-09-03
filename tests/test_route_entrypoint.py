@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -33,6 +34,8 @@ from core.idempotency import IdempotencyLedger
 from core.mission_runner import StepStatus, ledger_path, next_index
 from core.route_entrypoint import FixedApprover, build_dispatcher, main, run_one_step
 from infrastructure.guards import ProbeOutcome
+from infrastructure.persistent_guards import RECOVERY_CLAIM_STATE_FILENAME, write_heartbeat
+from core.campaign_state import CampaignStateStore
 
 TEST_MISSION_ID = new_id(EntityType.MISSION)
 
@@ -360,6 +363,19 @@ def _authorized_rt_for(env, monkeypatch, service):
     return Runtime()
 
 
+def _write_fresh_reconciliation_heartbeat(rt) -> None:
+    """A recovery step now uses PersistentRecoveryGuard
+    (core/route_entrypoint.py's build_guard_provider()), whose
+    begin_attempt() hard-gates on a reconciliation-sweep heartbeat
+    (infrastructure/persistent_guards.py). Tests exercising the
+    dispatch happy path must simulate a live sweep having run, matching
+    real production topology; tests specifically about the missing/
+    stale-heartbeat refusal itself live in
+    tests/test_reconciliation_scheduler.py."""
+    cs_path = os.path.join(rt.data, RECOVERY_CLAIM_STATE_FILENAME)
+    write_heartbeat(CampaignStateStore(cs_path), time.time())
+
+
 def test_pre_authorized_recovery_restart_dispatches_through_route_entrypoint(
     env, monkeypatch, fake_codex_bin, fake_systemctl_bin
 ):
@@ -377,6 +393,7 @@ def test_pre_authorized_recovery_restart_dispatches_through_route_entrypoint(
     rt = _authorized_rt_for(env, monkeypatch, "widget-svc")
     simulate_hardened_preflight(rt)
     rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    _write_fresh_reconciliation_heartbeat(rt)
     payload = base_payload(
         fake_codex_bin,
         step={"step_id": "s1", "action": "restart", "risk_tier": 2,
