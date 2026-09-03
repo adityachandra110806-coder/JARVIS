@@ -86,6 +86,14 @@ MAX_RETRIES = 48
 _BASE_BACKOFF_SECONDS = 0.01
 _MAX_BACKOFF_SECONDS = 0.25
 
+# Production wiring (core/route_entrypoint.py, G-RECOVERYAUTH-WIRING-1,
+# Council CR-009-DEC-1): one fixed db filename and one fixed, global
+# resource key -- BlastRadius is "one per deployment" (see
+# core/recovery_authorization.py's own BlastRadius docstring), not
+# per-service, unlike the sibling RecoveryGuard leg's per-claim keys.
+RECOVERY_AUTHORIZER_STATE_FILENAME = "jarvis_recovery_authorizer.db"
+RECOVERY_AUTHORIZER_RESOURCE_KEY = "recovery_authorizer:blast_radius"
+
 
 class RecordRecoveryRetryExhausted(RuntimeError):
     """`record_recovery()`'s bounded CAS retry loop exhausted
@@ -95,6 +103,20 @@ class RecordRecoveryRetryExhausted(RuntimeError):
     surface, not vanish. Matches Gap E's already-disclosed,
     Council-accepted failure mode -- this module introduces no new
     exception type or new propagation path beyond what was reviewed."""
+
+
+class RecoveryAuthorizerUnavailable(RuntimeError):
+    """Raised only by `build_recovery_authorizer()`
+    (`core/route_entrypoint.py`) when `CampaignStateStore` cold-open
+    retry (`_open_campaign_state_with_retry()`,
+    `infrastructure/persistent_guards.py`) is exhausted. Deliberately a
+    distinct type from `sqlite3.OperationalError` itself -- so a
+    handler for this exception can never be reached by an unrelated
+    `OperationalError` raised anywhere else in the same process (the
+    idempotency ledger, the audit log, or anything else that also uses
+    SQLite), and an unrelated `OperationalError` is never misreported
+    as a recovery-authorizer availability problem. Per
+    G0-design-route-entrypoint-wiring-v3.md, Finding 3."""
 
 
 class PersistentRecoveryAuthorizer(RecoveryAuthorizer):

@@ -123,6 +123,15 @@ Exit codes
          independently resolved by the reconciliation sweep,
          `core/reconciliation_sweep.py`, possibly after the real
          action already dispatched -- see A4's section below)
+    7  — RecordRecoveryRetryExhausted raised (blast-radius accounting's
+         bounded CAS retry exhausted after a real recovery attempt --
+         the action may already have dispatched; only its durable
+         accounting is uncertain -- see the RecoveryAuthorizer section
+         below)
+    8  — RecoveryAuthorizerUnavailable raised (the recovery-authorizer
+         state store could not be opened after bounded cold-open
+         retry -- always pre-dispatch, nothing has run yet -- see the
+         RecoveryAuthorizer section below)
 
 Recovery-admission persistence (A4, `core/reconciliation_sweep.py`) --
 2026-09-03
@@ -140,12 +149,30 @@ started by this process) has run recently. `ClaimReconciled` (a
 (pre-dispatch -- already handled by the existing `RecoveryInFlight`
 refusal path, no change needed there) or from `end_attempt()`
 (post-dispatch -- handled by the new exit-code-6 case above).
+
+Recovery-authorizer blast-radius persistence (G-RECOVERYAUTH-WIRING-1,
+Council CR-009-DEC-1) -- 2026-09-03
+------------------------------------------------------------------------
+Recovery-type steps now use `PersistentRecoveryAuthorizer`
+(`core/persistent_recovery_authorizer.py`) via `build_recovery_authorizer()`,
+not the base `RecoveryAuthorizer` -- durable, crash-recoverable
+blast-radius (WIDTH/TOTAL) event tracking, lazily constructed only for
+steps that declare a `service` (see `run_one_step()`). Without this,
+blast-radius accounting was silently reset every single-step process,
+since `Runtime.__init__` builds a fresh in-memory `RecoveryAuthorizer`
+every time. `RecordRecoveryRetryExhausted` (exit code 7) and
+`RecoveryAuthorizerUnavailable` (exit code 8) are this leg's two new
+failure modes, structurally independent of `ClaimReconciled` and of
+each other -- see `core/persistent_recovery_authorizer.py`'s module
+docstring and `core/mission_runner.py`'s `_close_recovery()` docstring
+for the full exception-priority argument.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional
@@ -157,6 +184,13 @@ from core.idempotency import IdempotencyLedger
 from core.mission_runner import (
     MissionRunner, Step, StepOutcome, ledger_path, next_index, step_id_for,
 )
+from core.persistent_recovery_authorizer import (
+    RECOVERY_AUTHORIZER_RESOURCE_KEY,
+    RECOVERY_AUTHORIZER_STATE_FILENAME,
+    PersistentRecoveryAuthorizer,
+    RecordRecoveryRetryExhausted,
+    RecoveryAuthorizerUnavailable,
+)
 from core.recovery_executor import RecoveryExecutor, SystemctlHealthCheck
 from core.safety import SystemHalted
 from infrastructure.guards import RecoveryGuard
@@ -164,6 +198,9 @@ from infrastructure.persistent_guards import (
     RECOVERY_CLAIM_STATE_FILENAME,
     ClaimReconciled,
     PersistentRecoveryGuard,
+    # Reused from the sibling RecoveryGuard leg rather than duplicated --
+    # see G0-design-route-entrypoint-wiring-v2.md §4 for the rationale.
+    _open_campaign_state_with_retry,
 )
 
 
@@ -313,6 +350,45 @@ def build_guard_provider(rt: Any) -> Callable[[str], RecoveryGuard]:
     return _provider
 
 
+def build_recovery_authorizer(rt: Any) -> PersistentRecoveryAuthorizer:
+    """The only place a `PersistentRecoveryAuthorizer` is constructed
+    for `/route`, and only reached for a service-bearing recovery step
+    (see the lazy-construction call site in `run_one_step()`) — unlike
+    `build_guard_provider()`'s returned closure, this is called directly
+    and unconditionally-once-reached, since `BlastRadius` state is
+    deployment-wide, not per-service, so there is no per-service
+    laziness to preserve the way `_guard_for()`'s per-claim caching
+    does. Reuses `rt.recovery`'s already-bootstrapped `pre_authorized`/
+    `radius` (parsed once, correctly, by `core/bootstrap.py` from
+    `JARVIS_AUTORECOVER_SERVICES`/`JARVIS_BLAST_WIDTH`/`JARVIS_BLAST_TOTAL`)
+    rather than re-parsing the environment here — avoids a second,
+    potentially-drifting copy of that parsing logic in a file this
+    campaign has no reason to duplicate it into.
+
+    Raises `RecoveryAuthorizerUnavailable` — not `sqlite3.OperationalError`
+    directly — if cold-open retry is exhausted; see
+    G0-design-route-entrypoint-wiring-v3.md, Finding 3. Deliberately
+    narrow: only the one `_open_campaign_state_with_retry()` call below
+    is wrapped, so an unrelated `sqlite3.OperationalError` from
+    anywhere else in this process (the idempotency ledger, the audit
+    log) is never caught or misclassified here.
+    """
+    state_path = os.path.join(rt.data, RECOVERY_AUTHORIZER_STATE_FILENAME)
+    try:
+        cs = _open_campaign_state_with_retry(state_path)
+    except sqlite3.OperationalError as exc:
+        raise RecoveryAuthorizerUnavailable(
+            f"could not open recovery-authorizer state store for "
+            f"{rt.data!r} after bounded cold-open retry: {exc}"
+        ) from exc
+    return PersistentRecoveryAuthorizer(
+        cs=cs,
+        resource_key=RECOVERY_AUTHORIZER_RESOURCE_KEY,
+        pre_authorized=rt.recovery.pre_authorized,
+        radius=rt.recovery.radius,
+    )
+
+
 def build_health_check(config: Optional[Dict[str, Any]]) -> SystemctlHealthCheck:
     """The only place a `SystemctlHealthCheck` is constructed for `/route`.
 
@@ -351,6 +427,12 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
     index = int(payload.get("index", 0))
     step: Step = payload["step"]
     total_steps = int(payload.get("total_steps", index + 1))
+
+    if step.get("service"):
+        # Lazy, service-gated — see build_recovery_authorizer()'s own
+        # docstring. A non-recovery step never touches this and rt.recovery
+        # stays the base RecoveryAuthorizer Runtime.__init__ already built.
+        rt.recovery = build_recovery_authorizer(rt)
 
     approval = payload.get("approval")
     approver = (
@@ -431,6 +513,37 @@ def main(argv=None) -> int:
             "reconciled": True,
         }))
         return 6
+    except RecordRecoveryRetryExhausted as exc:
+        # Mirrors ClaimReconciled's precedent exactly: the real recovery
+        # action may already have dispatched (record_recovery runs in a
+        # finally, after the attempt, via _close_recovery()) -- this is
+        # an honest report of blast-radius accounting uncertainty for
+        # this one attempt, not a SystemHalted (kill switch unaffected,
+        # autonomy unaffected) and not a security-relevant denial
+        # (authorize()'s own decisions, made before dispatch, are
+        # entirely unaffected -- see Gap E's disclosure,
+        # core/persistent_recovery_authorizer.py). _close_recovery()'s
+        # own priority ordering guarantees this is only ever what
+        # reaches here when nothing higher-priority (SystemHalted, a
+        # captured probe failure, ClaimReconciled, another active
+        # exception) was already propagating.
+        print(json.dumps({
+            "error": f"blast-radius accounting retry exhausted: {exc}",
+            "blast_radius_uncertain": True,
+        }))
+        return 7
+    except RecoveryAuthorizerUnavailable as exc:
+        # Unlike RecordRecoveryRetryExhausted, this can only be raised
+        # before MissionRunner is even constructed (see the lazy-
+        # construction call site in run_one_step()) -- nothing has
+        # dispatched, no ledger claim exists, no audit intent was
+        # recorded. A clean pre-dispatch refusal, not a mid-action
+        # uncertainty.
+        print(json.dumps({
+            "error": str(exc),
+            "recovery_authorizer_unavailable": True,
+        }))
+        return 8
 
     print(json.dumps(result, default=str))
     return 0 if result.get("dispatched", False) else 2

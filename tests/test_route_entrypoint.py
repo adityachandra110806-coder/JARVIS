@@ -15,8 +15,10 @@ host's `preflight()` would report, never silently bypassing the real one.
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import textwrap
@@ -26,13 +28,22 @@ from unittest.mock import patch
 
 import pytest
 
+import core.route_entrypoint as route_entrypoint_module
 from core.audit_log import ActionStatus
 from core.autonomy import AutonomyLevel
 from core.bootstrap import Runtime
 from core.identity import EntityType, InvalidId, new_id
 from core.idempotency import IdempotencyLedger
 from core.mission_runner import StepStatus, ledger_path, next_index
-from core.route_entrypoint import FixedApprover, build_dispatcher, main, run_one_step
+from core.persistent_recovery_authorizer import (
+    PersistentRecoveryAuthorizer,
+    RecordRecoveryRetryExhausted,
+    RecoveryAuthorizerUnavailable,
+)
+from core.recovery_authorization import RecoveryAuthorizer
+from core.route_entrypoint import (
+    FixedApprover, build_dispatcher, build_recovery_authorizer, main, run_one_step,
+)
 from infrastructure.guards import ProbeOutcome
 from infrastructure.persistent_guards import RECOVERY_CLAIM_STATE_FILENAME, write_heartbeat
 from core.campaign_state import CampaignStateStore
@@ -585,3 +596,172 @@ def test_main_exits_3_on_missing_required_field():
         cwd=REPO_ROOT, timeout=30, shell=False,
     )
     assert proc.returncode == 3
+
+
+# --------------------- G-RECOVERYAUTH-WIRING-1 (Council CR-009-DEC-1) ---
+#
+# PersistentRecoveryAuthorizer wiring: lazy, service-gated construction of
+# `rt.recovery`, narrow RecoveryAuthorizerUnavailable translation for
+# cold-open retry exhaustion (exit code 8), and RecordRecoveryRetryExhausted
+# surfaced honestly rather than crashing (exit code 7).
+
+def test_build_recovery_authorizer_raises_narrow_exception_on_cold_open_retry_exhaustion(
+    env, rt, monkeypatch
+):
+    """Finding 3 (G0-design-route-entrypoint-wiring-v3.md): bounded retry
+    exhaustion must translate into RecoveryAuthorizerUnavailable, not a raw
+    sqlite3.OperationalError. Per Council CR-009-DEC-1's explicit condition
+    (item 16, corrected from v3's own impractical real-lock suggestion):
+    monkeypatches sqlite3.connect to always fail, matching
+    tests/test_idempotency.py's own established convention for the
+    identical sibling scenario -- never a real held lock."""
+    real_connect = sqlite3.connect
+    attempts = {"count": 0}
+
+    def failing_connect(*args, **kwargs):
+        attempts["count"] += 1
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(sqlite3, "connect", failing_connect)
+    try:
+        with pytest.raises(RecoveryAuthorizerUnavailable) as excinfo:
+            build_recovery_authorizer(rt)
+    finally:
+        monkeypatch.setattr(sqlite3, "connect", real_connect)
+
+    assert attempts["count"] > 1, "must actually have retried, not failed on the first attempt"
+    assert isinstance(excinfo.value.__cause__, sqlite3.OperationalError), (
+        "the original error must be preserved via `from exc`, not discarded"
+    )
+
+
+def test_build_recovery_authorizer_never_raises_raw_operational_error(env, rt, monkeypatch):
+    """The public contract: callers of build_recovery_authorizer() should
+    never need to catch sqlite3.OperationalError directly."""
+    def failing_connect(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(sqlite3, "connect", failing_connect)
+    with pytest.raises(RecoveryAuthorizerUnavailable):
+        build_recovery_authorizer(rt)
+
+
+def test_unrelated_operational_error_is_not_caught_by_the_new_exit_code_8_handler(
+    env, fake_codex_bin, monkeypatch
+):
+    """Finding 3's own narrowness claim, verified directly: an
+    sqlite3.OperationalError from somewhere OTHER than
+    build_recovery_authorizer() (e.g. a broken idempotency ledger) must
+    NOT be caught by main()'s new `except RecoveryAuthorizerUnavailable`
+    clause -- it must propagate exactly as it does today, unaffected by
+    this leg's wiring."""
+    def exploding_run_one_step(payload, rt=None):
+        raise sqlite3.OperationalError("unrelated: idempotency ledger is locked")
+
+    monkeypatch.setattr(route_entrypoint_module, "run_one_step", exploding_run_one_step)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(base_payload(fake_codex_bin))))
+
+    with pytest.raises(sqlite3.OperationalError, match="unrelated"):
+        route_entrypoint_module.main()
+
+
+def test_main_returns_exit_7_and_structured_json_on_record_recovery_retry_exhausted(
+    env, fake_codex_bin, monkeypatch, capsys
+):
+    """The exit-code-7 contract itself, isolated from needing a real CAS
+    exhaustion — core/mission_runner.py's own tests already prove
+    _close_recovery()'s priority ordering surfaces this exception
+    correctly; this proves main()'s handler reports it correctly."""
+    def exploding_run_one_step(payload, rt=None):
+        raise RecordRecoveryRetryExhausted("stub: retry exhausted for 'widget'")
+
+    monkeypatch.setattr(route_entrypoint_module, "run_one_step", exploding_run_one_step)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(base_payload(fake_codex_bin))))
+
+    exit_code = route_entrypoint_module.main()
+
+    assert exit_code == 7
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["blast_radius_uncertain"] is True
+    assert "retry exhausted" in printed["error"]
+
+
+def test_main_returns_exit_8_and_structured_json_on_recovery_authorizer_unavailable(
+    env, fake_codex_bin, monkeypatch, capsys
+):
+    """The exit-code-8 contract itself, isolated from needing a real
+    cold-open failure — see
+    test_build_recovery_authorizer_raises_narrow_exception_on_cold_open_retry_exhaustion
+    above for that. This proves main()'s handler reports it correctly,
+    with valid JSON on stdout, never an unhandled traceback."""
+    def exploding_run_one_step(payload, rt=None):
+        raise RecoveryAuthorizerUnavailable("could not open recovery-authorizer state store")
+
+    monkeypatch.setattr(route_entrypoint_module, "run_one_step", exploding_run_one_step)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(base_payload(fake_codex_bin))))
+
+    exit_code = route_entrypoint_module.main()
+
+    assert exit_code == 8
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["recovery_authorizer_unavailable"] is True
+    assert "could not open" in printed["error"]
+
+
+def test_recovery_step_gets_persistent_authorizer_non_recovery_step_does_not(
+    env, rt, fake_codex_bin
+):
+    """The lazy-construction gate itself: `rt.recovery` becomes a
+    `PersistentRecoveryAuthorizer` only for a service-bearing step, and
+    stays the base, in-memory `RecoveryAuthorizer` (never even touching
+    `CampaignStateStore`) for an ordinary step."""
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+
+    run_one_step(base_payload(fake_codex_bin), rt=rt)
+    assert type(rt.recovery) is RecoveryAuthorizer, (
+        "a non-recovery step must never construct the persistent variant"
+    )
+
+
+def test_blast_radius_state_persists_across_separate_run_one_step_calls(
+    env, monkeypatch, fake_codex_bin, fake_systemctl_bin
+):
+    """The actual point of this leg's wiring, proven end-to-end: two
+    separate `run_one_step()` calls (simulating two separate step-dispatch
+    OS processes, exactly as `core/route_entrypoint.py`'s own module
+    docstring describes production topology) against the same `rt.data`
+    directory see a shared, durable blast-radius window -- not the
+    per-process-reset behavior the base `RecoveryAuthorizer` alone would
+    give, per this leg's own module docstring rationale
+    (core/persistent_recovery_authorizer.py)."""
+    monkeypatch.setenv("JARVIS_BLAST_WIDTH", "1")
+    monkeypatch.setenv("JARVIS_BLAST_TOTAL", "1")
+    rt1 = _authorized_rt_for(env, monkeypatch, "widget-svc")
+    simulate_hardened_preflight(rt1)
+    rt1.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    _write_fresh_reconciliation_heartbeat(rt1)
+    payload = base_payload(
+        fake_codex_bin,
+        step={"step_id": "s1", "action": "restart", "risk_tier": 2,
+              "service": "widget-svc", "dependencies_healthy": True,
+              "side_effect_free": False},
+        approval={"approved": True, "note": "operator said yes", "step_id": "s1"},
+    )
+    payload["recovery"] = {"systemctl_bin": fake_systemctl_bin, "timeout_seconds": 10.0,
+                            "health_check_timeout_seconds": 10.0}
+    result1 = run_one_step(payload, rt=rt1)
+    assert result1["status"] == StepStatus.DISPATCHED.value, (result1["reason"], result1["error"])
+    assert isinstance(rt1.recovery, PersistentRecoveryAuthorizer)
+
+    # A fresh Runtime/authorizer, exactly as a second real subprocess would
+    # build -- same rt.data, so the same durable state store.
+    rt2 = Runtime()
+    simulate_hardened_preflight(rt2)
+    rt2.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    authorization = build_recovery_authorizer(rt2).authorize("widget-svc")
+    assert not authorization.may_act_unattended, (
+        "the first process's real recovery must still be visible to a second, "
+        "independently-constructed authorizer against the same rt.data -- "
+        "this is the whole point of this leg's persistence work"
+    )

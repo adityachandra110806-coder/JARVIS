@@ -30,9 +30,12 @@ from core.mission_runner import (
     MissionRunner, StepStatus, UnsupportedPlanBudget, derive_correlation_id, ledger_path,
     step_payload,
 )
+from core.persistent_recovery_authorizer import RecordRecoveryRetryExhausted
 from core.plan_safety import PlanBudget, PlanRejected, validate_plan_graph
+from core.recovery_authorization import RecoveryAuthorizer
 from core.safety import SystemHalted
 from infrastructure.guards import BreakerState, ProbeOutcome, RecoveryGuard
+from infrastructure.persistent_guards import ClaimReconciled
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNNER_SOURCE = os.path.join(REPO_ROOT, "core", "mission_runner.py")
@@ -1887,6 +1890,304 @@ def test_a_raising_end_attempt_still_records_the_blast_radius(
     assert rt.recovery.state()["recoveries_in_window"] == 1, (
         "a broken guard cost the authorizer its record of a real attempt"
     )
+
+
+# ------------------- 8c-2. _close_recovery() exception-priority ordering
+#
+# G-RECOVERYAUTH-WIRING-1 (Council CR-009-DEC-1): once `rt.recovery` can be a
+# `PersistentRecoveryAuthorizer`, `record_recovery()` can raise
+# `RecordRecoveryRetryExhausted`. These tests pin `_close_recovery()`'s
+# priority ordering: a captured/deferred failure or an already-propagating
+# exception always outranks a new `RecordRecoveryRetryExhausted`; a
+# `guard.end_attempt()` failure outranks it too when nothing else is active.
+# `record_recovery()` and `guard.end_attempt()` are both still ALWAYS
+# attempted, unconditionally, regardless of what wins.
+
+class RecordRecoveryExplodingAuthorizer(RecoveryAuthorizer):
+    """Stands in for a real `PersistentRecoveryAuthorizer` whose CAS retry
+    is exhausted. Preserves the base class's real accounting (via
+    `super().record_recovery()`) before raising, matching
+    `RecordRecoveryRetryExhausted`'s real contract: the attempt happened;
+    only its durable count is uncertain."""
+
+    def record_recovery(self, service):
+        super().record_recovery(service)
+        raise RecordRecoveryRetryExhausted(f"stub: retry exhausted for {service!r}")
+
+
+def test_record_recovery_alone_raising_propagates_as_itself(
+    env, monkeypatch, ledger, mission_id
+):
+    """Nothing else fails — record_recovery()'s own failure must reach the
+    caller, not be silently swallowed."""
+    rt = Runtime()
+    rt.recovery = RecordRecoveryExplodingAuthorizer(pre_authorized={"widget"})
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    guards = {}
+    dispatcher = CountingDispatcher(result="restarted")
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
+                           approver=CountingApprover(answer=True),
+                           health_check=lambda service: True,
+                           guard_provider=primed_guard_provider(guards))
+
+    with pytest.raises(RecordRecoveryRetryExhausted):
+        runner.run([recovery_step(2)])
+
+    assert len(dispatcher.calls) == 1, "the real action still dispatched"
+    assert "already in flight" not in guards["widget"].may_recover().reason, (
+        "guard released despite the accounting failure"
+    )
+
+
+def test_system_halted_from_dispatch_outranks_record_recovery_failure(
+    env, monkeypatch, ledger, mission_id
+):
+    """A kill-switch halt must never be replaced by a lower-priority
+    blast-radius bookkeeping failure — the headline regression this leg's
+    `_close_recovery()` rewrite exists to close."""
+    rt = Runtime()
+    rt.recovery = RecordRecoveryExplodingAuthorizer(pre_authorized={"widget"})
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    guards = {}
+    dispatcher = CountingDispatcher(raises=SystemHalted("worker observed a halt"))
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
+                           approver=CountingApprover(answer=True),
+                           health_check=lambda service: True,
+                           guard_provider=primed_guard_provider(guards))
+
+    with pytest.raises(SystemHalted, match="worker observed a halt"):
+        runner.run([recovery_step(2)])
+
+    assert len(dispatcher.calls) == 1
+    assert "already in flight" not in guards["widget"].may_recover().reason, (
+        "guard left locked despite the halt"
+    )
+
+
+def test_probe_failure_outranks_record_recovery_failure(
+    env, monkeypatch, ledger, mission_id
+):
+    """A captured, deferred probe failure must outrank a new
+    `record_recovery()` failure — the `prior_failure` path, distinct from
+    the `sys.exc_info()` path the dispatch-halt test above exercises."""
+    rt = Runtime()
+    rt.recovery = RecordRecoveryExplodingAuthorizer(pre_authorized={"widget"})
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    guards = {}
+
+    def halting_probe(service):
+        raise SystemHalted("probe observed a halt")
+
+    dispatcher = CountingDispatcher(result="restarted")
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
+                           approver=CountingApprover(answer=True),
+                           health_check=halting_probe,
+                           guard_provider=primed_guard_provider(guards))
+
+    with pytest.raises(SystemHalted, match="probe observed a halt"):
+        runner.run([recovery_step(2)])
+
+    assert len(dispatcher.calls) == 1
+    assert "already in flight" not in guards["widget"].may_recover().reason
+
+
+def test_claim_failure_outranks_record_recovery_failure(
+    env, monkeypatch, ledger, mission_id
+):
+    """A `ledger.claim()` failure must outrank a new `record_recovery()`
+    failure — exercises the `except BaseException:` call site, distinct
+    from the outer dispatch `finally` the other tests in this section
+    exercise.
+
+    `run_step()` itself converts a pre-dispatch, pre-intent exception into
+    a fail-closed BLOCKED outcome (its own documented, pre-existing
+    behavior, unrelated to and unchanged by this leg's wiring) — so the
+    property under test here is not whether something raises, but whether
+    the BLOCKED outcome's own reported error reflects the real claim()
+    failure rather than being silently replaced by the pre-empted
+    `RecordRecoveryRetryExhausted`.
+    """
+    rt = Runtime()
+    rt.recovery = RecordRecoveryExplodingAuthorizer(pre_authorized={"widget"})
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    guards = {}
+
+    def exploding_claim(*args, **kwargs):
+        raise RuntimeError("ledger claim failed")
+
+    monkeypatch.setattr(ledger, "claim", exploding_claim)
+    dispatcher = CountingDispatcher(result="restarted")
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
+                           approver=CountingApprover(answer=True),
+                           health_check=lambda service: True,
+                           guard_provider=primed_guard_provider(guards))
+
+    outcome = runner.run_step(recovery_step(2), 0)
+
+    assert outcome.status is StepStatus.BLOCKED
+    assert "ledger claim failed" in outcome.error
+    assert "RecordRecoveryRetryExhausted" not in outcome.error
+    assert len(dispatcher.calls) == 0, "claim() failed before dispatch could happen"
+    assert "already in flight" not in guards["widget"].may_recover().reason, "guard left locked"
+
+
+def test_guard_and_record_recovery_both_raise_guard_wins(
+    env, monkeypatch, ledger, mission_id
+):
+    """When nothing else is propagating, `guard.end_attempt()`'s failure
+    outranks `record_recovery()`'s — matches this leg's pre-existing,
+    already-shipped `ClaimReconciled` propagation exactly."""
+    rt = Runtime()
+    rt.recovery = RecordRecoveryExplodingAuthorizer(pre_authorized={"widget"})
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+
+    class ReconciledGuard(RecoveryGuard):
+        def end_attempt(self, recovered):
+            raise ClaimReconciled("reconciled mid-flight")
+
+    def provider(service):
+        guard = ReconciledGuard(service=service)
+        for _ in range(guard.policy.consecutive_unhealthy_required):
+            guard.observe(ProbeOutcome.UNHEALTHY)
+        return guard
+
+    dispatcher = CountingDispatcher(result="restarted")
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
+                           approver=CountingApprover(answer=True),
+                           health_check=lambda service: True, guard_provider=provider)
+
+    with pytest.raises(ClaimReconciled):
+        runner.run([recovery_step(2)])
+
+    assert len(dispatcher.calls) == 1
+    assert rt.recovery.state()["recoveries_in_window"] == 1, (
+        "record_recovery() must still have run even though its failure was pre-empted"
+    )
+
+
+def test_close_recovery_secondary_failure_is_logged_to_stderr(
+    env, monkeypatch, ledger, mission_id, capsys
+):
+    """A pre-empted secondary failure is not silently dropped — logged to
+    stderr, best-effort, per `_log_close_recovery_secondary_failure()`."""
+    rt = Runtime()
+    rt.recovery = RecordRecoveryExplodingAuthorizer(pre_authorized={"widget"})
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    guards = {}
+
+    def halting_probe(service):
+        raise SystemHalted("probe observed a halt")
+
+    dispatcher = CountingDispatcher(result="restarted")
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
+                           approver=CountingApprover(answer=True),
+                           health_check=halting_probe,
+                           guard_provider=primed_guard_provider(guards))
+
+    with pytest.raises(SystemHalted):
+        runner.run([recovery_step(2)])
+
+    captured = capsys.readouterr()
+    assert "record_recovery()" in captured.err
+    assert "RecordRecoveryRetryExhausted" in captured.err
+    assert "SystemHalted" in captured.err
+
+
+def test_close_recovery_logs_nothing_on_ordinary_success(
+    env, monkeypatch, ledger, mission_id, capsys
+):
+    """No secondary failure, no log line — the helper must not fire
+    spuriously on the ordinary success path."""
+    monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "widget")
+    rt = Runtime()
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    guards = {}
+    dispatcher = CountingDispatcher(result="restarted")
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
+                           approver=CountingApprover(answer=True),
+                           health_check=lambda service: True,
+                           guard_provider=primed_guard_provider(guards))
+
+    runner.run([recovery_step(2)])
+
+    captured = capsys.readouterr()
+    assert "_close_recovery" not in captured.err
+
+
+class _ExplosiveStream:
+    """A stderr stand-in whose `write()` always raises — Finding 1
+    (`G0-design-route-entrypoint-wiring-v3.md`): the logging helper must
+    not itself be able to mask a primary exception."""
+
+    def write(self, *args, **kwargs):
+        raise OSError("stderr pipe closed")
+
+    def flush(self):
+        pass
+
+
+def test_close_recovery_logging_failure_does_not_mask_primary(
+    env, monkeypatch, ledger, mission_id
+):
+    """If the best-effort logging helper's own `print()` raises, the
+    primary exception must still reach the caller unmodified — not
+    replaced by the logging failure itself."""
+    rt = Runtime()
+    rt.recovery = RecordRecoveryExplodingAuthorizer(pre_authorized={"widget"})
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    guards = {}
+
+    def halting_probe(service):
+        raise SystemHalted("probe observed a halt")
+
+    dispatcher = CountingDispatcher(result="restarted")
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
+                           approver=CountingApprover(answer=True),
+                           health_check=halting_probe,
+                           guard_provider=primed_guard_provider(guards))
+
+    monkeypatch.setattr(sys, "stderr", _ExplosiveStream())
+    with pytest.raises(SystemHalted, match="probe observed a halt"):
+        runner.run([recovery_step(2)])
+
+    assert len(dispatcher.calls) == 1
+
+
+def test_ledger_complete_failure_and_probe_failure_compound_scenario(
+    env, monkeypatch, ledger, mission_id
+):
+    """Pre-existing, previously-undisclosed masking: `ledger.complete()`
+    raising E, with the post-dispatch probe ALSO raising P, results in P
+    reaching the caller (E becomes `P.__context__`) — not introduced or
+    resolved by this leg's wiring, pinned here as the documented,
+    Council-accepted behavior (`G0-design-route-entrypoint-wiring-v3.md`
+    §3). Deliberately uses `ledger.complete()`, never `ledger.fail()` —
+    the latter cannot co-occur with a probe failure, since the probe only
+    runs when `dispatch_returned=True`, which is exactly the precondition
+    under which `complete()`, not `fail()`, is the call that ran."""
+    monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "widget")
+    rt = Runtime()
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    guards = {}
+
+    def exploding_complete(*args, **kwargs):
+        raise RuntimeError("ledger.complete() blew up")
+
+    def halting_probe(service):
+        raise SystemHalted("probe observed a halt")
+
+    monkeypatch.setattr(ledger, "complete", exploding_complete)
+    dispatcher = CountingDispatcher(result="restarted")
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
+                           approver=CountingApprover(answer=True),
+                           health_check=halting_probe,
+                           guard_provider=primed_guard_provider(guards))
+
+    with pytest.raises(SystemHalted, match="probe observed a halt"):
+        runner.run([recovery_step(2)])
+
+    assert len(dispatcher.calls) == 1
+    assert rt.recovery.state()["recoveries_in_window"] == 1, "blast radius still consumed"
 
 
 # ------------------------------------- 8d. the approval contract

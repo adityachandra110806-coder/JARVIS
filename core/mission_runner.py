@@ -113,6 +113,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from dataclasses import dataclass
 from enum import Enum
 from typing import (
@@ -1329,7 +1330,9 @@ class MissionRunner:
                         recovered = self._probe_recovered(service)
                     except BaseException as exc:  # noqa: BLE001 - re-raised below
                         probe_failure = exc
-                self._close_recovery(guard, service, recovered=recovered)
+                self._close_recovery(
+                    guard, service, recovered=recovered, prior_failure=probe_failure,
+                )
                 if probe_failure is not None:
                     raise probe_failure
 
@@ -1400,18 +1403,95 @@ class MissionRunner:
             return False
 
     def _close_recovery(
-        self, guard: Optional[RecoveryGuard], service: Optional[str], recovered: bool
+        self,
+        guard: Optional[RecoveryGuard],
+        service: Optional[str],
+        recovered: bool,
+        prior_failure: Optional[BaseException] = None,
     ) -> None:
-        try:
-            if guard is not None:
+        """Runs `guard.end_attempt()` then `self.rt.recovery.record_recovery()`,
+        both unconditionally — every attempt still consumes blast radius
+        and still releases its reservation, exactly as before. What
+        changes (A4, RecoveryAuthorizer-leg wiring, `G-RECOVERYAUTH-WIRING-1`):
+        a new failure raised by either of those two calls is never
+        allowed to silently replace a failure that was already decided
+        to propagate. Priority, highest first: (1) `prior_failure` — an
+        exception the caller already captured for a deferred re-raise
+        (the probe-failure case: caught in its own `except`, so
+        `sys.exc_info()` no longer sees it by the time this runs); (2)
+        whatever is actively propagating into this call per
+        `sys.exc_info()` — covers `SystemHalted` from `_dispatch`/the
+        probe, and a `ledger.claim()`/`complete()`/`fail()`/audit-write
+        failure, all of which call this method from a context where
+        `sys.exc_info()` correctly reflects them; (3) `guard.end_attempt()`'s
+        own failure (e.g. `ClaimReconciled` — matches this leg's
+        pre-existing, already-shipped propagation exactly, when nothing
+        above applies); (4) `record_recovery()`'s own failure
+        (`RecordRecoveryRetryExhausted`) — lowest priority, surfaced
+        only when nothing above pre-empts it, never silently swallowed.
+        A pre-empted secondary failure is not silently dropped either —
+        see `_log_close_recovery_secondary_failure()`.
+        """
+        already_propagating = prior_failure if prior_failure is not None else sys.exc_info()[1]
+        guard_exc: Optional[BaseException] = None
+        if guard is not None:
+            try:
                 guard.end_attempt(recovered)
-        finally:
-            if service:
-                # Every attempt consumes blast radius, including failed ones —
-                # `record_recovery`'s own docstring is explicit about this. In a
-                # finally so that a guard whose `end_attempt` raises cannot cost
-                # the authorizer its record of an attempt that really happened.
+            except BaseException as exc:  # noqa: BLE001 - re-raised or logged below
+                guard_exc = exc
+        record_exc: Optional[BaseException] = None
+        if service:
+            # Every attempt consumes blast radius, including failed ones —
+            # `record_recovery`'s own docstring is explicit about this.
+            # Unconditional, regardless of what end_attempt() above did.
+            try:
                 self.rt.recovery.record_recovery(service)
+            except BaseException as exc:  # noqa: BLE001 - re-raised or logged below
+                record_exc = exc
+
+        if already_propagating is not None:
+            if guard_exc is not None or record_exc is not None:
+                self._log_close_recovery_secondary_failure(
+                    already_propagating, guard_exc, record_exc
+                )
+            return
+        if guard_exc is not None:
+            raise guard_exc
+        if record_exc is not None:
+            raise record_exc
+
+    def _log_close_recovery_secondary_failure(
+        self,
+        primary: BaseException,
+        guard_exc: Optional[BaseException],
+        record_exc: Optional[BaseException],
+    ) -> None:
+        """Best-effort only. MUST NOT raise — see
+        G0-design-route-entrypoint-wiring-v3.md, Finding 1. A failure
+        here (e.g. a closed stderr pipe) is silently absorbed rather
+        than propagated, because propagating it would replace `primary`
+        in exactly the way this whole mechanism exists to prevent — the
+        same class of bug this revision was commissioned to close,
+        self-inflicted through the fix's own logging path. Silence on a
+        logging failure is an acceptable cost; a masked `SystemHalted`
+        or `ClaimReconciled` is not."""
+        try:
+            if guard_exc is not None:
+                print(
+                    f"_close_recovery: guard.end_attempt() raised "
+                    f"{type(guard_exc).__name__}: {guard_exc} -- pre-empted by "
+                    f"already-propagating {type(primary).__name__}: {primary}",
+                    file=sys.stderr,
+                )
+            if record_exc is not None:
+                print(
+                    f"_close_recovery: record_recovery() raised "
+                    f"{type(record_exc).__name__}: {record_exc} -- pre-empted by "
+                    f"already-propagating {type(primary).__name__}: {primary}",
+                    file=sys.stderr,
+                )
+        except BaseException:  # noqa: BLE001 - deliberately blanket; see docstring
+            pass
 
     def _guard_for(self, service: str) -> RecoveryGuard:
         if service not in self._guards:
