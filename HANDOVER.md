@@ -6854,3 +6854,86 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 55. Session Update — 2026-09-03 — G-STRUCT-1 redesign track: v7 (Council's authorized redesign) independently reviewed, FAIL on one narrow finding; core architecture confirmed; v8 fix commissioned
+
+### 55.1 — v7: the redesign Council ordered, drafted and reviewed
+
+`G0-design-v7.md` implemented `CR-002-DEC-1`'s exact scoping: every
+`begin_attempt()` now creates its own durable, immutable per-claim
+`CampaignStateStore` row (`recovery_claim:{service}:{claim_id}`)
+instead of writing to one shared, service-scoped marker slot, and the
+`RecoveryReservationStore` lease's `owner_token` is made literally
+equal to the claim's own `claim_id` -- durably correlating claim
+identity and lease ownership instead of inferring it. No production
+file modified.
+
+Independently reviewed (`G1-review-v7.md`, fresh Fable-5 instance, no
+recommendation supplied). Built a faithful real implementation, ~1,650
+real-threaded/real-SQLite trials plus 4 explicit crash-boundary
+reproductions. **Result: the core redesign genuinely works.**
+`G-MARKER-SLOT-CLOBBER-1` (the defect that killed v6) is completely
+closed (400 trials, 0 clobbers); all four named crash boundaries
+behave exactly as designed; the owner-token/claim-id correlation
+invariant holds under sustained heavy concurrent load (800 samples, 0
+genuine violations); neither of the two earlier-generation defects
+(`G-RECONCILE-COLLISION-1`, `G-PHASE0-ORPHAN-1`) regressed.
+
+**One new, narrow, local finding**: `end_attempt()` gated the lease
+*release* on whether its own database CAS write won, but applied the
+breaker/counter *bookkeeping* mutation unconditionally regardless of
+whether that CAS won -- letting a still-alive caller silently diverge
+the guard's persisted breaker/counter state from the officially
+recorded disposition when a background reconciler concurrently
+reconciled the same claim as crashed (`G-ENDATTEMPT-BOOKKEEPING-
+DIVERGENCE-1`, reproduced 1/150 real-threaded trials, widened window).
+Lease integrity itself was never corrupted by this finding (0/150).
+**Verdict: FAIL** (fourth consecutive FAIL on this gate overall,
+first cycle of the Council-authorized redesign track) -- but
+structurally unlike v4/v5/v6's findings, which were each consequences
+of the shared-marker-slot architecture itself: this one is a local
+gating omission in a single method of an otherwise-validated design,
+with a narrow fix identified by the same review that found it.
+
+### 55.2 — v8: narrow fix, cycle 2 of the redesign track
+
+`G0-design-v8.md` changes only `end_attempt()`: both the bookkeeping
+mutation and the lease release are now gated on the same `won is not
+None` fact from the method's single CAS call, instead of only the
+release being gated. Nothing else from v7 changes. This is cycle 2 of
+the redesign track Council authorized in `CR-002-DEC-1` (v7 was cycle
+1) -- within this campaign's own charter §25 revision budget (3
+cycles before mandatory re-escalation), not a fresh Council request;
+consistent with how this leg's v4->v5->v6 sequence was itself handled
+before the charter existed. No production file modified. Independent
+review commissioned (fresh Fable-5 instance, no recommendation
+supplied) -- in progress, not yet returned. That review is also asked
+to trace, against the real unmodified `core/mission_runner.py`
+source, whether `ClaimReconciled` now also being raised from
+`end_attempt()` (which runs after the real recovery action has
+already dispatched, unlike `begin_attempt()`'s pre-dispatch raise)
+propagates safely -- named as an open question in `G0-design-v8.md`
+§3, not assumed safe by symmetry with the already-verified
+`begin_attempt()` case.
+
+### 55.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D remains NOT
+AUTHORIZED for implementation. No production file was modified by any
+action in this entry. This entry's work (v7 review, v8 design) is
+squarely inside Council's `CR-002-DEC-1` authorization ("design and
+independent adversarial review only"). M8 remains NOT STARTED.
+
+### 55.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-002-DEC-1 (redesign, cycle budget 3) still governs this gate; no new Council request issued this entry
+Decision D, RecoveryAuthorizer/BlastRadius leg: Gap A CLOSED, Gap B CLOSED, Gap E OPEN (disclosed) -- unchanged
+Decision D, RecoveryGuard leg: G-STRUCT-1 redesign track (post-CR-002-DEC-1) -- v7 (cycle 1): core per-claim-identity architecture CONFIRMED under real attack; FAIL on one narrow finding (G-ENDATTEMPT-BOOKKEEPING-DIVERGENCE-1). v8 (cycle 2): narrow fix drafted, independent review IN PROGRESS.
+Decision D, RecoveryGuard leg, other gaps: G-LOCKED-RESET ACCEPTED_RESIDUAL_RISK (Council), G-CAS-CAPACITY ACCEPTED_RESIDUAL_RISK (Council) -- unchanged
+Decision D overall: NOT AUTHORIZED FOR IMPLEMENTATION -- pending v8's independent review; one cycle remains in the redesign track's 3-cycle budget before mandatory re-escalation to Council
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
