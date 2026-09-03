@@ -8226,3 +8226,65 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 74. Session Update — 2026-09-03 — Reconciliation scheduler PRODUCTION-COMMITTED (clean-ish PASS); `core/route_entrypoint.py` modification UNBLOCKED
+
+### 74.1 — Implementation review: PASS_WITH_DISCLOSED_GAPS
+
+`G1-review-reconciliation-scheduler-implementation.md` (fresh Fable-5
+instance, no recommendation supplied). Every item Council
+`CR-006-DEC-1`'s conditions specifically named was independently
+confirmed, using the reviewer's own fresh `MissionRunner`/`Runtime`
+harness (14 tests, not merely a re-run of the shipped suite) at or
+beyond prior trial scale: the hard gate cannot be bypassed by human
+approval; real non-pre-authorized claims are discovered by the sweep;
+missing/stale/delayed-pass heartbeat conditions all fail closed, never
+fail open; cold-start retry holds under real contention (432 combined
+trials across this and prior reviews, 0 failures); and -- confirmed via
+literal `git diff`, not the docstring's own claim -- `end_attempt()`
+and `reconcile_service()` are completely absent from the change,
+directly proving the already-reviewed per-claim machinery is
+undisturbed.
+
+Two minor, disclosed findings, both empirically inert: a benign clock-
+read consolidation, and a cold-open connection-leak asymmetry versus
+`core/idempotency.py`'s own pattern (not fixable from within this
+module without modifying the frozen `CampaignStateStore`, 0 failures
+across 432 combined trials). Neither is a safety defect. Frozen/
+protected files confirmed unmodified.
+
+### 74.2 — Production commitment; `core/route_entrypoint.py` unblocked
+
+Both of Council's `CR-006-DEC-1` conditions for the scheduler
+("real-primitive testing," "independent review... before production
+commitment") are now satisfied. **The reconciliation scheduler is now
+production-committed.** Per Council's explicit scheduler-first
+sequencing, `core/route_entrypoint.py` modification -- already
+authorized, held pending this review -- is now unblocked. The already-
+reviewed propagation design (`G0-design-route-entrypoint-propagation.md`,
+PASS -- `G1-review-route-entrypoint-propagation.md`) is the next,
+final step of this leg: implementing the `guard_provider` wiring and
+the `ClaimReconciled` exception handler in the real
+`core/route_entrypoint.py`, this campaign's first-ever modification of
+one of its five originally-frozen files.
+
+### 74.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D, RecoveryGuard
+leg: scheduler mechanism PRODUCTION-COMMITTED. `core/route_entrypoint.py`
+modification is now authorized AND unblocked -- not yet started. No
+production file was modified by any action in this entry (this entry
+is the review record only). M8 remains NOT STARTED.
+
+### 74.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-006-DEC-1 governs; no new Council request this entry
+Decision D, RecoveryAuthorizer/BlastRadius leg: unaffected, unchanged from §64 (production-committed)
+Decision D, RecoveryGuard leg: reconciliation scheduler PRODUCTION-COMMITTED (infrastructure/persistent_guards.py, core/reconciliation_sweep.py, commits f5ee38a/f7fd11c). core/route_entrypoint.py modification AUTHORIZED and UNBLOCKED -- not yet started.
+Decision D overall: BOTH LEGS PRODUCTION-COMMITTED (standalone), scheduler now also production-committed. Neither leg wired into the live daemon -- the final step (route_entrypoint.py wiring) is the only thing remaining.
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
