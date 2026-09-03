@@ -7499,3 +7499,94 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 63. Session Update — 2026-09-03 — Decision D, RecoveryAuthorizer/BlastRadius leg: PersistentRecoveryAuthorizer IMPLEMENTED, full suite green, independent review of the implementation commissioned
+
+### 63.1 — Implementation
+
+`core/persistent_recovery_authorizer.py` (new file, commit `6a1a87c`)
+implements `campaigns/A4-recovery-authorizer-persistence/G0-design-v6.md`
+verbatim, per Council's `CR-004-DEC-1` authorization and its explicit
+conditions: `authorize()` uses a throwaway, never-shared
+`RecoveryAuthorizer` snapshot (`clock=lambda: trusted_now`) to close
+Gap B without duplicating or mutating shared state; `record_recovery()`
+uses `time.time()` directly, never `self.clock()`, with a bounded CAS
+retry loop. `MAX_RETRIES = 48` -- real headroom above
+`G1-review-v6.md`'s tested elimination point of 32 -- combined with
+jittered exponential backoff, per Council's explicit condition ("a
+generously bounded CAS retry policy with jitter/backoff sized for
+`authorize()`'s read contention"). The no-cross-thread-instance-sharing
+constraint (inherited from `CampaignStateStore`, already true for the
+sibling `PersistentRecoveryGuard`) is documented in the module
+docstring, per Council's other explicit condition. Composes around the
+real, unmodified `core.recovery_authorization.RecoveryAuthorizer` and
+`core.campaign_state.CampaignStateStore` -- neither file modified.
+
+`tests/test_persistent_recovery_authorizer.py` (new file, 8 tests):
+real threads, real SQLite, no mocking of the mechanism itself -- Gap A
+shape (a fresh instance's `authorize()` must see durable state written
+by an earlier instance), Gap B shape (clock-skew attacks on both the
+WIDTH/TOTAL and `allowed_hours` axes, using the constructor's own
+`clock=` seam per this leg's own established testing convention),
+retry exhaustion (forced, clean raise, no partial write), and two real
+20+-thread contention tests directly satisfying Council's explicit
+condition to test Gap E under real contention -- 24-thread
+`record_recovery()`-only contention (0 exhaustions, 0 silent loss) and
+a mixed 8-reader/12-writer load (`authorize()` never raises, durable
+count matches exactly what callers were told succeeded).
+
+### 63.2 — A repeat of the RecoveryGuard leg's own schema-pre-warming lesson
+
+While writing the concurrency tests, the same deadlock class already
+found and fixed in the RecoveryGuard leg's test suite
+(`HANDOVER.md` §58.2) recurred here: 24 threads each performing
+FIRST-TIME `CampaignStateStore` construction against the same
+not-yet-existing db file raised a real `sqlite3.OperationalError
+('database is locked')` in one thread. Recognized immediately from the
+earlier fix and resolved identically -- pre-warm the schema once in the
+main thread before spawning workers. 15/15 repeated runs clean
+post-fix. Not a defect in `PersistentRecoveryAuthorizer` or any frozen
+file -- a property of concurrent first-time schema creation against
+`core/campaign_state.py`'s unmodified `CampaignStateStore`, now
+documented as a recognized pattern across two independent test suites
+in this campaign.
+
+### 63.3 — Full suite: green
+
+`python -m pytest -q`: **835 passed, 2 skipped, 5 deselected, 0
+failures** (157s). The one `PytestUnhandledThreadExceptionWarning`
+that appeared traces to `tests/test_a5_gate.py`'s own pre-existing,
+already-disclosed flakiness (`HANDOVER.md` §58.2) -- not a new
+failure. No frozen file modified by any part of this entry.
+
+### 63.4 — Independent review of the implementation commissioned
+
+Per Council's own condition ("independent review of the actual
+implementation plus a green full suite before production commitment"),
+an independent review of the actual committed implementation (not
+merely the design document) has been commissioned -- fresh Fable-5
+instance, no recommendation supplied, in progress.
+
+### 63.5 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D,
+RecoveryAuthorizer/BlastRadius leg: implementation exists
+(`core/persistent_recovery_authorizer.py`), committed, tested,
+full-suite-green -- **not yet independently reviewed as
+implementation**; per Council's own condition, production commitment
+awaits that review. Not wired into `core/route_entrypoint.py` or
+`core/bootstrap.py`. All frozen production files remain unmodified.
+M8 remains NOT STARTED.
+
+### 63.6 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-004-DEC-1 governs; no new Council request this entry
+Decision D, RecoveryAuthorizer/BlastRadius leg: Gap A CLOSED, Gap B CLOSED, Gap E ACCEPTED_RESIDUAL_RISK (Council) -- IMPLEMENTED (core/persistent_recovery_authorizer.py, commit 6a1a87c) -- full suite green (835 passed, 0 failures) -- independent review of the implementation IN PROGRESS.
+Decision D, RecoveryGuard leg: unaffected, unchanged from §59-60 (production-committed, not wired into route_entrypoint.py)
+Decision D overall: RecoveryGuard leg production-committed; RecoveryAuthorizer/BlastRadius leg implemented, pending independent review before production commitment; neither leg wired into the live daemon
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
