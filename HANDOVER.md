@@ -8505,3 +8505,62 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 78. Session Update — 2026-09-03 — RecoveryAuthorizer wiring v2 design reviewed (PASS_WITH_DISCLOSED_GAPS); Council request CR-008 undeliverable, Council unreachable
+
+### 78.1 — v2 design and its review complete, per CR-007-DEC-1's authorization
+
+`G0-design-route-entrypoint-wiring-v2.md` implements CR-007-DEC-1's
+required fix: `core/mission_runner.py`'s `_close_recovery()` rewritten
+with priority-ordered exception handling (a captured/deferred probe
+failure or an already-propagating exception always outranks a new
+`RecordRecoveryRetryExhausted`; `ClaimReconciled` outranks it when
+nothing else is active), plus lazy per-step construction and reuse of
+`infrastructure/persistent_guards.py`'s existing bounded-retry helper.
+Independent review (fresh instance, no recommendation supplied) --
+`G1-review-route-entrypoint-wiring-v2.md` -- verified the core
+mechanism empirically (executed the design's own code against real
+call-site reconstructions) and found it genuinely correct, but
+**PASS_WITH_DISCLOSED_GAPS**, not a clean PASS: a new stderr-logging
+helper can itself raise and reintroduce the same masking bug
+(safety-relevant, narrow, trivial fix); an undisclosed, pre-existing
+(not introduced by this work) masking path between a probe failure and
+a ledger/audit exception; a partial, undisclosed fix for the SQLite
+retry-exhaustion path; and two minor items (test coverage, an
+import-boundary comment).
+
+### 78.2 — Council request CR-008 undeliverable
+
+Per this campaign's established practice, a Council request
+(`JARVIS-A5-CAMPAIGN-CR-008`) was drafted asking Council to disposition
+the five findings and decide on implementation authorization. Three
+delivery attempts (`codex exec -s read-only`) failed identically with
+a backend `HTTP 404` on `chatgpt.com/backend-api/codex/responses` --
+confirmed not a version issue (retried after `codex-cli` 0.147.0 →
+0.153.0), not a credentials issue (retried again after a fresh `codex
+login`), and not specific to this request (an isolated trivial prompt
+failed identically). Council is currently unreachable for reasons
+outside this session's control. Per explicit human-operator
+instruction, the v2 design and its review are committed as-is, clearly
+marked decision-pending, rather than left uncommitted or held back --
+no implementation proceeds against them until `CR-008-DEC-1` (or an
+equivalent decision) actually exists.
+
+### 78.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. No production file was
+modified by any action in this entry -- only campaign-owned design/
+review markdown and this HANDOVER entry. RecoveryAuthorizer leg remains
+standalone, unwired. M8 remains NOT STARTED.
+
+### 78.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: UNREACHABLE -- CR-008 request drafted and submitted three times, backend HTTP 404 each time, cause outside this session's control; CR-001 through CR-007-DEC-1 remain the governing record
+Decision D, RecoveryAuthorizer/BlastRadius leg: production-committed (standalone, unchanged from §64) -- wiring v2 design PASS_WITH_DISCLOSED_GAPS; implementation NOT authorized, CR-008-DEC-1 pending, Council unreachable
+Decision D, RecoveryGuard leg: unchanged from §76 -- fully production-committed and wired into core/route_entrypoint.py
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
