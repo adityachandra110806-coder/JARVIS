@@ -9022,3 +9022,69 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 86. Session Update — 2026-09-04 — Event-class taxonomy checker-contract design drafted, three independent review passes, routed to Council for disposition
+
+### 86.1 — Design and its own three-pass review saga
+
+Per `CR-013-DEC-1`'s authorization to begin checker-contract design,
+drafted `campaigns/A5-event-class-taxonomy/G0-design-checker-contract.md`
+-- a content-neutral JSON schema and validation-pass specification for
+whatever taxonomy a human eventually supplies, containing zero
+event-class content. Went through three independent internal review
+passes before ever being committed or shown to Council, none of them
+rubber-stamped:
+
+- **Pass 1**: `PASS_WITH_DISCLOSED_GAPS`, four HIGH findings (most
+  seriously, two instances of implicitly encoding a policy/
+  architecture assumption -- a suggested "catch-all class" pattern
+  ungrounded in §7, and a schema field implying PLANNER OUTCOME is a
+  static per-class property when §9/§11 define it as a dynamic,
+  per-cycle computation) plus two MEDIUM findings.
+- **Pass 2**: re-checked those six corrections rather than trusting
+  the "all fixed" claim -- found four genuinely resolved, two with
+  real residual defects (a stale field-name reference, an advisory
+  field whose vocabulary check still gated Council eligibility) plus
+  a NEW self-inflicted error inside one fix itself (a canonicalization
+  section misattributed a Unicode-normalization requirement to RFC
+  8785/JCS when the standard's real text says the opposite).
+- **Pass 3**: re-checked those three corrections, independently
+  fetching and reading RFC 8785's actual text -- found two genuinely
+  fixed, one only partially (the Unicode claim's *substance* was now
+  correct, but cited the wrong RFC section, §3.2.3 instead of §3.1 --
+  the same false-external-attribution failure mode recurring a third
+  time, narrower each time). Verdict `FAIL` on that one citation.
+
+The citation was corrected immediately. No fourth review pass was
+commissioned -- three passes, each independently re-verifying primary
+sources rather than trusting self-reported completeness, judged
+sufficient evidence for Council's own disposition rather than
+perpetuating the self-review cycle further. Full text of all three
+reviews, unedited, committed at
+`campaigns/A5-event-class-taxonomy/G1-review-checker-contract.md`.
+
+### 86.2 — Routed to Council, not implemented
+
+Per `CR-013-DEC-1`'s own terms, this design does not authorize
+implementation, ratification, or any operational use regardless of
+review outcome. Presented to Council as-is for disposition -- see
+Council request `JARVIS-A5-CAMPAIGN-CR-014` and its decision, recorded
+separately once received.
+
+### 86.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. No production code file
+was modified -- only new campaign-owned design/review markdown and
+this HANDOVER entry. No taxonomy content exists. M8 remains NOT
+STARTED.
+
+### 86.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-013-DEC-1 govern
+Event-class taxonomy: checker-contract design drafted and reviewed (3 internal passes), routed to Council (CR-014) for disposition; no content, no implementation
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
