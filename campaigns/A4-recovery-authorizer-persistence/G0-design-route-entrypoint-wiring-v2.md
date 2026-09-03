@@ -1,21 +1,17 @@
 # G0 Design (v2) — Wire `PersistentRecoveryAuthorizer` into `core/route_entrypoint.py`
 
-> **STATUS: DECISION PENDING. Not implementation-authorized.**
-> Independent review complete (`G1-review-route-entrypoint-wiring-v2.md`,
-> verdict `PASS_WITH_DISCLOSED_GAPS`). A Council request
-> (`JARVIS-A5-CAMPAIGN-CR-008`) asking Council to disposition the
-> review's five findings and decide whether to authorize implementation
-> was drafted and submitted twice (`codex exec -s read-only`), both
-> attempts failing identically with a backend `HTTP 404` on
-> `chatgpt.com/backend-api/codex/responses` — confirmed not a version
-> issue (retried after updating codex-cli 0.147.0 → 0.153.0) and not a
-> credentials issue (retried again after a fresh `codex login`), and
-> confirmed not specific to this request (an isolated trivial prompt
-> failed identically). Council is currently unreachable for reasons
-> outside this session's control. This document and its review are
-> committed as the historical record of work completed under
-> `CR-007-DEC-1`'s authorization; no implementation may proceed against
-> it until `CR-008-DEC-1` (or an equivalent decision) actually exists.
+> **STATUS: SUPERSEDED by v3 (`G0-design-route-entrypoint-wiring-v3.md`).
+> Committed as an immutable historical artifact, per Council decision
+> `JARVIS-A5-CAMPAIGN-CR-008-DEC-1`'s explicit
+> `V2_RECORD_DISPOSITION: commit as-is`.** Its independent review
+> (`G1-review-route-entrypoint-wiring-v2.md`, verdict
+> `PASS_WITH_DISCLOSED_GAPS`) found the core priority-ordering mechanism
+> sound but identified five findings. `CR-008-DEC-1` required Findings 1
+> and 3 closed by a v3 design revision (with a fresh independent review)
+> before implementation authorization could even be considered; Finding
+> 2 accepted as a pre-existing residual with a documentation correction
+> required; Findings 4 and 5 folded into v3's test plan and import
+> documentation. Do not implement against this v2 document — see v3.
 
 Gap: `G-RECOVERYAUTH-WIRING-1`. Revises v1
 (`G0-design-route-entrypoint-wiring.md`, FAILED review — see

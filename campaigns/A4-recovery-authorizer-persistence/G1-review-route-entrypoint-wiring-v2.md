@@ -1,13 +1,12 @@
 # G1 Review — `G0-design-route-entrypoint-wiring-v2.md`
 
-> **STATUS: DECISION PENDING.** These findings are the basis of a
-> Council request (`JARVIS-A5-CAMPAIGN-CR-008`) asking for finding
-> disposition and implementation authorization. That request could not
-> be delivered — Council is currently unreachable (backend `HTTP 404`,
-> confirmed not a version or credentials issue). See
-> `G0-design-route-entrypoint-wiring-v2.md`'s own status header for the
-> full account. No implementation may proceed against this design until
-> `CR-008-DEC-1` (or an equivalent decision) actually exists.
+> **STATUS: Disposition complete.** Council decision
+> `JARVIS-A5-CAMPAIGN-CR-008-DEC-1` (`.campaign/decisions/CR-008-DEC-1.md`)
+> required Findings 1 and 3 below to be closed by a v3 design revision
+> (`G0-design-route-entrypoint-wiring-v3.md`) and a fresh independent
+> review, before implementation authorization could even be considered.
+> Finding 2 accepted as a pre-existing residual, correction required in
+> v3's prose, no code change. Findings 4 and 5 folded into v3.
 
 **Verdict: PASS_WITH_DISCLOSED_GAPS.**
 

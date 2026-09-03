@@ -8564,3 +8564,58 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 79. Session Update — 2026-09-03 — Council reachable again; CR-008-DEC-1 received: v3 design required, closing Findings 1 and 3, before implementation authorization
+
+### 79.1 — Codex connectivity restored
+
+The `codex/responses` backend `HTTP 404` from §78 persisted across a
+CLI update and two further login attempts before resolving to a
+different, more diagnostic failure (`401 Unauthorized: Missing bearer
+or basic authentication in header` on `api.openai.com`), traced to
+`codex login status` reporting "Not logged in" -- the session's
+credentials had lapsed entirely. Per human-operator action (browser
+OAuth completion, `codex login`, after two earlier attempts were
+inadvertently self-cancelled by starting a new login before the prior
+one's local callback server received its redirect), a login finally
+completed successfully. The CR-008 request was resubmitted and
+returned a real decision on the first attempt after that.
+
+### 79.2 — Council CR-008-DEC-1: v3 required
+
+Option B: v2's core priority-ordering mechanism is confirmed sound, but
+Findings 1 (stderr-write can itself raise and reintroduce masking) and
+3 (bounded retry narrows but doesn't eliminate the unhandled-exception
+path) are dispositioned `REQUIRED_CLOSURE_IN_V3` -- reduced probability
+is explicitly not treated as closure. Finding 2 (pre-existing
+probe-versus-ledger masking) `ACCEPTED_RESIDUAL_RISK`, conservative-
+direction, with a documentation-only correction required in v3 (no
+code change). Findings 4 and 5 folded into v3's test plan and import
+documentation respectively. v2's design and review are preserved
+as immutable historical artifacts per Council's own explicit
+instruction -- only their status banners were updated to point at this
+decision and at v3, their substantive content untouched. Durable
+decision record: `.campaign/decisions/CR-008-DEC-1.md`.
+
+**Implementation remains NOT authorized.** A passing v3 review still
+requires its own, later, separate Council implementation-authorization
+decision -- Council was explicit about this.
+
+### 79.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. No production file was
+modified by any action in this entry -- only campaign-owned design/
+review/decision-record markdown and this HANDOVER entry. RecoveryAuthorizer
+leg remains standalone, unwired. M8 remains NOT STARTED.
+
+### 79.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-008-DEC-1 govern
+Decision D, RecoveryAuthorizer/BlastRadius leg: production-committed (standalone, unchanged from §64) -- wiring v2 superseded per CR-008-DEC-1; v3 required, closing Findings 1 and 3, before any implementation-authorization request; not yet drafted
+Decision D, RecoveryGuard leg: unchanged from §76 -- fully production-committed and wired into core/route_entrypoint.py
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
