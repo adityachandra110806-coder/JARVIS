@@ -7590,3 +7590,72 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 64. Session Update — 2026-09-03 — Decision D, RecoveryAuthorizer/BlastRadius leg: implementation independently reviewed, CLEAN PASS, PRODUCTION-COMMITTED — both legs of Decision D now production-committed
+
+### 64.1 — Implementation review: clean PASS
+
+`G1-review-implementation.md` (fresh Fable-5 instance, no
+recommendation supplied) reviewed the actual committed code
+(`core/persistent_recovery_authorizer.py`, commit `6a1a87c`), not
+merely the design document. Over 5,000 real attack/contention trials
+across every axis this leg's history has been built around -- clock
+skew on both the WIDTH/TOTAL and `allowed_hours` axes (1000 + 500
+trials, 0 wrongful `AUTO_APPROVED`), cross-instance state freshness,
+CAS contention at and beyond `G1-review-v6.md`'s own reported scale
+(24x40=960 exact match, plus 48x10 and 64x15, all 0 exhausted/0 silent
+loss), mixed read/write load beyond the shipped suite's own scale, and
+a dedicated 40-trial x 20-thread test of the `create()`-race path.
+**Zero findings requiring correction.** Frozen files
+(`core/recovery_authorization.py`, `core/campaign_state.py`) confirmed
+byte-identical across the entire commit range via `git diff`.
+
+**One notable divergence from the literal design text, found to be a
+safety-positive improvement, not a defect**: `_refresh()`'s handling of
+a lost `create()` race (when two callers both find no durable row and
+race to create one) re-reads the true current state rather than
+assuming generation 0, which `G0-design-v5.md`'s own literal pseudocode
+did not guard against. Independently verified correct under real
+20-thread contention, 0 lost events across 40 trials.
+
+### 64.2 — Production commitment
+
+Both of Council's `CR-004-DEC-1` conditions for this leg ("real-
+primitive tests," "independent review... before production
+commitment") are now satisfied, with a clean PASS -- no fix cycle was
+needed, unlike the RecoveryGuard leg's one narrow fidelity fix (§59).
+**The RecoveryAuthorizer/BlastRadius leg of Decision D is now
+production-committed.** Not wired into `core/route_entrypoint.py` or
+`core/bootstrap.py` (no production code constructs a
+`PersistentRecoveryAuthorizer` today, confirmed by the review via
+direct source reading) -- wiring either leg into the live daemon
+remains a separate, future, unauthorized step.
+
+**With this entry, both legs of Decision D are production-committed as
+standalone, independently-reviewed modules**: `infrastructure/
+persistent_guards.py` (RecoveryGuard leg, §59) and `core/
+persistent_recovery_authorizer.py` (RecoveryAuthorizer/BlastRadius leg,
+this entry). Neither is reachable from the real daemon yet -- both
+await their own separate wiring authorization, and the RecoveryGuard
+leg specifically awaits `G-ROUTEENTRYPOINT-PROPAGATION-1`'s closure
+first, per Council's own standing condition.
+
+### 64.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D: **both legs
+production-committed** (standalone; neither wired into the live
+daemon). All frozen production files remain unmodified. M8 remains NOT
+STARTED.
+
+### 64.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001/CR-002/CR-003/CR-004-DEC-1 govern; no new Council request this entry
+Decision D, RecoveryAuthorizer/BlastRadius leg: Gap A CLOSED, Gap B CLOSED, Gap E ACCEPTED_RESIDUAL_RISK (Council) -- IMPLEMENTED and PRODUCTION-COMMITTED (core/persistent_recovery_authorizer.py, commits 6a1a87c/1f6e71b) -- implementation independently reviewed, clean PASS, 0 findings requiring correction, full suite green.
+Decision D, RecoveryGuard leg: unaffected, unchanged from §59-60 (production-committed, not wired into route_entrypoint.py, blocked on G-ROUTEENTRYPOINT-PROPAGATION-1)
+Decision D overall: BOTH LEGS PRODUCTION-COMMITTED (standalone). Neither wired into the live daemon -- wiring remains separately, and in the RecoveryGuard leg's case explicitly, unauthorized.
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
