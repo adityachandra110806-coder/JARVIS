@@ -11,8 +11,8 @@ PROVENANCE/DURABILITY section; the short version for CR-001–006:
 **DURABILITY: RETROACTIVELY ARCHIVED — NOT DURABLE AT ORIGINAL DECISION TIME.**
 **AUTHENTICITY/INDEPENDENCE: NOT ESTABLISHED BY THIS ARCHIVAL OPERATION.**
 
-CR-007-DEC-1 and CR-008-DEC-1 differ only on the first line:
-**DURABILITY: DURABLE AT ORIGINAL DECISION TIME.** Their
+CR-007-DEC-1, CR-008-DEC-1, and CR-009-DEC-1 differ only on the first
+line: **DURABILITY: DURABLE AT ORIGINAL DECISION TIME.** Their
 authenticity/independence status is unchanged from every other
 record — prompt commitment closes the durability gap, not the
 independence gap.
@@ -27,6 +27,7 @@ independence gap.
 | CR-006-DEC-1 | Scheduler + route_entrypoint.py authorization | Authorized, sequenced | 2026-09-03T15:50:03+05:30 | [CR-006-DEC-1.md](CR-006-DEC-1.md) |
 | CR-007-DEC-1 | RecoveryAuthorizer wiring design v1 FAIL disposition | v2 authorized, mission_runner.py in scope | 2026-09-03T19:45:40+05:30 | [CR-007-DEC-1.md](CR-007-DEC-1.md) |
 | CR-008-DEC-1 | RecoveryAuthorizer wiring v2 finding disposition | v3 required (Findings 1, 3); implementation NOT authorized | 2026-09-03T21:48:22+05:30 | [CR-008-DEC-1.md](CR-008-DEC-1.md) |
+| CR-009-DEC-1 | RecoveryAuthorizer wiring v3 finding disposition | Implementation AUTHORIZED, corrections required | 2026-09-03T22:03:23+05:30 | [CR-009-DEC-1.md](CR-009-DEC-1.md) |
 
 **CR-002-DEC-1 anomaly**: two distinct, complete, differently-worded
 decision texts were found for this one decision ID during archival —

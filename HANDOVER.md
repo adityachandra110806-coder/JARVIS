@@ -8619,3 +8619,58 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 80. Session Update — 2026-09-03 — Council CR-009-DEC-1: RecoveryAuthorizer wiring implementation AUTHORIZED, two corrections required
+
+### 80.1 — v3 reviewed: PASS_WITH_DISCLOSED_GAPS
+
+`G0-design-route-entrypoint-wiring-v3.md` closed both of `CR-008-DEC-1`'s
+required findings: the secondary-failure logging helper wrapped in an
+unconditional `try/except BaseException: pass` (verified incapable of
+propagating anything), and a new, narrow `RecoveryAuthorizerUnavailable`
+exception introduced for cold-open retry exhaustion (verified never
+able to catch an unrelated SQLite failure from elsewhere in the
+process). Independent review found both closures genuinely sound, but
+PASS_WITH_DISCLOSED_GAPS: v3's own corrected disclosure of the
+pre-existing probe-versus-ledger masking (Finding 2 from v2's review)
+introduced a new, narrower inaccuracy of its own (incorrectly including
+`ledger.fail()` in a scenario only `ledger.complete()` can actually
+reach), plus a missing `import sqlite3` note; and a new testing item
+suggested an impractical methodology (a real held SQLite lock)
+inconsistent with this codebase's own established monkeypatch-based
+convention for the identical sibling test.
+
+### 80.2 — Council CR-009-DEC-1: implementation authorized
+
+Both new findings dispositioned `REQUIRED_IMPLEMENTATION_TIME_CORRECTION`
+-- fixed directly in the implementation and its tests, no further design
+document or review cycle required, since neither involves design
+judgment or reopens a safety-relevant question. **This is the first
+implementation authorization for the RecoveryAuthorizer wiring track.**
+Explicitly not production commitment or deployment -- the completed
+implementation still requires its own fresh independent review before
+that. v3's design and its review are committed as immutable historical
+artifacts per Council's explicit instruction; only status banners
+added, substantive content untouched. Durable decision record:
+`.campaign/decisions/CR-009-DEC-1.md`.
+
+### 80.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. No production file was
+modified by any action in this entry -- only campaign-owned design/
+review/decision-record markdown and this HANDOVER entry.
+**Implementation of the RecoveryAuthorizer wiring is now authorized**
+and is the next work this HANDOVER will record, subject to
+`CR-009-DEC-1`'s conditions. M8 remains NOT STARTED.
+
+### 80.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-009-DEC-1 govern
+Decision D, RecoveryAuthorizer/BlastRadius leg: production-committed (standalone, unchanged from §64) -- wiring implementation AUTHORIZED (CR-009-DEC-1), corrections required, not yet started
+Decision D, RecoveryGuard leg: unchanged from §76 -- fully production-committed and wired into core/route_entrypoint.py
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
