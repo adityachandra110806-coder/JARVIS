@@ -8288,3 +8288,65 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 75. Session Update — 2026-09-03 — `core/route_entrypoint.py` IMPLEMENTED (this campaign's first-ever modification to one of its five originally-frozen files); full suite green; final independent review commissioned
+
+### 75.1 — Implementation
+
+`core/route_entrypoint.py` (modified, commit `bd89b06`). Two additive
+changes, exactly per the already-reviewed design: (1)
+`build_guard_provider()` constructs `PersistentRecoveryGuard`
+instances (`campaign_state_db_path` in `rt.data`, reusing
+`MissionRunner`'s own existing `guard_provider` seam -- confirmed in
+design review to require no change to that frozen file), wired into
+`run_one_step()`'s `MissionRunner` construction; (2) `main()` gains an
+`except ClaimReconciled` clause alongside the existing
+`SystemHalted`/`InvalidId` handlers -- exit code 6, a distinct
+`{"error": ..., "reconciled": true}` JSON shape, preserving the
+module's documented "always prints JSON" contract. Recovery-type steps
+now hard-gate on the reconciliation sweep's heartbeat, structurally,
+via `PersistentRecoveryGuard.begin_attempt()` -- not by deployment
+discipline alone.
+
+One existing test (the pre-authorized recovery dispatch happy path,
+`tests/test_route_entrypoint.py`) updated to write a fresh heartbeat
+first -- expected, matching real production topology now that the
+hard gate is genuinely live through this entry point; dedicated
+heartbeat-refusal tests already exist in
+`tests/test_reconciliation_scheduler.py`. All 22 existing
+route_entrypoint tests pass. Full suite: **852 passed, 2 skipped, 0
+failures** (238s).
+
+### 75.2 — Final independent review commissioned
+
+Per Council's own condition ("The integrated route review must cover
+missing, stale, and fresh heartbeat cases through the real CLI gate
+sequence; `ClaimReconciled` exit-code and JSON behavior; crash-and-
+resume reconciliation; and unchanged existing routes and exit
+contracts"), an independent review of the actual committed
+`core/route_entrypoint.py` change has been commissioned -- fresh
+Fable-5 instance, no recommendation supplied.
+
+### 75.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D, RecoveryGuard
+leg: `core/route_entrypoint.py` modified, committed, tested, full-
+suite-green -- **not yet independently reviewed**; per Council's own
+condition, production commitment (i.e. this being treated as this
+leg's settled, relied-upon state) awaits that review. This remains the
+only file modification in this entire campaign's history to one of
+the five originally-frozen files. M8 remains NOT STARTED.
+
+### 75.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-006-DEC-1 governs; no new Council request this entry
+Decision D, RecoveryAuthorizer/BlastRadius leg: unaffected, unchanged from §64 (production-committed)
+Decision D, RecoveryGuard leg: reconciliation scheduler production-committed (unchanged from §74). core/route_entrypoint.py MODIFIED (commit bd89b06) -- full suite green (852 passed, 0 failures) -- independent review IN PROGRESS.
+Decision D overall: RecoveryAuthorizer/BlastRadius leg production-committed (standalone). RecoveryGuard leg: scheduler production-committed, route_entrypoint.py wiring implemented pending its own review -- the closest this leg has ever been to being reachable from the real, live daemon.
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
+```
