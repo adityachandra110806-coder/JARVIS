@@ -7888,3 +7888,80 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 69. Session Update — 2026-09-03 — Reconciliation scheduler design: FAIL, two safety-relevant findings both traced to real GATE 5 source
+
+### 69.1 — What failed and why
+
+`G1-review-reconciliation-scheduler.md` (fresh Fable-5 instance, no
+recommendation supplied). **FAIL**, two disqualifying findings, both
+discovered by tracing the design's own claims through
+`core/mission_runner.py`'s real GATE 5 call sequence rather than
+accepting them in isolation:
+
+- **The proposed `may_recover()` heartbeat gate is advisory, not a
+  hard gate.** `guard.may_recover()`'s `DENY` verdict is used only to
+  build a reason string for the approval prompt (`core/mission_runner.py:994-1023`)
+  -- nothing re-checks it before `guard.begin_attempt()` runs
+  (line 1198). Whenever an approver is configured -- the normal `/route`
+  operating mode -- a human can approve straight past a stale-heartbeat
+  denial and execution proceeds. The design's central "structurally
+  impossible" sequencing claim was false against the real code.
+- **`RecoveryAuthorizer.pre_authorized` is not a complete service
+  list.** A Tier-3, non-pre-authorized service a human approves once
+  still gets a real, durable claim -- entirely outside the list the
+  sweep was designed to scan. The sweep would silently never reconcile
+  such a claim.
+
+Underlying mechanics (heartbeat CAS, `reconcile_service()` reuse, the
+sweep loop itself) survived real adversarial attack cleanly -- 3428
+heartbeat-write attempts / 61752 reads under real 8-writer/4-reader
+contention, 0 corruption; a real 3-simultaneous-reconciler test
+(extending prior reviews' single-reconciler coverage) showed 0
+unexpected exceptions across 30 admissions. Also found: a cold-start
+SQLite schema-creation race on the first-ever heartbeat write --
+**the same bug class already discovered once this session**
+(`HANDOVER.md` §58.2, and again independently in §63.2) -- not named
+in the design despite this leg's own history already documenting the
+fix (schema pre-warming). A timing-bound degraded-mode gap and an
+underspecified per-service-failure observability story were also
+disclosed.
+
+No production file was modified.
+
+### 69.2 — Disposition: revision, not redesign
+
+Council's own `CR-005-DEC-1` conditions require design work here; this
+is the first FAIL on this specific sub-gate (cycle 1 of this
+campaign's own 3-cycle revision budget, matching how every prior FAIL
+cycle in this campaign's history has been handled -- self-directed
+revision within budget, escalation only after 3 consecutive FAILs on
+one gate). A v2 design is being produced next, fixing both root-cause
+findings: (1) enforce the heartbeat check as a hard gate inside
+`begin_attempt()` (raising, matching how every other admission
+invariant in this class is already enforced), not as an advisory
+`may_recover()` signal a human can approve past; (2) derive the
+sweep's service list from real, existing claim rows in
+`CampaignStateStore` rather than from `pre_authorized`, so it is
+complete by construction regardless of how a claim was acquired.
+
+### 69.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D: both legs
+remain production-committed, unchanged. `core/route_entrypoint.py`
+modification remains NOT authorized. No production file was modified
+by any action in this entry. M8 remains NOT STARTED.
+
+### 69.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-005-DEC-1 govern; no new Council request this entry
+Decision D, RecoveryAuthorizer/BlastRadius leg: unaffected, unchanged from §64 (production-committed)
+Decision D, RecoveryGuard leg: unaffected, unchanged from §59-60 (production-committed). Reconciliation scheduler: v1 design FAIL (two safety-relevant findings, both root-caused). v2 revision in progress, cycle 2 of the sub-thread's 3-cycle budget. core/route_entrypoint.py modification remains NOT authorized.
+Decision D overall: BOTH LEGS PRODUCTION-COMMITTED (standalone). Neither wired into the live daemon.
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
+```
