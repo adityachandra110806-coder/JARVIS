@@ -8741,3 +8741,68 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 82. Session Update — 2026-09-03 — Delta review of the fix: clean PASS; Council CR-011-DEC-1: RecoveryAuthorizer wiring PRODUCTION-COMMITTED
+
+### 82.1 — Delta review: clean PASS
+
+Per `CR-010-DEC-1`'s five exact conditions, a fresh, delta-focused
+review of fix commit `093c8c9` (scoped to exactly the `917e3c6..093c8c9`
+diff, not a general re-review) found **PASS** -- not merely
+PASS_WITH_DISCLOSED_GAPS. All five conditions independently verified:
+scope confirmed exactly the two named files; `guard_exc` confirmed to
+still win while `record_exc` is now observably logged in the
+previously-silent combination; the logging helper's blanket
+`try/except BaseException: pass` protection confirmed unmodified and
+undisturbed by the new call site; targeted test and full suite (868
+passed, 0 failures) actually run, not trusted; no unrelated production
+scope changed. The reviewer went beyond the required conditions,
+building a throwaway git worktree at the pre-fix commit and confirming
+the extended regression test genuinely fails there -- independent proof
+the test is falsifiable, not merely plausible. One cosmetic,
+explicitly non-blocking finding disclosed (a reused log-message phrase
+is technically imprecise at the new call site; no effect on
+correctness, tests, or masking safety). Review committed:
+`campaigns/A4-recovery-authorizer-persistence/G1-review-authorizer-wiring-fix-delta.md`
+(commit `77995e0`).
+
+### 82.2 — Council CR-011-DEC-1: production commitment declared
+
+**RecoveryAuthorizer wiring (commits `917e3c6`, `093c8c9`) is now
+PRODUCTION-COMMITTED.** The cosmetic finding dispositioned
+ACCEPTED_NON_BLOCKING_OBSERVATION -- may be improved in a future
+maintenance change, not a prerequisite. Explicitly, this status does
+NOT authorize deployment, scheduling, systemd/cron integration, or any
+equivalent operational activation for either leg of Decision D --
+unchanged from every prior decision in this campaign; that remains a
+separate, not-yet-raised question requiring its own governance
+request. Durable decision record: `.campaign/decisions/CR-011-DEC-1.md`.
+
+**Both legs of Decision D are now production-committed.** The
+RecoveryAuthorizer/BlastRadius leg joins the RecoveryGuard leg (§76) --
+each independently designed, implemented, tested, and independently
+reviewed through this campaign's full design→review→Council-decision→
+implement→review→production-commitment pipeline, RecoveryGuard leg
+wired into the live CLI entrypoint since §76, RecoveryAuthorizer leg
+wired into it as of this entry.
+
+### 82.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. No production file was
+modified by this HANDOVER entry itself -- only campaign-owned
+review/decision-record markdown and this HANDOVER entry. Deployment/
+scheduling for either leg remains explicitly out of scope. M8 remains
+NOT STARTED.
+
+### 82.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-011-DEC-1 govern
+Decision D, RecoveryAuthorizer/BlastRadius leg: PRODUCTION-COMMITTED and wired into core/route_entrypoint.py (commits 917e3c6, 093c8c9; CR-011-DEC-1) -- deployment/scheduling remains out of scope
+Decision D, RecoveryGuard leg: unchanged from §76 -- fully production-committed and wired into core/route_entrypoint.py
+Decision D overall: BOTH LEGS PRODUCTION-COMMITTED AND WIRED INTO THE REAL CLI ENTRYPOINT. Deployment (systemd timer/cron for core/reconciliation_sweep.py, and any equivalent scheduling this leg may need) remains explicitly out of this campaign's scope, operator's responsibility.
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```

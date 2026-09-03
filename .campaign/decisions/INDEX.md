@@ -11,7 +11,7 @@ PROVENANCE/DURABILITY section; the short version for CR-001–006:
 **DURABILITY: RETROACTIVELY ARCHIVED — NOT DURABLE AT ORIGINAL DECISION TIME.**
 **AUTHENTICITY/INDEPENDENCE: NOT ESTABLISHED BY THIS ARCHIVAL OPERATION.**
 
-CR-007-DEC-1 through CR-010-DEC-1 differ only on the first line:
+CR-007-DEC-1 through CR-011-DEC-1 differ only on the first line:
 **DURABILITY: DURABLE AT ORIGINAL DECISION TIME.** Their
 authenticity/independence status is unchanged from every other
 record — prompt commitment closes the durability gap, not the
@@ -29,6 +29,7 @@ independence gap.
 | CR-008-DEC-1 | RecoveryAuthorizer wiring v2 finding disposition | v3 required (Findings 1, 3); implementation NOT authorized | 2026-09-03T21:48:22+05:30 | [CR-008-DEC-1.md](CR-008-DEC-1.md) |
 | CR-009-DEC-1 | RecoveryAuthorizer wiring v3 finding disposition | Implementation AUTHORIZED, corrections required | 2026-09-03T22:03:23+05:30 | [CR-009-DEC-1.md](CR-009-DEC-1.md) |
 | CR-010-DEC-1 | Implementation-review finding disposition, production-commitment | NOT yet committed — delta review of the fix required | 2026-09-03T22:52:02+05:30 | [CR-010-DEC-1.md](CR-010-DEC-1.md) |
+| CR-011-DEC-1 | RecoveryAuthorizer wiring production-commitment declaration | COMMITTED | 2026-09-03T23:01:45+05:30 | [CR-011-DEC-1.md](CR-011-DEC-1.md) |
 
 **CR-002-DEC-1 anomaly**: two distinct, complete, differently-worded
 decision texts were found for this one decision ID during archival —
