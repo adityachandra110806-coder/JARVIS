@@ -9088,3 +9088,40 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 87. Session Update — 2026-09-04 — Council CR-014-DEC-1: checker-contract design's technical basis accepted, one fresh review required before implementation authorization
+
+### 87.1 — A sharp, valid catch from Council
+
+Council found a real gap this session's own reasoning had missed: the
+post-Pass-3 citation fix (§3.2.3 -> §3.1) was applied and then routed
+straight to Council without any reviewer ever examining that exact
+corrected state -- an uninspected self-correction, exactly the
+self-certification problem `A5_CONTRACT.md` §32's independent-review
+requirement exists to prevent. Three internal passes, however
+rigorous, do not certify a fourth, never-reviewed edit. **`CR-014-DEC-1`**:
+Option B -- design's technical basis accepted (the separation of
+structural/authoritative/advisory/undecidable checking is sound, the
+boundary and architecture corrections hold), but implementation
+authorization is withheld pending one fresh, uninvolved independent
+review of the exact current committed artifact, explicitly required to
+verify the citation correction against RFC 8785 itself and check for
+regressions in every previously-corrected issue. Durable decision
+record: `.campaign/decisions/CR-014-DEC-1.md`.
+
+### 87.2 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. No production file
+modified. No taxonomy content, no checker implementation. M8 remains
+NOT STARTED.
+
+### 87.3 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-014-DEC-1 govern
+Event-class taxonomy: checker-contract design's technical basis accepted (CR-014-DEC-1); one fresh, uninvolved independent review of the current artifact required before implementation authorization
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
