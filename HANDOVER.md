@@ -8956,3 +8956,69 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 85. Session Update — 2026-09-03 — Event-class taxonomy (A5_CONTRACT.md §7) ratification track initiated; Council CR-013-DEC-1 establishes process, authorizes no content
+
+### 85.1 — Reconstruction, not drafting
+
+Per direct human-operator instruction, this session reconstructed
+exactly what the long-open "event-class taxonomy" gap actually
+requires, from primary sources, before preparing any Council request --
+explicitly not treating the instruction itself as a Council decision,
+not drafting any taxonomy content, and stopping at the authorization
+boundary. Findings: `A5_CONTRACT.md` §7 requires A5 to operate over a
+fixed, closed set of event classes (five required properties per
+class: stable identity, observable inputs, eligibility conditions,
+permitted responses, termination/escalation behavior), but states only
+the *requirement*, not any content. `campaigns/A5-pipeline-wiring/G0-design.md`
+§0 confirms, verbatim, that authoring any event-class content --
+including as an "example" -- has been out of scope for any agent
+since that campaign, per §14's undelegated-value-judgment rule.
+Confirmed via direct repository search: no taxonomy content, and no
+"closure/no-overlap checker" code, exists anywhere in this repository.
+An earlier recommendation ("Decision C") that this be a human/operator-
+ratified sub-track was recorded "Not yet decided" and never revisited,
+including by the later §6 Continuous-Cycle Driver authorization, which
+explicitly excluded this track from its own scope.
+
+### 85.2 — Council CR-013-DEC-1: process established, no content authorized
+
+Adopts Decision C's human-ratification requirement, made explicit: the
+human principal of this campaign is the sole authority for taxonomy
+content; agents may transcribe operator-supplied material but may not
+draft, complete, recommend, reinterpret, or substantively revise it.
+Submitted content goes in a new, explicitly-named artifact under
+`campaigns/A5-event-class-taxonomy/` (not created by this entry --
+no content exists to put there yet), separate from `A5_CONTRACT.md`
+itself. Checker-contract *design* (a content-neutral validator against
+§7's structural requirements) may begin now or in parallel with content
+preparation; checker *implementation* requires its own separate
+authorization, as does any operational integration. Council's own role
+once content is supplied: review for §7 conformance and provenance,
+then ratify the unchanged submission or return bounded findings --
+never repair, supplement, or replace substantive content itself.
+Durable decision record: `.campaign/decisions/CR-013-DEC-1.md`.
+
+**Nothing further was done past recording this decision, per explicit
+instruction to stop at the authorization boundary.** No artifact
+directory created, no checker design started, no content drafted.
+
+### 85.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY; this decision does not
+expand that boundary, only establishes process for one specific gap
+within it. No production file was modified by this entry -- only
+campaign-owned decision-record markdown and this HANDOVER entry. M8
+remains NOT STARTED.
+
+### 85.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-013-DEC-1 govern
+Decision D: unchanged -- both legs production-committed and wired
+Event-class taxonomy (A5_CONTRACT.md §7): process established (CR-013-DEC-1) -- human principal is sole content authority; no content exists; no checker code exists; checker design permitted but not yet started
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
