@@ -9322,3 +9322,141 @@ F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 No further agent-executable A5 work identified as of this entry.
 ```
+
+## 91. Session Update — 2026-09-04 — Structured frontier reconstruction (Steps 0-9, human-directed); new full-suite-only test finding discovered, diagnosed within bounds, and dispositioned OPEN/DISCLOSED (CR-018-DEC-1, CR-019-DEC-1)
+
+### 91.1 — Charter attestation and durable-governance-state re-verification
+
+Performed a full, evidence-backed re-verification per an explicit
+human-issued structured directive (Charter attestation check, durable
+decision-record inventory, frontier reconstruction across sixteen named
+items, §32 gate check, M8 hard-boundary restatement, CR-017 compliance
+check). Findings: `CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a`
+remains present, consistent, and unchanged across every state block
+since §53.1 -- attestation is **present**, not absent (its byte-level
+provenance to an original source remains unverifiable, a pre-existing,
+already-disclosed condition, not new). All 17 prior decision records
+(CR-001 through CR-017) plus `INDEX.md` were confirmed present and
+cross-consistent. `HEAD` was unchanged (`7f18f7b`) with a clean scoped
+working tree. Every previously-closed item on the sixteen-item frontier
+checklist (F2, taxonomy content/ratification/checker, A4
+recovery-admission persistence, RecoveryGuard, RecoveryAuthorizer and
+its entrypoint wiring, campaign-identity, continuous-cycle §6, §30
+readiness review, M8, Gap E, reconciliation scheduler, scheduler
+deployment path) was re-confirmed against primary evidence -- including
+direct `grep` of the real, current `core/route_entrypoint.py` and
+`core/mission_runner.py` source (not just prior HANDOVER prose) --
+confirming RecoveryGuard is wired into `core/route_entrypoint.py` while
+RecoveryAuthorizer is wired into `core/mission_runner.py::_close_recovery`
+(`G-RECOVERYAUTH-WIRING-1`), matching all prior claims with no
+contradiction found. No §50 stop condition was triggered. M8 restated:
+**NOT AUTHORIZED**; this session's continuation instruction is not
+read as M8 authorization.
+
+### 91.2 — New finding: full-suite-only test failure, not previously documented
+
+A fresh `python -m pytest -q` run (read-only diagnostic, authorized
+under this campaign's own §7.1 existing-test-execution practice) found:
+`1 failed, 932 passed, 2 skipped, 5 deselected` --
+`tests/test_a3_bounded_execution.py::test_directory_escape_scope_values_are_rejected_by_layer_one[sandbox-root]`,
+asserting no files leak outside a sandbox during a directory-escape
+attack scenario; it found `jarvis_audit.db-wal`/`jarvis_audit.db-shm`
+outside the sandbox. Confirmed reproducible 2/2 under bare `pytest -q`
+this session (3/3 across this and a later re-run below); confirmed
+**not** reproducible in isolation (5/5 passed, 3 consecutive runs). No
+prior HANDOVER.md, campaigns/, or Decision Record mention of this test
+or failure signature exists (grep-verified before routing to Council).
+
+Routed to Council as `CR-018` rather than self-resolved. **Decision
+(`CR-018-DEC-1`)**: Option A -- authorized a bounded, read-only
+diagnostic investigation only (deterministic-order runs, predecessor
+bisection, AuditLog db-path/lifecycle inspection); explicitly withheld
+all corrective implementation authority; required the finding stay
+OPEN and the baseline not be represented as green pending diagnosis.
+
+### 91.3 — Bounded diagnostic investigation performed (read-only, no file modified)
+
+Six pytest invocations, all read-only:
+
+1. Bare `pytest -q` (default auto-discovery): **FAILED**, same test,
+   same two leaked files. Reproduced 3/3 total across this and the
+   prior session pass.
+2. Isolated single-test run: **PASSED**, 5/5 parametrizations, x3.
+3. Explicit predecessor subset, collection positions 1-273 (everything
+   before the failing test plus the test itself): **PASSED**.
+4. Explicit predecessor subset, positions 1-500 (by file): **PASSED**.
+5. Explicit predecessor subset, positions 1-700, then incrementally
+   adding the five AuditLog/recovery-adjacent tail files
+   (`test_route_entrypoint.py`, `test_persistent_recovery_guard.py`,
+   `test_persistent_recovery_authorizer.py`,
+   `test_reconciliation_scheduler.py`, `test_recovery_executor.py`):
+   **PASSED** at every increment.
+6. Explicit full file list (all 935 collection-order files as literal
+   arguments -- operationally the same set bare `pytest -q` collects):
+   **PASSED**, but surfaced a related, non-fatal
+   `sqlite3.OperationalError: database is locked` inside
+   `core/campaign_state.py`'s `PRAGMA journal_mode=WAL` setup, caught
+   as a `PytestUnhandledThreadExceptionWarning` -- the same family of
+   SQLite-contention-under-load pattern already documented twice in
+   this campaign as non-defect (§58.2, §63.3).
+
+No random-order or parallel-execution plugin is installed
+(`pytest-randomly`/`pytest-xdist`/`pytest-repeat`/`pytest-order` all
+absent, confirmed via `pip show`/`pip list`) -- execution is
+single-process, deterministic-collection-order throughout. No specific
+predecessor test was identified as necessary/sufficient to trigger the
+failure -- every tried subset, including one operationally equivalent
+to the full suite, passed; only the exact bare `pytest -q`
+default-invocation path reproduced it. No attack-payload-originated
+file was ever among the leaked items in any run -- only unrelated
+AuditLog WAL/SHM journal artifacts.
+
+**Root cause NOT confirmed.** The evidence leans toward
+invocation-path/timing sensitivity rather than deterministic pollution
+from one identifiable predecessor, and toward "unrelated background
+SQLite WAL activity observed by an overbroad outside-file assertion"
+rather than an actual sandbox-escape defect -- but neither is proven.
+
+Reported back to Council as `CR-019` per `CR-018-DEC-1`'s own
+condition to return once diagnostics were run. **Decision
+(`CR-019-DEC-1`)**: Option A -- accepted as a documented,
+load/invocation-sensitive test-harness finding, recorded **OPEN/DISCLOSED**,
+not CLOSED and not declared benign. No code, test, or fixture may be
+modified under this decision. Condition, stated plainly: **the hermetic
+baseline must not be described as unconditionally green while bare
+`pytest -q` continues to reproduce this named failure** -- any future
+baseline claim in this repository must disclose it by name. Closure
+requires separately authorized investigation or correction, evidence
+establishing the actual mechanism, a clean bare `pytest -q` run, and
+independent review proportionate to the eventual change. This item does
+not block any currently-authorized campaign work and does not reopen
+any prior decision.
+
+### 91.4 — Authorization boundary, restated
+
+No production file (`core/`, `security/`, `infrastructure/`,
+`capabilities/`), test file, or fixture was modified by this entry's
+work -- only read-only pytest invocations were run (verified: scoped
+`git status` before and after this entry's diagnostic work showed no
+change to any tracked file outside `.campaign/decisions/` and this
+HANDOVER entry). Files added: `.campaign/decisions/CR-018-DEC-1.md`,
+`CR-019-DEC-1.md`, `.campaign/decisions/INDEX.md` (updated), this
+HANDOVER entry. A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. M8 remains
+NOT STARTED. M8 is explicitly NOT authorized by the human's
+continuation instruction that prompted this session's work.
+
+### 91.5 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-019-DEC-1 govern
+Event-class taxonomy: checker PRODUCTION-COMMITTED (CR-016-DEC-1). No taxonomy content exists; authorship reserved to the human principal (CR-013-DEC-1).
+Campaign-identity: CAMPAIGN COMPLETE (G3-v4 PASS, 61074ce). Continuous-cycle §6: merged (830dfa6). Neither has further outstanding work.
+Reviewer-identity gap (CR-007-011, CR-013-016): ACCEPTED_AS_DISCLOSED (CR-017-DEC-1).
+Test-suite finding (test_a3_bounded_execution.py directory-escape, sandbox-root): OPEN / DISCLOSED (CR-018-DEC-1, CR-019-DEC-1) -- root cause unconfirmed; bare `pytest -q` reproduces it; isolated run and every tried predecessor subset do not; hermetic baseline must not be claimed unconditionally green while this reproduces; no fix authorized.
+Decision D: unchanged -- both legs production-committed and wired
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED / NOT AUTHORIZED
+No further agent-executable A5 implementation work identified as of this entry. One open, disclosed, non-blocking diagnostic finding remains (above); its closure path requires separate Council authorization.
+```

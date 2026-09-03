@@ -36,6 +36,25 @@ independence gap.
 | CR-015-DEC-1 | Checker-contract implementation authorization | AUTHORIZED (code + tests only); Council-eligibility gate revised to non-binding | 2026-09-04T00:32:16+05:30 | [CR-015-DEC-1.md](CR-015-DEC-1.md) |
 | CR-016-DEC-1 | Checker implementation production-commitment declaration | COMMITTED | 2026-09-04T01:08:34+05:30 | [CR-016-DEC-1.md](CR-016-DEC-1.md) |
 | CR-017-DEC-1 | Reviewer-identity gap in CR-007–CR-011, CR-013–CR-016's evidentiary basis | Accepted as disclosed, not reopened; going-forward reviewer-identity requirement established | 2026-09-04T01:42:53+05:30 | [CR-017-DEC-1.md](CR-017-DEC-1.md) |
+| CR-018-DEC-1 | New full-suite-only test failure (`test_a3_bounded_execution.py::test_directory_escape_scope_values_are_rejected_by_layer_one[sandbox-root]`) | Bounded read-only diagnostic authorized; no fix authorized | 2026-09-04T02:42:55+05:30 | [CR-018-DEC-1.md](CR-018-DEC-1.md) |
+| CR-019-DEC-1 | Disposition of CR-018's diagnostic results | Accepted as documented OPEN/DISCLOSED test-harness finding; root cause unconfirmed; no code/test change authorized | 2026-09-04T03:09:52+05:30 | [CR-019-DEC-1.md](CR-019-DEC-1.md) |
+
+**CR-018/019-DEC-1 disclosure**: a fresh frontier-reconstruction pass
+found a previously undocumented, full-suite-only, reproducible test
+failure (`tests/test_a3_bounded_execution.py::test_directory_escape_scope_values_are_rejected_by_layer_one[sandbox-root]`
+-- `jarvis_audit.db-wal`/`-shm` files observed outside a sandbox under
+test). Bare `pytest -q` reproduced it 3/3 across two sessions; the same
+test in isolation passed 3/3; every tried predecessor subset, including
+one operationally equivalent to the full suite, also passed. Root cause
+is **NOT confirmed** -- neither a production sandbox-escape defect nor
+benign test-harness pollution has been established. Per `CR-019-DEC-1`:
+this is recorded as an **OPEN/DISCLOSED** finding. The hermetic baseline
+must not be represented as unconditionally green while this reproduces;
+no code, test, or fixture may be modified without separate Council
+authorization; closure requires a confirmed mechanism, a clean bare
+`pytest -q` run, and independent review. This does not block any
+currently-authorized campaign work and does not reopen any prior
+decision.
 
 **CR-017-DEC-1 disclosure**: `CR-007-DEC-1` through `CR-011-DEC-1` and
 `CR-013-DEC-1` through `CR-016-DEC-1` each cite an "independent review,
