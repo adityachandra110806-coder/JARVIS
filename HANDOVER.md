@@ -9177,3 +9177,60 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 89. Session Update — 2026-09-04 — Checker implementation reviewed and PRODUCTION-COMMITTED; event-class-taxonomy checker track closed end-to-end
+
+### 89.1 — Implementation, review, two test-coverage fixes
+
+`core/event_taxonomy_checker.py` implements
+`campaigns/A5-event-class-taxonomy/G0-design-checker-contract.md`
+exactly, with all five of `CR-015-DEC-1`'s required corrections and
+its revised, non-binding `readiness_recommendation` (commit `1d3f7d1`,
+65 tests after a same-day follow-up, commit `ef33864`, closing two
+disclosed test-coverage gaps). Independent implementation review:
+`PASS_WITH_DISCLOSED_GAPS`, no HIGH/CRITICAL findings -- the reviewer
+ran the real test suite, traced `readiness_recommendation` end-to-end
+and confirmed it genuinely never gates, blocks, or withholds anything,
+and empirically verified the RFC 8785 canonicalization's most
+scrutinized claim (UTF-16-code-unit key sorting) by constructing a
+real example where it diverges from Python's default sort. Review
+committed: `campaigns/A5-event-class-taxonomy/G1-review-checker-implementation.md`
+(commit `c4b9d01`).
+
+### 89.2 — Council CR-016-DEC-1: PRODUCTION-COMMITTED
+
+**The event-class-taxonomy checker is now production-committed.** The
+disclosed `authoritative_results` scope question (closure/non_overlap
+folded in alongside the three named passes, currently inert)
+dispositioned `ACCEPTED_AS_DISCLOSED` -- any future change making it
+non-inert requires its own separate design revision, independent
+review, and Council disposition first. Durable decision record:
+`.campaign/decisions/CR-016-DEC-1.md`.
+
+**This closes the checker-implementation track end-to-end**: design
+(4 independent review passes, one design revision cycle after Council
+required it) -> Council authorization -> implementation -> independent
+review -> two same-day corrections -> production commitment. Ten
+Council decisions total on this one track (`CR-013` through `CR-016`
+plus the design-track sub-decisions), every one durably recorded at
+decision time, none self-authorized. What remains open on this track
+is exactly what `CR-013-DEC-1` always said would remain open: taxonomy
+*content* itself, reserved exclusively for the human principal --
+nothing about this session's work authors, drafts, or implies any.
+
+### 89.3 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. No production file was
+modified by this entry itself. M8 remains NOT STARTED.
+
+### 89.4 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-016-DEC-1 govern
+Event-class taxonomy: checker PRODUCTION-COMMITTED (CR-016-DEC-1) -- core/event_taxonomy_checker.py, 65 tests. No taxonomy content exists; that authorship is reserved exclusively for the human principal (CR-013-DEC-1), unchanged. No operational integration, deployment, or A5 activation authorized.
+Decision D: unchanged -- both legs production-committed and wired
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```

@@ -11,7 +11,7 @@ PROVENANCE/DURABILITY section; the short version for CR-001–006:
 **DURABILITY: RETROACTIVELY ARCHIVED — NOT DURABLE AT ORIGINAL DECISION TIME.**
 **AUTHENTICITY/INDEPENDENCE: NOT ESTABLISHED BY THIS ARCHIVAL OPERATION.**
 
-CR-007-DEC-1 through CR-015-DEC-1 differ only on the first line:
+CR-007-DEC-1 through CR-016-DEC-1 differ only on the first line:
 **DURABILITY: DURABLE AT ORIGINAL DECISION TIME.** Their
 authenticity/independence status is unchanged from every other
 record — prompt commitment closes the durability gap, not the
@@ -34,6 +34,7 @@ independence gap.
 | CR-013-DEC-1 | Event-class taxonomy (A5_CONTRACT.md §7) authorship/ratification process | Process established; human principal is sole content authority; no content/checker implementation authorized | 2026-09-03T23:45:38+05:30 | [CR-013-DEC-1.md](CR-013-DEC-1.md) |
 | CR-014-DEC-1 | Checker-contract design + 3-pass review disposition | Technical basis accepted; one fresh, uninvolved review required before implementation authorization | 2026-09-04T00:22:10+05:30 | [CR-014-DEC-1.md](CR-014-DEC-1.md) |
 | CR-015-DEC-1 | Checker-contract implementation authorization | AUTHORIZED (code + tests only); Council-eligibility gate revised to non-binding | 2026-09-04T00:32:16+05:30 | [CR-015-DEC-1.md](CR-015-DEC-1.md) |
+| CR-016-DEC-1 | Checker implementation production-commitment declaration | COMMITTED | 2026-09-04T01:08:34+05:30 | [CR-016-DEC-1.md](CR-016-DEC-1.md) |
 
 **CR-002-DEC-1 anomaly**: two distinct, complete, differently-worded
 decision texts were found for this one decision ID during archival —
