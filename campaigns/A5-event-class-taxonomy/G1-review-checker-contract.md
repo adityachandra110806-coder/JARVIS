@@ -1,20 +1,40 @@
 # G1 Review — Event-Class Taxonomy Checker Contract Design
 
-Three independent review passes, all commissioned before this design
-was ever committed to the repository or exposed to Council. Reproduced
-in full below, in order, exactly as returned by each reviewer.
-Fresh instance each time, no recommendation supplied.
+Four independent review passes. The first three (commissioned before
+this design was ever committed to the repository or exposed to
+Council) are reproduced in full below, in order, exactly as returned
+by each reviewer. Fresh instance each time, no recommendation
+supplied. The fourth (Pass 4) was separately commissioned per Council
+decision `JARVIS-A5-CAMPAIGN-CR-014-DEC-1`, which found that routing
+straight to Council after Pass 3's fix — without any reviewer
+examining that exact corrected state — was an uninspected
+self-correction, not an independently reviewed one. Pass 4 is
+reproduced in full at the end of this document.
 
-**Final disposition of the design after all three passes: the third
-reviewer's verdict was `FAIL` on citation-locator grounds only (one
-misattributed RFC section number, inside an already-twice-corrected
-clause) — every substantive claim re-checked across all three passes,
-including a full independent fetch and reading of RFC 8785 itself, was
-confirmed accurate. That one citation was corrected immediately
-following the third review (see the design document's own "Revision
-note" for the full, honest three-pass history). No fourth review
-round was commissioned before routing to Council — see the Council
-request this review supports for why.**
+**Disposition after Pass 3 (superseded by Pass 4, kept for the
+record): the third reviewer's verdict was `FAIL` on citation-locator
+grounds only (one misattributed RFC section number, inside an
+already-twice-corrected clause) — every substantive claim re-checked
+across all three passes, including a full independent fetch and
+reading of RFC 8785 itself, was confirmed accurate. That one citation
+was corrected immediately following the third review. Routed to
+Council (`CR-014`) without a fourth internal pass first — Council
+correctly declined to accept this as sufficient (see `CR-014-DEC-1`)
+and required one fresh, uninvolved review of the exact corrected
+artifact before implementation authorization could even be considered.**
+
+**Disposition after Pass 4 (current): `PASS_WITH_DISCLOSED_GAPS`, no
+HIGH or CRITICAL findings. A completely fresh reviewer, given no
+context from Passes 1–3, independently re-verified every previously
+flagged risk area from primary sources — content-authoring boundary,
+the RFC 8785 citation (fetched and read directly, both the array-order
+and Unicode-normalization claims confirmed verbatim and correctly
+located), the `core/audit_log.py` citation, the closure/non-overlap
+decidability reasoning, and the advisory-field non-gating property —
+and found all of them clean, with no regressions. Five LOW/LOW-MEDIUM
+specification-completeness gaps disclosed (none touching content or
+authority boundaries). This satisfies `CR-014-DEC-1`'s condition for a
+fresh, uninvolved review of the exact current artifact.**
 
 ---
 
@@ -229,4 +249,115 @@ This is a one-line, mechanical fix (change the section locator for the Unicode-n
 
 ## Disposition after Pass 3
 
-The single citation-locator error (§3.2.3 → §3.1) was corrected immediately, same session, in the design document itself. No fourth review pass was commissioned — three independent passes, each re-verifying the prior pass's fixes against primary sources (including a direct fetch of RFC 8785's actual text) rather than trusting self-reported completeness, is judged sufficient evidence for Council to make its own disposition, given the sole remaining Pass-3 finding was a citation address, not a substantive claim, and every substantive claim across all three passes was independently re-confirmed. This is presented to Council as-is, with the full three-pass history intact and unedited above, rather than claiming a clean fourth-pass PASS that was never actually obtained.
+The single citation-locator error (§3.2.3 → §3.1) was corrected immediately, same session, in the design document itself. No fourth review pass was commissioned before this was first routed to Council — three independent passes, each re-verifying the prior pass's fixes against primary sources (including a direct fetch of RFC 8785's actual text) rather than trusting self-reported completeness, was judged sufficient evidence for Council to make its own disposition, given the sole remaining Pass-3 finding was a citation address, not a substantive claim.
+
+Council (`CR-014-DEC-1`) disagreed with that judgment, correctly: the post-Pass-3 correction had never itself been independently examined, and treating it as clean without that step would have been exactly the self-certification `A5_CONTRACT.md` §32 exists to prevent. Council required one fresh, uninvolved review of the exact corrected artifact before implementation authorization could even be considered. That review is Pass 4, below.
+
+---
+
+# Pass 4 (fresh, uninvolved reviewer, per Council `CR-014-DEC-1`)
+
+## Independent Adversarial Review — G0 Design: Event-Class Taxonomy Checker Contract
+
+**Document reviewed**: `campaigns/A5-event-class-taxonomy/G0-design-checker-contract.md` (421 lines, current committed state)
+**Reviewer status**: Fresh, uninvolved — no reliance on this file's prior findings; every claim below independently re-derived from primary sources.
+
+## VERDICT: PASS_WITH_DISCLOSED_GAPS
+
+No HIGH or CRITICAL findings. No event-class content authored anywhere. Both load-bearing external citations (RFC 8785, `core/audit_log.py`) verified accurate against primary sources. No regressions found in the previously-corrected boundary/gating issues (advisory-field non-gating, closure UNDECIDABLE reporting). Five LOW/LOW-MEDIUM completeness gaps disclosed below.
+
+---
+
+## 1. Content-authoring check (the single most important item) — CLEAR
+
+Read every field description, example, and prose aside in the document. Also ran a targeted grep for domain-specific vocabulary (disk/cpu/memory/timeout/crash/outage/latency/deadlock/corrupt/network partition/restart loop/oom/http 5xx/database connection/certificate expiry) across the file — zero matches. Every `e.g.` in the document (lines 168, 214, 294, 323, 371, 399) illustrates a *schema/mechanism* choice (naming precedent, array-order-significance, closure semantics, sub-language grammar, delegation-record structuring) — none suggest event-class content. `event_classes` remains genuinely empty/schema-only throughout. **No violation.**
+
+## 2. Schema soundness (§2)
+
+Cross-checked every field referenced in §3, §4.1–§4.4, §5, and §6 against §2's declared schema — names and types match consistently (`operational_domain.bounded`, `operational_domain.input_vocabulary`, `permitted_responses`, `author_expected_planner_outcome`, `content_digest`, `class_id`, `delegation_record`, `ratification.ratified_by`). No dangling references, no renamed-but-not-updated fields (the v1→v2 `maps_to_planner_outcome`→`author_expected_planner_outcome` rename is applied consistently everywhere I checked — §2, §4.2, §5, no stale occurrences of the old name found via search).
+
+Three genuine completeness gaps found (detailed in §6 below), none rising to a correctness or content violation.
+
+## 3. A5_CONTRACT.md citation verification — all accurate
+
+| Doc's claim | Verified against | Result |
+|---|---|---|
+| §7's five required properties, verbatim list | `A5_CONTRACT.md:152-158` | Exact match |
+| §7's `ESCALATE_UNDEFINED` fallback for non-matching conditions | `A5_CONTRACT.md:160-165` | Accurate |
+| §9: self-report "carries no independent weight" | `A5_CONTRACT.md:229` — exact phrase | Verbatim match |
+| §9 closed outcome vocabulary `{PROPOSE_ACTION, NO_ACTION_WARRANTED, ESCALATE_UNDEFINED}` | `A5_CONTRACT.md:199-201` | Exact |
+| §10 closed response vocabulary `{RECOVER, NOTIFY, RECORD, ESCALATE}` | `A5_CONTRACT.md:253-256` | Exact |
+| §11 two-stage ELIGIBILITY (`load_objectives()`) → AUTHORITY (`run_planning_cycle()`) | `A5_CONTRACT.md:347-353, 371-377` | Accurate |
+| §14 missing/ambiguous value → `PARK`/`ESCALATE_UNDEFINED` | `A5_CONTRACT.md:616-620` | Accurate paraphrase |
+
+No misquotes or misattributions found.
+
+## 4. RFC 8785 citation verification — all accurate (extra scrutiny applied, per the task's explicit flag about the prior twice-wrong citation)
+
+Fetched RFC 8785's primary text directly (both the HTML rendering and the plaintext `.txt` version, to cross-check against summarization artifacts).
+
+- **§3.2.3, array ordering**: RFC 8785 §3.2.3, titled "Sorting of Object Properties," states verbatim: *"JSON array data MUST also be scanned for the presence of JSON objects (if an object is found, then its properties MUST be sorted), but array element order MUST NOT be changed."* The document's quote "array element order MUST NOT be changed," cited to §3.2.3, is **verbatim and correctly located**.
+- **§3.1, Unicode preservation**: RFC 8785 §3.1, "Creation of Input Data," states verbatim: *"JCS-compliant string processing does not take this into consideration. That is, all components involved in a scheme depending on JCS MUST preserve Unicode string data 'as is'."* The document's two quoted fragments — "does not take [Unicode normalization] into consideration" and "all components involved in a scheme depending on JCS MUST preserve Unicode string data 'as is'" — are **both verbatim and correctly located in §3.1**, not §3.2.3. This is exactly the citation the task flagged as previously wrong twice; on independent verification it is now correct.
+- **UTF-16 code-unit key sorting**: confirmed present in §3.2.3 ("Property name strings to be sorted are formatted as arrays of UTF-16 code units...").
+- **Number format**: the document's paraphrase ("shortest-round-trip form") is a fair non-quoted characterization of §3.2.2.3's requirement (ECMA-262 §7.1.12.1 Note 2 enhancement, the standard shortest-round-trippable serialization) — no citation risk since it isn't presented as a direct quote.
+
+**Conclusion: the v3 correction holds up under independent primary-source verification. No misattribution found.**
+
+## 5. `core/audit_log.py` citation verification — accurate
+
+Read the live file. The cited lines:
+- `core/audit_log.py:202` — `blob = prev + json.dumps(fields, sort_keys=True, default=str)` (bare `sort_keys=True`, default separators)
+- `core/audit_log.py:292` — `encoded = json.dumps(entry, sort_keys=True, separators=(",", ":")) + "\n"` (adds explicit `separators`)
+- `core/audit_log.py:464` — `json.dumps(payload, sort_keys=True, default=str)` (bare, matches the 202 convention)
+- `core/audit_log.py:491` — `json.dumps({"result": result}, sort_keys=True, default=str)` (bare, matches the 202 convention)
+
+The document's claim — "two different, mutually inconsistent `json.dumps` conventions in the same file (one bare `sort_keys=True`, one adding `separators=(",", ":")`)" — is **accurate**: three call sites use the bare/whitespace-including convention, one uses the compact-separator convention, and none of the four addresses array order or Unicode normalization. **Citation verified correct.**
+
+## 6. Closure/non-overlap decidability (§4.4) — sound and appropriately conservative
+
+The reasoning that `operational_domain.input_vocabulary` (a flat, unstructured string list per §2) cannot support "value combination" enumeration without first being restructured into named variables with per-variable domains is correct as a reading of the schema — there is genuinely no Cartesian-product structure in a flat `["<string>", ...]` list. The document reports `UNDECIDABLE` unconditionally today (regardless of `bounded: true/false`) pending two disclosed prerequisites (input_vocabulary restructuring + an eligibility_conditions sub-language), which is the honest position and matches CR-014-DEC-1's explicit condition that "closure and non-overlap must remain UNDECIDABLE wherever the present design supplies no sound algorithm." No overclaiming found.
+
+Minor nitpick (LOW, not a defect): §4.4's own section header, "decidable ONLY under an explicit precondition," slightly overstates what the body then correctly walks back — satisfying `bounded: true` is necessary but not currently sufficient for decidability. The body text is honest and controls; only the heading is loosely worded.
+
+## 7. `author_expected_planner_outcome` advisory-only status — consistent, no regression
+
+Traced through all three touchpoints:
+- §2 schema comment: explicitly advisory, "never treated as authoritative by any checker pass or any future runtime consumer."
+- §4.2: vocabulary-checked separately, explicitly excluded from the three Council-eligibility-gating passes.
+- §5 output contract: `advisory_field_conformance` is a distinct field from the three gating fields (`structural_conformance`, `closed_vocabulary_references`, `internal_reference_integrity`), and the prose directly beneath the JSON block states it is "deliberately NOT one of the three gating passes."
+
+No checker pass or output field lets this advisory field gate anything an authoritative field gates. **No regression found on this specific previously-corrected defect.**
+
+## 8. CR-013-DEC-1 / CR-014-DEC-1 condition compliance
+
+Re-read both decisions' `CONDITIONS` fields in full against the design text:
+- **CR-013-DEC-1**: artifact-form elements (version/digest, bounded operational-domain declaration, authorship provenance, delegation record, ratification record) all present in §2's schema; the fail-closed closure rule is honored (§4.4); no substantive policy value is invented anywhere I could find (NOTIFY-triggering, priority ordering, etc. are all correctly left to the governing contract or explicitly flagged as open).
+- **CR-014-DEC-1**: this review itself satisfies the "fresh, uninvolved reviewer inspecting the exact current artifact" condition. The post-Pass-3 RFC correction is independently verified above (§4). No regressions found in the previously-corrected boundary/gating issues (§7 above).
+
+One item worth flagging for Council's explicit attention rather than as a defect: §5 proposes that Council-eligibility be gated on three PASS results, and is careful to hedge this as "this document's own proposed procedural rule... subject to Council's own confirmation or revision, not settled by this design." CR-014-DEC-1's forward-looking condition on any *future implementation request* is to "avoid encoding a restriction on Council's ability to inspect submissions" — this §5 proposal is precisely the shape of thing that condition anticipates, and while the design document itself does not assert it as settled (so it is not a violation as written), an implementer must not silently promote this proposal to binding behavior without Council's own sign-off. Recommend this be called out explicitly when any implementation authorization request is made.
+
+## 9. Other findings (all LOW / LOW-MEDIUM, disclosed gaps — not violations of the content-authoring or authority boundaries)
+
+- **Finding A (LOW-MEDIUM)** — `campaigns/A5-event-class-taxonomy/G0-design-checker-contract.md:187-196` (§4.1 "Structural conformance"): as literally enumerated, this pass's checks are scoped to `event_classes` entries, `class_id` uniqueness, and `content_digest` matching. It never explicitly commits to validating presence/type of the top-level fields §2 itself marks "required" (`taxonomy_version`, `operational_domain.description`, `operational_domain.bounded`'s own presence/type — load-bearing for §4.4's branch — `authorship.author`, `authorship.authored_at`). A pass titled "pure schema validation" would naturally cover the whole document; as worded it's ambiguous whether it does. Not a policy or content issue — a specification-completeness gap worth tightening before implementation.
+- **Finding B (LOW)** — `G0-design-checker-contract.md:333-349` (§5 output contract, `findings` shape `{"class_id","field","problem"}`): presumes every finding is scoped to one event class, but at least the `content_digest` check (§4.1) is inherently document-level, not class-scoped — and would be joined by any top-level checks from Finding A. The contract doesn't specify how a document-level finding is represented (nullable `class_id`?).
+- **Finding C (LOW)** — §5's document-level scalar fields (`structural_conformance`, `closed_vocabulary_references`, `advisory_field_conformance`) are computed over per-class-level checks (each `event_classes` entry has its own conformance), but the aggregation rule (presumably AND-across-all-classes) is never stated. Likely an "implementation convenience" under `A5_CONTRACT.md` §14 case 2 (no consequential effect on substance), but left implicit.
+- **Finding D (informational)** — see §8 above, the §5 Council-eligibility-gate proposal.
+- **Finding E (LOW, wording nitpick)** — see §6 above, §4.4's section heading.
+
+## Summary
+
+This is a well-constructed, honestly-scoped design document. Every specifically-flagged risk area — content-authoring leakage, the RFC 8785 citation (twice-wrong in a prior draft), the `core/audit_log.py` citation, the closure/non-overlap decidability claim, and the advisory-field gating boundary — checks out clean under independent, from-scratch verification against primary sources. The five disclosed gaps are genuine but minor specification-completeness issues appropriate to flag for the next design iteration or implementation round, not defects that should block this review from closing cleanly.
+
+**I do not recommend proceeding to implementation on the basis of this review alone** — per CR-014-DEC-1, implementation authorization is a separate Council gate regardless of this review's outcome, and this review's role is limited to certifying the design artifact itself.
+
+---
+
+## Disposition after Pass 4
+
+Satisfies `CR-014-DEC-1`'s condition for a fresh, uninvolved review of
+the exact current artifact. `PASS_WITH_DISCLOSED_GAPS`, no HIGH or
+CRITICAL findings, no regressions, both previously-fragile citations
+(RFC 8785, `core/audit_log.py`) independently re-confirmed accurate.
+Routed back to Council for the implementation-authorization decision
+`CR-014-DEC-1` reserved for after a clean fresh review — see Council
+request `JARVIS-A5-CAMPAIGN-CR-015` and its decision.
