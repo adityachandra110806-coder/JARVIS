@@ -1,0 +1,43 @@
+# Council Decision Records — Index
+
+Minimal index. Not an elaborate governance architecture — six decision
+records, archived retroactively by a governance-repair operation on
+2026-09-03 after a forensic reconstruction found none of them had ever
+been durably committed to this repository. See each record's own
+PROVENANCE/DURABILITY section for the full caveat; the short version:
+
+**DURABILITY: RETROACTIVELY ARCHIVED — NOT DURABLE AT ORIGINAL DECISION TIME.**
+**AUTHENTICITY/INDEPENDENCE: NOT ESTABLISHED BY THIS ARCHIVAL OPERATION.**
+
+| Decision | Subject | Disposition | Original date | Record |
+|---|---|---|---|---|
+| CR-001-DEC-1 | Decision D readiness (initial) | NOT ready — G-STRUCT-1 OPEN | 2026-09-02T22:27:20+05:30 | [CR-001-DEC-1.md](CR-001-DEC-1.md) |
+| CR-002-DEC-1 | G-STRUCT-1 redesign authorization | Option A — Redesign | see record (two candidate originals — see below) | [CR-002-DEC-1.md](CR-002-DEC-1.md) |
+| CR-003-DEC-1 | G-STRUCT-1 closure, Decision D authorization | CLOSED; conditionally authorized | 2026-09-03T10:59:07+05:30 | [CR-003-DEC-1.md](CR-003-DEC-1.md) |
+| CR-004-DEC-1 | Gap E disposition, RecoveryAuthorizer authorization | ACCEPTED_RESIDUAL_RISK; authorized | 2026-09-03T12:17:03+05:30 | [CR-004-DEC-1.md](CR-004-DEC-1.md) |
+| CR-005-DEC-1 | route_entrypoint.py authorization (withheld) | NOT authorized — scheduler required first | 2026-09-03T15:20:03+05:30 | [CR-005-DEC-1.md](CR-005-DEC-1.md) |
+| CR-006-DEC-1 | Scheduler + route_entrypoint.py authorization | Authorized, sequenced | 2026-09-03T15:50:03+05:30 | [CR-006-DEC-1.md](CR-006-DEC-1.md) |
+
+**CR-002-DEC-1 anomaly**: two distinct, complete, differently-worded
+decision texts were found for this one decision ID during archival —
+same substantive conclusion, different exact wording, ~1 minute apart
+in `ISSUED_AT`. Both are preserved verbatim in that record. Not
+resolved by this archival operation; requires human disambiguation.
+
+## What this index is, and is not
+
+This is a durability fix, not a re-authorization and not a new
+governance layer. It converts session-scratchpad text (a non-versioned
+OS temp location) and HANDOVER.md quotations into committed repository
+files, preserving the original text exactly. It does not:
+
+- prove the Council process that generated these decisions was
+  genuinely independent or authentic (see each record's
+  INDEPENDENCE_STATUS — UNVERIFIABLE_BY_COMMISSIONER throughout, since
+  every decision here was requested and interpreted by the same Claude
+  continuity that authored the evidence packets they responded to);
+- validate the governing charter itself, which was never durably
+  committed to this repository at any point (CHARTER_VALIDATION:
+  UNVERIFIABLE — ORIGINAL CHARTER NOT DURABLY PRESENT, every record);
+- reopen, reinterpret, or change the scope of any decision;
+- authorize any new implementation, deployment, or wiring.
