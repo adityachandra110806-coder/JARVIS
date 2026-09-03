@@ -8674,3 +8674,70 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 81. Session Update — 2026-09-03 — RecoveryAuthorizer wiring implemented, one finding found and fixed, Council CR-010-DEC-1: delta review required before production commitment
+
+### 81.1 — Implementation complete (commit `917e3c6`)
+
+Per `CR-009-DEC-1`, implemented the reviewed v2+v3 design:
+`core/mission_runner.py`'s `_close_recovery()` rewritten with the
+priority-ordered exception handling (`prior_failure`/`sys.exc_info()` >
+`guard.end_attempt()` failure > `record_recovery()` failure), a new
+non-throwing `_log_close_recovery_secondary_failure()` helper,
+`core/persistent_recovery_authorizer.py` gains the new constants and
+`RecoveryAuthorizerUnavailable`, `core/route_entrypoint.py` gains
+`build_recovery_authorizer()` (lazy, service-gated, narrow exception
+translation) and exit codes 7/8. 16 new tests. Full suite: 868 passed,
+0 failures. `core/bootstrap.py`, `core/recovery_authorization.py`,
+`core/campaign_state.py`, `infrastructure/guards.py`,
+`infrastructure/persistent_guards.py` confirmed unmodified.
+
+### 81.2 — Independent implementation review: PASS_WITH_DISCLOSED_GAPS, one finding fixed same-day
+
+Fresh reviewer ran the real suite and independently re-verified every
+commit-message claim. Found one real, previously-undisclosed,
+safety-relevant-but-narrow defect inherited unchanged from v2/v3's own
+design pseudocode: when nothing was already propagating and BOTH
+`guard.end_attempt()` and `record_recovery()` raised, the code raised
+`guard_exc` with zero log trace for the pre-empted `record_exc` --
+contradicting `_close_recovery()`'s own documented "not silently
+dropped" invariant. Not safety-catastrophic (the higher-priority
+exception still always correctly propagated; only its sibling's
+*observability* was lost). Fixed the same day (commit `093c8c9`):
+the `guard_exc` branch now symmetrically logs a pre-empted `record_exc`
+before raising. Regression test extended with a `capsys` check. Full
+suite re-verified green, unchanged: 868 passed, 0 failures. Review
+committed: `campaigns/A4-recovery-authorizer-persistence/G1-review-authorizer-wiring-implementation.md`
+(commit `12a0469`).
+
+### 81.3 — Council CR-010-DEC-1: delta review required before production commitment
+
+Per `CR-009-DEC-1`'s explicit condition ("any safety-relevant masking
+path... returns to Council before production commitment"), routed the
+finding and its fix to Council rather than self-declaring production
+commitment. **Council: Option B** -- the fix is plausible and
+well-tested, but the implementation reviewer only examined `917e3c6`,
+not the `093c8c9` delta; a fresh, delta-focused review of exactly that
+delta is required before production commitment can be declared. No
+further design cycle required. Durable decision record:
+`.campaign/decisions/CR-010-DEC-1.md`.
+
+### 81.4 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. RecoveryAuthorizer leg's
+wiring is implemented, tested, and independently reviewed, but **not
+yet production-committed** -- one more delta review required. No
+production file was modified by this HANDOVER entry itself. M8 remains
+NOT STARTED.
+
+### 81.5 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-010-DEC-1 govern
+Decision D, RecoveryAuthorizer/BlastRadius leg: wiring implemented (917e3c6), one finding fixed (093c8c9), independently reviewed (PASS_WITH_DISCLOSED_GAPS) -- NOT YET production-committed, delta review of the fix required (CR-010-DEC-1)
+Decision D, RecoveryGuard leg: unchanged from §76 -- fully production-committed and wired into core/route_entrypoint.py
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
