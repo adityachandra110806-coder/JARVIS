@@ -7709,3 +7709,82 @@ A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
 F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED
 ```
+
+## 66. Session Update — 2026-09-03 — route_entrypoint.py propagation design independently reviewed: PASS_WITH_DISCLOSED_GAPS; a real operational gap surfaced (`reconcile_service()` has no production caller)
+
+### 66.1 — Design review
+
+`G1-review-route-entrypoint-propagation.md` (fresh Fable-5 instance, no
+recommendation supplied). Every specific claim the design made about
+the real, unmodified `core/mission_runner.py`/`core/route_entrypoint.py`
+source confirmed accurate -- the reviewer went further than the design
+itself, tracing all four `_close_recovery()` call sites (not just the
+one cited) and rigorously confirming that only the strictly-post-
+dispatch site can ever produce an uncaught `ClaimReconciled`. A private,
+non-committed prototype implementing exactly the design's two proposed
+changes was built and attacked for real: all 22 existing
+`tests/test_route_entrypoint.py` tests pass unchanged against it
+(confirms additive-only, not merely asserted); a genuine forced crash-
+shaped race produced exit code 6 and the documented JSON shape with
+real stdin/stdout capture; a real crash-and-resume test across two
+fresh `Runtime()` calls confirmed durable, correct fail-closed behavior.
+`RECOVERY_CLAIM_STATE_FILENAME` collision-checked clean against every
+other `CampaignStateStore` consumer. No real file modified.
+
+### 66.2 — A real, material gap surfaced: the reconciliation mechanism has no scheduler
+
+**`infrastructure.persistent_guards.reconcile_service()` has zero
+production callers anywhere in this repository** (confirmed by the
+reviewer via grep -- only test files call it). This is not a defect in
+`G0-design-route-entrypoint-propagation.md` (out of that design's
+stated scope) but a real, material consequence of shipping it as-is:
+once `route_entrypoint.py` is wired to construct `PersistentRecoveryGuard`
+instances, a genuine process crash between `begin_attempt()`/
+`end_attempt()` durably locks a service out of `/route`-driven recovery
+until *something* external runs `reconcile_service()` -- and nothing
+in this repository is that something today. The entire reconciliation
+mechanism this leg's design history (`G0-design-v4.md` through `v8.md`)
+was built around would go live with no scheduler ever invoking it.
+
+Two smaller, disclosed, non-blocking findings: a `CampaignStateStore`
+file-sharing convention divergence (this design allocates a new db
+file rather than a shared-prefix row, harmless today since nothing
+else claims a file yet), and a narrow, pre-existing (not introduced by
+this design) edge case in `mission_runner.py` where a simultaneous
+`SystemHalted` and `ClaimReconciled` in the same probe window could
+mask the halt.
+
+### 66.3 — Disposition
+
+This evidence satisfies Council `CR-004-DEC-1`'s own stated bar for
+route-entrypoint work ("structured `ClaimReconciled` handling,
+preservation of the documented JSON-output contract, real CLI
+propagation testing, and a credible basis for closing
+`G-ROUTEENTRYPOINT-PROPAGATION-1`"). A new Council request presenting
+this evidence, the disclosed gaps -- especially the missing
+`reconcile_service()` scheduler -- and no recommendation, is being
+prepared next, asking whether to authorize actual modification of
+`core/route_entrypoint.py` now (accepting the scheduler gap as a
+separate, later item) or require a scheduler design first.
+
+### 66.4 — Authorization boundary, restated
+
+A5 remains PARTIALLY AUTHORIZED -- §6 ONLY. Decision D: both legs
+remain production-committed, unchanged. `core/route_entrypoint.py`
+modification remains NOT authorized -- this entry is review evidence
+only, pending a new Council decision. No production file was modified
+by any action in this entry. M8 remains NOT STARTED.
+
+### 66.5 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001/CR-002/CR-003/CR-004-DEC-1 govern; CR-005 being prepared
+Decision D, RecoveryAuthorizer/BlastRadius leg: unaffected, unchanged from §64 (production-committed)
+Decision D, RecoveryGuard leg: unaffected, unchanged from §59-60 (production-committed). G-ROUTEENTRYPOINT-PROPAGATION-1: design + independent review both complete (PASS_WITH_DISCLOSED_GAPS) -- core/route_entrypoint.py modification still NOT authorized, pending a new Council decision on the disclosed reconcile_service()-scheduler gap.
+Decision D overall: BOTH LEGS PRODUCTION-COMMITTED (standalone). Neither wired into the live daemon.
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED
+```
+```
