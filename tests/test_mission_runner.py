@@ -2032,11 +2032,18 @@ def test_claim_failure_outranks_record_recovery_failure(
 
 
 def test_guard_and_record_recovery_both_raise_guard_wins(
-    env, monkeypatch, ledger, mission_id
+    env, monkeypatch, ledger, mission_id, capsys
 ):
     """When nothing else is propagating, `guard.end_attempt()`'s failure
     outranks `record_recovery()`'s — matches this leg's pre-existing,
-    already-shipped `ClaimReconciled` propagation exactly."""
+    already-shipped `ClaimReconciled` propagation exactly. Also confirms
+    the pre-empted `record_recovery()` failure is still logged in this
+    specific combination (no `prior_failure`, no active `sys.exc_info()`)
+    — a real gap an independent post-implementation review found: the
+    original code raised `guard_exc` directly here with zero log trace
+    for `record_exc`, contradicting `_close_recovery()`'s own documented
+    "not silently dropped" invariant. Fixed in the same commit as this
+    test's own extension."""
     rt = Runtime()
     rt.recovery = RecordRecoveryExplodingAuthorizer(pre_authorized={"widget"})
     operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
@@ -2062,6 +2069,13 @@ def test_guard_and_record_recovery_both_raise_guard_wins(
     assert len(dispatcher.calls) == 1
     assert rt.recovery.state()["recoveries_in_window"] == 1, (
         "record_recovery() must still have run even though its failure was pre-empted"
+    )
+    captured = capsys.readouterr()
+    assert "record_recovery()" in captured.err
+    assert "RecordRecoveryRetryExhausted" in captured.err
+    assert "ClaimReconciled" in captured.err, (
+        "the pre-empted record_recovery() failure must be logged even when "
+        "guard_exc (not an active outer exception) is what wins"
     )
 
 

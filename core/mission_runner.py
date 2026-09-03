@@ -1456,6 +1456,17 @@ class MissionRunner:
                 )
             return
         if guard_exc is not None:
+            if record_exc is not None:
+                # guard_exc outranks record_exc even when nothing else was
+                # propagating -- but a pre-empted record_exc here is real
+                # evidence too, not noise. Fixed post-implementation-review
+                # (independent review of commit 917e3c6): the prior version
+                # of this branch raised guard_exc directly, silently
+                # dropping record_exc with no log trace at all in this one
+                # combination -- the exact "not silently dropped" invariant
+                # this method's own docstring already claimed, but did not
+                # yet uphold here.
+                self._log_close_recovery_secondary_failure(guard_exc, None, record_exc)
             raise guard_exc
         if record_exc is not None:
             raise record_exc
