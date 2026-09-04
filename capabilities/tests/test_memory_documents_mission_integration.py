@@ -52,6 +52,12 @@ def integrated_runtime(tmp_path, monkeypatch):
     ledger = IdempotencyLedger(ledger_path(rt))
     yield rt, dispatcher, ledger
     ledger.close()
+    # CR-021-DEC-1: deterministic teardown of the throwaway Runtime's
+    # WAL-mode AuditLog connection (see .campaign/decisions/CR-021-DEC-1.md).
+    try:
+        rt.audit.close()
+    except Exception:
+        pass
 
 
 def _audit_rows(rt, correlation_id):

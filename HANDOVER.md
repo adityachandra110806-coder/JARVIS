@@ -9460,3 +9460,134 @@ F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
 M8: NOT STARTED / NOT AUTHORIZED
 No further agent-executable A5 implementation work identified as of this entry. One open, disclosed, non-blocking diagnostic finding remains (above); its closure path requires separate Council authorization.
 ```
+
+## 92. Session Update — 2026-09-04 — Test-suite finding CLOSED: root cause diagnosed, five-file correction implemented, independently reviewed (Fable-5, explicitly identified), production-committed (CR-020/021/022-DEC-1)
+
+### 92.1 — Human-authorized instrumentation diagnostic (CR-020-DEC-1)
+
+Presented with the concrete decision menu Council itself framed in
+`CR-019-DEC-1`, the human principal selected the instrumentation-only
+path. Routed to Council as `CR-020`, which authorized bounded,
+temporary, uncommitted instrumentation confined to `core/audit_log.py`,
+`core/campaign_state.py`, and/or a scratch test copy, with an explicit
+revert/no-commit requirement.
+
+### 92.2 — Root cause established (CR-020's authorization exercised; CR-021 requested)
+
+Root cause was established through **direct code reading**, not
+runtime instrumentation edits to `core/` — reading the actual test code
+turned out to be sufficient and more conclusive than probabilistic
+timing instrumentation. No repository file was modified during
+diagnosis; one uncommitted scratch script (outside the repository,
+later deleted) confirmed the mechanism's GC-timing dependence.
+
+Two findings, reported to Council as `CR-021`:
+
+1. **Structural (unconditional)**: `tests/test_a3_bounded_execution.py`'s
+   `test_directory_escape_scope_values_are_rejected_by_layer_one` called
+   `_outside_files(tmp_path.parent, sandbox)` -- `tmp_path.parent` is
+   pytest's whole shared base-temp directory, containing every other
+   test's own `tmp_path` as siblings. The assertion was therefore
+   sensitive to any file written anywhere in the shared temp tree by any
+   other test, not just files this test's own sandboxed execution could
+   plausibly have produced. Every other `_outside_files` call in the
+   same file already correctly used `tmp_path`, not `tmp_path.parent` --
+   this one call site was the outlier.
+2. **Contributing (environmental)**: `capabilities/tests/test_reflection_integration_evidence.py`'s
+   `test_promoted_reflection_state_does_not_reach_subsequent_execution`
+   builds a throwaway `Runtime` (via `capabilities/demo_harness.py`'s
+   `build_throwaway_runtime()`) whose WAL-mode `AuditLog` connection was
+   never explicitly closed, leaving `-wal`/`-shm` cleanup dependent on
+   Python garbage-collection timing rather than deterministic at test
+   end -- normally prompt (confirmed by an uncommitted scratch
+   reproduction), but not guaranteed, and plausibly slower under the
+   real full-suite's heavier concurrent load.
+
+No evidence implicated `core/executor.py`'s actual sandbox-escape
+containment logic in any of the ~10 total diagnostic runs across two
+sessions -- no attack-payload-originated file was ever among the
+"leaked" items.
+
+### 92.3 — Correction authorized and implemented (CR-021-DEC-1)
+
+Council authorized a narrow, five-file, test/harness-only correction
+(explicitly NOT authorizing any change to `core/executor.py`,
+`Runtime`, `AuditLog`, database configuration, synchronization,
+timeouts, or security policy):
+
+1. `tests/test_a3_bounded_execution.py`: both `_outside_files(tmp_path.parent, sandbox)`
+   calls changed to `_outside_files(tmp_path, sandbox)`.
+2. `capabilities/tests/test_reflection_integration_evidence.py`: added
+   `try/finally` with `rt.audit.close()` teardown.
+3. `capabilities/tests/test_memory_documents_mission_integration.py`'s
+   `integrated_runtime` fixture: added `rt.audit.close()` alongside its
+   existing `ledger.close()`.
+4. `capabilities/reflection.py::run_reflection_cycle`: added
+   `rt.audit.close()` before its existing `shutil.rmtree`.
+5. `capabilities/memory_documents_integration_harness.py::run_development_integration_harness`:
+   added `rt.audit.close()` alongside its existing `ledger.close()`.
+
+An audit of every `build_throwaway_runtime` call site in the repository
+(7 total) confirmed these were the only gaps -- `capabilities/demo_harness.py`'s
+own 5 test call sites and its `main()` already had correct teardown
+from an earlier, independently-documented fix
+(`COUNCIL_REVIEW_2026-08-22.md`).
+
+### 92.4 — Independent review: PASS (Fable-5, explicitly identified)
+
+Commissioned via the Agent tool with `model` explicitly set to `fable`
+-- per `CR-017-DEC-1`'s going-forward requirement, this review states
+and can verify its own reviewer identity ("Fable-5, via Agent tool with
+model explicitly set to fable"), the first review in this campaign
+since that requirement was established to do so unambiguously. The
+reviewer independently re-derived the diagnosis from raw code (not
+trusting the framing it was given), adversarially attempted and failed
+to construct a coverage-regression scenario, independently re-searched
+the whole repository for `build_throwaway_runtime` call sites rather
+than trusting the claimed list of 5, and ran the tests itself (three of
+its own full clean `pytest -q` runs). **Verdict: PASS.** Two
+non-blocking style nits were noted (a `NameError`-swallow edge case in
+one teardown site; one stale docstring sentence) -- both fixed
+afterward using the same guard idiom already established in
+`capabilities/demo_harness.py`'s own prior fix, and re-verified green
+(targeted tests + one more full-suite run).
+
+### 92.5 — Production-committed and CLOSED (CR-022-DEC-1)
+
+Eight cumulative clean, bare `pytest -q` full-suite runs across this
+session (four before independent review, three by the reviewer, one
+after the two post-review nit-fixes) all show identical `933 passed, 2
+skipped, 5 deselected`, zero failures, no recurrence. Council declared
+the correction production-committed and the finding **CLOSED** --
+**the hermetic baseline may now be described as green without
+qualification.**
+
+### 92.6 — Authorization boundary, restated
+
+Production files touched: none. Files changed by this correction: the
+5 test/harness files listed in §92.3 (all test or throwaway-harness
+code, none of it a real caller on the production `/route` path -- per
+`build_throwaway_runtime`'s own module docstring and independent
+corroboration in `HANDOVER.md` §30.2 that `LocalDispatcher` is
+constructed only in `tests/`, `demo_harness.py`, and
+`memory_documents_integration_harness.py`, never `core/route_entrypoint.py`).
+Governance files: `.campaign/decisions/CR-020-DEC-1.md` through
+`CR-022-DEC-1.md` (new), `INDEX.md` (updated), this HANDOVER entry. A5
+remains PARTIALLY AUTHORIZED -- §6 ONLY. M8 remains NOT STARTED / NOT
+AUTHORIZED, unaffected by this entirely test-suite-scoped track.
+
+### 92.7 — Governance state after this entry
+
+```
+Governing charter: ADOPTED, CHARTER_HASH 43583fa1a331af359148e3592898bef3b55fd44b510053a9fd24a0449f39e15a, CAMPAIGN_ID JARVIS-A5-CAMPAIGN
+Council: CONNECTED -- CR-001 through CR-022-DEC-1 govern
+Event-class taxonomy: checker PRODUCTION-COMMITTED (CR-016-DEC-1). No taxonomy content exists; authorship reserved to the human principal (CR-013-DEC-1).
+Campaign-identity: CAMPAIGN COMPLETE (G3-v4 PASS, 61074ce). Continuous-cycle §6: merged (830dfa6). Neither has further outstanding work.
+Reviewer-identity gap (CR-007-011, CR-013-016): ACCEPTED_AS_DISCLOSED (CR-017-DEC-1).
+Test-suite finding (test_a3_bounded_execution.py directory-escape, sandbox-root): CLOSED (CR-018 through CR-022-DEC-1). Root cause diagnosed, five-file test/harness correction production-committed, independent review PASS (Fable-5, explicitly identified). Hermetic baseline is green without qualification.
+Decision D: unchanged -- both legs production-committed and wired
+A5 overall: PARTIALLY AUTHORIZED -- §6 ONLY
+F2: OPEN / ACKNOWLEDGED / NOT RESOLVED
+M8: NOT STARTED / NOT AUTHORIZED
+No further agent-executable A5 work identified as of this entry.
+```

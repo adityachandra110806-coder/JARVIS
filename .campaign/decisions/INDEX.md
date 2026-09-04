@@ -40,23 +40,31 @@ independence gap.
 | CR-019-DEC-1 | Disposition of CR-018's diagnostic results | Accepted as documented OPEN/DISCLOSED test-harness finding; root cause unconfirmed; no code/test change authorized | 2026-09-04T03:09:52+05:30 | [CR-019-DEC-1.md](CR-019-DEC-1.md) |
 | CR-020-DEC-1 | Instrumentation-only diagnostic authorization for the CR-018/019 finding (human principal selected this path) | Authorized as scoped: temporary, uncommitted logging in core/audit_log.py, core/campaign_state.py, and/or a scratch test copy; must be fully reverted; no fix authorized | 2026-09-04T18:33:49+05:30 | [CR-020-DEC-1.md](CR-020-DEC-1.md) |
 | CR-021-DEC-1 | Root-cause findings from CR-020's diagnostic; correction authorization | Authorized: (1) fix `_outside_files` scan root in the failing test; (2) deterministic `rt.audit.close()` teardown at `build_throwaway_runtime` call sites. Test/harness-only; no production file. Conditions: 3x clean full-suite runs + independent review before commitment | 2026-09-04T18:40:38+05:30 | [CR-021-DEC-1.md](CR-021-DEC-1.md) |
+| CR-022-DEC-1 | Production-commitment and closure declaration for the CR-018-021 finding | CLOSED. Correction production-committed: 8x clean full-suite runs, independent review (Fable-5, explicitly identified) PASS | 2026-09-04T19:12:51+05:30 | [CR-022-DEC-1.md](CR-022-DEC-1.md) |
 
-**CR-018/019-DEC-1 disclosure**: a fresh frontier-reconstruction pass
-found a previously undocumented, full-suite-only, reproducible test
-failure (`tests/test_a3_bounded_execution.py::test_directory_escape_scope_values_are_rejected_by_layer_one[sandbox-root]`
+**CR-018/019/020/021/022-DEC-1 disclosure (finding CLOSED)**: a fresh
+frontier-reconstruction pass found a previously undocumented,
+full-suite-only, reproducible test failure
+(`tests/test_a3_bounded_execution.py::test_directory_escape_scope_values_are_rejected_by_layer_one[sandbox-root]`
 -- `jarvis_audit.db-wal`/`-shm` files observed outside a sandbox under
-test). Bare `pytest -q` reproduced it 3/3 across two sessions; the same
-test in isolation passed 3/3; every tried predecessor subset, including
-one operationally equivalent to the full suite, also passed. Root cause
-is **NOT confirmed** -- neither a production sandbox-escape defect nor
-benign test-harness pollution has been established. Per `CR-019-DEC-1`:
-this is recorded as an **OPEN/DISCLOSED** finding. The hermetic baseline
-must not be represented as unconditionally green while this reproduces;
-no code, test, or fixture may be modified without separate Council
-authorization; closure requires a confirmed mechanism, a clean bare
-`pytest -q` run, and independent review. This does not block any
-currently-authorized campaign work and does not reopen any prior
-decision.
+test). `CR-019-DEC-1` initially recorded this OPEN/DISCLOSED with root
+cause unconfirmed. The human principal authorized a bounded
+instrumentation-only diagnostic (`CR-020-DEC-1`), which established the
+mechanism via direct code reading (no repo file modified to diagnose
+it): the failing test scanned `tmp_path.parent` (pytest's whole shared
+base-temp directory, all sibling tests included) instead of its own
+`tmp_path`, compounded by at least one `build_throwaway_runtime` call
+site never closing its `AuditLog` connection (GC-dependent, not
+deterministic, cleanup). `CR-021-DEC-1` authorized a narrow, five-file,
+test/harness-only correction (no production file). `CR-022-DEC-1`
+declares it **production-committed and CLOSED**: eight cumulative
+clean, bare `pytest -q` full-suite runs (933 passed, identical each
+time) and an independent review verdict of PASS by an explicitly
+identified reviewer ("Fable-5, via Agent tool with model explicitly set
+to fable" -- the first review in this campaign since `CR-017-DEC-1`'s
+identity-disclosure requirement to name its reviewer unambiguously).
+The hermetic baseline may now be described as green without
+qualification.
 
 **CR-017-DEC-1 disclosure**: `CR-007-DEC-1` through `CR-011-DEC-1` and
 `CR-013-DEC-1` through `CR-016-DEC-1` each cite an "independent review,

@@ -416,13 +416,13 @@ def test_directory_escape_scope_values_are_rejected_by_layer_one(tmp_path, scope
     scope_target = scope_factory(sandbox)
     envelope, state, plan = _custom_case(scope_target)
     ledger = _ledger(tmp_path)
-    before = _outside_files(tmp_path.parent, sandbox)
+    before = _outside_files(tmp_path, sandbox)
     try:
         result = execute_plan(
             ledger, "directory-escape", FIXED_OBJECTIVE_ID,
             envelope, state, plan, str(sandbox),
         )
-        assert _outside_files(tmp_path.parent, sandbox) == before
+        assert _outside_files(tmp_path, sandbox) == before
     finally:
         ledger.close()
     assert result.outcome is ExecutionOutcome.REJECTED

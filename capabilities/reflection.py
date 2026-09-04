@@ -108,6 +108,18 @@ def run_reflection_cycle(
     finally:
         import shutil
 
+        # CR-021-DEC-1: close the throwaway Runtime's WAL-mode AuditLog
+        # connection before rmtree, deterministically rather than relying
+        # on GC timing (see .campaign/decisions/CR-021-DEC-1.md).
+        # locals().get, not a bare `rt`, since build_throwaway_runtime()
+        # itself could raise before binding rt -- same guard pattern as
+        # demo_harness.py's own prior fix for this identical case.
+        rt_ref = locals().get("rt")
+        if rt_ref is not None:
+            try:
+                rt_ref.audit.close()
+            except Exception:
+                pass
         shutil.rmtree(root, ignore_errors=True)
 
     lessons = sanitize_lessons([rule], now=now)

@@ -8,11 +8,14 @@ The fixed steps use ``risk_tier: 1`` with no approver, matching the existing
 ``capabilities.demo_harness`` construction pattern. That is integration-demo
 precedent, not a new risk-tier policy decision.
 
-This module reuses ``build_throwaway_runtime()``. Its ``main()`` therefore has
-the already-disclosed Windows cleanup limitation from ``demo_harness``: an
-unreleased SQLite handle can make ``shutil.rmtree(..., ignore_errors=True)``
-silently leave throwaway safety/audit databases in the system temp directory.
-This development harness does not change or claim to fix that known defect.
+This module reuses ``build_throwaway_runtime()``. Per CR-021-DEC-1 (see
+``.campaign/decisions/CR-021-DEC-1.md``), ``run_development_integration_harness()``
+now closes the throwaway ``Runtime``'s ``AuditLog`` connection deterministically
+in its own ``finally`` block before ``main()``'s ``shutil.rmtree`` runs --
+the previously-disclosed Windows cleanup limitation from ``demo_harness``
+(an unreleased SQLite handle making ``shutil.rmtree(..., ignore_errors=True)``
+silently leave throwaway databases in the system temp directory) no longer
+applies to this module's own throwaway root.
 
 Run directly:
     python -m capabilities.memory_documents_integration_harness
@@ -160,6 +163,12 @@ def run_development_integration_harness(root: str) -> Dict[str, Any]:
         }
     finally:
         ledger.close()
+        # CR-021-DEC-1: deterministic teardown of the throwaway Runtime's
+        # WAL-mode AuditLog connection (see .campaign/decisions/CR-021-DEC-1.md).
+        try:
+            rt.audit.close()
+        except Exception:
+            pass
 
 
 def main() -> int:
