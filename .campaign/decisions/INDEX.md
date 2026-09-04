@@ -39,6 +39,7 @@ independence gap.
 | CR-018-DEC-1 | New full-suite-only test failure (`test_a3_bounded_execution.py::test_directory_escape_scope_values_are_rejected_by_layer_one[sandbox-root]`) | Bounded read-only diagnostic authorized; no fix authorized | 2026-09-04T02:42:55+05:30 | [CR-018-DEC-1.md](CR-018-DEC-1.md) |
 | CR-019-DEC-1 | Disposition of CR-018's diagnostic results | Accepted as documented OPEN/DISCLOSED test-harness finding; root cause unconfirmed; no code/test change authorized | 2026-09-04T03:09:52+05:30 | [CR-019-DEC-1.md](CR-019-DEC-1.md) |
 | CR-020-DEC-1 | Instrumentation-only diagnostic authorization for the CR-018/019 finding (human principal selected this path) | Authorized as scoped: temporary, uncommitted logging in core/audit_log.py, core/campaign_state.py, and/or a scratch test copy; must be fully reverted; no fix authorized | 2026-09-04T18:33:49+05:30 | [CR-020-DEC-1.md](CR-020-DEC-1.md) |
+| CR-021-DEC-1 | Root-cause findings from CR-020's diagnostic; correction authorization | Authorized: (1) fix `_outside_files` scan root in the failing test; (2) deterministic `rt.audit.close()` teardown at `build_throwaway_runtime` call sites. Test/harness-only; no production file. Conditions: 3x clean full-suite runs + independent review before commitment | 2026-09-04T18:40:38+05:30 | [CR-021-DEC-1.md](CR-021-DEC-1.md) |
 
 **CR-018/019-DEC-1 disclosure**: a fresh frontier-reconstruction pass
 found a previously undocumented, full-suite-only, reproducible test
