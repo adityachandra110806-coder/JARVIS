@@ -1,0 +1,90 @@
+{
+  "_comment": "CR-014 operational event taxonomy content, version 1.0.0. All substantive content decisions (class set, resource_kind enum and its enforcement mechanism, permitted_responses, threshold representation, observational scope, closure semantics) were explicitly Human-Principal-approved and independently Fablefy-reviewed: the enforcement module core.resource_kind_constraint received a full PASS; this content artifact received two independent review passes, both prior findings (stale status language; service_health_degraded's eligibility_conditions improperly gating class membership on recovery-authorization-list state) resolved and re-verified. content_digest below is computed via core.event_taxonomy_checker.compute_content_digest over the event_classes array exactly as it appears in this file -- any subsequent edit to event_classes invalidates this digest and requires recomputation plus re-review, not a silent update. Presented for final Human Principal merge/freeze disposition; not yet committed to master.",
+  "taxonomy_version": "1.0.0",
+  "content_digest": "e86c5fa3e64858bfe29c2a1dde234d69764a9bfe938a8981a59413f401903d7e",
+  "operational_domain": {
+    "description": "CR-014 initial operational domain: infrastructure service health, resource utilization, and certificate expiry observations for JARVIS's autonomous infrastructure-recovery scope. Deliberately narrow -- excludes security, authentication, audit, user-behavior, financial, communications, and capability-related events, per explicit Human Principal decision (CR-014 Decision A). Completeness beyond this domain is not a goal of this taxonomy.",
+    "input_vocabulary": [
+      "service_name",
+      "probe_type",
+      "consecutive_failures",
+      "consecutive_successes",
+      "last_probe_at",
+      "resource_name",
+      "resource_kind",
+      "current_value",
+      "threshold_value",
+      "unit",
+      "certificate_identifier",
+      "expires_at",
+      "days_remaining"
+    ],
+    "bounded": true
+  },
+  "authorship": {
+    "author": "Human Principal (JARVIS H0 operator) -- CR-014 decisions transcribed verbatim into this artifact; wording drafted by the Director for Human Principal review, adopted by explicit Human Principal approval",
+    "delegation_record": null,
+    "authored_at": "2026-09-05"
+  },
+  "ratification": {
+    "ratified_by": "Human Principal (JARVIS H0 operator)",
+    "ratified_at": "2026-09-05",
+    "status": "RATIFIED"
+  },
+  "event_classes": [
+    {
+      "class_id": "service_health_degraded",
+      "stable_identity": "A monitored service's health probe has failed for at least the operator-configured consecutive-failure threshold.",
+      "observable_inputs": ["service_name", "probe_type", "consecutive_failures", "last_probe_at"],
+      "eligibility_conditions": "consecutive_failures has reached or exceeded the operator-configured threshold for this service. This event does not itself establish that recovery is authorized -- that determination is made independently by RecoveryAuthorizer at dispatch time.",
+      "permitted_responses": ["RECOVER", "NOTIFY", "RECORD"],
+      "termination_escalation_behavior": {
+        "on_completion": "The observation is recorded. This event class does not itself select, authorize, or perform any response.",
+        "on_escalation": "If no authorized recovery action exists for this service, or a later-authorized recovery attempt fails, the matter may be escalated to a human-controlled path.",
+        "author_expected_planner_outcome": "PROPOSE_ACTION"
+      }
+    },
+    {
+      "class_id": "service_health_recovered",
+      "stable_identity": "A monitored service previously observed as degraded has passed the operator-configured consecutive-success threshold.",
+      "observable_inputs": ["service_name", "probe_type", "consecutive_successes", "last_probe_at"],
+      "eligibility_conditions": "The named service was previously observed under service_health_degraded; consecutive_successes has reached or exceeded the operator-configured threshold for this service.",
+      "permitted_responses": ["NOTIFY", "RECORD"],
+      "termination_escalation_behavior": {
+        "on_completion": "The observation is recorded and may be notified.",
+        "on_escalation": null,
+        "author_expected_planner_outcome": "NO_ACTION_WARRANTED"
+      }
+    },
+    {
+      "class_id": "resource_utilization_critical",
+      "stable_identity": "A monitored bounded-capacity resource of an explicitly enumerated kind has crossed the operator-configured critical threshold.",
+      "observable_inputs": ["resource_name", "resource_kind", "current_value", "threshold_value", "unit"],
+      "eligibility_conditions": "resource_kind is a member of this taxonomy's explicitly enumerated, Human-Principal-approved resource-kind vocabulary (see resource_kind_enum below, enforced by core.resource_kind_constraint); a resource_kind value outside that enumerated set does not constitute a valid instance of this class. current_value has reached or exceeded the operator-configured threshold_value for this resource.",
+      "permitted_responses": ["RECOVER", "NOTIFY", "RECORD"],
+      "termination_escalation_behavior": {
+        "on_completion": "The observation is recorded.",
+        "on_escalation": "If no authorized recovery action exists for this resource, the matter may be escalated to a human-controlled path.",
+        "author_expected_planner_outcome": "PROPOSE_ACTION"
+      },
+      "resource_kind_enum": {
+        "_comment": "Human Principal APPROVED this exact 5-value set (CR-014 Decision B follow-up). Enforcement mechanism: a new, additive, standalone module (core/resource_kind_constraint.py), zero modification to any frozen CR-013 file, independently adversarially reviewed by Fablefy (Fable-5) -- PASS, no remediation required. This field remains additive data outside the reviewed CR-013 schema; the actual enforcement logic lives entirely in that separate module, not in this document.",
+        "approved_values": ["disk_space", "memory", "cpu", "file_descriptors", "connection_pool"],
+        "status": "APPROVED",
+        "enforcement_module": "core.resource_kind_constraint"
+      }
+    },
+    {
+      "class_id": "certificate_expiry_imminent",
+      "stable_identity": "A monitored certificate's remaining validity has entered the operator-configured expiry warning window.",
+      "observable_inputs": ["certificate_identifier", "expires_at", "days_remaining"],
+      "eligibility_conditions": "days_remaining has fallen to or below the operator-configured warning-window threshold for this certificate.",
+      "permitted_responses": ["NOTIFY", "RECORD"],
+      "termination_escalation_behavior": {
+        "on_completion": "The observation is recorded and notified.",
+        "on_escalation": null,
+        "author_expected_planner_outcome": "NO_ACTION_WARRANTED"
+      }
+    }
+  ]
+}
