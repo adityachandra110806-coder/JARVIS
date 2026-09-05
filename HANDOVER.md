@@ -9942,6 +9942,26 @@ Capability cert:  DEFERRED
 
 **Status: Decision 1's implementation (`core/event_ingress.py`) is technically sound per independent adversarial review, correctly scoped, zero wiring, zero gate references, fail-closed throughout. The module remains standalone and unwired -- wiring it into any real event source or existing entry point remains a separate, not-yet-authorized decision. Whether to merge `core/event_ingress.py` + tests into `master` (and, contingently, `core/event_instance.py` alongside it, since ingress depends on it) is presented to the Human Principal, not self-executed.**
 
+### 93.21 — Human Principal ruling: CR-013 Decisions 1 and 2 incorporated into master
+
+**Explicitly a Human Principal merge authorization, scoped exactly to the already-reviewed artifacts, no refactoring or changes during incorporation.**
+
+**Execution:** verified exact reviewed content via SHA-256 before touching anything (`core/event_instance.py`=`7f9b3354...`, `tests/test_event_instance.py`=`27986...`, `core/event_ingress.py`=`d645c220...`, `tests/test_event_ingress.py`=`8eaa25e7...` -- full hashes in this session's evidence). Copied the exact reviewed files (from `.worktrees/cr013-event-ingress`, which held byte-identical copies of both modules) into the main repo at `master` HEAD `3e72fdf`. Re-ran the targeted suite against this exact merge candidate before committing: 115/115 passed. Confirmed via `git diff --stat` that zero tracked files were modified. Confirmed via targeted diff that `core/safety.py`, `core/autonomy.py`, `security/scope_guard.py`, `core/audit_log.py`, `core/recovery_authorization.py`, `infrastructure/guards.py` are byte-identical/untouched. Confirmed via repo-wide grep that no file references `event_ingress`/`event_instance` other than the two module files themselves. Staged narrowly (exactly these 4 files, no `git add .`), committed at **`11ddb5e78f93bda5fe59f3b6d029e23fca38fe5d`**. Re-verified all four SHA-256 hashes post-commit -- identical, confirming no alteration occurred during commit (the CRLF-on-checkout warning git emitted is cosmetic/working-tree-only, not a content change). Full hermetic regression suite, fresh, post-merge: **988 passed, 2 skipped, 5 deselected, exit 0** (938 pre-CR-013 baseline + 23 ingress + 27 instance, exactly as expected). One pre-existing, previously-disclosed warning recurred (`sqlite3.OperationalError: database is locked` in a thread-contention test, §92/§93.19) -- not new, not a failure.
+
+```
+CR-013 architecture: IMPLEMENTED AND MERGED (master HEAD 11ddb5e)
+  - Decision 1 (event ingress):     core/event_ingress.py -- MERGED
+  - Decision 2 (event-instance):    core/event_instance.py -- MERGED
+  - Decision 3 (closure semantics): satisfied by pre-existing frozen code -- unchanged
+CR-013 operational status: NOT ACTIVATED
+  - no taxonomy content exists (authorship exclusively Human-Principal-owned)
+  - zero wiring to any real event source or existing entry point
+  - zero references to any H0 safety-gate module
+  - connecting this to an actual A5 event boundary: separate, not-yet-authorized decision
+```
+
+**Not self-certified.** This entry records what was verified and merged; it is not a claim that CR-013 is operationally complete.
+
 **H0:** unaffected. This entry is CR-013 engineering only, no H0 dimension touched or reopened.
 
 **A5:** unaffected, remains unauthorized. Nothing in this entry activates A5, begins M8, or expands capabilities.
