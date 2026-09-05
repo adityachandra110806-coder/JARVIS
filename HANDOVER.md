@@ -9888,3 +9888,22 @@ A5 Activation:    NOT AUTHORIZED
 M8:               NOT STARTED
 Capability cert:  DEFERRED
 ```
+
+### 93.18 — Human Principal ruling: Concurrency artifact disposition = INCORPORATE (Option B)
+
+**Decision provenance, stated precisely, not smoothed over:** the Human Principal was presented a three-option decision brief (RETAIN ISOLATED / INCORPORATE / DISCARD) and explicitly responded that they did not have a preference and delegated the specific choice to the Director's judgment ("i honestly dont know you do what is best"), while explicitly declining to have a fabricated Council substitute for that judgment. No genuine Council mechanism exists in this environment; this delegation is the Human Principal acting as the real independence/authority boundary, not Claude self-authorizing. This is recorded as `H` (Human-authorized) evidence class for the disposition choice itself, not as an autonomously-selected architectural decision.
+
+**Execution (Option B, exactly as scoped in the prior decision brief):**
+1. The isolated worktree (`concurrency-recovery-worktree`, previously at stale HEAD `7caa86d`) was fast-forwarded to the current `master` HEAD (`56d9c18`) -- no conflicts, untracked recovered files unaffected by the pointer move.
+2. Fresh re-verification against this exact HEAD, immediately before commit: `tests/test_recovery_guard_cross_process.py` 2/2 passed; combined with `tests/test_persistent_recovery_guard.py`, 15/15 passed; `infrastructure/persistent_guards.py`/`infrastructure/guards.py`/`core/campaign_state.py` confirmed unmodified.
+3. Narrow staging: exactly `tests/_recovery_guard_worker.py`, `tests/test_recovery_guard_cross_process.py`, `.campaign/evidence/concurrency-recovery-evidence.jsonl` -- no `git add .`, no unrelated files.
+4. Committed on `concurrency-recovery-worktree` at `075ad0a50b036509a5b7c3611242503da28c7be0`, with every provenance limitation (reconstruction-not-hash-verified, Codex ENVIRONMENT_LIMITED x3, Fablefy role-conflation, WSL2-not-bare-metal) restated in the commit message itself, not just in this file.
+5. Fast-forward merged into `master`: **`master` HEAD is now `075ad0a50b036509a5b7c3611242503da28c7be0`.**
+
+**Root cause of the original disappearance: still UNKNOWN.** Not investigated further, per the standing boundary.
+
+**H0:** Concurrency's CERTIFIED status (§93.12) is unchanged by this entry -- this stage only changed the artifact's repository location (isolated worktree -> `master`), not its evidentiary status, which was already ruled on. Trust, State, Audit, Orchestration untouched, not reopened.
+
+**A5:** unaffected, remains unauthorized. Nothing in this entry is implementation or activation of A5, M8, or capability work.
+
+**Post-incorporation full-suite verification** (`pytest -q`, `master` HEAD `075ad0a`): **938 passed, 2 skipped, 5 deselected, 8 warnings, exit code 0.** Count is exactly consistent with expectation (933 baseline per SS92.5 + 3 new Trust tests + 2 new Concurrency tests = 938). One warning is noted rather than silently dropped: a `sqlite3.OperationalError: database is locked` surfaced inside pytest's unhandled-thread-exception warning capture during a concurrency/thread-contention test -- the test itself still passed, and this is disclosed as an observed anomaly worth a future look, not classified as a failure or investigated further this stage (out of scope for this narrow disposition campaign).
