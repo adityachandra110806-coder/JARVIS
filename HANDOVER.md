@@ -10022,3 +10022,37 @@ CR-014 status: CONTENT APPROVED, VERSIONED, HASHED, TWICE INDEPENDENTLY REVIEWED
 **A5:** unaffected, remains unauthorized. This campaign ends at "frozen, reviewed, presented for merge" -- it does not cross into event-source wiring, A5, planner, or execution, per the Human Principal's own stated final boundary for CR-014.
 
 **Not self-certified.** Both the enforcement module and the content artifact were independently adversarially reviewed by Fablefy (Fable-5, explicit model identity per CR-017), not by the Director alone. The merge/commit decision itself is presented to the Human Principal below, not self-executed.
+
+### 94.7 — Human Principal ruling: CR-014 merge authorized and executed. CR-014 CLOSED.
+
+**Explicitly a Human Principal authorization, not self-inferred.** Merge of exactly the four reviewed, ratified artifacts, no semantic changes:
+
+1. Pre-merge verification: hashed all four files in their source worktree, confirmed `core/resource_kind_constraint.py` byte-identical across both CR-014 worktrees (same reviewed file, not a divergent copy).
+2. Copied the exact reviewed content into the main repo. Post-copy, pre-commit hash re-check: identical.
+3. Confirmed via `git diff --stat`: zero tracked-file modification. Confirmed `core/event_instance.py`, `core/event_ingress.py`, `core/event_taxonomy_checker.py` (CR-013), `core/safety.py`, `core/autonomy.py`, `security/scope_guard.py`, `core/audit_log.py`, `core/recovery_authorization.py`, `infrastructure/guards.py` (H0), `core/continuous_cycle.py`, `core/a5_gate.py` all byte-identical/untouched. Confirmed via repo-wide grep: zero wiring anywhere.
+4. Ran `core.event_taxonomy_checker.check_submission()` against the exact merge candidate: `structural_conformance: PASS`, `readiness_recommendation: READY`, `closure`/`non_overlap: UNDECIDABLE` (unchanged, correct).
+5. Full regression against the merge candidate (pre-commit): **1028 passed, 2 skipped, 5 deselected, exit 0** -- exact match to the established baseline.
+6. Staged narrowly (exactly the 4 files, no `git add .`), committed at **`931ed4a60d6ff0ea5162916293c7bca96c85f925`**.
+7. Post-commit: re-verified all four file hashes identical (no alteration during commit). Full regression re-run against the actual committed `master` state: **1028 passed, 2 skipped, 5 deselected, exit 0** -- identical result, confirming the verified state and the merged state are the same state, not merely a pre-merge promise.
+
+```
+CR-014 CLOSURE CONDITION -- ALL SATISFIED:
+  TAXONOMY CONTENT      -- 4 classes, version 1.0.0
+  VERSIONED             -- 1.0.0
+  HASHED                -- e86c5fa3e64858bfe29c2a1dde234d69764a9bfe938a8981a59413f401903d7e
+  HUMAN-RATIFIED         -- RATIFIED, Human Principal, 2026-09-05
+  INDEPENDENTLY REVIEWED -- Fablefy (Fable-5): content x2 rounds, enforcement module x1 round,
+                            all findings resolved and re-verified
+  ENFORCED               -- core.resource_kind_constraint (additive, zero frozen-file
+                            modification, PASS)
+  REGRESSION-VERIFIED    -- 1028 passed, 2 skipped, 5 deselected, exit 0 (pre- and
+                            post-commit, identical)
+  MERGED TO MASTER       -- 931ed4a60d6ff0ea5162916293c7bca96c85f925
+  GOVERNANCE RECORD CLOSED -- this entry
+
+CR-014 STATUS: CLOSED.
+```
+
+**H0:** unaffected throughout -- no H0 safety-gate module touched, reopened, or reinterpreted.
+
+**A5:** unaffected, remains unauthorized. This closure does not wire the taxonomy to any event source, `continuous_cycle.py`, `a5_gate.py`, or A5 in any way. The existence of a complete, frozen taxonomy is data, not operational authorization -- consuming it is a separate, not-yet-authorized decision.
