@@ -9967,3 +9967,58 @@ CR-013 operational status: NOT ACTIVATED
 **A5:** unaffected, remains unauthorized. Nothing in this entry activates A5, begins M8, or expands capabilities.
 
 **Post-incorporation full-suite verification** (`pytest -q`, `master` HEAD `075ad0a`): **938 passed, 2 skipped, 5 deselected, 8 warnings, exit code 0.** Count is exactly consistent with expectation (933 baseline per SS92.5 + 3 new Trust tests + 2 new Concurrency tests = 938). One warning is noted rather than silently dropped: a `sqlite3.OperationalError: database is locked` surfaced inside pytest's unhandled-thread-exception warning capture during a concurrency/thread-contention test -- the test itself still passed, and this is disclosed as an observed anomaly worth a future look, not classified as a failure or investigated further this stage (out of scope for this narrow disposition campaign).
+
+## SS94 — CR-014: Operational Event Taxonomy Definition & Freeze
+
+**New campaign, authorized by the Human Principal, narrowly scoped**: produce and freeze the actual operational event taxonomy CONTENT that CR-013's already-merged machinery consumes. Explicitly not authorized: A5 activation, planner implementation, event-source wiring, capability invocation, recovery-admission redesign, M8, capability certification, or any change to `continuous_cycle.py`/`a5_gate.py`/any H0 safety-gate module. None of those occurred in this campaign.
+
+### 94.1 — Phase 1, Forensic Inventory: zero pre-existing content confirmed
+
+Exhaustive search (`configs/`, `campaigns/A5-event-class-taxonomy/`, every `class_id` occurrence repo-wide, `HANDOVER.md`'s own history) found **zero event-class taxonomy content anywhere in this repository's history** -- every occurrence found was either a test fixture (`"class-a"`), a schema placeholder, or an explicit, repeated statement that "no taxonomy content exists; authorship reserved exclusively for the human principal." One naming note, not a content finding: this repo's own history already used `CR-013-DEC-1` through `CR-016-DEC-1` for unrelated, earlier Council decisions (establishing the checker's process/design/implementation) -- distinct from this session's `CR-013` (event-instance/ingress architecture) and `CR-014` (this campaign).
+
+### 94.2 — Phases 2-4: candidate taxonomy, self-adversarial attack, closure analysis
+
+Draft candidate: 4 event classes (`service_health_degraded`, `service_health_recovered`, `resource_utilization_critical`, `certificate_expiry_imminent`), scoped to CLAUDE.md's own stated "infrastructure-recovery" domain, presented with a self-adversarial attack (found `resource_utilization_critical`'s `resource_kind` field was dangerously unconstrained -- flagged, not silently fixed) and closure analysis (closure remains human-attested only, per CR-013 Decision 3's existing, unmodified `CLOSURE_ALWAYS_UNDECIDABLE` semantics -- unchanged by this campaign).
+
+### 94.3 — Human Principal ruling: taxonomy scope, responses, thresholds, semantics, closure (Decisions A, C-F)
+
+**Explicitly a Human Principal decision, not a Council ruling, not self-inferred.** APPROVED exactly the 4 proposed classes, no expansion (A). APPROVED exact `permitted_responses` per class (C) -- `service_health_degraded`: RECOVER/NOTIFY/RECORD; `service_health_recovered`: NOTIFY/RECORD; `resource_utilization_critical`: RECOVER/NOTIFY/RECORD; `certificate_expiry_imminent`: NOTIFY/RECORD. Ruled: no hardcoded numeric thresholds, only observable fields and semantic conditions, with parameter dependencies represented explicitly, not invented (D). Ruled: strictly observational, no instructions/capabilities/procedures/hidden authority (E). Ruled: retain existing CR-013 closure semantics unchanged, human-attested only (F).
+
+### 94.4 — Human Principal ruling: resource_kind enumeration + enforcement mechanism (Decision B)
+
+APPROVED the exact 5-value closed set: `disk_space`, `memory`, `cpu`, `file_descriptors`, `connection_pool`. **Chose enforcement Option 2** (of three presented, after the Director found CR-013's existing machinery has no mechanism to enforce per-field VALUE constraints, only which keys are allowed -- concretely demonstrated: an obviously-bogus `resource_kind` value classified `KNOWN` under the unmodified CR-013 pipeline before this fix): a new, additive, standalone module, zero modification to any frozen CR-013 file.
+
+**Implementation** (isolated worktree `.worktrees/cr014-resource-kind-enforcement`): `core/resource_kind_constraint.py` (`APPROVED_RESOURCE_KINDS` frozenset, `classify_event_with_resource_kind_constraint()`) + `tests/test_resource_kind_constraint.py` (27 tests). Calls the real, unmodified `ingest_event()` first; affects only `resource_utilization_critical` KNOWN results; enforces exact-string (`type(x) is str`), case-sensitive membership; omission of `resource_kind` is a disclosed, deliberate interpretation (treated as INVALID, not silent pass-through, since the constraint cannot be evaluated without it).
+
+**Fablefy independent adversarial review (Fable-5, explicit model identity per CR-017): full PASS.** Independently confirmed, via `ast`-level parsing and runtime `sys.modules` tracing (not string-matching), zero forbidden imports; independently confirmed all three frozen CR-013 files byte-identical to `master` via `git hash-object`; adversarially constructed a `str` subclass instance with an approved value to test whether `type(x) is str` correctly rejects it where a naive `in`-only check would not -- confirmed correct; independently confirmed `EventInstance.observed_inputs` is a real `MappingProxyType` with no proxy-trickery reachability gap; tried 7 additional adversarial values beyond the test suite (empty string, whitespace-only, leading/trailing-space variants, a 10,010-character string, embedded null byte) -- all correctly rejected. Full repo regression independently reproduced: 1020 passed, 2 skipped, no regression.
+
+### 94.5 — Content artifact: two independent Fablefy review rounds, one Human Principal correction
+
+Artifact: `configs/operational_event_taxonomy.json` (isolated worktree `.worktrees/cr014-taxonomy-content`). First independent Fablefy content review: **PARTIAL** -- confirmed exact class set, exact `permitted_responses`, exact `resource_kind_enum` cross-reference to the separately-reviewed enforcement module, no hardcoded thresholds, closure behavior exactly as designed (draft correctly `FAIL`s structural_conformance only on the placeholder digest; substituting the real digest independently confirmed to flip it to PASS/READY) -- but found two issues: (1) stale "PENDING" language contradicting the already-approved `resource_kind_enum` status block (fixed immediately, editorial only), and (2) `service_health_degraded`'s `eligibility_conditions` gated class membership on "the named service is present in the pre-authorized recovery service list and is not on the permanent deny list" -- inconsistent with the sibling `resource_utilization_critical` class and sitting oddly next to the class's own disclaimer that "this event does not itself establish that recovery is authorized."
+
+**Human Principal ruling on (2): remove the clause entirely** -- the taxonomy class should describe the observed condition, not pre-validate recovery authorization; recovery authorization remains exclusively downstream in `RecoveryAuthorizer`/the safety-gate machinery, never duplicated into the taxonomy. Applied as the only change; re-ran targeted (154 passed) and full regression (1027 passed, 2 skipped, 5 deselected, exit 0) -- clean.
+
+**Fablefy independent re-review**: confirmed both original findings genuinely resolved (the gating clause is gone, not reworded; grepped the whole document for `deny|pre-authorized|recovery service|recovery list` -- zero matches), confirmed no new problem introduced (checked sibling classes for an analogous issue -- none found), re-verified every structural/content invariant fresh (class set, `permitted_responses`, `resource_kind_enum`, closure `UNDECIDABLE`, digest-substitution behavior, `input_vocabulary`/`observable_inputs` union -- exact match, no drift) and all 154 tests passing. Found one further, purely editorial issue: the artifact's own top-level `_comment` still narrated the now-resolved item as open -- corrected (no semantic change), re-verified (154 passed).
+
+### 94.6 — Final artifact: version, digest, ratification
+
+**taxonomy_version: `1.0.0`**. **content_digest: `e86c5fa3e64858bfe29c2a1dde234d69764a9bfe938a8981a59413f401903d7e`** (SHA-256 over the RFC-8785-canonicalized `event_classes` array, computed via the existing, frozen `core.event_taxonomy_checker.compute_content_digest()` -- independently cross-computed by both the Director and Fablefy, identical result both times). **ratification: `RATIFIED`, by "Human Principal (JARVIS H0 operator)", 2026-09-05.** Checker result on the final artifact: `structural_conformance: PASS`, `readiness_recommendation: READY`, `closure`/`non_overlap: UNDECIDABLE` (unchanged, by design, per Decision F). Full regression on the final, frozen artifact: **1028 passed, 2 skipped, 5 deselected, exit 0.**
+
+```
+CR-014 status: CONTENT APPROVED, VERSIONED, HASHED, TWICE INDEPENDENTLY REVIEWED,
+               NOT YET COMMITTED TO MASTER -- presented for Human Principal
+               merge/freeze disposition, not self-authorized.
+  - taxonomy_version:  1.0.0
+  - content_digest:    e86c5fa3e64858bfe29c2a1dde234d69764a9bfe938a8981a59413f401903d7e
+  - ratification:      RATIFIED (Human Principal, 2026-09-05)
+  - enforcement:       core.resource_kind_constraint -- additive, zero modification to
+                       any frozen CR-013 file, independently Fablefy-reviewed: PASS
+  - wiring:            NONE. Not connected to event_ingress.py's production path, any
+                       event source, continuous_cycle.py, a5_gate.py, or A5 in any way.
+```
+
+**H0:** unaffected -- no H0 safety-gate module touched or reopened.
+
+**A5:** unaffected, remains unauthorized. This campaign ends at "frozen, reviewed, presented for merge" -- it does not cross into event-source wiring, A5, planner, or execution, per the Human Principal's own stated final boundary for CR-014.
+
+**Not self-certified.** Both the enforcement module and the content artifact were independently adversarially reviewed by Fablefy (Fable-5, explicit model identity per CR-017), not by the Director alone. The merge/commit decision itself is presented to the Human Principal below, not self-executed.
