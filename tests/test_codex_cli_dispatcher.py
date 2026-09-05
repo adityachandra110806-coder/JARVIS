@@ -445,7 +445,7 @@ def test_real_route_mission_runner_dispatcher_chain(route_env, fake_codex_bin):
         codex_bin=fake_codex_bin, workdir=route_env.workspace, app_root=route_env.app,
         timeout_seconds=10.0,
     )
-    approver = lambda step, reasons: (True, "approved for test")
+    approver = lambda step, reasons: (True, "approved for test", "test-approver")
     health_check = lambda service: True
     ledger = IdempotencyLedger(ledger_path(rt))
     try:

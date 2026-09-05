@@ -72,7 +72,7 @@ Payload (stdin, one JSON object)
       "total_steps": int,             # for next_index()'s bounds check
       "step": {...},                  # the Step dict, exactly as validated
       "approval": {
-        "approved": bool, "note": str,
+        "approved": bool, "note": str, "principal": str | null,
         "step_id": str                # REQUIRED — the canonical
                                        #   step_id_for() value of the step
                                        #   this approval was actually
@@ -234,13 +234,26 @@ class FixedApprover:
     on; it is not a new id scheme. The check happens inside `__call__`
     itself (not only where this class is constructed) so it stays correct
     even if a future caller wires this class up differently.
+
+    `approving_principal` is carried unchanged into the `Approver` result so
+    `MissionRunner` can normalize it, record it as the approval actor, and bind
+    it into the approval digest. `None` is intentional and becomes the explicit
+    `UNKNOWN` marker; this adapter never fabricates a human identity.
     """
 
-    def __init__(self, approved: bool, note: str, bound_step_id: Optional[str], index: int) -> None:
+    def __init__(
+        self,
+        approved: bool,
+        note: str,
+        bound_step_id: Optional[str],
+        index: int,
+        approving_principal: Optional[str],
+    ) -> None:
         self._approved = bool(approved)
         self._note = str(note)
         self._bound_step_id = bound_step_id
         self._index = index
+        self._approving_principal = approving_principal
 
     def __call__(self, step: Step, reasons):
         actual_step_id = step_id_for(step, self._index)
@@ -250,8 +263,8 @@ class FixedApprover:
                 f"step_id={self._bound_step_id!r}, but the step being "
                 f"dispatched resolves to step_id={actual_step_id!r}. "
                 f"Refusing rather than trusting the caller."
-            )
-        return self._approved, self._note
+            ), self._approving_principal
+        return self._approved, self._note, self._approving_principal
 
 
 def build_dispatcher(rt: Any, config: Optional[Dict[str, Any]]) -> CodexCliDispatcher:
@@ -438,7 +451,7 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
     approver = (
         FixedApprover(
             approval["approved"], approval.get("note", ""),
-            approval.get("step_id"), index,
+            approval.get("step_id"), index, approval.get("principal"),
         )
         if approval else None
     )

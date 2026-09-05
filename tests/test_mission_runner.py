@@ -28,7 +28,7 @@ from core.identity import EntityType, IdMode, is_canonical, new_id, validate
 from core.mission_runner import (
     Approver, Dispatcher, DuplicateStepId, HealthCheck, MalformedApproval, MalformedStep,
     MissionRunner, StepStatus, UnsupportedPlanBudget, derive_correlation_id, ledger_path,
-    step_payload,
+    step_payload, UNKNOWN_APPROVING_PRINCIPAL, _approval_binding,
 )
 from core.persistent_recovery_authorizer import RecordRecoveryRetryExhausted
 from core.plan_safety import PlanBudget, PlanRejected, validate_plan_graph
@@ -118,14 +118,15 @@ class CountingDispatcher:
 class CountingApprover:
     """Stands in for a human. Records every time one would have been asked."""
 
-    def __init__(self, answer=True, note="stub operator"):
+    def __init__(self, answer=True, note="stub operator", principal="test-approver"):
         self.calls = []
         self.answer = answer
         self.note = note
+        self.principal = principal
 
     def __call__(self, step, reasons):
         self.calls.append((step.get("action"), list(reasons)))
-        return self.answer, self.note
+        return self.answer, self.note, self.principal
 
 
 def make_step(**kw):
@@ -284,7 +285,7 @@ def test_tier_3_approved_records_approval_then_dispatches_once(rt, ledger, missi
     outcome = report.outcomes[0]
     assert outcome.status is StepStatus.DISPATCHED
     phases = [(r[0], r[1], r[2]) for r in audit_rows(rt, outcome.correlation_id)]
-    assert ("approval", "approve", "operator") in phases
+    assert ("approval", "approve", "test-approver") in phases
     assert [p for p, _, _ in phases] == ["approval", "intent", "authorization", "outcome"]
     assert rt.audit.reconstruct(outcome.correlation_id).status is ActionStatus.SUCCEEDED
 
@@ -324,7 +325,7 @@ def test_mutating_safety_relevant_content_during_approval_blocks_dispatch(
             live_step["verifier"] = "different_verifier"
         else:
             live_step["dependencies_healthy"] = True
-        return True, "approved"
+        return True, "approved", "mutation-test-approver"
 
     runner = MissionRunner(
         rt, mission_id, dispatcher, ledger=ledger, approver=mutates_then_approves
@@ -352,13 +353,68 @@ def test_unmutated_approval_binding_still_dispatches(rt, ledger, mission_id):
     )
     runner = MissionRunner(
         rt, mission_id, dispatcher, ledger=ledger,
-        approver=lambda approved_step, reasons: (True, "approved"),
+        approver=lambda approved_step, reasons: (True, "approved", "test-approver"),
     )
 
     report = runner.run([step])
 
     assert report.outcomes[0].status is StepStatus.DISPATCHED
     assert dispatcher.calls == [step]
+
+
+def test_approval_audit_records_asserted_approving_principal(rt, ledger, mission_id):
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    principal = "alice@example.com"
+    runner = MissionRunner(
+        rt, mission_id, CountingDispatcher(), ledger=ledger,
+        approver=CountingApprover(principal=principal),
+    )
+
+    outcome = runner.run([make_step(risk_tier=3)]).outcomes[0]
+
+    approval = next(
+        row for row in audit_rows(rt, outcome.correlation_id) if row[0] == "approval"
+    )
+    assert approval[2] == principal
+    assert "approval-principal=alice@example.com" in approval[3]
+    assert "approval-binding sha256=" in approval[3]
+
+
+def test_approval_binding_detects_approving_principal_substitution(
+    rt, ledger, mission_id
+):
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    step = make_step(risk_tier=3)
+    runner = MissionRunner(
+        rt, mission_id, CountingDispatcher(), ledger=ledger,
+        approver=CountingApprover(principal="alice@example.com"),
+    )
+
+    outcome = runner.run([step]).outcomes[0]
+    approval = next(
+        row for row in audit_rows(rt, outcome.correlation_id) if row[0] == "approval"
+    )
+    recorded_binding = approval[3].split("approval-binding sha256=", 1)[1].split()[0]
+
+    assert recorded_binding == _approval_binding(step, 3, "alice@example.com")
+    assert recorded_binding != _approval_binding(step, 3, "mallory@example.com")
+
+
+def test_missing_approver_identity_is_recorded_explicitly(rt, ledger, mission_id):
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    runner = MissionRunner(
+        rt, mission_id, CountingDispatcher(), ledger=ledger,
+        approver=CountingApprover(principal=None),
+    )
+
+    outcome = runner.run([make_step(risk_tier=3)]).outcomes[0]
+
+    approval = next(
+        row for row in audit_rows(rt, outcome.correlation_id) if row[0] == "approval"
+    )
+    assert approval[2] == UNKNOWN_APPROVING_PRINCIPAL
+    assert f"approval-principal={UNKNOWN_APPROVING_PRINCIPAL}" in approval[3]
+    assert approval[2] != "operator"
 
 
 @pytest.mark.parametrize("field", ["step_id", "description"])
@@ -373,7 +429,7 @@ def test_presentation_only_mutation_does_not_invalidate_approval(
 
     def updates_presentation_then_approves(live_step, reasons):
         live_step[field] = "updated presentation"
-        return True, "approved"
+        return True, "approved", "presentation-test-approver"
 
     runner = MissionRunner(
         rt, mission_id, dispatcher, ledger=ledger,
@@ -397,7 +453,9 @@ def test_tier_3_denied_dispatches_nothing(rt, ledger, mission_id):
     assert dispatcher.calls == []
     outcome = report.outcomes[0]
     assert outcome.status is StepStatus.DENIED
-    assert ("approval", "deny", "operator") in [(r[0], r[1], r[2]) for r in audit_rows(rt, outcome.correlation_id)]
+    assert ("approval", "deny", "test-approver") in [
+        (r[0], r[1], r[2]) for r in audit_rows(rt, outcome.correlation_id)
+    ]
     assert rt.audit.reconstruct(outcome.correlation_id).status is ActionStatus.DENIED
     # A refused step must not claim an intent it never had.
     assert "intent" not in [r[0] for r in audit_rows(rt, outcome.correlation_id)]
@@ -439,7 +497,7 @@ def test_halt_during_approval_wait_is_observed_before_dispatch(rt, ledger, missi
 
     def halts_then_approves(step, reasons):
         env.halt_file.write_text("")  # operator halts WHILE approval is pending
-        return True, "approved, but the operator halted moments ago"
+        return True, "approved, but the operator halted moments ago", "test-approver"
 
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
                            approver=halts_then_approves)
@@ -463,7 +521,7 @@ def test_autonomy_lowered_during_approval_wait_blocks_execution(rt, ledger, miss
 
     def lowers_autonomy_then_approves(step, reasons):
         operator_sets(rt, AutonomyLevel.OBSERVE)  # operator drops the dial WHILE pending
-        return True, "approved, but the dial was lowered moments ago"
+        return True, "approved, but the dial was lowered moments ago", "test-approver"
 
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
                            approver=lowers_autonomy_then_approves)
@@ -493,7 +551,7 @@ def test_partial_autonomy_drop_during_gate5_wait_blocks_a_tier_2_recovery(
 
     def drops_to_approve_to_act_then_approves(step, reasons):
         operator_sets(authorized_rt, AutonomyLevel.APPROVE_TO_ACT)  # still permits Tier <=1
-        return True, "approved, but the dial was partially lowered moments ago"
+        return True, "approved, but the dial was partially lowered moments ago", "test-approver"
 
     # Deliberately NOT priming the guard: a fresh RecoveryGuard's debounce
     # denial is itself what routes this Tier-2 step through GATE 5's wait,
@@ -529,7 +587,7 @@ def test_recovery_authorization_exhausted_during_approval_wait_blocks_dispatch(
         assert not fresh_decisions[-1].may_act_unattended, (
             "the simulated approval wait did not actually stale the authorization"
         )
-        return True, "approved after the recovery budget was exhausted"
+        return True, "approved after the recovery budget was exhausted", "test-approver"
 
     runner = MissionRunner(
         authorized_rt, mission_id, dispatcher, ledger=ledger,
@@ -561,7 +619,7 @@ def test_recovery_authorization_still_valid_after_approval_wait_dispatches(
         assert approval_decisions[-1].may_act_unattended, (
             "authorization unexpectedly changed during the simulated wait"
         )
-        return True, "approved with the recovery authorization still valid"
+        return True, "approved with the recovery authorization still valid", "test-approver"
 
     runner = MissionRunner(
         authorized_rt, mission_id, dispatcher, ledger=ledger,
@@ -1109,7 +1167,7 @@ def test_dependencies_healthy_mutated_during_approval_cannot_claim_guard_reserva
 
     def flips_dependency_then_approves(live_step, reasons):
         live_step["dependencies_healthy"] = True
-        return True, "approved"
+        return True, "approved", "dependency-test-approver"
 
     runner = MissionRunner(
         authorized_rt, mission_id, dispatcher, ledger=ledger,
@@ -2211,7 +2269,9 @@ def test_approver_must_return_an_explicit_boolean(rt, ledger, mission_id):
     operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
     dispatcher = CountingDispatcher()
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
-                           approver=lambda step, reasons: ("deny", "operator said no"))
+                           approver=lambda step, reasons: (
+                               "deny", "operator said no", "test-approver"
+                           ))
 
     report = runner.run([make_step(risk_tier=3, action="deploy", side_effect_free=False)])
 
@@ -2223,9 +2283,11 @@ def test_malformed_approval_is_raised_for_a_bare_truthy_value(rt, ledger, missio
     from core.mission_runner import MissionRunner as _MR
     operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
     runner = _MR(rt, mission_id, CountingDispatcher(), ledger=ledger,
-                 approver=lambda step, reasons: (1, "truthy but not True"))
+                 approver=lambda step, reasons: (1, "truthy but not True", "test-approver"))
     with pytest.raises(MalformedApproval):
-        runner._ask_approval({"action": "deploy"}, derive_correlation_id(mission_id, "s"), ["r"])
+        runner._ask_approval(
+            {"action": "deploy"}, derive_correlation_id(mission_id, "s"), ["r"], 3
+        )
 
 
 def test_approval_prompt_always_carries_the_authorization_reason(

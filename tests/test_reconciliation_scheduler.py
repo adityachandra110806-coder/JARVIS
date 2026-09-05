@@ -364,7 +364,7 @@ class _CountingDispatcher:
 
 class _AlwaysApprove:
     def __call__(self, step, reasons):
-        return True, "human approved despite any denial reasons"
+        return True, "human approved despite any denial reasons", "test-approver"
 
 
 def _recovery_step(service, risk_tier):

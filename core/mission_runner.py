@@ -217,7 +217,7 @@ class Dispatcher(Protocol):
 class Approver(Protocol):
     """A real human decision. Matches `_ask_approval()`'s only call site:
     `self.approver(step, list(reasons))` — two positional arguments, returns
-    `(approved, note)`.
+    `(approved, note, approving_principal)`.
 
     `reasons` is typed `Sequence[str]` here — the contract an approver
     implementation should accept — even though the runner itself always
@@ -225,7 +225,11 @@ class Approver(Protocol):
     module computed; see the comment at the call site). That remains a
     runtime choice this Protocol does not require or relax.
 
-    The return type says `Tuple[bool, str]`. At runtime this is checked far
+    `approving_principal` is the identity asserted by the approval source.
+    Callers that cannot provide one must return `None`; the runner records that
+    absence explicitly as `UNKNOWN` rather than inventing an operator identity.
+
+    The return type says `Tuple[bool, str, Optional[str]]`. At runtime this is checked far
     more strictly than that: `_ask_approval()` requires the first element to
     be the *literal* `True` or `False` (`bool("deny")` is `True`, and this
     file uses "approve"/"deny" strings everywhere else, which is exactly the
@@ -235,7 +239,9 @@ class Approver(Protocol):
     "redundant" on the strength of this type existing.
     """
 
-    def __call__(self, step: Step, reasons: Sequence[str], /) -> Tuple[bool, str]: ...
+    def __call__(
+        self, step: Step, reasons: Sequence[str], /
+    ) -> Tuple[bool, str, Optional[str]]: ...
 
 
 class HealthCheck(Protocol):
@@ -356,8 +362,42 @@ def _authorization_reason(authorization: Any) -> str:
     return f"recovery authorization: {authorization.reason}"
 
 
-def _approval_binding(step: Step, risk_tier: int) -> str:
-    """Bind the safety-relevant action fields presented for human approval.
+UNKNOWN_APPROVING_PRINCIPAL = "UNKNOWN"
+
+
+def _approval_content(step: Step, risk_tier: int) -> str:
+    """Return a frozen canonical representation of approval-relevant content."""
+    payload = {
+        "action": step.get("action"),
+        "service": step.get("service"),
+        "write_paths": list(write_paths_of(step)),
+        "args": step.get("args"),
+        "effective_risk_tier": risk_tier,
+        "side_effect_free": bool(step.get("side_effect_free", False)),
+        "verifier": step.get("verifier"),
+        "dependencies_healthy": bool(step.get("dependencies_healthy", False)),
+    }
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    )
+
+
+def _approval_binding_from_content(content: str, approving_principal: str) -> str:
+    """Bind frozen action content and its approving principal in one digest."""
+    encoded = json.dumps(
+        {
+            "approval_content": json.loads(content),
+            "approving_principal": approving_principal,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _approval_binding(step: Step, risk_tier: int, approving_principal: str) -> str:
+    """Bind safety-relevant action fields and the approving principal.
 
     Deliberately excludes `step_id` and `description`: `step_id_for()` is
     captured into an immutable local before this is ever computed (GATE 4),
@@ -380,20 +420,9 @@ def _approval_binding(step: Step, risk_tier: int) -> str:
     below, so it still blocks dispatch even though GATE 5 itself may act on
     the stale value first).
     """
-    payload = {
-        "action": step.get("action"),
-        "service": step.get("service"),
-        "write_paths": list(write_paths_of(step)),
-        "args": step.get("args"),
-        "effective_risk_tier": risk_tier,
-        "side_effect_free": bool(step.get("side_effect_free", False)),
-        "verifier": step.get("verifier"),
-        "dependencies_healthy": bool(step.get("dependencies_healthy", False)),
-    }
-    encoded = json.dumps(
-        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    return _approval_binding_from_content(
+        _approval_content(step, risk_tier), approving_principal
+    )
 
 
 def _is_int(value: Any) -> bool:
@@ -958,9 +987,10 @@ class MissionRunner:
         # GATE 4 — human approval for the Tier 3 band, after every
         # unconditional gate has already had its say.
         reasons_shown: List[str] = []
-        approval_binding: Optional[str] = None
+        approval_bindings: List[Tuple[str, str]] = []
         if needs_human_approval:
-            approval_binding = _approval_binding(step, risk_tier)
+            approval_content = _approval_content(step, risk_tier)
+            content_binding = hashlib.sha256(approval_content.encode("utf-8")).hexdigest()
             reasons = [f"tier {risk_tier} requires explicit human approval at any autonomy level"]
             if authorization is not None and risk_tier > declared_tier:
                 # Tell the human WHY the tier is what it is, not what the plan
@@ -980,14 +1010,17 @@ class MissionRunner:
                 # that it is outside the permitted recovery window. An approval
                 # must cover the actual reason approval is required.
                 reasons.append(_authorization_reason(authorization))
-            reasons.append(f"approval-content binding sha256={approval_binding[:16]}")
+            reasons.append(f"approval-content binding sha256={content_binding[:16]}")
             reasons_shown = list(reasons)
-            approved, why = self._ask_approval(step, correlation_id, reasons)
+            approved, why, principal, approval_binding = self._ask_approval(
+                step, correlation_id, reasons, risk_tier
+            )
             if not approved:
                 return self._refuse(
                     index, step_id, correlation_id, StepStatus.DENIED,
                     f"tier {risk_tier} approval refused: {why}", risk_tier=risk_tier,
                 )
+            approval_bindings.append((principal, approval_binding))
 
         # GATE 5 — recovery gates. The authorizer's verdict is the one already
         # obtained at GATE 1b; asking twice could straddle a blast-radius window
@@ -1016,17 +1049,20 @@ class MissionRunner:
                 approval_reasons.append(authorization_reason)
 
             if approval_reasons:
-                if approval_binding is None:
-                    approval_binding = _approval_binding(step, risk_tier)
+                approval_content = _approval_content(step, risk_tier)
+                content_binding = hashlib.sha256(approval_content.encode("utf-8")).hexdigest()
                 approval_reasons.append(
-                    f"approval-content binding sha256={approval_binding[:16]}"
+                    f"approval-content binding sha256={content_binding[:16]}"
                 )
-                approved, why = self._ask_approval(step, correlation_id, approval_reasons)
+                approved, why, principal, approval_binding = self._ask_approval(
+                    step, correlation_id, approval_reasons, risk_tier
+                )
                 if not approved:
                     return self._refuse(
                         index, step_id, correlation_id, StepStatus.DENIED,
                         f"recovery approval refused: {why}", risk_tier=risk_tier,
                     )
+                approval_bindings.append((principal, approval_binding))
 
             if self.health_check is None:
                 # `end_attempt()` must be given the post-action health check.
@@ -1115,8 +1151,8 @@ class MissionRunner:
                     risk_tier=max(risk_tier, fresh_authorization.risk_tier),
                 )
 
-        if approval_binding is not None:
-            current_binding = _approval_binding(step, risk_tier)
+        for approving_principal, approval_binding in approval_bindings:
+            current_binding = _approval_binding(step, risk_tier, approving_principal)
             if current_binding != approval_binding:
                 return self._refuse(
                     index, step_id, correlation_id, StepStatus.BLOCKED,
@@ -1517,9 +1553,10 @@ class MissionRunner:
         return self._guards[service]
 
     def _ask_approval(
-        self, step: Step, correlation_id: str, reasons: List[str]
-    ) -> Tuple[bool, str]:
+        self, step: Step, correlation_id: str, reasons: List[str], risk_tier: int
+    ) -> Tuple[bool, str, str, str]:
         """Consult the injected human approver and record what they said."""
+        approval_content = _approval_content(step, risk_tier)
         if self.approver is None:
             reason = (
                 "no approver configured; absence is not consent: "
@@ -1528,9 +1565,13 @@ class MissionRunner:
             self.rt.audit.record_approval(
                 correlation_id, decision="deny", reason=reason, actor=self.actor
             )
-            return False, reason
+            binding = _approval_binding_from_content(
+                approval_content, UNKNOWN_APPROVING_PRINCIPAL
+            )
+            return False, reason, UNKNOWN_APPROVING_PRINCIPAL, binding
 
-        # One shape: (approved: bool, note: str). A malformed approver raises
+        # One shape: (approved: bool, note: str, approving_principal: Optional[str]).
+        # A malformed approver raises
         # here, before any approval row is written, and the caller's fail-closed
         # handler turns that into a BLOCKED step rather than a dispatch.
         #
@@ -1540,26 +1581,48 @@ class MissionRunner:
         # is True, which would turn an explicit refusal into a dispatch. Only
         # the literal True approves; every other shape fails closed.
         #
-        # The `Approver` Protocol declares `-> Tuple[bool, str]`, but this repo
+        # The `Approver` Protocol declares `-> Tuple[bool, str, Optional[str]]`, but this repo
         # has no type checker configured anywhere, so nothing verifies a real
         # approver actually returns that at runtime — the check below is what
         # does. Do not delete it as "redundant" because the Protocol says so.
-        approved_raw, note = self.approver(step, list(reasons))
+        response = self.approver(step, list(reasons))
+        if not isinstance(response, tuple) or len(response) != 3:
+            raise MalformedApproval(
+                "approver must return exactly "
+                "(approved: bool, note: str, approving_principal: Optional[str])"
+            )
+        approved_raw, note, principal_raw = response
         if approved_raw is not True and approved_raw is not False:
             raise MalformedApproval(
                 f"approver returned {approved_raw!r} for the approved flag; it must be "
                 f"exactly True or False. Refusing to guess what a non-boolean means."
             )
+        if principal_raw is not None and not isinstance(principal_raw, str):
+            raise MalformedApproval(
+                "approver returned a non-string approving principal; it must be a "
+                "string or None when identity is unavailable"
+            )
+        approving_principal = (
+            principal_raw.strip()
+            if isinstance(principal_raw, str) and principal_raw.strip()
+            else UNKNOWN_APPROVING_PRINCIPAL
+        )
         approved, note = approved_raw is True, str(note)
-        reason = f"{'; '.join(reasons)}{(' | ' + note) if note else ''}"
-        # actor="operator" only when a real approver was consulted.
+        approval_binding = _approval_binding_from_content(
+            approval_content, approving_principal
+        )
+        provenance = (
+            f"approval-principal={approving_principal}; "
+            f"approval-binding sha256={approval_binding}"
+        )
+        reason = f"{'; '.join(reasons)}; {provenance}{(' | ' + note) if note else ''}"
         self.rt.audit.record_approval(
             correlation_id,
             decision="approve" if approved else "deny",
             reason=reason,
-            actor="operator",
+            actor=approving_principal,
         )
-        return approved, reason
+        return approved, reason, approving_principal, approval_binding
 
     def _refuse(
         self,

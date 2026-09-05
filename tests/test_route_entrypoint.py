@@ -275,13 +275,17 @@ def test_tier3_step_dispatches_with_pre_obtained_approval(rt, env, fake_codex_bi
               "side_effect_free": False},
         approval={
             "approved": True, "note": "operator said yes in AskUserQuestion",
-            "step_id": "s1",
+            "step_id": "s1", "principal": "route-test-operator",
         },
     )
     result = run_one_step(payload, rt=rt)
 
     assert result["dispatched"] is True
     assert result["status"] == StepStatus.DISPATCHED.value
+    approval_actor = rt.audit.conn.execute(
+        "SELECT actor FROM audit_log WHERE phase = 'approval'"
+    ).fetchone()[0]
+    assert approval_actor == "route-test-operator"
 
 
 def test_tier3_step_denied_when_approval_step_id_mismatches(rt, env, fake_codex_bin):
@@ -504,23 +508,29 @@ def test_next_index_matches_public_helper(rt, env, fake_codex_bin):
 # ------------------------------------------------------------------ FixedApprover / build_dispatcher
 
 def test_fixed_approver_returns_exactly_the_precomputed_decision_when_step_id_matches():
-    approver = FixedApprover(True, "human said yes", "s1", 0)
-    assert approver({"action": "x", "step_id": "s1"}, ["reason"]) == (True, "human said yes")
-    approver2 = FixedApprover(False, "human said no", "s1", 0)
-    assert approver2({"action": "x", "step_id": "s1"}, ["reason"]) == (False, "human said no")
+    approver = FixedApprover(True, "human said yes", "s1", 0, "alice@example.com")
+    assert approver({"action": "x", "step_id": "s1"}, ["reason"]) == (
+        True, "human said yes", "alice@example.com"
+    )
+    approver2 = FixedApprover(False, "human said no", "s1", 0, "alice@example.com")
+    assert approver2({"action": "x", "step_id": "s1"}, ["reason"]) == (
+        False, "human said no", "alice@example.com"
+    )
 
 
 def test_fixed_approver_refuses_on_step_id_mismatch():
-    approver = FixedApprover(True, "human said yes", "s1", 0)
-    approved, note = approver({"action": "x", "step_id": "s2"}, ["reason"])
+    approver = FixedApprover(True, "human said yes", "s1", 0, "alice@example.com")
+    approved, note, principal = approver({"action": "x", "step_id": "s2"}, ["reason"])
     assert approved is False
     assert "mismatch" in note
+    assert principal == "alice@example.com"
 
 
 def test_fixed_approver_refuses_when_bound_step_id_is_none():
-    approver = FixedApprover(True, "human said yes", None, 0)
-    approved, note = approver({"action": "x", "step_id": "s1"}, ["reason"])
+    approver = FixedApprover(True, "human said yes", None, 0, "alice@example.com")
+    approved, note, principal = approver({"action": "x", "step_id": "s1"}, ["reason"])
     assert approved is False
+    assert principal == "alice@example.com"
 
 
 def test_build_dispatcher_uses_runtime_paths_never_step_data(rt, env):

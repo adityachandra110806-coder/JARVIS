@@ -87,7 +87,11 @@ def _demo_approver(step: Dict[str, Any], reasons: List[str]):
     is the real production path and never uses this — it binds a
     pre-obtained decision via `FixedApprover`, keyed to the exact step it
     was obtained for."""
-    return True, "approved by campaign-demo operator (throwaway runtime only, see _demo_approver docstring)"
+    return (
+        True,
+        "approved by campaign-demo operator (throwaway runtime only, see _demo_approver docstring)",
+        "campaign-demo-operator",
+    )
 
 
 def run_project(

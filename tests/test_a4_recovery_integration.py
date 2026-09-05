@@ -233,7 +233,9 @@ def test_forbidden_service_cannot_be_recovered_even_at_full_autonomy(
     runner = MissionRunner(
         rt, mission_id, lambda step: spying_executor(step.get("action"), step["service"]),
         ledger=ledger, health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin),
-        approver=lambda step, reasons: (True, "operator says yes to everything"),
+        approver=lambda step, reasons: (
+            True, "operator says yes to everything", "integration-test-approver"
+        ),
     )
     outcome = runner.run_step(recovery_step("restart", "database", risk_tier=1))
 
