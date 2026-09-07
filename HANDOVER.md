@@ -10136,3 +10136,50 @@ CR-015 Phase 4 status: IMPLEMENTED, INDEPENDENTLY VERIFIED, TWICE FABLEFY-REVIEW
 With CR-015 Phase 4 blocked purely on the merge decision, the frontier was reconstructed rather than assumed exhausted: `NOT_DONE_YET.md`'s open findings and `.campaign/decisions/INDEX.md` were re-read in full. Every other active thread in this repository's governance history is independently confirmed CLOSED as of this entry: H0 (all five gates, certified/accepted with disclosed limitations, per SS92-related entries), CR-013 (event-ingress/event-instance architecture, merged `11ddb5e`), CR-014 (taxonomy content + resource_kind enforcement, merged `931ed4a`, closed `ac81900`), and the earlier `a5-campaign` thread (`CR-001-DEC-1` through `CR-022-DEC-1`, checker implementation through the directory-escape test-suite finding, closed at `7caa86d`). No other independently-authorized, not-yet-executed work item was found. Every remaining item in `NOT_DONE_YET.md` (Volume I specs, Event Bus, Agent/Tool Registry, Audit & Approval Log schema, permission model, World Model, etc.) would each require a fresh scoping/authorization decision from the Human Principal -- none is a small bounded task executable under an existing authorization, and none is picked up here on that basis.
 
 **Honest stasis: CR-015's merge decision is the sole open item, and it is a genuine authorization boundary, not a self-resolvable one.** No further autonomous implementation work is authorized without either (a) a Human Principal merge ruling on CR-015, or (b) a new Human Principal campaign authorization scoping a different next target.
+
+### 95.6 -- Human Principal ruling: CR-015 merge authorized and executed. CR-015 Phase 4 CLOSED.
+
+**Explicitly a Human Principal authorization, not self-inferred, not a Council ruling.** The Human Principal explicitly authorized merging the fully verified, twice-Fablefy-passed CR-015 observation-source layer, directing: a final clean status/scope check before merging; only the authorized CR-015 changes included; no modification to any frozen file; no wiring into A5/continuous-cycle/planner/execution; commit and merge; then verify the resulting master state and report the commit/merge hash, final test status, and any residual artifacts or issues.
+
+**Separately, for this session only**, the Human Principal delegated any *further* Human-Principal-authorization-requiring step to "the genuine ChatGPT Council," whose actual ruling (never fabricated, simulated, inferred, or self-generated) would be the sole substitute for direct authorization -- with an explicit instruction to stop and report the authorization as unavailable if no genuine Council mechanism or actual ruling exists. **Disclosure: no genuine Council mechanism is available in this environment**, consistent with every prior disclosure in this record (`CR-017-DEC-1` and this section's own 95.4 disclosure). The tools actually available -- Codex CLI (a real, separate OpenAI/ChatGPT-authenticated coding tool) and Fablefy (a real, separate Fable-model reviewer) -- are an implementation tool and a code reviewer respectively, not a deliberative governance body, and were not invoked as a substitute authority. This delegation was not exercised: the CR-015 merge itself was already directly, explicitly authorized by the Human Principal, so no further authorization-requiring boundary arose during execution. Per the Human Principal's own instruction, any such boundary reached in this session would be reported as "authorization unavailable" rather than resolved via a fabricated ruling.
+
+**Execution:**
+1. Final clean status/scope check (main repo and worktree): worktree HEAD unchanged (`ac81900`), only the two expected untracked files present (plus the previously-disclosed, permission-locked `.cr015-test-tmp/` scratch directory, worktree-only, never copied into the main repo); frozen-file diff empty across all sixteen named frozen/gate files; repo-wide wiring grep clean.
+2. Committed the pre-merge governance record first, isolated from the code change: `HANDOVER.md` (this section's 95.1-95.5) staged and committed alone at **`6746d6d`**.
+3. Hash-verified the two reviewed artifacts in the worktree (`core/observation_sources.py` = `98fbba2a...42d68d5`, `tests/test_observation_sources.py` = `faad8b3f...04a6`), copied them into the main repo, re-hashed -- identical.
+4. Ran the targeted suite (new file + five frozen CR-013/CR-014 boundary files) against the actual merge candidate in the main repo, pre-commit: **216/216 passed**. Re-confirmed frozen-file diff empty and wiring grep clean against the merge candidate specifically (not just the worktree).
+5. Staged narrowly (exactly the two files, no `git add .`), committed at **`e7598f2a0f5ccccbb3793e30e5793e259ef21b8c`**.
+6. Post-commit hash re-verification: both files byte-identical to their pre-commit hashes -- no alteration occurred during commit.
+7. Full repo-wide hermetic regression against the actual committed `master` state: **1089 passed, 2 skipped, 5 deselected, 2 warnings, exit 0** -- identical to the pre-merge full-suite count from the worktree (SS95.4's post-remediation re-run), confirming the verified state and the merged state are the same state.
+
+```
+CR-015 PHASE 4 CLOSURE CONDITION -- ALL SATISFIED:
+  IMPLEMENTED            -- core/observation_sources.py, tests/test_observation_sources.py
+  INDEPENDENTLY VERIFIED  -- Director (repo-wide regression, hash checks, frozen-file diffs,
+                            wiring grep, AST import/vocabulary scans), twice
+  INDEPENDENTLY REVIEWED  -- Fablefy (Fable-5): round 1 PASS WITH FINDINGS, round 2 PASS
+                            after narrow remediation
+  HUMAN-AUTHORIZED (MERGE) -- explicit Human Principal merge authorization
+  COUNCIL DELEGATION       -- offered for this session only; not exercised (no boundary
+                            requiring it arose); no genuine Council mechanism exists and
+                            none was fabricated
+  REGRESSION-VERIFIED     -- 1089 passed, 2 skipped, 5 deselected, exit 0 (pre- and
+                            post-commit, identical)
+  HANDOVER COMMIT         -- 6746d6d (pre-merge governance record)
+  MERGE COMMIT            -- e7598f2a0f5ccccbb3793e30e5793e259ef21b8c
+  MASTER HEAD (post-merge) -- e7598f2a0f5ccccbb3793e30e5793e259ef21b8c
+  GOVERNANCE RECORD CLOSED -- this entry
+
+CR-015 PHASE 4 STATUS: CLOSED. MERGED TO MASTER.
+```
+
+**Residual artifacts/issues, disclosed:**
+- The isolated worktree `.worktrees/cr015-observation-sources` (branch `cr015-observation-sources-worktree`) still exists on disk, now behind `master`; it was not deleted, consistent with this campaign's established practice of leaving completed worktrees in place rather than pruning them. It contains the same permission-locked `.cr015-test-tmp/` scratch directory noted in 95.4 (Windows Codex sandbox residue, untracked, never affected the main repo).
+- The main repository's working tree separately carries a large number of pre-existing, permission-locked `.pytest_tmp_*`/`.action01_pytest_tmp*` scratch directories and a `codex` directory, all present and untracked since before this session began (visible in this session's opening `git status`) -- unrelated to CR-015, not created or touched by this campaign, not investigated or removed here (out of scope for a narrow merge action).
+- No other residual issue found. `git status` on the main repository, filtered of the above pre-existing artifacts, is clean.
+
+**H0:** unaffected -- no H0 safety-gate module touched, reopened, or reinterpreted.
+
+**A5:** unaffected, remains unauthorized. The merged module has zero callers, zero wiring into `continuous_cycle.py`/`a5_gate.py`/any A5 path, and terminates strictly at `IngressResult`. Connecting it to any real event source, planner, or execution path remains a separate, not-yet-authorized decision.
+
+**Next authorized campaign action:** none. With CR-015 Phase 4 now merged, every active governance thread in this repository (H0, the earlier a5-campaign, CR-013, CR-014, CR-015) is CLOSED. Any further work requires a new Human Principal campaign authorization scoping the next target.
