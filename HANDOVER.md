@@ -10315,3 +10315,44 @@ Per Council ruling (DECISION_ID CR30-7D9A), a read-only investigation (no file m
 **Per Council's explicit instruction, the already-merged retrospective document itself was NOT reopened or edited** -- its Caveat 1 remains an accurate statement of what was unresolved *at the time it was written*; this addendum is where the subsequent resolution lives. Caveat 2 (live-wiring status) remains genuinely open, unaffected by this addendum -- "no caller found" was already disclosed and remains the full extent of what's known.
 
 **No file outside `HANDOVER.md` was modified in this addendum.** H0/A5 unaffected. No new authorized campaign action decided.
+
+## SS99 -- B-2 Tool/Agent Registry (Option D): implementation, decision-record remediation, merged
+
+Direct continuation of SS97's open item ("C-4/B-2 design-option selection... remain open"). The Human Principal selected Option D for B-2 in-session ("do B-2", then "currently leaning Option D" embedded in a longer free-text answer -- see `campaigns/B2-tool-registry/HUMAN-PRINCIPAL-DEC-1.md` for full, line-numbered transcript provenance of both).
+
+**Implementation:** isolated worktree `.worktrees/b2-implementation` (branch `b2-implementation-worktree`, HEAD `3980783`, same baseline as SS98.1). First commission (via the `codex:codex-rescue` subagent wrapper) stalled with zero files written -- diagnosed via `Get-CimInstance Win32_Process` showing the worker process alive with no child `codex.exe`, matching a stall pattern seen twice earlier this session; cancelled and re-commissioned via a direct `codex exec -m gpt-6-astra -s workspace-write` call, bypassing the wrapper, which completed cleanly.
+
+Delivered exactly four files: `core/tool_registry.py` (new -- a frozen `MappingProxyType` of `NamedTuple` entries, 15 actions matching `capabilities/local_dispatcher.py`'s `_ALLOWED_ACTIONS`, with `risk_tier` populated only for the 4 already-decided actions per F-C2-3/F-C9-6 and explicitly `None` for the other 11); a 20-line targeted diff to `core/mission_runner.py`'s `validate_step()` (one new import, one new consistency check, one docstring line); and two test files (`tests/test_tool_registry.py` new, `tests/test_mission_runner.py` +78 lines appended).
+
+**Independent Director verification** (not the implementer's self-report): full diff read line-by-line; `known_risk_tier()` traced to confirm it cannot raise on off-contract input; the new `validate_step()` check traced to confirm it runs strictly after the pre-existing `risk_tier` shape/type checks and fires only when action+tier are both present, the action is one of the 4 decided registry entries, and the values conflict; 225/225 tests in the two touched test files independently re-run and passed; a full repo-wide `pytest -q` independently re-executed (not merely trusting the implementer's run) and every failing test's traceback individually read to confirm root cause.
+
+**Genuine safety-relevant finding, disclosed and explicitly left open, not fixed here:** the full-suite run surfaced that the new consistency check correctly rejects 5 pre-existing test cases, tracing to 4 distinct flawed step-declarations -- 3 are stale test fixtures (`tests/test_mission_runner.py:2480`, `capabilities/tests/test_demo_harness.py:81` and `:208`, all declaring `run_python`/`schedule_task` at `risk_tier: 1` as incidental filler in unrelated test scenarios), but the 4th is real, already-merged **product** code: `capabilities/reflection.py:65-66`'s self-improvement loop constructs a `run_python` step at `risk_tier: 1` against the recorded `risk_tier: 3` (F-C2-3) -- the same defect class `capabilities/demo_harness.py`'s own docstring (lines 484-490) documents as a previously-caught, Council-reviewed bug for `delete_file`. Per `CLAUDE.md`, Tier 3 actions must never dispatch unattended; this mistier means `reflection.py`'s `run_python` step would not receive that gating. Disclosed directly to the Human Principal in-session; **not remediated by this merge** -- `capabilities/reflection.py` and the three stale fixtures are untouched, and this remains a distinct, open, not-yet-authorized remediation item.
+
+**Review chain:**
+- **Fablefy round 1 (implementation):** verdict FAIL -- not for code quality (found correct, well-tested, correctly scoped, zero drive-by changes) but because `campaigns/B2-tool-registry/G0-design.md` itself states no option is authorized ("Proceeding to actual implementation requires a separate, explicit authorization") and no durable, git-tracked record existed selecting Option D anywhere in this repository (`.campaign/decisions/`, `HANDOVER.md`), contrary to this repository's established practice of every CR/A5 cycle beginning from a recorded decision.
+- **Remediation:** `campaigns/B2-tool-registry/HUMAN-PRINCIPAL-DEC-1.md` added, quoting the Human Principal's actual authorization verbatim with exact transcript line numbers/timestamps (session `33e31484-a5f3-4301-9b63-e09cfdd8a2b2.jsonl`, lines 6130/6142/6730), including an explicit new `AskUserQuestion` confirmation obtained specifically because the original "currently leaning Option D" phrasing was judged too tentative to rely on alone.
+- **Fablefy round 2 (the decision record itself):** verdict PASS WITH FINDINGS. Verified all three quotations byte-exact against the raw transcript (via direct JSON parse, not string-matching), confirmed the record's own honesty framing held up, and cross-checked the record's characterization of two prior Council rulings (`B2-D-7C38`, `B2-R39-7D4C`) against their actual raw logs, finding both accurately represented. Three non-blocking findings -- a self-referential "(Recommended)" label on the confirmation question, an overly-narrow characterization of round 1's FAIL rationale, and a filename (`CR-DEC-1.md`) close enough to the genuine `.campaign/decisions/CR-NNN-DEC-1.md` Council-ruling pattern to risk misreading -- all remediated before merge (file renamed to `HUMAN-PRINCIPAL-DEC-1.md`, `DECISION_ID` updated to `B2-TOOL-REGISTRY-HP-DEC-1`, both findings disclosed in the record's own text rather than silently fixed).
+
+**Merge:** Council ruling (DECISION_ID `B2-MRG-7C94`), invoked under the same session-scoped merge-authority delegation established in SS97.2, APPROVE, conditioned on the Director independently verifying (before merging) that the delegation still applied this session, the starting HEAD/clean-master state, the exact five-file scope, and that all review remediations were genuinely incorporated -- all independently verified. **Merged at `543a706`.** Post-commit hash re-verified identical to the pre-commit, twice-reviewed source for all five files.
+
+```
+SS99 status:
+  core/tool_registry.py                    -- new, merged
+  core/mission_runner.py                   -- +20/-0, merged
+  tests/test_tool_registry.py              -- new, merged
+  tests/test_mission_runner.py             -- +78/-0, merged
+  campaigns/B2-tool-registry/
+    HUMAN-PRINCIPAL-DEC-1.md               -- new, merged
+  Committed-state full regression:  1177 passed, 5 failed, 8 skipped, 5 deselected
+                                     (all 5 failures = the disclosed pre-existing mistier
+                                     rejections above; independently re-run against the
+                                     actual post-commit master state, not the worktree)
+  capabilities/reflection.py mistier finding: OPEN, disclosed, not remediated --
+                                     requires its own future authorization
+  No implementation, no A5 activation, no execution-path wiring beyond the
+    validate_step() consistency check occurred in this section.
+```
+
+**H0:** unaffected. **A5:** unaffected, remains unauthorized -- nothing in this section wires into `core/continuous_cycle.py`, `core/a5_gate.py`, `core/coordinator.py`, `core/executor.py`, or `core/route_entrypoint.py`.
+
+**Next authorized campaign action:** none decided. The `capabilities/reflection.py` mistier finding needs its own disposition (fix now under a new scope, defer, or something else -- explicitly the Human Principal's call, not decided here). C-4 objection-category content authorship, F-2/G-1 scoping, and applying the retrospective document's six draft `DECISION_RECORD` texts to source files all remain open, each requiring its own future authorization.
