@@ -63,6 +63,16 @@ The H0 modules implement five cooperating subsystems. All are **fail-closed**: a
 
 - **InterpreterTrace** (`tools/interpreter_trace.py`): AST-based taint tracing — detects if model-chosen values can reach `subprocess`, `eval`, `exec`, SQL, filesystem, or deserialization. Reports `CRITICAL` and `HIGH` findings.
 
+### A0–A5 Mission-Authorization Pipeline (built and reviewed, not activated)
+
+Beyond the five H0 gates, this repository also contains a separately-governed mission-authorization pipeline (`core/decision_ledger.py` [A0] → `core/objective_selector.py` [A1] → `core/a5_gate.py` [A5 eligibility] → `core/planner.py` [A2] → `core/executor.py` [A3] → `core/coordinator.py` [sequencing]), plus supporting durable-state modules (`core/campaign_state.py`, `core/campaign_registration.py`, `core/reconciliation_sweep.py`, `core/eligibility_streak.py`, `core/persistent_recovery_authorizer.py`). Each was implemented and independently adversarially reviewed under a distinct governance record in `campaigns/` (design docs as `G0-design*.md`, independent reviews as `G1-review*.md`, e.g. `campaigns/A5-continuous-cycle/`).
+
+**This pipeline exists as reviewed, tested, merged code — it is not an active autonomous system.** `core/continuous_cycle.py`'s own docstring states this explicitly: *"A5 §6 Continuous-Cycle Driver: IMPLEMENTATION AUTHORIZED. A5 overall: PARTIALLY AUTHORIZED — §6 ONLY."* Full A5 activation, AUTHORITY-stage redesign, planner-outcome mapping, and the event-class taxonomy's connection to this pipeline all remain separately, not-yet-authorized decisions — implementation existence is not operational authorization. See `HANDOVER.md` and the relevant `campaigns/*/` subdirectory for the full governance record of any specific module before modifying it.
+
+### Product Capabilities Layer (`capabilities/`)
+
+A separate "Product Tier-1" campaign (dated 2026-08-21) added ~16 numbered capability modules under `capabilities/` (documents, image/video understanding, voice, scheduling, smart-home, security-assistant, messaging, cross-device sync, deployment, reflection, research, product memory, and a `LocalDispatcher`/`demo_harness` pair reaching real execution through the H0 gate sequence without depending on the Codex CLI dispatcher). Each module follows the same honest-disclosure convention as the rest of this repository: unavailable hardware/credentials (no microphone, no vision-model API key, no smart-home hub, no authenticated WhatsApp session, etc.) are recorded as real, named gaps rather than simulated or assumed away.
+
 ### Key Design Principles
 
 - **Asymmetric permissions**: Daemon can only lower autonomy and trip the kill switch. Raising autonomy or arming requires an operator.
@@ -92,12 +102,10 @@ Databases are SQLite3 at `/srv/jarvis/data/jarvis_*.db`. Target OS is Ubuntu 24.
 
 ## Status and Known Gaps
 
-These modules are delivered but **not yet integrated** into the Phase 4 build. Key open items (from `NOT_DONE_YET.md`):
+These modules are delivered but **not yet integrated** into the Phase 4 build. `NOT_DONE_YET.md` is a 30-item audit dated 2026-08-13, predating the H0 gates, the A0–A5 pipeline, and the capabilities layer described above. A 2026-09-08 reconciliation pass against actual current source (see `HANDOVER.md` SS95-adjacent entries) found:
 
-- The Phase 4 build uses SQLite; the canonical spec calls for PostgreSQL (undocumented deviation)
-- Volume I (five Fixed specifications) is unwritten
-- No evaluation harness exists to compare planner quality
-- Local inference (Ollama/GGUF) is not operational
-- Five of six memory types are missing (procedural only today)
+- **Confirmed resolved by direct code inspection**: no kill switch (now `core/safety.py`'s `KillSwitch`), no autonomy dial (now `core/autonomy.py`'s `AutonomyDial`), the undecided daemon-recovery-vs-Tier-3-approval question (now resolved via a root-controlled pre-authorized-service environment variable plus blast-radius limiting), undefined audit-log immutability (now SHA-256 hash-chained with watermark tamper detection — tamper-*evident*, not tamper-*proof* at the OS level), and untested self-scope-expansion (now covered by `ScopeGuard`'s tested governance-file write/symlink/hardlink blocking plus `core/planner.py`'s type-level-immutable `AuthorityEnvelope`).
+- **Revised, not fully resolved**: five/six memory types missing (capabilities/product_memory.py adds one additional, product-layer memory type distinct from H0's own state — still short of all six); no evaluation harness (capabilities/reflection.py implements an adjacent self-improvement loop, not a multi-provider scoring harness); no Event Bus (superseded by a different Dispatcher/Coordinator/DecisionLedger design, not literally built); no Tool/Agent Registry (still appears genuinely absent).
+- **Still unverified** (not reconciled against current state as of this note): the remaining ~20 items, including the SQLite-vs-PostgreSQL deviation, Volume I specifications, local inference (Ollama/GGUF) operability, and a "disagree loudly" dissent-recording mechanism (searched for, not found, but not exhaustively ruled out).
 
-See `HARDWARE_RUNBOOK.md` for the 15-stage deployment sequence and `NOT_DONE_YET.md` for the full 30-item audit finding list.
+See `HARDWARE_RUNBOOK.md` for the 15-stage deployment sequence and `NOT_DONE_YET.md` for the original 30-item audit finding list (treat its individual verdicts as superseded wherever this section says otherwise).
