@@ -126,6 +126,7 @@ from core.identity import CROCKFORD_ALPHABET, ID_LENGTH, EntityType, IdMode, val
 from core.plan_safety import PlanBudget
 from core.recovery_authorization import RecoveryVerdict
 from core.safety import SystemHalted
+from core.tool_registry import known_risk_tier
 from infrastructure.guards import RecoveryGuard, RecoveryInFlight
 from security.scope_guard import ScopeViolation
 
@@ -441,6 +442,9 @@ def validate_step(step: Any, index: int) -> None:
     defaults for those. What is rejected is a key that is PRESENT and the wrong
     shape, because that is the case where a gate reads it and acts on a value
     that does not mean what it appears to mean.
+
+    Also rejects a declared action/tier conflict with core/tool_registry.py's
+    independently recorded tier; missing fields and undeclared tiers add no check.
     """
     where = f"step {index}"
     if not isinstance(step, dict):
@@ -465,6 +469,22 @@ def validate_step(step: Any, index: int) -> None:
         raise MalformedStep(
             f"{where}: risk_tier must not be negative, got {step['risk_tier']!r}. "
             f"A negative tier compares as less dangerous than Tier 0."
+        )
+
+    if (
+        "action" in step
+        and "risk_tier" in step
+        and (registry_tier := known_risk_tier(step["action"])) is not None
+        and step["risk_tier"] != registry_tier
+    ):
+        decision = "F-C2-3" if step["action"] == "run_python" else "F-C9-6"
+        raise MalformedStep(
+            f"{where}: action {step['action']!r} self-declared risk_tier="
+            f"{step['risk_tier']} conflicts with independently-recorded risk_tier="
+            f"{registry_tier} in the tool registry, established by "
+            f"capabilities/local_dispatcher.py DECISION_RECORD ({decision}). "
+            f"A step's own claim must not contradict the recorded action tier "
+            f"that the safety gates rely on."
         )
 
     # `service` marks a step as a recovery action by PRESENCE, per this module's

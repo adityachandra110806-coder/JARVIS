@@ -2406,3 +2406,81 @@ def test_step_protocol_signatures_match_the_real_call_sites():
         f"a Protocol's declared arity no longer matches its real call site: "
         f"call sites={actual_arity}, Protocol __call__ arity={protocol_arity}"
     )
+
+
+# B-2: action-tier consistency at the dispatcher-independent schema boundary.
+
+@pytest.mark.parametrize("action, tier", [
+    ("run_python", 3), ("schedule_task", 3),
+    ("unschedule_task", 1), ("check_task_exists", 1),
+])
+def test_validate_step_accepts_registry_tier(action, tier):
+    from core.mission_runner import validate_step
+
+    validate_step({"action": action, "risk_tier": tier}, 0)
+
+
+@pytest.mark.parametrize("action, tier, decision", [
+    ("run_python", 3, "F-C2-3"), ("schedule_task", 3, "F-C9-6"),
+    ("unschedule_task", 1, "F-C9-6"), ("check_task_exists", 1, "F-C9-6"),
+])
+@pytest.mark.parametrize("declared", [0, 2, 4])
+def test_validate_step_rejects_registry_conflict(action, tier, decision, declared):
+    from core.mission_runner import validate_step
+
+    with pytest.raises(MalformedStep) as exc:
+        validate_step({"action": action, "risk_tier": declared}, 7)
+    message = str(exc.value)
+    assert "step 7" in message and action in message
+    assert f"self-declared risk_tier={declared}" in message
+    assert f"independently-recorded risk_tier={tier}" in message
+    assert "capabilities/local_dispatcher.py DECISION_RECORD" in message
+    assert decision in message
+
+
+@pytest.mark.parametrize("action", [
+    "made_up_b2_action", "write_file", "read_file", "list_dir",
+    "delete_file", "move_file", "memory_write", "memory_read",
+    "generate_document", "web_fetch", "describe_image", "analyze_video",
+])
+@pytest.mark.parametrize("tier", [0, 1, 3, 99])
+def test_validate_step_registry_has_no_authority_over_undeclared_actions(action, tier):
+    from core.mission_runner import validate_step
+
+    validate_step({"action": action, "risk_tier": tier}, 0)
+
+
+@pytest.mark.parametrize("step", [
+    {}, {"risk_tier": 1}, {"action": "run_python"},
+    {"action": "schedule_task"}, {"action": "unschedule_task"},
+    {"action": "check_task_exists"},
+])
+def test_validate_step_registry_ignores_missing_fields(step):
+    from core.mission_runner import validate_step
+
+    validate_step(step, 0)
+
+
+@pytest.mark.parametrize("tier, reason", [
+    (True, "plain integer"), (False, "plain integer"),
+    (3.0, "plain integer"), ("3", "plain integer"),
+    (None, "plain integer"), (-1, "must not be negative"),
+])
+def test_validate_step_preserves_tier_shape_checks_before_registry(tier, reason):
+    from core.mission_runner import validate_step
+
+    with pytest.raises(MalformedStep, match=reason):
+        validate_step({"action": "run_python", "risk_tier": tier}, 0)
+
+
+@pytest.mark.parametrize("entrypoint", ["run", "run_step"])
+def test_registry_conflict_never_reaches_dispatch(rt, ledger, mission_id, entrypoint):
+    dispatcher = CountingDispatcher()
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger)
+    step = {"action": "run_python", "risk_tier": 1}
+    with pytest.raises(MalformedStep, match="tool registry"):
+        if entrypoint == "run":
+            runner.run([step])
+        else:
+            runner.run_step(step)
+    assert dispatcher.calls == []
