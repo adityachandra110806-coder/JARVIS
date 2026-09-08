@@ -10223,3 +10223,48 @@ SS96 status:
 **H0:** unaffected. **A5:** unaffected, remains unauthorized -- nothing in this section wires anything into the A0-A5 pipeline; the C-4 document explicitly forecloses that path for any future implementation without a separate decision.
 
 **Next authorized campaign action:** none decided. C-4's design-option selection, objection-category content authorship, and F-2/G-1/B-2 (no scoping work begun on any of them) all remain open, each requiring its own future authorization.
+
+## SS97 -- B-2 Tool/Agent Registry scoping document, and the merge-authority delegation sequence
+
+### 97.1 -- B-2 scoping document: three-round review cycle, merged
+
+Per Council ruling (session-scoped delegation, DECISION_ID C4-Q15-9D2A), a scoping document for B-2 (Tool/Agent Registry) was written in isolated worktree `.worktrees/b2-tool-registry`: `campaigns/B2-tool-registry/G0-design.md`. It surveys real machinery this session's architecture inventory found beyond the original audit's visibility -- `capabilities/local_dispatcher.py`'s enforced 15-action `_ALLOWED_ACTIONS` allowlist and embedded `DECISION_RECORD`-based `risk_tier` declarations, versus `core/codex_cli_dispatcher.py`'s confirmed complete absence of any equivalent structure (its own docstring discloses this as "THE CONTAINMENT GAP") -- and proposes four candidate designs (static registry data; extending `plan_safety.py`; giving `CodexCliDispatcher` its own allowlist; consulting a registry at `mission_runner.py`'s shared `validate_step()`/`Dispatcher` chokepoint) without recommending one.
+
+**Review chain (longer than C-4's):**
+- **Round 1 (Fablefy, Fable-5, explicit identity): PASS WITH FINDINGS.** Five findings, all sourcing/precision issues, none rising to a scope violation: a misattributed `DECISION_RECORD` citation (crediting `recovery_authorization.py`'s C-3 entry with tier assignments only `local_dispatcher.py`'s own entries make); an overstated "each action is docstring-documented" claim (actually 9 of 15); a minor imprecise attribution; a missing plausible fourth design option (registry consultation at the shared dispatch chokepoint); an unstated tension between the "not a second authority" principle and Option B's actual rejection mechanism.
+- **Remediation round 1 + Council-specified exact text** for all five findings.
+- **Round 2 (Fablefy): PASS WITH FINDINGS again.** F1/F3/F5 confirmed closed; F2's fix had been applied only where named, with the identical overstatement still standing uncorrected in two other passages; F4's new Option D introduced a *fresh* misattribution (crediting `plan_safety.py`'s "own docstring" for a claim actually in `core/coordinator.py`'s `read_handoff()` docstring) -- the same defect class the remediation was meant to eliminate, reintroduced by that remediation.
+- **Remediation round 2**, with the calling system independently verifying the `coordinator.py` citation against the actual source text before writing it.
+- **Round 3 (Fablefy, narrowly scoped to only the two re-fixed passages, per Council's explicit narrowing): PASS.** Both passages confirmed accurate, no new defect.
+
+Independently confirmed throughout: `git status`/`git diff --stat` showed zero file outside `campaigns/B2-tool-registry/` touched in the worktree at every stage.
+
+### 97.2 -- The merge-authority delegation sequence (governance-mechanism disclosure)
+
+Both the C-4 document (SS96.2) and this B-2 document were presented to the Human Principal for a direct merge/no-merge decision, consistent with every prior artifact this session. For B-2, the Human Principal responded "route it through council" instead of answering directly, twice.
+
+**Ruling (DECISION_ID B2-Q21-7C4E)**, before this request: merge authority is reserved exclusively to the Human Principal and not delegable to this pathway -- consistent with the identical finding already made for C-4 (DECISION_ID C4-Q14-7B3E).
+
+**Ruling on the repeated "route it through council" instruction (DECISION_ID B2-Q22-9D6A): DEFER.** Explicitly held that routing a question to Council and granting Council authority to decide it are distinct acts; repetition establishes only that Council involvement is wanted, not that an expressly reserved authority has been amended -- and stated this holds regardless of whether the instruction was deliberate or habitual. It further stated, unprompted: *"neither earlier rulings nor the absence of a documented amendment mechanism establishes that the Principal can never revise their own delegation. An explicit amendment could change the result if the governing framework permits the Principal to make it."*
+
+The Human Principal then issued a new, standalone, explicit written delegation (quoted in full in the session transcript; not reproduced verbatim here for length) explicitly stating: *"wherever a decision would otherwise require Human Principal authorization, the Council may issue that authorization for this session exclusively, but only within the scope of the question actually submitted to it,"* while explicitly preserving every existing safety/scope exclusion (no A5 activation, no execution-path wiring, no override of higher-priority constraints) and explicitly stating the delegation expires at session end.
+
+**Ruling under the new delegation (DECISION_ID B2-Q23-6F8C): APPROVE**, with explicit conditions: the calling system must independently verify (before merging) the reported clean master state, the unchanged reviewed document, closed review findings, and a resulting change limited to the named file -- "if these checks fail, leave the document in the worktree pending a fresh decision." All four conditions were independently verified by the Director before proceeding (matching hashes pre/post-copy, `git status` confirming single-file scope, HEAD confirmed unchanged from the ruling's stated baseline).
+
+**Merged at `2dca77b`.** Post-commit hash re-verified identical to the pre-commit, three-times-reviewed source (`2f821b1a...16ba956`).
+
+```
+SS97 status:
+  B2-tool-registry G0-design: merged 2dca77b (documentation only, three-round Fablefy review)
+  Merge-authority delegation: session-scoped, explicit, written, conditioned on independent
+                              Director pre-merge verification -- exercised exactly once, for
+                              this one document, per its own stated scope ("only within the
+                              scope of the question actually submitted to it")
+  Confirmed still-open gaps: F-2, G-1 (no scoping work begun); C-4 and B-2 now scoped but not
+                              implemented; six historical decisions still unrecorded
+  No implementation, no A5 activation, no execution-path wiring occurred in this section.
+```
+
+**H0:** unaffected. **A5:** unaffected, remains unauthorized -- the merge-authority delegation was itself scoped, by its own text, to exclude A5 activation and execution-path wiring; nothing in this section touches either.
+
+**Next authorized campaign action:** none decided. Design-option selection for both C-4 and B-2, all registry/objection-category content authorship, F-2/G-1 scoping, and the six unrecorded historical decisions all remain open, each requiring its own future authorization. The merge-authority delegation itself remains in force only for the remainder of the current session and only within the scope of whatever specific question is actually submitted under it -- it does not become a standing policy.
