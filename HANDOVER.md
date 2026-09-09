@@ -10401,3 +10401,65 @@ SS100 status:
 **H0:** unaffected. **A5:** unaffected, remains unauthorized -- nothing in this section touches the A0-A5 pipeline or wires an objection point into it; per `G0-design.md` section 5, that remains a separate, later, not-yet-authorized decision.
 
 **Next authorized campaign action:** none decided. The `capabilities/reflection.py` mistier finding (SS99, still open), F-2/G-1 scoping, and applying the retrospective document's six draft `DECISION_RECORD` texts to source files all remain open. The Human Principal separately named two further items during this session -- a final post-A5 forensic/adversarial closure pass, and a final production-readiness/certification gate -- neither begun, both requiring their own future scoping.
+
+## HANDOFF / CONTINUITY STATE (v1)
+
+> This section is a **continuity artifact, NOT an authorization artifact.**
+> Repository state, committed artifacts, authoritative decision records, and
+> verified evidence OUTRANK this section's narrative. Where this section
+> conflicts with the repository or the sections above it, the repository and
+> the sections above it win. **NO SILENCE = AUTHORIZATION** -- silence,
+> omission, prior intent, tentative language ("leaning"), recommendations,
+> unchallenged statements, or the mere existence of this section must never
+> be read as authorization. Only explicit authorization from the authority
+> named below counts.
+>
+> This section supersedes any prior "HANDOFF / CONTINUITY STATE" section on
+> conflict (none exists yet -- this is v1) and is itself superseded by any
+> later-numbered version. It is a compact index into the sections above, not
+> a replacement for them -- on any doubt, read the actual SS-numbered
+> section cited, not this summary of it.
+
+### Current Dossier
+- **Version:** v1
+- **Generated:** 2026-09-09
+- **Audit scope:** this session's own visible conversation context (a compaction summary covering the session's start, full verbatim context thereafter) plus direct re-reads of this file and specific session-transcript lines cited in the `HUMAN-PRINCIPAL-DEC-1.md` files. The pre-compaction portion is known only via the compaction summary's own prose, not verbatim -- treat accordingly.
+- **Source state:** `master` HEAD `f98d202`, clean working tree, verified immediately before this entry.
+- **Status:** CURRENT
+- **Full generated dossier (archival, non-durable):** written to this session's local scratchpad as `HANDOFF-DOSSIER-v1-JARVIS.md`; not git-tracked, not guaranteed to survive past this machine/session. This HANDOVER.md section is the durable, canonical summary -- the scratchpad file adds narrative detail (Overview, Backstory, Glossary, Personal-Context notes) but no fact not also captured or citable here.
+
+### Authority Rule
+- **Human Principal** -- can authorize everything.
+- **Council** (real `codex exec -m gpt-6-astra` calls) -- can rule ONLY on what a specific, written, session-scoped delegation actually grants; has repeatedly and correctly declined to exceed it (design-option selection, category-content authorship, and un-delegated merge authority have all been explicitly ruled out-of-bounds by Council itself when asked). **Expires at session end** by its own terms -- a later session must obtain a fresh delegation, never assume the old one still applies.
+- **Reviewer** (Fablefy / Fable-5, via Agent tool, model explicitly `fable`) -- reports adversarial-review verdicts (PASS / PASS WITH FINDINGS / FAIL) only; does not authorize merges or implementation.
+- **Director** (Claude, this continuity) -- orchestrates; **cannot authorize anything itself**.
+
+### Current State
+- Both campaigns from the Human Principal's ordered backlog that had concrete designs (B-2 Tool/Agent Registry, C-4 "disagree loudly") are implemented, independently Fablefy-reviewed (PASS), and merged -- see SS99 and SS100 above for full detail.
+- One safety-relevant finding remains open and undecided: `capabilities/reflection.py` declares a `run_python` step at the wrong risk tier (SS99). **Authority: NONE YET** -- explicitly not decided, not Council's to decide, still awaiting the Human Principal.
+- No work has begun on F-2 (local inference/Ollama), G-1 (SQLite vs. PostgreSQL), applying the retrospective document's six draft `DECISION_RECORD` texts, a final post-A5 forensic/adversarial closure pass, or a final production-readiness/certification gate.
+- Repository is clean; roughly a dozen stale worktrees exist under `.worktrees/` corresponding to already-merged (or, for `reflection-tier-fix`, diagnosis-only-and-abandoned) work -- harmless, not yet pruned, pruning not authorized by this section.
+
+### Locked Decisions (index -- full provenance in SS99/SS100 and the cited `HUMAN-PRINCIPAL-DEC-1.md` files)
+1. B-2 Option D selected -- Human Principal, `campaigns/B2-tool-registry/HUMAN-PRINCIPAL-DEC-1.md`. Merged `543a706`/`359dce5`.
+2. B-2 merge -- Council, DECISION_ID `B2-MRG-7C94`, under the session's written merge-authority delegation.
+3. C-4 Option C + hybrid architecture, durability resolved as Option A in substance -- Human Principal, six artifacts, `campaigns/C4-disagree-loudly/HUMAN-PRINCIPAL-DEC-1.md`. Merged `15bcaa1`/`f98d202`.
+4. C-4 seven-category objection taxonomy, verbatim Human-Principal-authored content -- same record, Artifact 3.
+5. C-4 merge -- Human Principal, directly ("merge it").
+6. Session-scoped Council delegation (routing + narrow merge authority) -- Human Principal, written. **Expires at session end.**
+7. `capabilities/reflection.py` mistier disposition -- **undecided, Authority: NONE YET.**
+
+### Open Questions
+- `capabilities/reflection.py` redesign approach (scoped mini-campaign vs. direct Human Principal design call) -- **blocking**, awaiting the Human Principal.
+- Whether the session-scoped Council delegation (item 6 above) is still active depends entirely on whether this is still the same Claude session it was granted in -- a resuming session must not assume it is and must obtain a fresh delegation before routing anything through Council.
+- Whether the recurring "ask council what's next" `/loop` cron job (referenced earlier this session) is still scheduled -- check via `CronList`, not assumed.
+- Whether the stale worktrees listed under "Current State" are safe to prune -- likely yes (all trace to merged campaigns per git history) but not authorized by this section.
+
+### Next Authorized Work
+**None.** Every item in the Human Principal's original six-item backlog beyond B-2 and C-4 remains either blocked on a specific undecided question (`reflection.py`) or entirely unscoped (F-2, G-1, retrospective `DECISION_RECORD` application, final forensic pass, certification gate). A resuming session's first move should be presenting these open items to the Human Principal, not self-selecting one to start.
+
+### Continuity Instructions
+1. Before acting on anything in this section, re-verify it against the actual repository state (`git log`, `git status`) and the cited SS-numbered sections above -- this section is a compact index, not a substitute for the underlying record.
+2. Do not treat the mere existence of this section, or of the archival dossier file, as authorization for anything. Re-obtain explicit authorization for any new work, per the Authority Rule above.
+3. Do not assume the Council delegation (or any other session-scoped grant) carries into a new session. Ask the Human Principal for a fresh one if Council routing is wanted.
+4. When superseding this section with a v2, append the new version below it (or replace it and note the supersession explicitly) -- do not silently edit this v1 text in place once other work has begun relying on it as history.
