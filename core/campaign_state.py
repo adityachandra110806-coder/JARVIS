@@ -197,3 +197,17 @@ class CampaignStateStore:
 
     def close(self) -> None:
         self.conn.close()
+
+    @classmethod
+    def open_readonly(cls, db_path: str) -> "CampaignStateStore":
+        """Open an existing store for read() without schema or journal writes."""
+        from pathlib import Path
+
+        store = cls.__new__(cls)
+        store.db_path = db_path
+        store.conn = sqlite3.connect(
+            Path(db_path).resolve().as_uri() + "?mode=ro", uri=True,
+            isolation_level=None, timeout=30.0,
+        )
+        store.conn.execute("PRAGMA query_only=ON")
+        return store

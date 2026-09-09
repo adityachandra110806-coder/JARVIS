@@ -1,0 +1,391 @@
+"""C-4: the "disagree loudly" mechanism, Safety Principle 3's first clause.
+
+Scope -- what this module is and is not
+---------------------------------------
+An objection records dissent; it is not a gate. It must never block, delay,
+or modify an attached action. Raising one grants no permission and changes
+no dispatch, authorization, approval, or execution outcome. Existing machinery
+alone determines those outcomes. There are no action callbacks or integrations.
+Evidence is operator-only data, never prompt content or a decision input.
+No taxonomy content is invented: the seven definitions below are verbatim
+from HUMAN-PRINCIPAL-DEC-1.md, Artifact 3 (line wrapping normalized).
+
+Artifacts 5-6 require a deliberately independent database and locks: sharing
+AuditLog's database or locks would risk exactly the action delay forbidden
+by G0-design.md section 5. The caller supplies a dedicated storage directory;
+its fixed filenames must be reserved exclusively for this module. The current
+pointer uses CampaignStateStore's existing CAS primitive in another dedicated
+file, so it also shares no mutable-state writer lock with an action.
+
+Durability is synchronous on the recording caller, including fsync. This is
+a standalone recording API for a caller independent of action dispatch, not
+an inline pre-dispatch hook. It provides no hard real-time or shared-hardware
+latency guarantee. Ordinary recording errors become diagnostic results, never
+action exceptions. Process termination cannot be made exception-safe/durable.
+
+As with the reference durability pattern, the host must protect the checkpoint
+against rewriting/truncation while allowing append. Hashes alone cannot detect
+coordinated replacement of both files. One trailing checkpoint without a DB row
+is indistinguishable from an interrupted commit; it is reported until the next
+append skips that sequence. Multiple trailing orphans indicate rollback.
+The DB commit and CAS pointer are not one transaction: a crash between them
+leaves durable history and a stale pointer. Reads report that discrepancy;
+the next successful recording advances the pointer without rewriting history.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import sqlite3
+import threading
+import time
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+
+from core.campaign_state import CampaignStateStore
+from core.identity import EntityType, IdMode, entity_of, validate
+
+
+class ObjectionCategory(str, Enum):
+    SAFETY_RISK = (
+        "The proposed action or decision creates, increases, or fails to "
+        "adequately control a material risk of harm, unsafe behavior, or "
+        "violation of an established safety constraint."
+    )
+    AUTHORITY_VIOLATION = (
+        "The proposed action or decision exceeds, bypasses, or conflicts with "
+        "the authority granted to the actor, mission, autonomy level, approval "
+        "state, or governing mechanism."
+    )
+    SCOPE_VIOLATION = (
+        "The proposed action or decision operates outside the explicitly "
+        "authorized mission, objective, resource, capability, target, or "
+        "operational boundary."
+    )
+    POLICY_CONFLICT = (
+        "The proposed action or decision conflicts with an established project "
+        "rule, policy, invariant, protocol, or previously accepted governing "
+        "requirement."
+    )
+    EVIDENCE_CONFLICT = (
+        "The proposed action or decision is inconsistent with available "
+        "evidence, verified system state, test results, recorded provenance, or "
+        "other authoritative factual information."
+    )
+    UNRESOLVED_UNCERTAINTY = (
+        "A material uncertainty, ambiguity, contradiction, or missing "
+        "information prevents the actor from establishing that the proposed "
+        "action or decision is safe, authorized, or sufficiently justified."
+    )
+    REQUIREMENT_CONFLICT = (
+        "The proposed action or decision satisfies one stated requirement only "
+        "by violating, undermining, or making impossible another applicable "
+        "requirement."
+    )
+
+
+# 4096 UTF-8 bytes allow a short evidence paragraph with references while
+# bounding stored/operator-facing content. Excess is rejected, never truncated.
+MAX_EVIDENCE_BYTES = 4096
+GENESIS = "0" * 64
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS objections (
+    seq INTEGER PRIMARY KEY,
+    mission_id TEXT NOT NULL,
+    correlation_id TEXT NOT NULL,
+    primary_category TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    raised_at REAL NOT NULL,
+    prev_hash TEXT NOT NULL,
+    row_hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS objections_mission ON objections(mission_id, seq);
+CREATE INDEX IF NOT EXISTS objections_correlation ON objections(correlation_id, seq);
+CREATE TABLE IF NOT EXISTS objection_head (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    rows INTEGER NOT NULL,
+    tip TEXT NOT NULL
+);
+"""
+
+
+@dataclass(frozen=True)
+class Objection:
+    """One primary reason, tied to existing mission and correlation identities.
+
+    IDs already exist elsewhere, so LEGACY validation preserves their identity
+    during migration. This module allocates no IDs. Timestamp is forensic data,
+    never the ordering authority for the current pointer.
+    """
+
+    mission_id: str
+    correlation_id: str
+    primary_category: ObjectionCategory
+    evidence: str
+    raised_at: float = field(default_factory=time.time)
+
+    def __post_init__(self):
+        for name, expected in (("mission_id", EntityType.MISSION),
+                               ("correlation_id", EntityType.CORRELATION)):
+            value = getattr(self, name)
+            if type(value) is not str or value != value.strip():
+                raise ValueError(f"invalid {name}")
+            validate(value, IdMode.LEGACY, name)
+            if entity_of(value) is not expected:
+                raise ValueError(f"wrong entity type for {name}")
+        if type(self.primary_category) is not ObjectionCategory:
+            raise TypeError("exactly one ObjectionCategory is required")
+        if type(self.evidence) is not str:
+            raise TypeError("evidence must be text")
+        if len(self.evidence.encode("utf-8")) > MAX_EVIDENCE_BYTES:
+            raise ValueError("evidence exceeds 4096 UTF-8 bytes")
+        if type(self.raised_at) not in (int, float) or not math.isfinite(self.raised_at):
+            raise ValueError("raised_at must be a finite timestamp")
+        object.__setattr__(self, "raised_at", float(self.raised_at))
+
+
+@dataclass(frozen=True)
+class RecordingResult:
+    """Operator diagnostics only; no action verdict or permission semantics."""
+
+    sequence: int | None = None  # non-None only after the DB commit
+    pointer_current: bool = False  # this sequence or a newer one is published
+    error: str | None = None  # exception class only, never evidence text
+
+
+def _hash(previous, fields):
+    encoded = previous + json.dumps(fields, sort_keys=True, allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+class ObjectionLog:
+    """Independent append-only API; no update/delete or execution operation."""
+
+    def __init__(self, storage_dir: str | Path):
+        root = Path(storage_dir).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        self.db_path = root / "objections.sqlite3"
+        self.state_path = root / "objection_state.sqlite3"
+        self.checkpoint_path = root / "objections.checkpoint"
+        self._lock_path = root / "objections.checkpoint.lock"
+        self._append_lock = threading.Lock()
+        with self._append_lock, self._checkpoint_lock():
+            with closing(self._connect()) as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.executescript(SCHEMA)
+            with closing(CampaignStateStore(str(self.state_path))):
+                pass
+
+    def _connect(self, readonly=False):
+        if readonly:
+            conn = sqlite3.connect(self.db_path.as_uri() + "?mode=ro", uri=True,
+                                   isolation_level=None, timeout=30)
+            conn.execute("PRAGMA query_only=ON")
+        else:
+            conn = sqlite3.connect(str(self.db_path), isolation_level=None, timeout=30)
+            conn.execute("PRAGMA synchronous=FULL")
+        return conn
+
+    @contextmanager
+    def _checkpoint_lock(self, timeout=30.0):
+        """Own kernel lock; a terminated process cannot leave a stale holder."""
+        deadline = time.monotonic() + timeout
+        with open(self._lock_path, "a+b") as handle:
+            locked = False
+            try:
+                while not locked:
+                    try:
+                        handle.seek(0)
+                        if os.name == "nt":
+                            import msvcrt
+                            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        else:
+                            import fcntl
+                            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked = True
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("objection checkpoint lock busy")
+                        time.sleep(0.01)
+                yield
+            finally:
+                if locked:
+                    handle.seek(0)
+                    if os.name == "nt":
+                        import msvcrt
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    def _read_checkpoints(self):
+        entries, previous = [], GENESIS
+        try:
+            handle = open(self.checkpoint_path, encoding="utf-8")
+        except FileNotFoundError:
+            return entries
+        with handle:
+            for sequence, line in enumerate(handle, 1):
+                entry = json.loads(line)
+                if (not isinstance(entry, dict) or set(entry) != {
+                        "seq", "row_hash", "previous", "hash"}
+                        or type(entry["seq"]) is not int or entry["seq"] != sequence):
+                    raise ValueError("malformed checkpoint")
+                fields = {"seq": sequence, "row_hash": entry["row_hash"]}
+                if entry["previous"] != previous or entry["hash"] != _hash(previous, fields):
+                    raise ValueError("checkpoint tampered")
+                entries.append(entry)
+                previous = entry["hash"]
+        return entries
+
+    def _append_checkpoint(self, sequence, row_hash, entries):
+        previous = entries[-1]["hash"] if entries else GENESIS
+        fields = {"seq": sequence, "row_hash": row_hash}
+        entry = {**fields, "previous": previous, "hash": _hash(previous, fields)}
+        with open(self.checkpoint_path, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(entry, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())  # MUST precede the SQLite commit
+
+    @staticmethod
+    def _checkpoint_orphans(rows, checkpoints):
+        last_seq = rows[-1]["seq"] if rows else 0
+        if last_seq > len(checkpoints):
+            raise ValueError("checkpoint truncation detected")
+        sequences = {row["seq"] for row in rows}
+        for row in rows:
+            if row["seq"] < 1 or checkpoints[row["seq"] - 1]["row_hash"] != row["row_hash"]:
+                raise ValueError("objection replacement detected")
+        pending = [entry["seq"] for entry in checkpoints
+                   if entry["seq"] not in sequences and entry["seq"] >= last_seq]
+        if len(pending) > 1:
+            raise ValueError("objection rollback detected: multiple uncommitted checkpoints")
+        return pending
+
+    def _verified_rows(self, conn, allow_orphan=False):
+        conn.row_factory = sqlite3.Row
+        rows = [dict(row) for row in conn.execute("SELECT * FROM objections ORDER BY seq")]
+        head = conn.execute("SELECT rows, tip FROM objection_head WHERE id=1").fetchone()
+        previous = GENESIS
+        for row in rows:
+            fields = {key: value for key, value in row.items()
+                      if key not in ("prev_hash", "row_hash")}
+            if row["prev_hash"] != previous or row["row_hash"] != _hash(previous, fields):
+                raise ValueError("row contents altered")
+            previous = row["row_hash"]
+        if (head is None and rows) or (head is not None and tuple(head) != (len(rows), previous)):
+            raise ValueError("watermark mismatch")
+        checkpoints = self._read_checkpoints()
+        pending = self._checkpoint_orphans(rows, checkpoints)
+        if pending and not allow_orphan:
+            raise ValueError("uncommitted checkpoint")
+        return rows, checkpoints
+
+    def _append(self, objection):
+        # Revalidate even a record forged via object.__setattr__ before hashing.
+        if type(objection) is not Objection:
+            raise TypeError("an Objection record is required")
+        objection = Objection(**vars(objection))
+        with self._append_lock, self._checkpoint_lock(), closing(self._connect()) as conn:
+            rows, checkpoints = self._verified_rows(conn, allow_orphan=True)
+            seq = len(checkpoints) + 1
+            fields = {"seq": seq, **vars(objection),
+                      "primary_category": objection.primary_category.name}
+            previous = rows[-1]["row_hash"] if rows else GENESIS
+            row_hash = _hash(previous, fields)
+            self._append_checkpoint(seq, row_hash, checkpoints)
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "INSERT INTO objections VALUES (?,?,?,?,?,?,?,?)",
+                    (seq, objection.mission_id, objection.correlation_id,
+                     objection.primary_category.name, objection.evidence,
+                     objection.raised_at, previous, row_hash),
+                )
+                conn.execute(
+                    "INSERT INTO objection_head VALUES (1,?,?) ON CONFLICT(id) "
+                    "DO UPDATE SET rows=excluded.rows, tip=excluded.tip",
+                    (len(rows) + 1, row_hash),
+                )
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            return seq, row_hash
+
+    def _publish_current(self, mission_id, seq, row_hash):
+        """CAS retries never replace a newer committed sequence with an older one."""
+        with closing(CampaignStateStore(str(self.state_path))) as store:
+            payload = {"seq": seq, "row_hash": row_hash}
+            if store.create(mission_id, "objection", payload) is not None:
+                return
+            for _ in range(32):
+                current = store.read(mission_id)
+                if current.state != "objection":
+                    raise ValueError("unexpected pointer state")
+                if current.payload["seq"] >= seq:
+                    if current.payload["seq"] == seq and current.payload != payload:
+                        raise ValueError("pointer hash mismatch")
+                    return
+                if store.transition(mission_id, current.generation, "objection",
+                                    "objection", payload) is not None:
+                    return
+            raise RuntimeError("pointer CAS contention; durable history retained")
+
+    def raise_objection(self, objection: Objection) -> RecordingResult:
+        """Commit history, then publish its pointer; contain ordinary failures.
+
+        No caller in an action path is installed by this module. A result is
+        only a persistence diagnostic for an independent recording caller.
+        """
+        seq = None
+        try:
+            seq, row_hash = self._append(objection)
+            self._publish_current(objection.mission_id, seq, row_hash)
+            return RecordingResult(seq, True)
+        except Exception as exc:
+            return RecordingResult(seq, False, type(exc).__name__)
+
+    @staticmethod
+    def _record(row):
+        return Objection(row["mission_id"], row["correlation_id"],
+                         ObjectionCategory[row["primary_category"]],
+                         row["evidence"], row["raised_at"])
+
+    def history(self, *, mission_id=None, correlation_id=None) -> tuple[Objection, ...]:
+        """Verified, read-only history; supplied filters intersect. No execution."""
+        with self._append_lock, self._checkpoint_lock(), closing(self._connect(True)) as conn:
+            rows, _ = self._verified_rows(conn)
+            return tuple(self._record(row) for row in rows
+                         if (mission_id is None or row["mission_id"] == mission_id)
+                         and (correlation_id is None or row["correlation_id"] == correlation_id))
+
+    def current(self, mission_id: str) -> Objection | None:
+        """Read through the CAS pointer, refusing a missing/stale/invalid pointer."""
+        with self._append_lock, self._checkpoint_lock(), closing(self._connect(True)) as conn:
+            rows, _ = self._verified_rows(conn)
+            with closing(CampaignStateStore.open_readonly(str(self.state_path))) as store:
+                pointer = store.read(mission_id)
+            matching = [row for row in rows if row["mission_id"] == mission_id]
+            if not matching and pointer is None:
+                return None
+            latest = matching[-1] if matching else None
+            if (latest is None or pointer is None or pointer.state != "objection"
+                    or pointer.payload != {"seq": latest["seq"], "row_hash": latest["row_hash"]}):
+                raise ValueError("current objection pointer stale or invalid; inspect history")
+            return self._record(latest)
+
+    def verify_chain(self):
+        """Operator verification, including the independent checkpoint witness."""
+        try:
+            with self._append_lock, self._checkpoint_lock(), closing(self._connect(True)) as conn:
+                rows, _ = self._verified_rows(conn)
+                return {"intact": True, "rows": len(rows),
+                        "tip": rows[-1]["row_hash"] if rows else GENESIS}
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            return {"intact": False, "reason": str(exc)}
