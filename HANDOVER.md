@@ -10921,3 +10921,44 @@ Implement §2a and §2d exactly per Council's specification (write-handle bindin
 2. Do not treat this ruling as covering §2b/§2c -- Council's own words: "No separate interprocedural-rebuild G0 is required now" but implementation of those two categories is explicitly NOT authorized.
 3. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability.
 4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
+
+## SS106 -- F-011 implementation closed (bounded, Fablefy PASS); F-040 release requested from Council
+
+**Written:** 2026-09-11, continuing the same session as SS105. Records: F-011's §2a/§2d implementation, a worker-process incident worth carrying forward as a process lesson, the CRITICAL-count discrepancy and its resolution, Fablefy's PASS review, and ledger closure.
+
+### Implementation summary (full detail in campaigns/T2-remediation/G1-review-T2-F011.md)
+
+Codex (Astra) implemented Council's exact §2a/§2d specification (commit `78ad141`): a new `visit_With`-based file-handle/path/file-content tracking mechanism (three data structures genuinely separate from ordinary `self.tainted`, fails closed when `open` is shadowed) makes the write-then-execute pattern land a finding at the actual downstream sink call (e.g. `subprocess.run`), not at the `.write()` call itself, inheriting that sink's existing severity rather than inventing a new tier; and a `_verified_imports()`-based exact-identity check replaces the old substring match for the yaml `Loader=` exemption, restricted to `yaml.SafeLoader`/`yaml.CSafeLoader` only, failing closed on any visible shadowing/rebinding/wrong-source import, with no subclass exemption (Council explicitly superseded the G0 document's own suggestion to recognize a genuinely-safe custom subclass). §2b (cross-file propagation) and §2c (return-value taint) remain untouched, confirmed via diff -- disclosure-only per Council's ruling, added to the module's own "WHAT IT MISSES" docstring list.
+
+### Worker-process incident (process lesson, not a code defect)
+
+Astra's `codex exec` session required careful tracking before the Director trusted its completion: the initial invocation returned "exit code 0" from its outer shell wrapper but had made zero file changes (a restated plan only, confirmed via `git status` before proceeding) -- the underlying `codex.exe` process had actually continued running detached in the background well past its outer shell's own exit. Two resume attempts followed: the first failed on a CLI flag-ordering error (`--sandbox` invalid in that position for `codex exec resume`); the second appeared to hit a "thread already has an active writer" conflict, which on investigation turned out to be exactly that still-running original session, which went on to produce the complete, correct implementation over roughly 20 more minutes of low-CPU (network-I/O-bound) activity. The Director tracked real completion via file-hash stability and live process state (`tasklist`, `Get-Process` CPU-time growth) rather than trusting any single "exit code 0" signal, and did not commit until independently confirming real, complete changes on disk. Lesson for future sessions: a backgrounded `codex exec` invocation's own shell wrapper exiting is not proof the underlying agent session has finished -- verify via `git status`/file hashes and process state before treating a background task notification as authoritative for whether real work occurred.
+
+### CRITICAL-count discrepancy -- resolved
+
+Astra's own sandboxed verification reported Council's required numeric CRITICAL-count check (item 3) as failing: 24 findings against this repository's real source, claimed identical on unmodified HEAD (0 newly introduced) -- but correctly declined to force a false "0" result or silently reconcile the discrepancy, reporting it plainly instead. The Director independently re-verified in a clean environment before committing: `python -m tools.interpreter_trace .` reports `CRITICAL: 0` both with the fix applied and with it temporarily reverted via `git stash`, with and without `--include-tests`. Fablefy's independent review reproduced this cleanly and went further, dynamically loading the *pre-fix* module (`git show 78ad141~1:tools/interpreter_trace.py`) and running its own `scan_repo('.')` against the current tree, independently confirming `CRITICAL: 0` there too. Astra's "24" is most likely transient scratch/test-artifact contamination from its own sandboxed verification run (consistent with this campaign's repeatedly-observed `.pytest_tmp_*`/`.action01_pytest_tmp*` leftover-directory pattern) -- not a real regression. The verified, on-record acceptance evidence is: **CRITICAL: 0, unchanged by this fix.**
+
+### Fablefy's review
+
+PASS. Every one of Council's five numbered requirements independently attacked and verified by direct execution -- not by reading the commit message's or the Director's claims -- including constructing its own adversarial fixtures for every required control (unrelated `.write()` receiver, shadowed `open`, all rebinding/shadowing/wrong-source yaml cases, Council's own three corrected adversarial examples) and confirming the exact `54/54` repro-script result and `11 original + 43 new = 54` fixture arithmetic against the diff. Zero defects found. Full write-up: `campaigns/T2-remediation/G1-review-T2-F011.md`.
+
+### Ledger updates
+
+FINDINGS.md: F-011 disposition `OPEN` -> **`FIXED` (bounded)**, explicitly scoped to the repaired §2a/§2d subcases per Council's item 5 instruction to distinguish repaired subcases from deferred residuals -- §2b/§2c remain `OPEN`/deferred within the same finding entry. REVIEW_INDEX.md: `T2-F011` row added.
+
+### Current locked decisions
+
+- F-011: `FIXED` (bounded) for §2a/§2d (commit `78ad141`, Fablefy PASS, `db495a7` ledger closure). §2b/§2c remain `OPEN`, disclosure-only, no implementation authorized or made.
+- F-040: per Council's original sequencing (`F-011 G0 → Council design ruling → authorized implementation and independent review → F-040`), F-011's authorized implementation has now completed and passed independent review -- Council's confirmation that F-040 may now begin is being requested (see Next Authorized Work below); not yet confirmed as of this entry.
+- Linux-verification prerequisite for F-006: still outstanding, still environmentally blocked on this Windows machine.
+
+### Next Authorized Work
+
+Ask Council to confirm F-040 (the inverse CGNAT-adjacent classification discrepancy, `192.88.99.0/24` 6to4-relay `is_global` mismatch) may now begin, per its own stated sequencing now that F-011's authorized implementation has concluded and passed independent review. If confirmed, begin F-040 G0 scoping following the same Director-investigates/Council-authorizes/Worker-implements/Fablefy-reviews discipline used throughout this campaign.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here -- this section is a compact index, not a substitute for `campaigns/T2-remediation/G1-review-T2-F011.md` or Council's original sequencing ruling (SS103).
+2. F-011 is only *partially* closed -- do not report it as fully resolved; §2b/§2c remain open, deferred, disclosure-only work with no implementation authorized.
+3. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability.
+4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
