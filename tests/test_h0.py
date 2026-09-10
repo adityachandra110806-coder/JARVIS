@@ -178,6 +178,99 @@ def test_enforcement_report_admits_when_unenforced(tmp):
     assert "ADVISORY ONLY" in rep["verdict"]
 
 
+@pytest.mark.parametrize("error_type", [PermissionError, OSError])
+def test_enforcement_report_db_stat_error_is_unconfirmed(tmp, monkeypatch, error_type):
+    db = os.path.join(tmp, "s.db")
+    ks = KillSwitch(db, os.path.join(tmp, "HALT"))
+    real_stat = os.stat
+    assert real_stat(db)
+    calls = []
+
+    def denies_db(path, *args, **kwargs):
+        if os.fspath(path) == db:
+            calls.append(path)
+            raise error_type(13, "cannot examine database", db)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", denies_db)
+    monkeypatch.setattr(os, "access", lambda path, mode: False)
+    report = ks.enforcement_report()
+    assert calls == [db]
+    assert report["safety_db_writable_by_this_process"] is True
+    assert report["os_enforced"] is True  # Still depends only on the halt directory.
+
+
+def test_enforcement_report_absent_db_is_unconfirmed(tmp, monkeypatch):
+    ks = KillSwitch(os.path.join(tmp, "s.db"), os.path.join(tmp, "HALT"))
+    os.remove(ks.db_path)
+    with pytest.raises(FileNotFoundError):
+        os.stat(ks.db_path)
+    monkeypatch.setattr(os, "access", lambda path, mode: False)
+    assert ks.enforcement_report()["safety_db_writable_by_this_process"] is True
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+@pytest.mark.parametrize("error_type", [PermissionError, OSError])
+def test_scope_report_stat_error_is_not_enforced(tmp, monkeypatch, absolute, error_type):
+    target = os.path.realpath(os.path.join(tmp, "protected.db"))
+    with open(target, "w") as stream:
+        stream.write("protected")
+    guard = ScopeGuard(
+        tmp,
+        extra_forbidden=() if absolute else ("protected.db",),
+        forbidden_absolute=(target,) if absolute else (),
+    )
+    real_stat = os.stat
+
+    def denies_target(path, *args, **kwargs):
+        if os.fspath(path) == target:
+            raise error_type(13, "cannot examine target", target)
+        return real_stat(path, *args, **kwargs)
+
+    # Isolate the stat failure from writable parents or other writable targets.
+    monkeypatch.setattr(os, "access", lambda path, mode: False)
+    assert guard.enforcement_report()["os_enforced"] is True
+    monkeypatch.setattr(os, "stat", denies_target)
+    # On Windows exists() may use a native fast path rather than os.stat().
+    # Exercise the direct stat failure without relying on that implementation.
+    report = guard.enforcement_report()
+    assert report["os_enforced"] is False
+    findings = report["writable_governance_targets"]
+    assert len(findings) == 1
+    assert findings[0].startswith(f"{target} (cannot verify write-protection:")
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_scope_report_checks_runtime_target_and_parent(tmp, monkeypatch, exists):
+    repo = os.path.join(tmp, "app")
+    os.mkdir(repo)
+    state = os.path.join(tmp, "state")
+    os.mkdir(state)
+    target = os.path.realpath(os.path.join(state, "runtime.db"))
+    if exists:
+        with open(target, "w") as stream:
+            stream.write("runtime state")
+        assert os.access(target, os.W_OK)
+    assert os.access(state, os.W_OK)
+    real_access = os.access
+    # Only source paths are simulated protected; runtime access checks are real.
+    monkeypatch.setattr(
+        os, "access",
+        lambda path, mode: real_access(path, mode) if path in (target, state) else False,
+    )
+    source_only = ScopeGuard(repo)
+    assert source_only.enforcement_report()["os_enforced"] is True
+    guard = ScopeGuard(repo, forbidden_absolute=(target,))
+    assert target not in guard._forbidden_real
+    assert target in guard._forbidden_absolute_real
+    report = guard.enforcement_report()
+    assert report["os_enforced"] is False
+    findings = report["writable_governance_targets"]
+    assert (target in findings) is exists
+    assert any(item.startswith(f"{state}/ (parent writable") for item in findings)
+    assert len(findings) == (2 if exists else 1)
+
+
 def test_abort_or_finish_resolves_the_plans_ambiguity():
     assert abort_or_finish(True, False) == "abort"
     assert abort_or_finish(False, True) == "finish_then_halt"
@@ -328,7 +421,15 @@ def test_relative_and_absolute_protections_are_independent(repo):
     with pytest.raises(ScopeViolation, match="protected runtime state"):
         g.check_path(runtime_state)
     g.check_path("workspace/ordinary.db")
-    assert g.enforcement_report() == ScopeGuard(repo).enforcement_report()
+    report = g.enforcement_report()
+    source_report = ScopeGuard(repo).enforcement_report()
+    assert report["os_enforced"] is False
+    assert source_report["os_enforced"] is False
+    assert report["verdict"] == source_report["verdict"]
+    runtime_parent = os.path.dirname(os.path.realpath(runtime_state))
+    assert set(report["writable_governance_targets"]) == set(
+        source_report["writable_governance_targets"]
+    ) | {f"{runtime_parent}/ (parent writable — file can be replaced)"}
 
 
 def test_traversal_is_resolved_before_comparison(repo):
@@ -504,12 +605,18 @@ def test_explicit_runtime_state_paths_blocked_inside_wide_root(tmp):
     g.check_path(os.path.join(wide_root, "state", "ordinary.db"))
 
 
-def test_explicit_runtime_paths_do_not_change_enforcement_report(repo):
+def test_explicit_runtime_paths_add_parent_to_enforcement_report(repo):
     protected = [os.path.join(repo, "workspace", "runtime.db")]
 
-    assert ScopeGuard(repo, forbidden_absolute=protected).enforcement_report() == (
-        ScopeGuard(repo).enforcement_report()
-    )
+    report = ScopeGuard(repo, forbidden_absolute=protected).enforcement_report()
+    source_report = ScopeGuard(repo).enforcement_report()
+    assert report["os_enforced"] is False
+    assert source_report["os_enforced"] is False
+    assert report["verdict"] == source_report["verdict"]
+    parent = os.path.dirname(os.path.realpath(protected[0]))
+    assert set(report["writable_governance_targets"]) == set(
+        source_report["writable_governance_targets"]
+    ) | {f"{parent}/ (parent writable — file can be replaced)"}
 
 
 def test_guard_has_no_override_parameter():

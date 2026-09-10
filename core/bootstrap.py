@@ -168,7 +168,7 @@ def main(argv=None) -> int:
             print(f"  - {b}")
         print("\nDo not start the daemon until these are resolved.")
         return 1
-    print("\nPreflight passed. Controls are OS-enforced.")
+    print("\nPreflight passed. All known protected paths passed writability checks.")
     return 0
 
 

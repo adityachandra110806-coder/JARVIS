@@ -336,6 +336,21 @@ def test_preflight_cli_exits_non_zero_when_blocked(env, capsys):
     assert "Do not start the daemon" in capsys.readouterr().out
 
 
+def test_preflight_cli_pass_describes_checked_paths(env, monkeypatch, capsys):
+    # Use the existing nominal gate fixture; this is CLI evidence, not evidence
+    # of Linux ownership or permission denial on the development machine.
+    runtime = nominal_preflight(env, monkeypatch, halted=False)
+    report = runtime.preflight()
+    assert report["go"] is True
+    assert report["blockers"] == []
+    monkeypatch.setattr("core.bootstrap.Runtime", lambda: runtime)
+
+    assert main(["preflight"]) == 0
+    out = capsys.readouterr().out
+    assert "Preflight passed. All known protected paths passed writability checks." in out
+    assert "Controls are OS-enforced." not in out
+
+
 def test_preflight_cli_does_not_pass_when_data_is_not_writable(
     env, monkeypatch, capsys
 ):

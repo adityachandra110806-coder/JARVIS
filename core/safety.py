@@ -201,7 +201,15 @@ class KillSwitch:
         """Is the OS actually preventing this process from clearing the switch?"""
         halt_dir = os.path.dirname(self.halt_file) or "/"
         can_write_halt_dir = os.access(halt_dir, os.W_OK)
-        can_write_db = os.access(self.db_path, os.W_OK) if os.path.exists(self.db_path) else True
+        try:
+            os.stat(self.db_path)
+        except FileNotFoundError:
+            can_write_db = True
+        except OSError:
+            # Cannot confirm writability; do not claim protection on a stat error.
+            can_write_db = True
+        else:
+            can_write_db = os.access(self.db_path, os.W_OK)
         enforced = not can_write_halt_dir
         return {
             "halt_file": self.halt_file,

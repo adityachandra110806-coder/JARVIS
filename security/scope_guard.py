@@ -127,7 +127,7 @@ class ScopeGuard:
         }
         # Runtime databases must remain writable through their owning SQLite
         # components, but filesystem-tool writes to those exact paths are never
-        # allowed. Keep them separate from Layer 1's governance ownership report.
+        # allowed. Layer 1 reports their writability alongside source artifacts.
         self._forbidden_absolute_real = {
             os.path.realpath(path) for path in forbidden_absolute
         }
@@ -262,20 +262,30 @@ class ScopeGuard:
     def enforcement_report(self) -> dict:
         """Report whether the OS — not this module — is doing the enforcing."""
         unprotected = []
-        for target in sorted(self._forbidden_real):
-            if os.path.exists(target) and os.access(target, os.W_OK):
-                unprotected.append(target)
+        for target in sorted(self._forbidden_real | self._forbidden_absolute_real):
+            try:
+                os.stat(target)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                unprotected.append(f"{target} (cannot verify write-protection: {exc})")
+            else:
+                if os.access(target, os.W_OK):
+                    unprotected.append(target)
             parent = os.path.dirname(target)
             if os.path.isdir(parent) and os.access(parent, os.W_OK):
                 unprotected.append(f"{parent}/ (parent writable — file can be replaced)")
         enforced = not unprotected
         return {
             "os_enforced": enforced,
+            # Retain the report key for compatibility; includes runtime state
+            # and explicitly labelled unverifiable targets as well as sources.
             "writable_governance_targets": sorted(set(unprotected)),
             "verdict": (
-                "ENFORCED: governance files are not writable by this process"
+                "ENFORCED: known protected paths passed writability checks"
                 if enforced
-                else "ADVISORY ONLY: this process can write its own governance files. "
+                else "ADVISORY ONLY: known protected paths are writable or their "
+                "write-protection could not be verified. "
                 "ScopeGuard is a tripwire, not a boundary, until these are "
                 "chowned to an account JARVIS does not run as."
             ),
