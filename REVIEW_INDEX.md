@@ -7,7 +7,7 @@ Independent-review ledger for the JARVIS Remediation Campaign, per Campaign Orde
 | T1-C | `fbb55bb` | Claude (Director, direct) | Claude Sonnet 5 | Fablefy | Fable 5.1 | 2026-09-10 | F-007 KillSwitch fail-closed fix | **PASS** | `ROLE_SEPARATION = INDEPENDENT` |
 | T1-B | `8a49167` | Claude (Director, direct) | Claude Sonnet 5 | Fablefy | Fable 5.1 | 2026-09-10 | F-001/F-003/F-004/F-005 protected-state inventory | **PASS with findings** — F-005/F-003 clean; F-001/F-004 need rework (5 findings, see G1) | `ROLE_SEPARATION = INDEPENDENT` |
 | T1-B-fix | `388f711` | Codex (Astra, direct `codex exec` — `/route` blocked, see note) | GPT-6 Astra (OpenAI) | Fablefy | Fable 5.1 | 2026-09-10 | Rework: `objections.sqlite3`/`objection_state.sqlite3` coverage, `trust_engine.py`/`permissions.py` staleness disclosure | **FAIL** — Finding #2 closed cleanly; Finding #1 (HIGH) not actually fixed, regex still can't match `.sqlite3`, new test is vacuous | `ROLE_SEPARATION = INDEPENDENT` |
-| T1-B-fix-2 | pending | Codex (Astra) | pending | Fablefy | Fable 5.1 | pending | Real fix for `.sqlite3`-matching gap in `_PERSISTENT_STATE_LITERAL_RE`, with a genuine positive-catch test | pending | pending |
+| T1-B-fix-2 | `0f6510c` | Codex (Astra, direct `codex exec`) | GPT-6 Astra (OpenAI) | Fablefy | Fable 5.1 | 2026-09-10 | Real fix for `.sqlite3`-matching gap in `_PERSISTENT_STATE_LITERAL_RE`, with a genuine positive-catch test | **PASS** — verified via counterfactual against both prior defects, checked against real `core/objection.py` source, adversarial matching checks clean | `ROLE_SEPARATION = INDEPENDENT` |
 
 Full review write-ups: `campaigns/T1-remediation/G1-review-T1-B.md`, `campaigns/T1-remediation/G1-review-T1-C.md`.
 

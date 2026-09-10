@@ -64,4 +64,29 @@ Test suite: reviewer independently reproduced the clean 5-failure baseline (1224
 
 ### Disposition
 
-F-001/F-004 remain `OPEN`. F-036 (trust_engine.py/permissions.py staleness) → `FIXED`. Real fix required for the `.sqlite3` regex gap before F-001/F-004 can return to `FIXED` — routed back to Codex (Astra) for a second correction round, this time requiring a genuine positive-catch test (mirroring the `.db` branch's paired test pattern) as proof the fix actually works, not just a negative-only assertion.
+F-001/F-004 remain `OPEN` pending second correction round. F-036 (trust_engine.py/permissions.py staleness) → `FIXED`. Real fix required for the `.sqlite3` regex gap before F-001/F-004 can return to `FIXED` — routed back to Codex (Astra) for a second correction round, this time requiring a genuine positive-catch test (mirroring the `.db` branch's paired test pattern) as proof the fix actually works, not just a negative-only assertion.
+
+---
+
+## Second re-review — T1-B-fix-2 (commit `0f6510c`)
+
+- **Implementing agent:** Codex, Astra (`gpt-6-astra`), via direct `codex exec` invocation
+- **Reviewer:** Fablefy (Fable 5.1), fresh subagent
+- **Date:** 2026-09-10
+- **Independence status:** `ROLE_SEPARATION = INDEPENDENT`
+
+### Verdict: **PASS**
+
+The `.sqlite3` regex gap is now genuinely and fully closed. Astra's fix (`security/protected_state_registry.py`: a fourth regex alternative, `[A-Za-z0-9_./]*\.sqlite3`, added to `_PERSISTENT_STATE_LITERAL_RE`'s alternation) was verified by the reviewer through direct falsification of both prior defects, not by reading the shipped test and trusting it:
+
+- **Regex match, independently reconstructed:** the reviewer rebuilt both the pre-fix (`388f711`) and post-fix (`0f6510c`) regex literals from `git show` and confirmed the new one matches `"objections.sqlite3"`, `"objection_state.sqlite3"`, and an arbitrary unregistered `.sqlite3` name, while the old one matches none of them.
+- **New test proven genuinely positive-catch, by counterfactual:** the reviewer monkeypatched the live module's regex back to the `388f711` version and re-ran the shipped test's exact logic — it fails against the old regex (as a real positive-catch test must), unlike `388f711`'s test, which the first re-review proved gives identical output whether its fix is present or not.
+- **Verified against the real production file, not just a synthetic fixture:** the reviewer ran the scanner directly against `core/objection.py`'s actual source and confirmed all four of `ObjectionLog`'s persistent-file literals (`objections.sqlite3`, `objection_state.sqlite3`, `objections.checkpoint`, `objections.checkpoint.lock`) are now extracted — directly closing the original Finding #1's exact complaint against the real target, not a proxy.
+- **No regression in the three pre-existing branches** (byte-for-byte unchanged in the diff; full `test_protected_state_registry.py` suite — 10/10 — and the whole-repo `test_no_undeclared_persistent_state_literals_in_repo` scan both pass, no new false positives).
+- **Adversarial matching checks** (embedded paths, trailing junk after the extension, cross-literal concatenation, combined-suffix strings, multiple literals in one file) all behaved correctly — no overmatch, no double-count, no truncation.
+- **Scope confirmed minimal:** `git show 0f6510c --stat` — exactly the two intended files; `KNOWN_FILENAMES` itself untouched in this diff (already correct since `388f711`).
+- **Full suite run twice** (normal invocation): second run reproduced the exact claimed baseline, 5 failed / 1225 passed / 2 skipped / 5 deselected — the same 5 pre-existing, unrelated failures. First run additionally showed one extra failure, `tests/test_a3_bounded_execution.py::test_randomized_temp_name_polling_race_has_no_destructive_or_torn_result` — re-ran standalone and it passed cleanly (25/25); a timing flake in an unrelated sandbox-hardlink-race test, not a regression from this diff. Noted for the record, not treated as a finding.
+
+### Disposition
+
+Original Finding #1 (from the `8a49167` review) is now fully closed — both sub-parts (the two missing `KNOWN_FILENAMES` entries, fixed in `388f711`; the regex's structural inability to match `.sqlite3` at all, fixed for real in `0f6510c`) verified addressed. **F-001 and F-004 → `FIXED`.**
