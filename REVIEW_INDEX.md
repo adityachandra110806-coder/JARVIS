@@ -13,13 +13,14 @@ Independent-review ledger for the JARVIS Remediation Campaign, per Campaign Orde
 
 | T1-E | `92ae5de` | Codex (Astra, direct `codex exec`) / Claude (Director, committed) | GPT-6 Astra (OpenAI) | Fablefy | Fable 5.1 | 2026-09-10 | CLAUDE.md factual-drift corrections (Tool/Agent Registry, "disagree loudly", mission_runner.py/route_entrypoint.py mention) | **PASS** — all three claims verified against actual source code, scope confirmed minimal, no overclaiming | `ROLE_SEPARATION = INDEPENDENT` |
 
-Full review write-ups: `campaigns/T1-remediation/G1-review-T1-B.md`, `campaigns/T1-remediation/G1-review-T1-C.md`, `campaigns/T1-remediation/G1-review-T1-D.md`, `campaigns/T1-remediation/G1-review-T1-E.md`, `campaigns/T2-remediation/G1-review-T2-F009.md`.
+Full review write-ups: `campaigns/T1-remediation/G1-review-T1-B.md`, `campaigns/T1-remediation/G1-review-T1-C.md`, `campaigns/T1-remediation/G1-review-T1-D.md`, `campaigns/T1-remediation/G1-review-T1-E.md`, `campaigns/T2-remediation/G1-review-T2-F009.md`, `campaigns/T2-remediation/G1-review-T2-F039.md`.
 
 ## Tranche 2
 
 | Cluster | Commit | Implementer | Impl. model | Reviewer | Reviewer model | Date | Scope | Verdict | Independence |
 |---|---|---|---|---|---|---|---|---|---|
 | T2-F009 | `17c5ab4` | Codex (Astra, direct `codex exec`) | GPT-6 Astra (OpenAI) | Fablefy | Fable 5.1 | 2026-09-10 | Connection-pinning fix for the DNS-rebinding TOCTOU gap in `capabilities/research.py` | **PASS** — verified via own socket instrumentation, adversarial pin-reuse probe, CPython stdlib source trace, and IPv4-mapped/NAT64 IPv6 edge-case checks; reconstructed pre-fix vulnerability to prove it was real | `ROLE_SEPARATION = INDEPENDENT` |
+| T2-F039 | `51671f1` | Codex (Astra, direct `codex exec`) | GPT-6 Astra (OpenAI) | Fablefy | Fable 5.1 | 2026-09-10 | CGNAT/shared-address-space classification fix in `capabilities/research.py`'s `_is_blocked_ip()` | **PASS** — verified structural conservativeness, hand-checked boundary arithmetic, reconstructed the rejected first-draft fix to prove the NAT64 regression tests are real, tested its own addresses including a real-world CGNAT metadata IP | `ROLE_SEPARATION = INDEPENDENT` |
 
 **Note on implementer role (Human Principal correction, 2026-09-10):** T1-A/T1-B/T1-C were implemented directly by Claude (Director) rather than delegated to Codex (Worker), deviating from the campaign order's intended role split. Per the Human Principal's explicit instruction, subsequent clusters and any rework route implementation through Codex. `/route` was attempted for T1-B-fix but hard-blocked on this dev machine's failed `preflight` (kill_switch/scope_guard both genuinely ADVISORY, not OS-enforced — expected on unhardened Windows; CLAUDE.md's target is Ubuntu 24.04 with root-owned governance files) — `/route`'s own rules forbid any "continue anyway" path around a failed preflight. Per the Human Principal's follow-up choice, Codex is now invoked directly (`codex exec -m gpt-6-astra`) as Worker, bypassing `/route`'s MissionRunner-gated orchestration for this campaign until the environment is hardened or another path is chosen.
 
