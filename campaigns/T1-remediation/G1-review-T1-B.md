@@ -35,6 +35,33 @@ The three headline claims — F-001's stale-path correction, F-004's four-runtim
 
 F-005: `FIXED` (clean). F-003: `FIXED`, Finding #5 recorded separately as a new low-priority hardening item (F-037), not blocking. F-001 and F-004: return to `OPEN` — the core path corrections and four-artifact coverage are real, but the "complete inventory + drift detection" objective (Campaign Order §9) is not yet met given Findings #1-#3. Rework required before either can be called `FIXED`. New findings F-035 (unregistered `product_memory.db`), F-036 (`trust_engine.py`/`permissions.py` undisclosed staleness), F-037 (`audit_checkpoint_paths` override fragility) added to `FINDINGS.md`.
 
-## Next step
+## Next step (superseded — see re-review below)
 
-Per the Human Principal's 2026-09-10 instruction, this rework is routed to Codex (Worker) via `/route`, not implemented directly by Claude — see the corresponding `/route` invocation and its own evidence trail for the fix.
+~~Per the Human Principal's 2026-09-10 instruction, this rework is routed to Codex (Worker) via `/route`, not implemented directly by Claude~~ — `/route` hard-blocked on this dev machine's failed `preflight` (kill_switch/scope_guard both ADVISORY, not OS-enforced — expected on Windows, CLAUDE.md's target is Ubuntu 24.04). Per the Human Principal's follow-up instruction, Codex was invoked directly (`codex exec -m gpt-6-astra`) as Worker instead, bypassing `/route`'s MissionRunner-gated orchestration.
+
+---
+
+## Re-review — T1-B-fix (commit `388f711`)
+
+- **Implementing agent:** Codex, Astra (`gpt-6-astra`), via direct `codex exec` invocation (not `/route` — see above)
+- **Implementation model/provider:** GPT-6 Astra (OpenAI, via Codex CLI)
+- **Reviewer:** Fablefy
+- **Reviewer model/provider:** Fable 5.1 (Anthropic), fresh subagent
+- **Date:** 2026-09-10
+- **Independence status:** `ROLE_SEPARATION = INDEPENDENT` — reviewer derived its HIGH finding from its own regex probe and a controlled counterfactual (simulating `KNOWN_FILENAMES` without the two new entries and confirming identical scanner output), not from trusting the shipped test; ran its own two independent `pytest -q` passes rather than reusing either party's reported numbers.
+
+### Verdict: **FAIL**
+
+Finding #2 (trust_engine.py/permissions.py disclosure) is genuinely and cleanly closed — rationale text verified structurally identical to the `agents/registry.py` precedent, `FORBIDDEN_RELATIVE` untouched, no scope creep (`git show 388f711 --stat` confirms exactly the two intended files changed).
+
+Finding #1 (HIGH, the actual drift-detection gap) is **not closed** — only relabeled:
+
+`security/protected_state_registry.py`'s `_PERSISTENT_STATE_LITERAL_RE` has exactly three branches: `jarvis_*.db`, `*.checkpoint[.lock]`, `objection[s]*.*lock`. **None can ever match a `.sqlite3` filename.** The commit added `"objections.sqlite3"` and `"objection_state.sqlite3"` to `KNOWN_FILENAMES`, but since the regex never produces a match for those strings in the first place, those entries are inert — nothing ever reaches the `not in KNOWN_FILENAMES` check for them. The reviewer proved this empirically: re-running the scanner with a simulated `KNOWN_FILENAMES` that *excludes* the two new entries against the same fixture still returns `undeclared == set()` — identical output whether the fix is present or not. The new test (`test_scanner_ignores_registered_objection_database_filenames`) is a negative-only assertion that cannot distinguish "the scanner now recognizes these files" from "the scanner still can't see them at all" — unlike the existing `.db`-branch tests, which pair a positive catch (`test_scanner_flags_a_newly_introduced_unregistered_artifact`) with a negative non-cry-wolf check (`test_scanner_ignores_a_registered_filename`).
+
+Not a live enforcement exposure (`KNOWN_FILENAMES` only feeds the advisory drift scanner, not `ScopeGuard.check_path()`; `objection_log_checkpoint` correctly stays `Classification.UNRESOLVED`), but the commit's own stated rationale is false, and the new test creates a false impression that coverage was verified.
+
+Test suite: reviewer independently reproduced the clean 5-failure baseline (1224 passed, 2 skipped, 5 deselected) twice — did not reproduce Astra's earlier 15-failure anomaly under a normal invocation, consistent with the Director's own independent re-run. F-035/F-037 confirmed untouched, as required.
+
+### Disposition
+
+F-001/F-004 remain `OPEN`. F-036 (trust_engine.py/permissions.py staleness) → `FIXED`. Real fix required for the `.sqlite3` regex gap before F-001/F-004 can return to `FIXED` — routed back to Codex (Astra) for a second correction round, this time requiring a genuine positive-catch test (mirroring the `.db` branch's paired test pattern) as proof the fix actually works, not just a negative-only assertion.
