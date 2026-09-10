@@ -48,11 +48,23 @@ re-check confirmed the contradiction is gone and nothing else was disturbed.
   the false positive, module-global case blind). Confirmed as honest classification, not a
   cover for a missed finding.
 - **2d (sanitizer/yaml unsafe suppression):** genuine, undisclosed unsafe suppression via a
-  substring-match Loader-name check. The reviewer independently constructed a second
-  adversarial instance (`UnsafeLoader`, exploiting "Safe" as a substring of "Unsafe") beyond
-  the document's own `NotActuallySafeLoader` example, and independently tried four
-  adversarial forms against the SQL-exemption logic (f-strings, `.format()`, `%`-formatting,
-  concatenation) to confirm no equivalent bug exists there.
+  substring-match Loader-name check. **Correction (Council, 2026-09-10, caught during the
+  implementation-authorization consultation, after this review had already PASSed):** the
+  reviewer's own second adversarial instance, claimed here as `UnsafeLoader`, was factually
+  wrong — `"Safe"` (capital S) is not a substring of `"UnsafeLoader"` (`"Unsafe"` has a
+  lowercase `s`); Council ran the tracer directly and found `UnsafeLoader` is actually
+  correctly flagged CRITICAL, not bypassed. `UnSafeLoader` (capital S) is the real second
+  bypass instance. The Director independently confirmed Council's correction
+  (`"Safe" in "UnsafeLoader"` → `False` in a direct Python check). This means this review's
+  own PASS verdict relied in part on an unverified reviewer claim that turned out to be
+  wrong — recorded here as a genuine gap in this review, not smoothed over: neither the
+  reviewer nor the Director caught it; Council did, during a later consultation. The
+  principal finding (the substring-match check is a real unsafe suppression, demonstrated by
+  `NotActuallySafeLoader`) was never in doubt and remains correctly established. This
+  campaign's own independent-verification discipline should have caught this at review time;
+  it did not, and that is itself worth carrying forward as a lesson: an adversarial
+  reviewer's own constructed counterexamples need the same verification as anything else, not
+  an exemption because they came from the "independent" side of the process.
 - **Operational significance (§3):** independently re-confirmed via the reviewer's own
   repo-wide search that nothing in this repository gates a runtime decision on this tool's
   output or exit status — including chasing down an unrelated `HANDOVER.md` reference to a

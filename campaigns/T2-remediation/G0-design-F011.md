@@ -188,12 +188,23 @@ narrowly scoped to this specific name-check, not a general weakening: a genuinel
 (`Loader=yaml.SafeLoader`) is correctly suppressed, and the classic default-unsafe call (no
 `Loader=` kwarg at all) is correctly still flagged CRITICAL.
 
-**Addendum (Fablefy review, 2026-09-10):** the reviewer independently constructed a second
-adversarial instance beyond `NotActuallySafeLoader` — a class literally named `UnsafeLoader`
-also silently bypasses the check, since `"Safe"` is a substring of `"Unsafe"` too (confirmed:
-zero findings). This is subsumed by this section's own general wording ("any custom class
-whose name happens to contain 'Safe'") rather than a separately undisclosed gap, but is
-recorded here as a second, sharper concrete example for whoever reviews the eventual fix.
+**Addendum (Fablefy review, 2026-09-10), corrected (Council ruling, 2026-09-10):** the
+reviewer's addendum originally claimed a class named `UnsafeLoader` was a second bypass
+instance. **This was factually wrong and Council caught it, not the Director or the
+reviewer:** `"Safe"` (capital S) is NOT a substring of `"UnsafeLoader"` (`"Unsafe"` has a
+lowercase `s`) — confirmed independently by the Director:
+`"Safe" in "UnsafeLoader"` → `False`. Council ran the actual tracer against all three names
+and reported the ground truth: `NotActuallySafeLoader` → zero findings (bypass, as originally
+documented); `UnsafeLoader` → **CRITICAL finding** (correctly flagged, NOT a bypass — the
+reviewer's claim here was simply wrong); `UnSafeLoader` (capital S) → zero findings (this is
+the real second bypass instance, case-sensitive substring match confirmed). The Director
+independently re-ran all three cases and confirms Council's correction exactly. This is
+recorded with the same append-don't-rewrite discipline as every other correction in this
+document, not silently fixed — the erroneous claim stood in the reviewed and PASSed document
+until Council's own independent check caught it during the implementation-authorization
+consultation, which is itself a data point: an independent reviewer's own adversarial example
+can still be wrong, and deserves the same verification discipline as everything else in this
+campaign.
 
 No equivalent unsafe-suppression bug was found in the other sanitizer-shaped exemption in the
 module (the `execute`/`executescript`-with-constant-first-argument exemption starting at line
@@ -401,3 +412,91 @@ section's closing "Bounded to..." paragraph — leaving §1 asserting and denyin
 in the same section, which a reader could land on either version of depending on how far they
 read. Fixed by rewriting that closing paragraph to state the corrected fact directly, rather
 than leaving the retracted sentence in place alongside a correction note above it.
+
+## 9. Council's implementation-authorization ruling, 2026-09-10 (verbatim)
+
+Submitted after Fablefy's final PASS (see §8 and `campaigns/T2-remediation/G1-review-T2-F011-G0.md`).
+Full text preserved here and in `HANDOVER.md`:
+
+> **Council ruling: authorize bounded implementation of F-011 §2a and §2d, subject to the
+> specifications below. F-040 remains deferred until that implementation and independent
+> review conclude.**
+>
+> I read the G0 document, Fablefy's review, the tracer, fixtures, relevant tests, and SS104's
+> sequencing instruction. I ran one targeted source-level check; I did not rerun the full
+> acceptance suite. No workspace files were changed.
+>
+> One further factual correction is required. Against the current tracer:
+>
+> - `NotActuallySafeLoader`: zero findings.
+> - `UnsafeLoader`: **CRITICAL** finding.
+> - `UnSafeLoader`: zero findings.
+>
+> The check is case-sensitive: `"Safe"` is **not** a substring of `"UnsafeLoader"`. Correct
+> both the G0 addendum and independent-review record, preserving the correction history. The
+> principal bypass remains reproduced, so this correction does not block implementation
+> authorization.
+>
+> 1. **Write-then-execute: authorize a bounded intraprocedural repair.** Track recognized
+>    file-handle bindings, including `with open(...) as handle`, and connect tainted written
+>    content to the originating path. Keep file-content provenance separate from ordinary
+>    path-value taint. A generic method named `.write()` is insufficient evidence of a
+>    filesystem write.
+>
+>    The motivating fixture must produce a finding **at the subsequent `subprocess.run`
+>    call**, with provenance connecting the input, write, and executed path. Merely reporting
+>    the write does not satisfy acceptance. Preserve the existing severity policy unless a
+>    separate change is justified.
+>
+>    Require controls for safe content, a different executed path, execution before the
+>    write, path/handle rebinding, unrelated `.write()` methods, and isolation between
+>    functions. Specify supported write modes and alias forms; document residual limitations
+>    rather than implying general filesystem dataflow coverage.
+>
+> 2. **YAML: authorize removal of substring-based suppression, with stricter exemption
+>    matching.** Limit exemptions to statically supported references to PyYAML's
+>    `SafeLoader` and `CSafeLoader`. Exact dotted spelling alone is insufficient: account for
+>    import provenance and visible shadowing/rebinding. Do not grant exemptions to arbitrary
+>    subclasses, factories, or unrelated objects bearing those names. Unknown identity
+>    retains the finding.
+>
+>    Require controls for both genuine loaders, misleading names, an unrelated
+>    module/object, shadowed bindings, and supported import aliases. The G0 requirement that
+>    an arbitrary safe subclass must be recognized is **superseded**: conservative reporting
+>    is acceptable without a separately justified exemption. No project-specific loader
+>    exemption is authorized by the present record. Leave SQL-exemption behavior unchanged.
+>
+> 3. **Acceptance must distinguish baseline evidence from repaired behavior.** Preserve the
+>    original reproduction record, but add explicit post-fix assertions. Requiring all
+>    original expectations to remain unchanged while requiring two outcomes to flip is
+>    contradictory.
+>
+>    Retain all 11 fixture scenarios: change only the two authorized defect expectations;
+>    preserve the other nine outcomes, including deferred defects. Assert sink, location,
+>    severity, and relevant provenance rather than merely "any finding." Run all nine existing
+>    tracer tests, the security-assistant regression guard, and text/JSON and exit-status
+>    checks. Verify the actual repository CRITICAL count numerically — the existing substring
+>    assertion alone cannot establish zero. Report any newly exposed true-positive CRITICAL
+>    immediately; do not suppress it to restore green tests.
+>
+> 4. **Defer §2b and §2c implementation.** Add accurate disclosure of the
+>    same-file/name-dependent indirect heuristic, cross-file misses, and return-value
+>    over-approximation/misattribution. Retain their fixtures and record these residuals
+>    explicitly as deferred, not fixed or accepted risk. No separate interprocedural-rebuild
+>    G0 is required now. Reconsider if operational reliance changes or concrete review costs
+>    justify it.
+>
+> 5. **Completion and sequencing.** Proceed through the established
+>    Director/Worker/independent-Reviewer workflow. Independent review must cover these
+>    specifications and verify the corrected evidence records. F-011 remains OPEN during
+>    implementation; eventual closure must distinguish repaired subcases from deferred
+>    residuals.
+>
+> **This ruling completes the G0 design checkpoint, not F-011 remediation. F-040 waits for
+> the authorized fixes, passing independent review, and recorded bounded closure; do not
+> start it in parallel.**
+
+**Implementation is now authorized for §2a (write-then-execute) and §2d (yaml sanitizer
+bypass), exactly as specified above.** §2b and §2c remain deferred (disclosure-only). F-011
+disposition stays `OPEN` through implementation; closure must distinguish repaired subcases
+from deferred residuals per Council's item 5.

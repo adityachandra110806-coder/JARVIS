@@ -10854,3 +10854,70 @@ Begin F-011 G0: reproduce and classify the four named gap categories (write-then
 2. Do not treat F-011's G0 authorization as implementation authorization -- Council's own words: investigation/fixtures/tests/documentation only; "production implementation or wholesale analyzer replacement requires the subsequent Council design ruling."
 3. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability.
 4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
+
+## SS105 -- F-011 G0 investigation closed (Fablefy PASS after two correction rounds); Council authorizes bounded implementation of §2a/§2d
+
+**Written:** 2026-09-10, continuing the same session as SS104. Records: F-011's G0 investigation (four named gap categories reproduced/classified), two Fablefy correction rounds, ledger updates, and Council's implementation-authorization ruling for the two bounded fixes it approved.
+
+### F-011 G0: summary (full detail in campaigns/T2-remediation/G0-design-F011.md)
+
+The Director wrote 11 committed, independently re-runnable fixtures (`campaigns/T2-remediation/repro_interpreter_trace_gaps.py`) against the real `tools/interpreter_trace.py` and classified all four of Council's named gap categories: write-then-execute (genuine undisclosed false negative -- no mechanism propagates taint from written file content onto the file path for a later execute-by-path call); cross-file propagation (genuine undisclosed false negative, but shown to be a compound of two failures, not purely a file-boundary issue -- the one-hop indirect mechanism never registers a callee as sink-reaching unless its own parameter is itself taint-named, and separately uses the caller's file path rather than the callee's); return-value taint (mostly NOT a distinct false-negative class -- the common pattern is already flagged today by accident of `ast.walk()`'s full-subtree traversal, not genuine return modeling; that same mechanism instead produces a newly-identified, previously undisclosed FALSE POSITIVE); sanitizer handling (genuine undisclosed unsafe suppression -- the yaml.load `Loader=` safety check is a substring match on the class name, not a verification it is actually restricted). Operational significance was established: the tracer gates no runtime decision anywhere in this repository.
+
+Fablefy's first review returned FAIL: the document falsely claimed `capabilities/tests/test_security_assistant.py` was the module's only test coverage, missing `tests/test_steps_2_5.py`'s nine pre-existing tests (two of which -- `test_yaml_safe_loader_is_not_flagged`, `test_parameterized_sql_is_not_flagged` -- sit directly in the sanitizer area under investigation), which left the required acceptance-evidence list incomplete; the review also caught an understated complexity estimate for the write-then-execute fix (missing that a new `visit_With` handler is required, confirmed absent from `FunctionTracer` by direct grep). The Director independently verified both findings before correcting. The correction itself left one internal self-contradiction (a correction note retracting a false claim while the original false sentence stood unedited elsewhere in the same section) -- caught by Fablefy's re-review, fixed, confirmed clean on a final targeted check. Full detail: `campaigns/T2-remediation/G1-review-T2-F011-G0.md`.
+
+**A further correction surfaced during Council's own implementation-authorization consultation, after Fablefy's PASS:** Fablefy's own second adversarial yaml-bypass example, `UnsafeLoader`, was factually wrong -- `"Safe"` (capital S) is not a substring of `"UnsafeLoader"` (case-sensitive; `"Unsafe"` has a lowercase `s`). Council ran the tracer directly and found `UnsafeLoader` is correctly flagged CRITICAL, not bypassed; `UnSafeLoader` (capital S) is the real second bypass instance. Neither the reviewer nor the Director caught this before Council did. Corrected in both `G0-design-F011.md` and `G1-review-T2-F011-G0.md` with visible markers, not silently fixed -- recorded explicitly as a lesson that an adversarial reviewer's own constructed counterexamples require the same independent verification as anything else in this campaign.
+
+### Ledger updates
+
+FINDINGS.md: F-011 evidence state `NOT-YET-VERIFIED` -> `REPRODUCED` (per-category, as detailed above); disposition remains `OPEN` -- investigation/design only. REVIEW_INDEX.md: `T2-F011-G0` row added, noting the two-correction-round PASS.
+
+### Council's implementation-authorization ruling, 2026-09-10 (verbatim)
+
+> **Council ruling: authorize bounded implementation of F-011 §2a and §2d, subject to the specifications below. F-040 remains deferred until that implementation and independent review conclude.**
+>
+> I read the G0 document, Fablefy's review, the tracer, fixtures, relevant tests, and SS104's sequencing instruction. I ran one targeted source-level check; I did not rerun the full acceptance suite. No workspace files were changed.
+>
+> One further factual correction is required. Against the current tracer:
+>
+> - `NotActuallySafeLoader`: zero findings.
+> - `UnsafeLoader`: **CRITICAL** finding.
+> - `UnSafeLoader`: zero findings.
+>
+> The check is case-sensitive: `"Safe"` is **not** a substring of `"UnsafeLoader"`. Correct both the G0 addendum and independent-review record, preserving the correction history. The principal bypass remains reproduced, so this correction does not block implementation authorization.
+>
+> 1. **Write-then-execute: authorize a bounded intraprocedural repair.** Track recognized file-handle bindings, including `with open(...) as handle`, and connect tainted written content to the originating path. Keep file-content provenance separate from ordinary path-value taint. A generic method named `.write()` is insufficient evidence of a filesystem write.
+>
+>    The motivating fixture must produce a finding **at the subsequent `subprocess.run` call**, with provenance connecting the input, write, and executed path. Merely reporting the write does not satisfy acceptance. Preserve the existing severity policy unless a separate change is justified.
+>
+>    Require controls for safe content, a different executed path, execution before the write, path/handle rebinding, unrelated `.write()` methods, and isolation between functions. Specify supported write modes and alias forms; document residual limitations rather than implying general filesystem dataflow coverage.
+>
+> 2. **YAML: authorize removal of substring-based suppression, with stricter exemption matching.** Limit exemptions to statically supported references to PyYAML's `SafeLoader` and `CSafeLoader`. Exact dotted spelling alone is insufficient: account for import provenance and visible shadowing/rebinding. Do not grant exemptions to arbitrary subclasses, factories, or unrelated objects bearing those names. Unknown identity retains the finding.
+>
+>    Require controls for both genuine loaders, misleading names, an unrelated module/object, shadowed bindings, and supported import aliases. The G0 requirement that an arbitrary safe subclass must be recognized is **superseded**: conservative reporting is acceptable without a separately justified exemption. No project-specific loader exemption is authorized by the present record. Leave SQL-exemption behavior unchanged.
+>
+> 3. **Acceptance must distinguish baseline evidence from repaired behavior.** Preserve the original reproduction record, but add explicit post-fix assertions. Requiring all original expectations to remain unchanged while requiring two outcomes to flip is contradictory.
+>
+>    Retain all 11 fixture scenarios: change only the two authorized defect expectations; preserve the other nine outcomes, including deferred defects. Assert sink, location, severity, and relevant provenance rather than merely "any finding." Run all nine existing tracer tests, the security-assistant regression guard, and text/JSON and exit-status checks. Verify the actual repository CRITICAL count numerically -- the existing substring assertion alone cannot establish zero. Report any newly exposed true-positive CRITICAL immediately; do not suppress it to restore green tests.
+>
+> 4. **Defer §2b and §2c implementation.** Add accurate disclosure of the same-file/name-dependent indirect heuristic, cross-file misses, and return-value over-approximation/misattribution. Retain their fixtures and record these residuals explicitly as deferred, not fixed or accepted risk. No separate interprocedural-rebuild G0 is required now. Reconsider if operational reliance changes or concrete review costs justify it.
+>
+> 5. **Completion and sequencing.** Proceed through the established Director/Worker/independent-Reviewer workflow. Independent review must cover these specifications and verify the corrected evidence records. F-011 remains OPEN during implementation; eventual closure must distinguish repaired subcases from deferred residuals.
+>
+> **This ruling completes the G0 design checkpoint, not F-011 remediation. F-040 waits for the authorized fixes, passing independent review, and recorded bounded closure; do not start it in parallel.**
+
+### Current locked decisions
+
+- F-011 G0: CLOSED (Fablefy PASS after two correction rounds; Council's own further correction applied). Implementation of §2a (write-then-execute) and §2d (yaml sanitizer bypass) AUTHORIZED, exactly per Council's specification above. §2b/§2c remain deferred, disclosure-only, no implementation authorized.
+- F-040: strictly deferred until F-011's authorized implementation completes and passes independent review, per Council's explicit instruction not to start it in parallel.
+- Linux-verification prerequisite for F-006: still outstanding, still environmentally blocked on this Windows machine.
+
+### Next Authorized Work
+
+Implement §2a and §2d exactly per Council's specification (write-handle binding tracking via a new `visit_With`, file-content-to-path provenance separate from ordinary taint, finding must land at the actual `subprocess.run`/exec call not just the write; yaml exemption narrowed to statically-verified `SafeLoader`/`CSafeLoader` references only, no name-based subclass exemption). Route through Codex (Astra) as Worker per this campaign's established routing. Independently verify against Council's exact spec before committing. Commission a fresh Fablefy review attacking each numbered requirement individually, with the standing instruction to independently verify its own claims/constructed examples this time, given SS105's own lesson. Update FINDINGS.md/REVIEW_INDEX.md and create `campaigns/T2-remediation/G1-review-T2-F011.md` once that review lands.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here -- this section is a compact index, not a substitute for `campaigns/T2-remediation/G0-design-F011.md` (Section 9 carries Council's full verbatim ruling) or `campaigns/T2-remediation/G1-review-T2-F011-G0.md`.
+2. Do not treat this ruling as covering §2b/§2c -- Council's own words: "No separate interprocedural-rebuild G0 is required now" but implementation of those two categories is explicitly NOT authorized.
+3. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability.
+4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
