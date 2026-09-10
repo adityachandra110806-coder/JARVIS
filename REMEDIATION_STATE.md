@@ -2,6 +2,19 @@
 
 Continuity/resume artifact for the JARVIS Remediation Campaign.
 
+## CURRENT CHECKPOINT — 2026-09-10, post-Council-review (supersedes everything below)
+
+> Everything from "## Campaign identity" onward in this file is the **original state-establishment checkpoint**, written before any implementation began. It is preserved as history, per Council's own instruction ("preserve it as history, but provide a clearly superseding current checkpoint before closure"). **Do not resume from it** — resume from this section.
+
+- **Tranche 1 status:** all five clusters (T1-A, T1-B [+ correction rounds T1-B-fix, T1-B-fix-2], T1-C, T1-D, T1-E) implemented, independently Fablefy-reviewed, and committed. HEAD is no longer `edd27fcd74dcdd505fef33ae5bcaaf60b64b11ab` (the state-establishment starting commit below) — see `git log --oneline edd27fc..HEAD` for the full 14-commit sequence, or `TRANCHE_1_REPORT.md` for the narrative account.
+- **Findings:** F-001, F-003, F-004, F-005, F-007, F-012, F-036 `FIXED`; F-006's three named code-correctness sub-defects `FIXED`, F-006 itself `OPEN` (genuine OS enforcement not demonstrable on this Windows machine); F-002 `WAITING_FOR_COUNCIL` (not attempted); F-034 `ACCEPTED RISK` (Council ruling); F-035/F-037/F-038 `OPEN`. Full ledger: `FINDINGS.md`.
+- **Governance status:** Tranche 1 was submitted to Council for final review on 2026-09-10. Council's ruling: **"TRANCHE 1 TECHNICAL REMEDIATION ACCEPTED WITH RECORD CORRECTIONS REQUIRED BEFORE CLOSURE. NOT A CERTIFICATION."** — Council independently verified several claims (including re-deriving the T1-B regex fix from git history and running it against the real `core/objection.py` source) and found the underlying technical work sound, but found the Director's own `TRANCHE_1_REPORT.md` and `FINDINGS.md` contained inaccuracies (wrong commit count, imprecise "FIXED" framing for F-006, an overstated review-coverage claim for T1-A, evidence/disposition vocabulary conflation for F-031-F-033, two dropped SS101 findings). Those corrections have been applied to `FINDINGS.md` and `TRANCHE_1_REPORT.md` in the same commit that records this checkpoint. Full ruling text preserved in `HANDOVER.md` and this session's transcript.
+- **Council's Tranche 2 scope ruling** (2026-09-10): F-009 (DNS-rebinding/SSRF) selected as primary candidate — authorizes a bounded G0 design + fresh reproduction plan only, not implementation. F-035 (`product_memory.db`) — bounded scope-expansion authorized for inventory/ownership-analysis/classification design only, not blanket protection. Linux verification required before F-006 can close. F-014 and F-011 explicitly deferred, not accepted risk.
+- **Authority-model question** (recorded in the original checkpoint below): resolved in practice, not in principle — the Human Principal explicitly directed "use the council and /loop all decisions" during this tranche, and Council itself, when asked, confirmed its rulings are "bounded" and delegated, not a claim of permanent supremacy over the Human Principal. No unresolved conflict remains blocking work.
+- **Next exact resumable action:** none pending within Tranche 1 — it is complete pending the Human Principal's own closure decision on the corrected record. A resuming session should read `TRANCHE_1_REPORT.md` and `FINDINGS.md` in full, confirm `git log` matches what's described, and await either Tranche 2 scoping (per Council's ruling above) or further Human Principal instruction.
+
+---
+
 ## Campaign identity
 
 - **Campaign name:** JARVIS Remediation Campaign
