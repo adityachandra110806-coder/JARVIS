@@ -18,6 +18,34 @@ pre-check) returns a public IP; every subsequent call (urllib's own
 connect-time resolution) returns 127.0.0.1, where a real local HTTP server
 is listening and serving content that identifies itself unambiguously.
 
+Council review, 2026-09-10 (campaigns/T2-remediation/G0-design.md's
+implementation-authorization ruling), found three rigor gaps in the first
+version of this script, all fixed here:
+  1. Success predicate accepted the marker OR status==200 -- a 200 alone
+     doesn't prove the marker server was reached. Now requires BOTH the
+     exact status and the exact marker.
+  2. Automatic proxy discovery was left enabled -- an environment/system
+     proxy could cause the "private" connection to go somewhere other than
+     the intended loopback server, or the "public" pre-check lookup to be
+     satisfied via a proxy instead of direct DNS. Now explicitly disabled
+     for the duration of this script (urllib.request.getproxies patched to
+     return {}), and restored in the same unconditional cleanup as
+     socket.getaddrinfo.
+  3. Cleanup (server shutdown/close, thread join, monkeypatch restore) was
+     scattered across multiple return branches. Now centralized in a single
+     try/finally so a failure partway through can't leak a live server
+     thread or a permanently-patched socket.getaddrinfo.
+
+Council also noted: this script is bounded to demonstrating the CURRENTLY
+VULNERABLE baseline. If capabilities/research.py is ever fixed (connection
+pinning, per the G0 design), re-running this UNCHANGED script would attempt
+a real network connection to the public IP used as the resolve-time answer
+(8.8.8.8) rather than cleanly failing -- that is expected and out of scope
+to prevent here (fetch_and_extract's own timeout parameter bounds how long
+that can hang). A SEPARATE regression test, to be added during
+implementation, must verify the selected connection endpoint via mocking
+rather than a real network attempt -- see G0-design.md.
+
 Usage: python campaigns/T2-remediation/repro_dns_rebinding.py
 Exit code 0 + "TOCTOU GAP CONFIRMED" printed = vulnerability reproduced.
 Exit code 1 = vulnerability NOT reproduced (would mean F-009 is stale/fixed
@@ -31,6 +59,7 @@ import http.server
 import socket
 import sys
 import threading
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -58,6 +87,7 @@ def main() -> int:
     thread.start()
 
     real_getaddrinfo = socket.getaddrinfo
+    real_getproxies = urllib.request.getproxies
     call_count = {"n": 0}
     target_host = "f009-repro.example.invalid"
 
@@ -81,28 +111,36 @@ def main() -> int:
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
 
     socket.getaddrinfo = rigged_getaddrinfo
+    urllib.request.getproxies = lambda *a, **kw: {}  # Council review: proxy auto-discovery must not interfere
+
     try:
         url = f"http://{target_host}:{port}/"
         try:
             result = fetch_and_extract(url, timeout=5.0)
         except ResearchError as exc:
             print(f"BLOCKED (not reproduced): {exc}")
-            server.shutdown()
             return 1
 
-        if _PRIVATE_TARGET_MARKER.decode() in result.text_excerpt or result.status == 200:
+        marker_present = _PRIVATE_TARGET_MARKER.decode() in result.text_excerpt
+        if result.status == 200 and marker_present:
             print(
                 f"PRIVATE INTERNAL TARGET REACHED -- TOCTOU GAP CONFIRMED "
-                f"(status={result.status}, resolve-time answer was 8.8.8.8 "
-                f"[public], connect-time answer was 127.0.0.1:{port} [private])"
+                f"(status={result.status}, marker confirmed present, "
+                f"resolve-time answer was 8.8.8.8 [public], connect-time "
+                f"answer was 127.0.0.1:{port} [private])"
             )
-            server.shutdown()
             return 0
-        print(f"UNEXPECTED: fetch succeeded but marker not found: {result}")
-        server.shutdown()
+        print(
+            f"UNEXPECTED: status={result.status} marker_present={marker_present} "
+            f"-- neither a clean block nor a confirmed reproduction"
+        )
         return 1
     finally:
         socket.getaddrinfo = real_getaddrinfo
+        urllib.request.getproxies = real_getproxies
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)
 
 
 if __name__ == "__main__":
