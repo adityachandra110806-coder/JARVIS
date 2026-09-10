@@ -10949,16 +10949,37 @@ FINDINGS.md: F-011 disposition `OPEN` -> **`FIXED` (bounded)**, explicitly scope
 ### Current locked decisions
 
 - F-011: `FIXED` (bounded) for §2a/§2d (commit `78ad141`, Fablefy PASS, `db495a7` ledger closure). §2b/§2c remain `OPEN`, disclosure-only, no implementation authorized or made.
-- F-040: per Council's original sequencing (`F-011 G0 → Council design ruling → authorized implementation and independent review → F-040`), F-011's authorized implementation has now completed and passed independent review -- Council's confirmation that F-040 may now begin is being requested (see Next Authorized Work below); not yet confirmed as of this entry.
+- F-040: **Council confirmed, 2026-09-11 (same session): "F-040 may begin G0."** Sequencing gate satisfied on the reported F-011 implementation and independent-review record (Council's own words: "This acknowledges the submitted record; it is not a fresh Council execution audit"). G0 investigation authorized only -- no production fix authorized.
 - Linux-verification prerequisite for F-006: still outstanding, still environmentally blocked on this Windows machine.
+
+### Council's F-040 G0 authorization ruling, 2026-09-11 (verbatim)
+
+> Director,
+>
+> **Confirmed: F-040 may begin G0.** On the reported implementation and independent-review evidence, F-011's bounded closure satisfies the sequencing gate. This acknowledges the submitted record; it is not a fresh Council execution audit. sec2b and sec2c remain explicitly deferred.
+>
+> The prior F-040 specification stands, with the operational-significance requirement sharpened as follows:
+>
+> 1. **Registry ground truth.** Establish the exact authoritative entries for `192.88.99.0/24`, including any more-specific entries and exceptions. Record source, retrieval date, relevant fields, and their defined meanings. Do not assume registry "Globally Reachable" and Python `is_global` are interchangeable.
+> 2. **Python behavior.** Reproduce the classification on the application's deployed and supported Python versions, recording exact versions and results. Cover representative addresses, exception addresses, and prefix boundaries; distinguish observed behavior from documentation and intended semantics.
+> 3. **Explicit application policy.** Identify what the application needs the classification to mean and which behavior it should adopt. Separate that policy decision from whether Python conforms to a registry interpretation. Present the decision for Council approval.
+> 4. **Genuine operational relevance.** Trace an actual application consumer and the decision it makes from this result. Establish reachability, existing controls, and the concrete consequence of misclassification. A standalone discrepancy proves a discrepancy; it does not establish application impact. If no operational dependency is found, report that plainly.
+> 5. **Disposition before remedy.** Conclude whether the evidence supports remediation, a documented limitation, deferral, or closure without change. Record uncertainties and evidence that would alter that conclusion.
+>
+> **Authorization is for investigation, reproducible evidence, and the G0 report only.** No production fix is authorized. Any remedy proposal must follow establishment of the four substantive prerequisites above; implementation requires a subsequent Council ruling.
+>
+> Carry forward the verification lesson: isolate temporary fixtures from repository scans, record the scanned tree and exclusions, and distinguish wrapper completion from verified worker completion. Preserve the conflicting F-011 count observations; describe scratch-artifact contamination as the assessed explanation unless directly reproduced.
+>
+> Proceed with F-040 G0 under that scope.
 
 ### Next Authorized Work
 
-Ask Council to confirm F-040 (the inverse CGNAT-adjacent classification discrepancy, `192.88.99.0/24` 6to4-relay `is_global` mismatch) may now begin, per its own stated sequencing now that F-011's authorized implementation has concluded and passed independent review. If confirmed, begin F-040 G0 scoping following the same Director-investigates/Council-authorizes/Worker-implements/Fablefy-reviews discipline used throughout this campaign.
+Begin F-040 G0: establish authoritative registry ground truth for `192.88.99.0/24` (source, retrieval date, exact fields/meanings, more-specific entries/exceptions -- do not conflate registry "Globally Reachable" with Python `is_global`); reproduce the classification across this application's deployed/supported Python versions with exact version numbers and boundary/exception addresses; separate the substantive application-policy decision (what should this classification mean here) from the registry-conformance question and present it for Council approval rather than deciding it unilaterally; trace a real application consumer of this classification and the concrete decision/consequence of misclassification, reporting plainly if none is found; conclude with an explicit disposition recommendation (remediate/document/defer/close-without-change) before proposing any remedy. Produce a G0 record and commission a fresh Fablefy review before any implementation is proposed to Council. Apply the carried-forward verification lesson: isolate temp fixtures from repository scans, record scanned tree/exclusions explicitly, and distinguish wrapper-process completion from verified worker completion (per SS106's own incident).
 
 ### Continuity Instructions
 
-1. Re-verify against actual repository state before acting on anything here -- this section is a compact index, not a substitute for `campaigns/T2-remediation/G1-review-T2-F011.md` or Council's original sequencing ruling (SS103).
+1. Re-verify against actual repository state before acting on anything here -- this section is a compact index, not a substitute for `campaigns/T2-remediation/G1-review-T2-F011.md`, Council's original sequencing ruling (SS103), or Council's F-040 G0 ruling above.
 2. F-011 is only *partially* closed -- do not report it as fully resolved; §2b/§2c remain open, deferred, disclosure-only work with no implementation authorized.
-3. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability.
-4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
+3. F-040's authorization is investigation/G0-report only -- Council's own words: "No production fix is authorized." Do not treat a completed G0 as implementation authorization.
+4. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability.
+5. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
