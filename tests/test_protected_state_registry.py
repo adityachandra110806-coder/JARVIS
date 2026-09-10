@@ -126,6 +126,22 @@ def test_scanner_flags_a_newly_introduced_unregistered_artifact(tmp_path):
     assert "jarvis_test_unregistered.db" in literals
 
 
+def test_scanner_flags_a_newly_introduced_unregistered_sqlite3_artifact(tmp_path):
+    """Proves the scanner discovers unregistered .sqlite3 filename literals."""
+    assert "some_unregistered_store.sqlite3" not in KNOWN_FILENAMES
+    fixture_dir = tmp_path / "fake_sqlite3_pkg"
+    fixture_dir.mkdir()
+    fixture_file = fixture_dir / "new_store.py"
+    fixture_file.write_text(
+        'DB_FILENAME = "some_unregistered_store.sqlite3"\n',
+        encoding="utf-8",
+    )
+
+    undeclared = discover_undeclared_persistent_state_literals([str(fixture_dir)])
+
+    assert (str(fixture_file), "some_unregistered_store.sqlite3") in undeclared
+
+
 def test_scanner_ignores_a_registered_filename(tmp_path):
     """Sanity check on the scanner itself: a filename already in
     KNOWN_FILENAMES must not be flagged, so the drift test above isn't

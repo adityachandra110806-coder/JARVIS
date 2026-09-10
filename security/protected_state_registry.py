@@ -275,11 +275,14 @@ KNOWN_FILENAMES: Set[str] = {
 # with no literal jarvis_/.db/.checkpoint/.lock fragment, and is scoped to
 # whatever directories the caller passes (this repo's tests pass core/,
 # infrastructure/, security/ -- not capabilities/, which has its own,
-# separately tracked findings).
+# separately tracked findings). Only jarvis_*.db, .checkpoint[.lock],
+# objection*lock, and .sqlite3 filename patterns are recognized; a future
+# extension such as .sqlitedb or .state requires its own regex branch.
 _PERSISTENT_STATE_LITERAL_RE = re.compile(
     r'"([A-Za-z0-9_./]*jarvis_[A-Za-z0-9_]*\.db'
     r'|[A-Za-z0-9_./]*\.checkpoint(?:\.lock)?'
-    r'|[A-Za-z0-9_./]*objections?\.[A-Za-z0-9_.]*lock)"'
+    r'|[A-Za-z0-9_./]*objections?\.[A-Za-z0-9_.]*lock'
+    r'|[A-Za-z0-9_./]*\.sqlite3)"'
 )
 
 
