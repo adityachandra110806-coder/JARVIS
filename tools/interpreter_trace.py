@@ -25,6 +25,25 @@ WHAT IT MISSES (stated so a clean report is not over-read):
   * taint through instance attributes across methods (self.cmd = payload["x"])
   * taint through module-level globals
   * anything resolved at runtime from config or the database
+  * indirect linkage is same-file and name-dependent: the callee's OWN parameter
+    must already be taint-classified. There is no interprocedural summarization
+    or cross-file propagation (deferred).
+  * return values are syntactically over-approximated: anything touching taint
+    in a call expression taints its result, even an unused argument. This can
+    misattribute safe returns, while module-global sources can be missed (deferred).
+  * file-content tracking is bounded to direct builtin open(...) bindings via
+    `with ... as f`, `f = open(...)`, or annotated assignment, then `f.write(...)`.
+    Literal modes w/a/x, optionally b/t and/or +, and r+ variants are supported
+    (positional or mode=). Paths are string/bytes literals or local names with
+    statement-ordered bindings; no filesystem normalization is performed.
+    Further handle aliases, containers, passed handles, other write APIs,
+    dynamic modes/paths, branch/loop precision, and cross-function file content
+    are unsupported. Only plain/annotated assignments and with bindings update
+    path/handle facts; other rebinding forms are not modeled. Visible shadowing
+    of open disables recognition. Facts conservatively persist after safe overwrites.
+  * YAML exemptions require unambiguous module-scope PyYAML imports; visible
+    rebinding anywhere in the file fails closed, even in unrelated scopes.
+    Custom safe subclasses, factories, and runtime mutations are not resolved.
 Those need a human read of the executor. This tool narrows where to look.
 """
 
@@ -177,15 +196,69 @@ def _match_sink(dotted: str) -> Optional[Tuple[str, Severity, str]]:
     return None
 
 
+def _verified_imports(tree: ast.AST) -> Dict[str, str]:
+    """Only unique module-level imports with no visible conflicting binding."""
+    candidates = {}
+    imports = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                name = alias.asname or alias.name.split('.')[0]
+                if alias.name == "yaml":
+                    candidates[name] = "yaml"
+                    imports[id(alias)] = name
+        elif isinstance(stmt, ast.ImportFrom) and stmt.module == "yaml" and not stmt.level:
+            for alias in stmt.names:
+                if alias.name in {"SafeLoader", "CSafeLoader"}:
+                    name = alias.asname or alias.name
+                    candidates[name] = "yaml." + alias.name
+                    imports[id(alias)] = name
+    counts: Dict[str, int] = {}
+    blocked = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.alias):
+            name = node.asname or node.name.split('.')[0]
+            if node.name == "*":
+                blocked.update(candidates)
+            if id(node) in imports:
+                counts[name] = counts.get(name, 0) + 1
+            else:
+                blocked.add(name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            blocked.add(node.id)
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            blocked.add(_dotted(node).split('.')[0])
+            if node.attr in {"SafeLoader", "CSafeLoader"}:
+                blocked.update(candidates)
+        elif isinstance(node, ast.arg):
+            blocked.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            blocked.add(node.name)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            blocked.add(node.name)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            blocked.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            blocked.add(node.rest)
+    return {name: identity for name, identity in candidates.items()
+            if name not in blocked and counts.get(name) == 1}
+
+
 class FunctionTracer(ast.NodeVisitor):
     """Intra-function taint propagation for one function body."""
 
-    def __init__(self, path: str, func: ast.AST, source_lines: List[str], qualname: str):
+    def __init__(self, path: str, func: ast.AST, source_lines: List[str], qualname: str,
+                 verified_imports: Optional[Dict[str, str]] = None, builtin_open: bool = True):
         self.path = path
         self.func = func
         self.lines = source_lines
         self.qualname = qualname
         self.tainted: Dict[str, str] = {}   # name -> why
+        self.verified_imports = verified_imports or {}
+        self.builtin_open = builtin_open
+        self.file_handles: Dict[str, Tuple[object, str]] = {}
+        self.path_values: Dict[str, object] = {}
+        self.file_content: Dict[object, str] = {}
         self.findings: List[Finding] = []
         self.calls_with_taint: List[Tuple[str, str, int]] = []  # (callee, why, line)
 
@@ -237,6 +310,75 @@ class FunctionTracer(ast.NodeVisitor):
 
     # ---------------------------------------------------------------- visitors
 
+    def _path_key(self, node: ast.AST):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+            return ("literal", node.value)
+        if isinstance(node, ast.Name):
+            return self.path_values.setdefault(node.id, ("name", node.id, object()))
+        return None
+
+    def _bind_file(self, target: ast.AST, value: Optional[ast.AST]) -> None:
+        if not isinstance(target, ast.Name):
+            for sub in ast.walk(target):
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                    self.file_handles.pop(sub.id, None)
+                    self.path_values[sub.id] = object()
+            return
+        key = self._path_key(value)
+        self.file_handles.pop(target.id, None)
+        self.path_values[target.id] = key if key is not None else object()
+        if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                and value.func.id == "open"):
+            return
+        # Do not mistake a locally shadowed open for a builtin file handle.
+        if not self.builtin_open:
+            return
+        path = value.args[0] if value.args else next(
+            (kw.value for kw in value.keywords if kw.arg == "file"), None)
+        mode = value.args[1] if len(value.args) > 1 else next(
+            (kw.value for kw in value.keywords if kw.arg == "mode"), None)
+        modes = {base + suffix for base in "wax" for suffix in
+                 ("", "b", "t", "+", "b+", "+b", "t+", "+t")}
+        modes.update({"r+", "rb+", "r+b", "rt+", "r+t"})
+        if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and mode.value in modes:
+            key = self._path_key(path)
+            if key is not None:
+                self.file_handles[target.id] = (key, ast.unparse(path))
+
+    def visit_With(self, node: ast.With) -> None:
+        for item in node.items:
+            self.visit(item.context_expr)
+            if item.optional_vars is not None:
+                self._bind_file(item.optional_vars, item.context_expr)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        # Preserve legacy ordinary-taint traversal, but never share file facts
+        # with nested function bodies (scan_file also traces those separately).
+        saved = self.file_handles, self.path_values, self.file_content
+        self.file_handles, self.path_values, self.file_content = {}, {}, {}
+        self.generic_visit(node)
+        self.file_handles, self.path_values, self.file_content = saved
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+    visit_Lambda = visit_FunctionDef
+    visit_ClassDef = visit_FunctionDef
+
+    def _safe_yaml_loader(self, node: ast.AST) -> bool:
+        if isinstance(node, ast.Name):
+            return self.verified_imports.get(node.id) in {"yaml.SafeLoader", "yaml.CSafeLoader"}
+        return (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and self.verified_imports.get(node.value.id) == "yaml"
+                and node.attr in {"SafeLoader", "CSafeLoader"})
+
+    def _file_reason(self, node: ast.AST) -> Optional[str]:
+        for sub in ast.walk(node):
+            key = self._path_key(sub)
+            if key in self.file_content:
+                return f"{self.file_content[key]} -> path {ast.unparse(sub)} -> this call"
+        return None
+
     def visit_Assign(self, node: ast.Assign) -> None:
         why = self._taint_reason(node.value)
         if why:
@@ -246,14 +388,27 @@ class FunctionTracer(ast.NodeVisitor):
                         self.tainted[sub.id] = why
         self.generic_visit(node)
 
+        for tgt in node.targets:
+            self._bind_file(tgt, node.value)
+
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if node.value:
             why = self._taint_reason(node.value)
             if why and isinstance(node.target, ast.Name):
                 self.tainted[node.target.id] = why
         self.generic_visit(node)
+        self._bind_file(node.target, node.value)
 
     def visit_Call(self, node: ast.Call) -> None:
+        if (isinstance(node.func, ast.Attribute) and node.func.attr == "write"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in self.file_handles and node.args):
+            why = self._taint_reason(node.args[0])
+            if why:
+                key, path = self.file_handles[node.func.value.id]
+                self.file_content[key] = (
+                    f"written content from {why} via {node.func.value.id}.write"
+                    f" at line {node.lineno} -> path {path}")
         dotted = _dotted(node.func)
         sink = _match_sink(dotted)
 
@@ -266,13 +421,13 @@ class FunctionTracer(ast.NodeVisitor):
             pattern, sev, note = sink
             why = None
             for arg in list(node.args) + [kw.value for kw in node.keywords]:
-                why = self._taint_reason(arg)
+                why = self._taint_reason(arg) or self._file_reason(arg)
                 if why:
                     break
 
             # yaml.load with an explicit safe Loader is not a sink.
             if pattern == "yaml.load" and any(
-                kw.arg == "Loader" and "Safe" in _dotted(kw.value) for kw in node.keywords
+                kw.arg == "Loader" and self._safe_yaml_loader(kw.value) for kw in node.keywords
             ):
                 sink = None
             # open() in read mode is far less interesting than write mode.
@@ -326,10 +481,18 @@ def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, 
     lines = src.splitlines()
     findings: List[Finding] = []
     taint_calls: Dict[str, List[Tuple[str, str, int]]] = {}
+    verified_imports = _verified_imports(tree)
+    builtin_open = not any(
+        (isinstance(n, ast.Name) and n.id == "open" and isinstance(n.ctx, (ast.Store, ast.Del)))
+        or (isinstance(n, ast.arg) and n.arg == "open")
+        or (isinstance(n, ast.alias) and (n.asname or n.name.split('.')[0]) in {"open", "*"})
+        or (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == "open")
+        for n in ast.walk(tree)
+    )
 
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            tracer = FunctionTracer(path, node, lines, node.name)
+            tracer = FunctionTracer(path, node, lines, node.name, verified_imports, builtin_open)
             for stmt in node.body:
                 tracer.visit(stmt)
             findings.extend(tracer.findings)

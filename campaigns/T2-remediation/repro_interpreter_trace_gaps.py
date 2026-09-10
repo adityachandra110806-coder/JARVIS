@@ -14,10 +14,15 @@ classifying, SEPARATELY, with minimal fixtures and benign controls:
 
 Each fixture below is written to a real temp directory (scan_file/scan_repo
 operate on actual file paths, not source strings) and scanned with the real,
-unmodified tools.interpreter_trace.scan_repo(). Results are asserted against
+tools.interpreter_trace.scan_repo(). Results are asserted against
 an explicit expectation so a future change to interpreter_trace.py that
 accidentally fixes (or further breaks) one of these is caught by CI, not by
 someone re-reading this file.
+
+Post-authorization: only claims 1 and 4 change their original expected outcomes;
+both now require exact finding evidence. The other nine original scenarios and
+outcomes remain baseline evidence, including deferred claims 2 and 3. Additional
+Council controls cover the bounded repairs and their supported forms.
 
 Usage: python campaigns/T2-remediation/repro_interpreter_trace_gaps.py
 """
@@ -46,20 +51,21 @@ def _scan(root: str):
     return scan_repo(root, skip_tests=False)
 
 
-def _report(name: str, findings, expect_any: bool) -> bool:
-    """expect_any=True means this fixture is a CONTROL that should produce
-    at least one finding (the tracer working correctly). expect_any=False
-    means this fixture is a GAP-REPRODUCTION case expected to produce ZERO
-    findings (the tracer failing to see a real, reachable sink)."""
-    got_any = len(findings) > 0
-    ok = got_any == expect_any
-    if expect_any:
-        status = "CONTROL CONFIRMED (finding emitted as expected)" if ok else \
-            "CONTROL FAILED (expected >=1 finding, got none)"
-    else:
-        status = "REPRODUCED (gap confirmed: zero findings despite a real reachable sink)" if ok else \
-            "NOT REPRODUCED (a finding was emitted -- gap does not exist / already fixed)"
-    print(f"{name}: {status}")
+def _report(name: str, findings, expect_any: bool, *, expected=None) -> bool:
+    """Preserve baseline outcomes; repaired cases also check exact evidence.
+
+    expected is (file, line, sink, severity, provenance fragments).
+    """
+    ok = bool(findings) == expect_any
+    if expected is not None:
+        file, line, sink, severity, provenance = expected
+        ok = ok and len(findings) == 1 and any(
+            f.file == file and f.line == line and f.sink == sink
+            and f.severity == severity and f.function == "handler"
+            and not f.indirect and all(part in f.tainted_by for part in provenance)
+            for f in findings
+        )
+    print(f"{name}: {'PASS' if ok else 'FAIL'} (expected findings={expect_any})")
     for f in findings:
         print(f"    [{f.severity}]{' (indirect)' if f.indirect else ''} {f.file}:{f.line} "
               f"in {f.function}() sink={f.sink} tainted_by={f.tainted_by}")
@@ -68,7 +74,7 @@ def _report(name: str, findings, expect_any: bool) -> bool:
 
 def claim_1_write_then_execute() -> bool:
     """A tainted value is written to a file; a SEPARATE call executes that
-    file by path. The tracer has no concept of "this file's on-disk content
+    file by path. Historical G0 behavior: the tracer had no concept of "this file's on-disk content
     is now tainted" -- taint is tracked only on Python names/subscripts, so
     the execute-by-path call is invisible to it. This is genuinely reachable
     RCE via a model-controlled shell-script body, not a hypothetical: the
@@ -88,7 +94,11 @@ def handler(payload):
     subprocess.run(["bash", script_path])
 """)
         findings = _scan(tmp)
-        return _report("CLAIM 1 (write-then-execute)", findings, expect_any=False)
+        return _report("CLAIM 1 (write-then-execute, repaired)", findings, expect_any=True,
+                       expected=(os.path.join(tmp, "gap_write_then_execute.py"), 8,
+                                 "subprocess.run", "HIGH",
+                                 ("written content", "payload['cmd']", "f.write",
+                                  "line 7", "path script_path", "this call")))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -270,7 +280,7 @@ def dispatch():
 
 
 def claim_4_sanitizer_unsafe_suppression_yaml() -> bool:
-    """The yaml.load exemption checks only whether a `Loader=` keyword's
+    """Historical G0 bypass (now asserted repaired): the exemption checked whether a `Loader=` keyword's
     dotted name CONTAINS THE SUBSTRING "Safe" -- a name-based check, not a
     verification that the loader is actually yaml.SafeLoader or a restricted
     subclass. A custom loader class merely named e.g. `NotActuallySafeLoader`
@@ -290,7 +300,10 @@ def handler(payload):
     return yaml.load(payload["body"], Loader=NotActuallySafeLoader)
 """)
         findings = _scan(tmp)
-        return _report("CLAIM 4 (sanitizer: name-based yaml Loader unsafe suppression)", findings, expect_any=False)
+        return _report("CLAIM 4 (yaml Loader unsafe suppression, repaired)", findings,
+                       expect_any=True,
+                       expected=(os.path.join(tmp, "gap_yaml_unsafe_suppression.py"), 8,
+                                 "yaml.load", "CRITICAL", ("payload['body']",)))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -333,6 +346,105 @@ def handler(payload):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _control(name: str, source: str, *, flagged: bool, sink="subprocess.run") -> bool:
+    """New Council controls use real files and exact sink/location evidence."""
+    tmp = tempfile.mkdtemp(prefix="f011_control_")
+    try:
+        file = os.path.join(tmp, name + ".py")
+        _write(tmp, name + ".py", source)
+        expected = None
+        if flagged:
+            line = next(i for i, text in enumerate(source.splitlines(), 1)
+                        if sink + "(" in text and "# clean" not in text)
+            provenance = (("written content", "payload['cmd']", "f.write", "this call")
+                          if sink == "subprocess.run" else ("payload['body']",))
+            expected = (file, line, sink, "HIGH" if sink == "subprocess.run" else "CRITICAL",
+                        provenance)
+        return _report(name, _scan(tmp), flagged, expected=expected)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def claim_1_controls() -> list[bool]:
+    """Safe/different/early execution, rebinding, receiver identity and isolation."""
+    prefix = 'import subprocess\ndef handler(payload):\n    a = "/tmp/a.sh"\n    b = "/tmp/b.sh"\n'
+    cases = [
+        ("safe_content", '    with open(a, "w") as f:\n        f.write("echo safe")\n    subprocess.run(["bash", a])\n', False),
+        ("different_path", '    with open(a, "w") as f:\n        f.write(payload["cmd"])\n    subprocess.run(["bash", b])\n', False),
+        ("execute_before_write", '    subprocess.run(["bash", a])\n    with open(a, "w") as f:\n        f.write(payload["cmd"])\n', False),
+        ("handle_rebinding", '    f = open(a, "w")\n    f = open(b, "w")\n    f.write(payload["cmd"])\n    subprocess.run(["bash", a])  # clean\n    subprocess.run(["bash", b])\n', True),
+        ("path_rebinding", '    f = open(a, "w")\n    a = b\n    f.write(payload["cmd"])\n    subprocess.run(["bash", a])  # clean\n    subprocess.run(["bash", "/tmp/a.sh"])\n', True),
+        ("unrelated_write", '    f = Writer()\n    f.write(payload["cmd"])\n    subprocess.run(["bash", a])\n', False),
+        ("stringio_write", '    from io import StringIO\n    f = StringIO()\n    f.write(payload["cmd"])\n    subprocess.run(["bash", a])\n', False),
+        ("handle_rebound_unrelated", '    f = open(a, "w")\n    f = Writer()\n    f.write(payload["cmd"])\n    subprocess.run(["bash", a])\n', False),
+        ("unsupported_handle_alias", '    f = open(a, "w")\n    other = f\n    other.write(payload["cmd"])\n    subprocess.run(["bash", a])\n', False),
+        ("path_alias", '    other = a\n    with open(a, "w") as f:\n        f.write(payload["cmd"])\n    subprocess.run(["bash", other])\n', True),
+        ("read_only_mode", '    f = open(a, "r")\n    f.write(payload["cmd"])\n    subprocess.run(["bash", a])\n', False),
+        ("annotated_binding", '    f: object = open(a, "w")\n    f.write(payload["cmd"])\n    subprocess.run(["bash", a])\n', True),
+    ]
+    results = [_control("claim_1_control_" + name,
+                        'class Writer:\n    def write(self, value): pass\n' + prefix + body,
+                        flagged=flagged) for name, body, flagged in cases]
+    for mode in ("w", "a", "wb", "ab", "x", "w+", "r+b"):
+        results.append(_control("claim_1_control_mode_" + mode.replace("+", "plus"),
+            prefix + f'    with open(file=a, mode={mode!r}) as f:\n'
+            '        f.write(payload["cmd"])\n    subprocess.run(["bash", a])\n', flagged=True))
+    results.append(_control("claim_1_control_function_isolation", '''import subprocess
+def writer(payload):
+    with open("/tmp/a.sh", "w") as f:
+        f.write(payload["cmd"])
+def handler():
+    subprocess.run(["bash", "/tmp/a.sh"])
+''', flagged=False))
+    results.append(_control("claim_1_control_nested_function_isolation", prefix +
+        '    def writer():\n        with open(a, "w") as f:\n'
+        '            f.write(payload["cmd"])\n    subprocess.run(["bash", a])\n', flagged=False))
+    results.append(_control("claim_1_control_shadowed_open",
+        'from io import StringIO\ndef open(*values): return StringIO()\n' + prefix +
+        '    with open(a, "w") as f:\n        f.write(payload["cmd"])\n'
+        '    subprocess.run(["bash", a])\n', flagged=False))
+    return results
+
+
+def claim_4_controls() -> list[bool]:
+    """Exact PyYAML identity only; unknown imports/bindings/factories fail closed."""
+    cases = [
+        ("csafe", "import yaml", "yaml.CSafeLoader", False),
+        ("bare_safe", "import yaml\nfrom yaml import SafeLoader", "SafeLoader", False),
+        ("bare_csafe_alias", "import yaml\nfrom yaml import CSafeLoader as Loader", "Loader", False),
+        ("module_alias", "import yaml\nimport yaml as y", "y.SafeLoader", False),
+        ("capital_unsafe", "import yaml\nclass UnSafeLoader(yaml.Loader): pass", "UnSafeLoader", True),
+        ("lowercase_unsafe", "import yaml\nclass UnsafeLoader(yaml.Loader): pass", "UnsafeLoader", True),
+        ("safe_subclass", "import yaml\nclass Custom(yaml.SafeLoader): pass", "Custom", True),
+        ("unrelated_class", "import yaml\nclass SafeLoader: pass", "SafeLoader", True),
+        ("unrelated_module", "import someother_lib as yaml", "yaml.SafeLoader", True),
+        ("unrelated_import", "import yaml\nfrom elsewhere import SafeLoader", "SafeLoader", True),
+        ("missing_import", "", "yaml.SafeLoader", True),
+        ("module_rebinding", "import yaml\nyaml = unrelated", "yaml.SafeLoader", True),
+        ("bare_rebinding", "import yaml\nfrom yaml import SafeLoader\nSafeLoader = unrelated", "SafeLoader", True),
+        ("attribute_rebinding", "import yaml\nyaml.SafeLoader = unrelated", "yaml.SafeLoader", True),
+        ("factory", "import yaml", "yaml.SafeLoader()", True),
+        ("bare_factory", "import yaml\nfrom yaml import SafeLoader", "SafeLoader()", True),
+    ]
+    results = [_control("claim_4_control_" + name,
+        imports + '\ndef handler(payload):\n    return yaml.load(payload["body"], Loader=' + loader + ')\n',
+        flagged=flagged, sink="yaml.load") for name, imports, loader, flagged in cases]
+    for name, imports, local, loader, tail in [
+        ("local_shadow", "from yaml import SafeLoader", "    SafeLoader = unrelated\n", "SafeLoader", ""),
+        ("late_local_shadow", "from yaml import SafeLoader", "", "SafeLoader", "    SafeLoader = unrelated\n"),
+        ("late_global_shadow", "from yaml import SafeLoader", "", "SafeLoader", "SafeLoader = unrelated\n"),
+        ("local_module_shadow", "", "    yaml = unrelated\n", "yaml.SafeLoader", ""),
+    ]:
+        results.append(_control("claim_4_control_" + name,
+            'import yaml\n' + imports + '\ndef handler(payload):\n' + local +
+            '    yaml.load(payload["body"], Loader=' + loader + ')\n' + tail,
+            flagged=True, sink="yaml.load"))
+    results.append(_control("claim_4_control_parameter_shadow",
+        'import yaml\nfrom yaml import SafeLoader\ndef handler(payload, SafeLoader):\n'
+        '    yaml.load(payload["body"], Loader=SafeLoader)\n', flagged=True, sink="yaml.load"))
+    return results
+
+
 if __name__ == "__main__":
     import sys as _sys
     print(f"Python: {_sys.version}")
@@ -349,6 +461,8 @@ if __name__ == "__main__":
         claim_4_sanitizer_unsafe_suppression_yaml(),
         claim_4_control_yaml_genuinely_safe(),
         claim_4_control_yaml_default_loader_still_flagged(),
+        *claim_1_controls(),
+        *claim_4_controls(),
     ]
     print()
     print("-" * 72)
