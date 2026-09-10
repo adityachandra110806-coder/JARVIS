@@ -481,3 +481,107 @@ def test_redirect_limit_still_enforced(monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("address,blocked", [
+    ("10.0.0.1", True),
+    ("127.0.0.1", True),
+    ("8.8.8.8", False),
+    ("100.64.0.0", True),
+    ("100.64.0.1", True),
+    ("100.64.128.1", True),
+    ("100.127.255.254", True),
+    ("100.127.255.255", True),
+    ("100.63.255.255", False),
+    ("100.128.0.0", False),
+    ("100.128.0.1", False),
+    ("::ffff:100.64.0.0", True),
+    ("::ffff:100.64.0.1", True),
+    ("::ffff:100.64.128.1", True),
+    ("::ffff:100.127.255.254", True),
+    ("::ffff:100.127.255.255", True),
+    ("::ffff:100.63.255.255", False),
+    ("::ffff:100.128.0.0", False),
+    ("::ffff:100.128.0.1", False),
+    ("64:ff9b::1", True),
+    ("64:ff9b::127.0.0.1", True),
+    ("::ffff:127.0.0.1", True),
+    ("::ffff:224.0.0.1", True),
+])
+def test_f039_address_classification_matrix(address, blocked):
+    import ipaddress
+
+    # Literal policy expectations from G0-design-F039.md, including NAT64
+    # regressions and both representations of the CGNAT range boundaries.
+    assert research._is_blocked_ip(ipaddress.ip_address(address)) is blocked
+
+
+@pytest.mark.parametrize("family,address", [
+    (socket.AF_INET, "100.64.128.1"),
+    (socket.AF_INET6, "::ffff:100.64.128.1"),
+])
+def test_f039_mixed_public_cgnat_answers_rejected_before_socket(monkeypatch, family, address):
+    lookups = []
+
+    def resolve(host, port, **kwargs):
+        lookups.append((host, port))
+        return [_answer("8.8.8.8", port), _answer(address, port, family)]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(socket, "socket", lambda *a, **kw: pytest.fail(
+        "must reject the entire public/CGNAT answer set before creating a socket"
+    ))
+    with pytest.raises(ResearchError, match="SSRF protection"):
+        fetch_and_extract("http://mixed-cgnat.example.invalid/")
+    assert lookups == [("mixed-cgnat.example.invalid", 80)]
+
+
+@pytest.mark.parametrize("family,address", [
+    (socket.AF_INET, "100.64.128.1"),
+    (socket.AF_INET6, "::ffff:100.64.128.1"),
+])
+def test_f039_redirect_to_cgnat_refused_before_target_connection(monkeypatch, family, address):
+    requests, lookups, connections = [], [], []
+
+    class RedirectHandler(_CannedHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", "http://cgnat.example.invalid/end")
+            self.end_headers()
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    source_endpoint = ("8.8.8.8", server.server_port)
+    real_connect = socket.socket.connect
+
+    def resolve(host, port, **kwargs):
+        lookups.append((host, port))
+        if host == "source.example.invalid":
+            return [_answer("8.8.8.8", port)]
+        assert host == "cgnat.example.invalid"
+        return [_answer(address, port, family)]
+
+    def connect(sock, endpoint):
+        connections.append(endpoint)
+        assert endpoint == source_endpoint, "connection attempted to CGNAT redirect target"
+        # Route only the public source's transport to the hermetic server;
+        # both hops still run the real SSRF policy with its default enabled.
+        return real_connect(sock, ("127.0.0.1", server.server_port))
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    try:
+        with pytest.raises(ResearchError, match="SSRF protection"):
+            fetch_and_extract(f"http://source.example.invalid:{server.server_port}/start")
+        assert requests == ["/start"]
+        assert lookups == [
+            ("source.example.invalid", server.server_port),
+            ("cgnat.example.invalid", 80),
+        ]
+        assert connections == [source_endpoint]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
