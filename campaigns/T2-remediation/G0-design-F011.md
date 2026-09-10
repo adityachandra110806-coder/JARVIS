@@ -9,10 +9,32 @@ remains `OPEN` throughout this document; only the evidence state may move.
 
 ## 1. Scope
 
+**Correction (Fablefy review, 2026-09-10):** this section's first draft falsely stated "the
+module's only test coverage is the single smoke/regression test at
+`capabilities/tests/test_security_assistant.py:25-30`." That is wrong.
+`tests/test_steps_2_5.py` contains nine pre-existing, currently-passing unit tests that
+directly exercise `tools/interpreter_trace.py`'s `scan_file`/`scan_repo`:
+`test_detects_shell_true`, `test_detects_payload_to_os_system`,
+`test_traces_through_reassignment`, `test_detects_eval_and_pickle`,
+`test_yaml_safe_loader_is_not_flagged`, `test_parameterized_sql_is_not_flagged`,
+`test_typed_constrained_executor_is_clean`,
+`test_repo_scan_skips_tests_and_sorts_by_severity`, and
+`test_unparsable_file_is_reported_not_skipped_silently` (`tests/test_steps_2_5.py:88-186`).
+Independently confirmed via `python -m pytest tests/test_steps_2_5.py -q`: 23 passed (the
+full file, including these 9). Notably, two of these — `test_yaml_safe_loader_is_not_flagged`
+and `test_parameterized_sql_is_not_flagged` — sit directly in the §2d sanitizer-exemption area
+this document investigates, and must be treated as existing acceptance evidence for §5, not
+overlooked. Council's own authorization text named "its tests" as explicit scope
+(`HANDOVER.md` SS104) — this correction closes that gap; §5 below has been updated
+accordingly. This is the same class of error (a false "no test coverage exists" claim) this
+campaign's F-014 G0 document made and was corrected for by Council (see that document's
+Section 6) — recorded here with the same append-don't-rewrite discipline, not silently fixed.
+
 Bounded to `tools/interpreter_trace.py`, its one real production caller
 (`capabilities/security_assistant.py::run_interpreter_trace()`), and the tests that exercise
-either (`capabilities/tests/test_security_assistant.py`). No broader taint-analysis
-architecture review was performed, per Council's explicit statement that one is not a
+either (`capabilities/tests/test_security_assistant.py` and `tests/test_steps_2_5.py`, per the
+correction above). No broader taint-analysis architecture review was performed, per Council's
+explicit statement that one is not a
 prerequisite. There is no dedicated `tests/test_interpreter_trace.py` file — the module's
 only test coverage is the single smoke/regression test at
 `capabilities/tests/test_security_assistant.py:25-30` (see §3).
@@ -163,8 +185,17 @@ narrowly scoped to this specific name-check, not a general weakening: a genuinel
 (`Loader=yaml.SafeLoader`) is correctly suppressed, and the classic default-unsafe call (no
 `Loader=` kwarg at all) is correctly still flagged CRITICAL.
 
+**Addendum (Fablefy review, 2026-09-10):** the reviewer independently constructed a second
+adversarial instance beyond `NotActuallySafeLoader` — a class literally named `UnsafeLoader`
+also silently bypasses the check, since `"Safe"` is a substring of `"Unsafe"` too (confirmed:
+zero findings). This is subsumed by this section's own general wording ("any custom class
+whose name happens to contain 'Safe'") rather than a separately undisclosed gap, but is
+recorded here as a second, sharper concrete example for whoever reviews the eventual fix.
+
 No equivalent unsafe-suppression bug was found in the other sanitizer-shaped exemption in the
-module (the `execute`/`executescript`-with-constant-first-argument exemption at lines 283-289)
+module (the `execute`/`executescript`-with-constant-first-argument exemption starting at line
+284, corrected from the first draft's "283-289" — line 283 is the preceding comment, not part
+of the conditional block itself)
 — constructed adversarial cases (f-strings, `%`-formatting, `.format()`, string
 concatenation as the first argument) all correctly fall through to being flagged, since none
 of those produce an `ast.Constant` node as `node.args[0]`. One code-quality note, not a
@@ -225,13 +256,21 @@ answer without evidence, this section proposes a **bounded design for each repro
 individually**, and states where the evidence instead points toward "not worth fixing given
 current non-gating status" rather than a code change:
 
-- **2a (write-then-execute):** A bounded fix is plausible: extend taint tracking so that a
-  tainted value passed as the *content* argument to `write`/`write_text`/`write_bytes` marks
-  the *path* argument of that same call (when a `Name` or `Subscript`) as tainted for the rest
-  of the enclosing function, so a later execute-by-path call using that same path name is
-  recognized. This is a scoped, single-function-body extension — it does not require
-  cross-function or cross-file modeling. Estimated complexity: moderate (new intra-function
-  state, a new taint-propagation rule keyed on write-sink call sites rather than assignments).
+- **2a (write-then-execute):** A bounded fix is plausible, but **the complexity estimate below
+  was corrected after Fablefy's review found it understated** what the motivating fixture in
+  §2a actually requires. The fixture binds the file handle via
+  `with open(script_path, "w") as f: f.write(...)` — a `with`-statement binding, not an
+  `ast.Assign`. `FunctionTracer` has no `visit_With` today (confirmed absent by direct grep of
+  the class's `visit_*` methods), so there is currently no mechanism linking `f` back to
+  `script_path` at all, and a genuine fix needs two additions, not one: (1) a new
+  `visit_With` that records the `as NAME` binding as an alias for the context manager's own
+  target expression, and (2) treating bare `.write()` calls (not just the existing
+  `write_text`/`write_bytes` sinks) as a taint-relevant shape whose *content* argument, if
+  tainted, marks the file-handle alias's originating path expression as tainted for the rest
+  of the enclosing function. Estimated complexity: **moderate-to-substantial** (new
+  intra-function alias-binding state via `visit_With`, plus a new taint-propagation rule keyed
+  on write-sink call sites rather than assignments) — corrected from the first draft's plain
+  "moderate," which implied only the second piece was needed.
 - **2b (cross-file/interprocedural propagation):** Not bounded — this is a categorically
   different, larger undertaking. A real fix requires either (a) a genuine two-pass whole-repo
   analysis that builds function summaries (does this function's return value, or any sink it
@@ -261,6 +300,18 @@ current non-gating status" rather than a code change:
 
 Per Council's requirement, defined here in advance of any code change:
 
+- **`tests/test_steps_2_5.py`'s nine `interpreter_trace`-exercising tests must all continue to
+  pass unmodified** (`test_detects_shell_true`, `test_detects_payload_to_os_system`,
+  `test_traces_through_reassignment`, `test_detects_eval_and_pickle`,
+  `test_yaml_safe_loader_is_not_flagged`, `test_parameterized_sql_is_not_flagged`,
+  `test_typed_constrained_executor_is_clean`,
+  `test_repo_scan_skips_tests_and_sorts_by_severity`,
+  `test_unparsable_file_is_reported_not_skipped_silently`) — added per Fablefy's review after
+  §1's first draft was corrected for falsely claiming this file didn't exist.
+  `test_yaml_safe_loader_is_not_flagged` and `test_parameterized_sql_is_not_flagged` are
+  directly load-bearing for any 2d fix: a fix that closes the `NotActuallySafeLoader`/
+  `UnsafeLoader` bypass must not also break the genuinely-safe case this existing test already
+  covers.
 - All 11 fixtures in `campaigns/T2-remediation/repro_interpreter_trace_gaps.py` must continue
   to be run, unmodified in their *expectations*, against any proposed fix — specifically,
   `claim_1_control_direct_execute`, `claim_2_control_same_file_taint_named_param`,
@@ -308,3 +359,32 @@ propagation (2b: `REPRODUCED`, with the qualification that it is not purely a fi
 issue) and return-value taint (2c: largely `NOT REPRODUCED` as a distinct false-negative class,
 with one newly-identified false-positive risk recorded separately). Disposition remains `OPEN`
 — this document authorizes no code change.
+
+## 8. Corrections (Fablefy review, 2026-09-10)
+
+The first draft of this document FAILed independent adversarial review. Corrections applied,
+in place with visible markers rather than silent rewrites, per this campaign's standing
+discipline:
+
+1. §1 falsely claimed `capabilities/tests/test_security_assistant.py`'s single test was this
+   module's only test coverage. `tests/test_steps_2_5.py` has nine pre-existing, passing,
+   directly-relevant unit tests the first draft missed — corrected, and Council's own scope
+   text ("its tests") is noted as having already required finding these.
+2. §4's 2a bounded-fix complexity estimate ("moderate," a single addition) understated what
+   its own motivating fixture requires — a `with`-statement handle binding needs a new
+   `visit_With` the tracer doesn't have today, in addition to the bare-`.write()`-as-sink
+   addition the first draft did name. Corrected to "moderate-to-substantial" with both pieces
+   named explicitly.
+3. §5's required acceptance-evidence list did not include `tests/test_steps_2_5.py`, a direct
+   consequence of correction #1 — added, with an explicit note on why
+   `test_yaml_safe_loader_is_not_flagged`/`test_parameterized_sql_is_not_flagged` are
+   load-bearing for any 2d fix specifically.
+4. A minor line-citation off-by-one in §2d (comment line included in the cited range) was
+   corrected while the section was already being touched.
+5. §2d gained a second concrete adversarial example (`UnsafeLoader`, independently constructed
+   by the reviewer) — not a new undisclosed gap, already subsumed by the section's general
+   wording, but recorded as it strengthens the eventual fix's own test requirements.
+
+Everything else in the reviewer's report — the four gap reproductions, the operational-
+significance conclusion (§3), and the 2b/2c implementation-deferral judgment (§4) — was
+independently re-verified by the reviewer and held up without correction.
