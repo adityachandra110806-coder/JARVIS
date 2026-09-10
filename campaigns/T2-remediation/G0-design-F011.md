@@ -34,10 +34,13 @@ Bounded to `tools/interpreter_trace.py`, its one real production caller
 (`capabilities/security_assistant.py::run_interpreter_trace()`), and the tests that exercise
 either (`capabilities/tests/test_security_assistant.py` and `tests/test_steps_2_5.py`, per the
 correction above). No broader taint-analysis architecture review was performed, per Council's
-explicit statement that one is not a
-prerequisite. There is no dedicated `tests/test_interpreter_trace.py` file — the module's
-only test coverage is the single smoke/regression test at
-`capabilities/tests/test_security_assistant.py:25-30` (see §3).
+explicit statement that one is not a prerequisite. There is no dedicated
+`tests/test_interpreter_trace.py` file with that exact name, but — per the correction above —
+that is not the same as having no test coverage: `tests/test_steps_2_5.py`'s nine tests are
+real, substantive, direct coverage of `scan_file`/`scan_repo`, and
+`capabilities/tests/test_security_assistant.py:25-30` (see §3) is a separate, additional
+regression-guard test of the `run_interpreter_trace()` subprocess wrapper specifically, not
+this module's only coverage.
 
 ## 2. Reproduction and classification of the four named gaps
 
@@ -388,3 +391,13 @@ discipline:
 Everything else in the reviewer's report — the four gap reproductions, the operational-
 significance conclusion (§3), and the 2b/2c implementation-deferral judgment (§4) — was
 independently re-verified by the reviewer and held up without correction.
+
+**Re-review, second pass (Fablefy, 2026-09-10):** corrections 2-5 above were confirmed
+accurate and complete (independently re-ran `tests/test_steps_2_5.py`: 23 passed, matching
+the claim). Correction 1, however, was incomplete on the first attempt: the correction note
+was inserted at the top of §1, but the original false sentence ("the module's only test
+coverage is the single smoke/regression test...") was left standing, unedited, in the
+section's closing "Bounded to..." paragraph — leaving §1 asserting and denying the same fact
+in the same section, which a reader could land on either version of depending on how far they
+read. Fixed by rewriting that closing paragraph to state the corrected fact directly, rather
+than leaving the retracted sentence in place alongside a correction note above it.
