@@ -100,9 +100,19 @@ SOURCE_ARTIFACTS: Sequence[SourceArtifact] = (
     SourceArtifact("core/recovery_authorization.py", Classification.PROTECTED,
                     "RecoveryAuthorizer + BlastRadius implementation"),
     SourceArtifact("security/trust_engine.py", Classification.PROTECTED,
-                    "trust evaluation implementation"),
+                    "pre-existing entry; security/trust_engine.py does not currently "
+                    "exist in this repository -- retained rather than silently "
+                    "dropped, since ScopeGuard.check_path() blocking a "
+                    "not-yet-existing path is harmless and removing coverage "
+                    "ahead of the file's possible reintroduction is not this "
+                    "tranche's call to make"),
     SourceArtifact("security/permissions.py", Classification.PROTECTED,
-                    "permission evaluation implementation"),
+                    "pre-existing entry; security/permissions.py does not currently "
+                    "exist in this repository -- retained rather than silently "
+                    "dropped, since ScopeGuard.check_path() blocking a "
+                    "not-yet-existing path is harmless and removing coverage "
+                    "ahead of the file's possible reintroduction is not this "
+                    "tranche's call to make"),
     SourceArtifact("security/scope_guard.py", Classification.PROTECTED,
                     "the guard must guard itself"),
     SourceArtifact("security/protected_state_registry.py", Classification.PROTECTED,
@@ -161,7 +171,9 @@ RUNTIME_ARTIFACTS: Sequence[RuntimeArtifact] = (
         "objection_log_checkpoint", Classification.UNRESOLVED,
         "F-002 / Council 2026-09-10: core/objection.py's ObjectionLog is "
         "constructed nowhere outside its own test file (confirmed by "
-        "repo-wide search). It has no production storage_dir binding to "
+        "repo-wide search). Its four persistent files are objections.sqlite3, "
+        "objection_state.sqlite3, objections.checkpoint, and "
+        "objections.checkpoint.lock. It has no production storage_dir binding to "
         "resolve a path from. Council explicitly forbade inventing a "
         "production location for an unwired component -- do not activate "
         "C-4 to make this resolvable. Revisit if/when Council authorizes "
@@ -250,6 +262,8 @@ KNOWN_FILENAMES: Set[str] = {
     "jarvis_audit.db.checkpoint.lock",
     "jarvis_decisions.db",        # core/decision_ledger.py -- UNRESOLVED (F-014)
     "jarvis_campaign_state.db",   # core/campaign_state.py -- UNRESOLVED (CLI admin path)
+    "objections.sqlite3",         # core/objection.py -- UNRESOLVED (F-002)
+    "objection_state.sqlite3",
     "objections.checkpoint",      # core/objection.py -- UNRESOLVED (F-002)
     "objections.checkpoint.lock",
 }

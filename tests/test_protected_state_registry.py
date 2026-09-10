@@ -22,6 +22,7 @@ from core.persistent_recovery_authorizer import RECOVERY_AUTHORIZER_STATE_FILENA
 from infrastructure.persistent_guards import RECOVERY_CLAIM_STATE_FILENAME
 from security.protected_state_registry import (
     Classification,
+    KNOWN_FILENAMES,
     audit_checkpoint_paths,
     discover_undeclared_persistent_state_literals,
     resolve_runtime_protected_paths,
@@ -133,6 +134,22 @@ def test_scanner_ignores_a_registered_filename(tmp_path):
     fixture_dir.mkdir()
     (fixture_dir / "existing_store.py").write_text(
         f'FILENAME = "{LEDGER_FILENAME}"\n',
+        encoding="utf-8",
+    )
+
+    undeclared = discover_undeclared_persistent_state_literals([str(fixture_dir)])
+
+    assert not undeclared
+
+
+def test_scanner_ignores_registered_objection_database_filenames(tmp_path):
+    """Both ObjectionLog databases are accounted for in the registry."""
+    assert {"objections.sqlite3", "objection_state.sqlite3"} <= KNOWN_FILENAMES
+    fixture_dir = tmp_path / "fake_objection_pkg"
+    fixture_dir.mkdir()
+    (fixture_dir / "existing_store.py").write_text(
+        'DB_FILENAME = "objections.sqlite3"\n'
+        'STATE_FILENAME = "objection_state.sqlite3"\n',
         encoding="utf-8",
     )
 
