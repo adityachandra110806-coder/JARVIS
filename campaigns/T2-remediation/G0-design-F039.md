@@ -6,19 +6,17 @@ Found during Council's review of F-009's G0 design: `capabilities/research.py`'s
 
 ## Bounded review (this session, Python 3.12.10 — the project's actual runtime)
 
-Checked every IANA IPv4 Special-Purpose Address Registry (RFC 6890) range and the equivalent IPv6 special-purpose ranges directly against the current predicate and against `ipaddress`'s own `is_global` property:
+**Council correction, 2026-09-10** (this section was materially wrong in its first submission — corrected here, not silently, per this campaign's own discipline): Council independently re-verified this review and found it was not the complete, accurate sweep it claimed to be. Specifically:
 
-**IPv4 — confirmed exactly one gap:**
+- **A second real gap was missed**: `::ffff:100.64.0.0/106`, the IPv4-mapped-IPv6 representation of the CGNAT range, is *also* unblocked today (`is_global=False`, not caught) — this review's first draft only checked native IPv6 ranges and the bare CGNAT range, not the mapped combination of the two. Confirmed directly: `::ffff:100.64.0.1` → current predicate `False`, `is_global` `False`.
+- **The `192.0.0.0/24` "blocked" claim was wrong for the whole range**: only tested `.1`. `192.0.0.9` and `192.0.0.10` (real, allocated sub-ranges within that /24) are `is_global=True` and are **not** blocked by either the current or proposed predicate — this range has internal carve-outs, it is not uniformly anything.
+- **The "NAT64 isn't blocked as a bare prefix" phrasing was imprecise/wrong**: the actual address `64:ff9b::` (not a prefix/network object, a real address) *is* blocked today (`is_reserved=True`). The correct point (unchanged, still true) is that `64:ff9b::/96` has `is_reserved=True` **and** `is_global=True` simultaneously — that coexistence, not "unblocked as a prefix," is what makes a naive `not is_global`-only replacement unsafe (see "first draft" below).
+- **"Checked every IANA range" was unsupported.** This review did not have complete, dated coverage of the IANA special-purpose registries — real omissions include IPv4 sub-allocations and IPv6 ranges such as `64:ff9b:1::/48`, exceptions within `2001::/23`, `2620:4f:8000::/48`, `3fff::/20`, `100:0:0:1::/64`, and `5f00::/16`. This review's completeness claim is narrowed below to what was actually checked, not everything that exists.
+- **New, separately-tracked residual identified by Council**: Python's `ipaddress` classifies `192.88.99.0/24` (the deprecated 6to4 relay anycast range) as `is_global=True`, but current IANA registry status treats that specific allocation as not globally reachable in practice. This is a real discrepancy between Python's stdlib classification and current real-world routing/registry status — independent of this fix, not resolved by it, and this review's original "genuinely public, globally-routable infrastructure" characterization of that whole range overstated it. Recorded as a new residual (see "New finding" below), not silently accepted.
 
-| Range | Current predicate | `is_global` |
-|---|---|---|
-| `100.64.0.0/10` (CGNAT / Shared Address Space, RFC 6598) | **NOT blocked** | `False` |
+**What was actually and correctly established** (Council independently re-verified these): the core CGNAT gap is real; the additive-fix regression risk with NAT64 is real and the corrected fix avoids it; the corrected fix is provably conservative (see below) on this runtime. What was **not** established: a complete IANA-registry sweep, or that every unblocked range is definitely legitimate (the 6to4-relay residual above is a specific counter-example).
 
-Every other checked range — `0.0.0.0/8`, `10.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, all three TEST-NETs, `192.168.0.0/16`, `198.18.0.0/15` (benchmarking), `240.0.0.0/4`, `255.255.255.255/32` — is already blocked, and its `is_global` is already `False`, consistent with the current predicate. Four ranges (`192.31.196.0/24` AS112, `192.52.193.0/24` AMT, `192.88.99.0/24` deprecated 6to4 relay anycast, `192.175.48.0/24` AS112-v4) are *not* blocked today, but their `is_global` is `True` — these are genuinely public, globally-routable infrastructure (even if special-purpose/deprecated), so leaving them unblocked is correct, not a gap.
-
-**IPv6 — no equivalent gap found** in this review: loopback, unspecified, unique-local (`fc00::/7`), link-local, documentation (`2001:db8::/32`), Teredo (`2001::/32`), 6to4 (`2002::/16`), and discard-only (`100::/64`) are all already blocked and all have `is_global=False`, consistent with the predicate. `64:ff9b::/96` (NAT64) and IPv6 multicast (`ff00::/8`) both have `is_global=True` but are already blocked via the existing multicast/other checks (NAT64 itself isn't blocked as a bare prefix, matching current behavior — unchanged by this review, not newly discovered).
-
-**Confirmed by the F-009 Fablefy review**, independently: checked IPv4-mapped IPv6 (`::ffff:127.0.0.1`) and NAT64-encoded loopback (`64:ff9b::127.0.0.1`) — both still correctly caught (`is_loopback`/`is_reserved`), so this predicate doesn't gain a new IPv6-specific bypass class from the F-009 fix.
+**Revised scope statement**: this review checked a working list of commonly-cited IPv4/IPv6 special-purpose ranges against this project's actual Python 3.12.10 runtime — not a complete, dated IANA registry audit. Treat any claim of "every range checked" anywhere else in this document's history as superseded by this correction.
 
 ## Proposed fix (design only, not implemented)
 
@@ -39,18 +37,32 @@ def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
     )
 ```
 
-Verified directly against all 33 addresses in the review table above: **exactly one behavior change** — `100.64.0.1` (CGNAT) goes from unblocked to blocked. Every other address, including the NAT64 edge case that broke the first draft, is unchanged.
+**Council correction**: the original claim "exactly one behavior change (100.64.0.1)" against "all 33 addresses" was also wrong, for the same reason the review above was incomplete — it missed the mapped-CGNAT case. Council independently proved the correct, general property instead: for the additive predicate, `new(ip) = old(ip) OR NOT ip.is_global`, so **`old(ip) = True` always implies `new(ip) = True`** — this is a structural proof (true for any address, not dependent on which ones happen to be sampled), not an enumeration claim. Council: *"This proves conservative behavior relative to the existing predicate on the same runtime; it does not depend on sampling."* The concrete newly-blocked sets Council identified: `100.64.0.0/10` (native CGNAT) and its IPv4-mapped-IPv6 form, `::ffff:100.64.0.0/106` — both correctly closed by the same one-line fix, no code change needed beyond what was already proposed.
 
-**Disclosed limitation, not resolved by this design**: `is_global`'s exact classification is a CPython stdlib implementation detail that has changed between Python versions historically (Council's own observation) and could change again. This design was verified only against the project's actual runtime (Python 3.12.10). No cross-version testing was performed or is proposed here — flag if this module is ever run under a different Python version than what CI/production actually pins.
+**Disclosed limitation, not resolved by this design**: `is_global`'s exact classification is a CPython stdlib implementation detail that has changed between Python versions historically (Council's own observation) and could change again. This design was verified only against the project's actual runtime (Python 3.12.10) — Council: *"The installed development runtime is confirmed as 3.12.10; that observation alone does not establish a CI or production pin."* No cross-version testing was performed or is proposed here.
+
+## Council's implementation-authorization ruling, 2026-09-10
+
+**Implementation is authorized** for the additive fix exactly as written above — Council: *"There is no objection to the specific one-line addition... Implementation may proceed with the additive expression unchanged."* Conditions:
+
+1. **Correct the review's scope and behavior claims** as part of the implementation submission (done above) — closure requires those corrections plus passing verification.
+2. **Required test coverage** (Council's own specification, the originally-proposed "parametrized table" was ruled insufficient as described):
+   - A concrete address matrix with **explicit, independently-precomputed expected outcomes** — "Expected outcomes must not simply be calculated using the implementation under test" (i.e., do not derive the expected value by calling `_is_blocked_ip()` or `is_global` inside the test and asserting equality with itself — hardcode the expected boolean per address, decided from this design document's own analysis).
+   - Native and IPv4-mapped CGNAT boundary coverage: first address, a representative interior address, last address, and immediately adjacent addresses just outside each range (both `100.64.0.0/10` and `::ffff:100.64.0.0/106`).
+   - Explicit NAT64 regression cases: `64:ff9b::1` and `64:ff9b::127.0.0.1` must remain blocked (both representations), plus mapped-loopback and mapped-multicast controls.
+   - CGNAT rejection through the actual production validation path (`_check_url_is_not_ssrf_target`/`fetch_and_extract`), including a mixed public/CGNAT DNS answer set and a redirect hop landing on a CGNAT target — assert the SSRF rejection and that no connection is ever attempted. Cover the mapped representation too.
+   - Run the full existing `capabilities/tests/test_research.py` suite (SSRF, redirects, mixed answers, connection pinning, the `allow_private_networks` opt-out) and record the interpreter version and any skipped tests.
+3. **No exhaustive address enumeration or cross-version audit required** for this narrowly-scoped change — Council explicit: *"No exhaustive address enumeration or cross-version audit is required for this narrowly scoped change."*
+4. **F-039 stays `OPEN` until implementation + this required verification is complete and reviewed** — Council: *"This ruling approves a conservative address-policy improvement; it does not establish actual global reachability or complete SSRF protection."*
+
+## New finding from this review: F-040
+
+Council identified a residual, independent of this fix: Python's `ipaddress` classifies `192.88.99.0/24` (the deprecated 6to4 relay anycast range) as `is_global=True`, but current IANA registry status treats that specific allocation as not globally reachable in practice — a real discrepancy between stdlib classification and current real-world routing/registry status. Not resolved by the F-039 fix (which only adds coverage where `is_global=False`; this is the inverse case — `is_global=True` but arguably shouldn't be trusted). Recorded as F-040 in `FINDINGS.md`, tracked separately, out of scope for this fix.
 
 ## Explicitly out of scope
 
-Any change to `capabilities/research.py` beyond this one predicate function. Re-litigating F-009's connection-pinning fix (already `FIXED`, independently reviewed). A full cross-Python-version compatibility audit (disclosed as unresolved above, not attempted).
-
-## Required verification (if authorized)
-
-A parametrized test asserting `_is_blocked_ip()`'s result for every range in the table above (both the already-correct ones, to prevent regression, and the CGNAT case, to prove the fix). Confirm the existing SSRF/redirect/mixed-answer tests in `capabilities/tests/test_research.py` still pass unchanged (this predicate is deep inside that logic).
+Any change to `capabilities/research.py` beyond this one predicate function. Re-litigating F-009's connection-pinning fix (already `FIXED`, independently reviewed). A full cross-Python-version compatibility audit (disclosed as unresolved above). F-040 (the 6to4-relay classification discrepancy) — tracked, not fixed here.
 
 ## Next step
 
-Present to Council for authorization before implementation, matching the discipline used for F-009.
+Commission implementation (Codex/Astra as Worker) against this corrected design + Council's required test coverage above, following the same implement → independently verify → Fablefy review cycle used for F-009.
