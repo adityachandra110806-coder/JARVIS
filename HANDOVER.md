@@ -10791,3 +10791,66 @@ Complete F-014 implementation against Council's Section 7 specification (`campai
 2. Do not treat F-014's implementation authorization as merge/acceptance authorization -- Council's own words: "not implementation acceptance, merge authorization, production activation, or closure of F-014."
 3. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability.
 4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
+
+## SS104 -- F-014 implementation closed (Fablefy PASS); Council authorizes F-011 G0 next
+
+**Written:** 2026-09-10, continuing the same session as SS103. Records: F-014's implementation commit, independent verification, Fablefy PASS review, ledger closure to FIXED, and Council's ruling on the next work item.
+
+### F-014: closure summary (full detail in campaigns/T2-remediation/G1-review-T2-F014.md)
+
+Codex (Astra) implemented Council's exact Section 7 specification (commit `da12736`): six-attempt whole-sequence retry (connect + WAL PRAGMA + schema) with the mandated `0.05*2^attempt + uniform[0,0.02)` backoff formula and no sleep after the final attempt; retry narrowly gated on `sqlite3.OperationalError` with "locked"/"busy" in the message, everything else propagating unwrapped; `threading.local()` per-thread connections (eager init in the constructing thread, lazy elsewhere), structurally matching `core/audit_log.py`'s `AuditLog` ownership idiom but deliberately *stricter* on publish-after-full-init (a disclosed improvement, not a mismatch -- `AuditLog` itself publishes before its own separately-retried schema script completes); `db_path` abspath'd once except the literal `":memory:"`; cross-thread `":memory:"` use raises `RuntimeError` rather than silently handing back a disconnected empty database. New `tests/test_decision_ledger_concurrency.py` (350 lines) covers all six parts of Council's required validation suite, including genuine multiprocess (not just multithread) cold-open coverage via real `subprocess.Popen`.
+
+Astra's own sandbox hit the same recurring Windows `pytest-of-DELL` `PermissionError` seen throughout this campaign and correctly refused to commit rather than force a result. Director independently verified clean in a normal environment (141/141 targeted tests; full suite unchanged from the known 5 pre-existing failures, 1309 passed total) before committing.
+
+Fablefy (independent reviewer) then adversarially reviewed the actual committed diff against every numbered Section 7 requirement individually -- not just reading the commit message's claims -- ran the code itself, and additionally devised its own out-of-suite check: pointed `DecisionLedger` at a corrupted non-SQLite file to confirm the narrow retry gate correctly does *not* retry a real `sqlite3.DatabaseError` (as opposed to only proving this via mocks). Zero defects found -- a clean PASS, unlike T1-B-fix's inert-fix FAIL or F-014's own G0 document's multiple correction rounds. Director independently re-verified the retry/backoff source against Council's spec byte-for-byte (six attempts, exact formula, `attempt == 5` excluded from sleep) before accepting the verdict.
+
+F-014 moves `OPEN` -> `FIXED` (commit `69f2ae2`, ledger closure). Tamper evidence and lookup-query redesign remain explicitly deferred, per Council's prior ruling -- out of this fix's scope, not touched.
+
+### Council's ruling on F-014 closure and next work item, 2026-09-10 (verbatim)
+
+> **Ruling: F-011 is the authorized next primary work item. F-040 remains deferred; do not start it in parallel.**
+>
+> F-014's bounded closure is accepted on the recorded implementation and independent-review evidence. I checked the closure report and commit history; I have not independently rerun its tests in this turn. Tamper evidence and lookup-query redesign remain deferred.
+>
+> Authorize **F-011 G0 investigation/design**, bounded to `tools/interpreter_trace.py`, its tests, and the callers or reporting workflows needed to establish its actual role. A broad taint-analysis architecture review is not a prerequisite.
+>
+> G0 must deliver:
+>
+> 1. **Reproduce and classify the named gaps separately:** write-then-execute, cross-file propagation, return-value taint, and sanitizer handling. Supply minimal fixtures, expected versus actual findings, and benign controls. Do not assume "no sanitizer model" is itself a false-negative defect: determine whether it causes false positives, unsafe suppression, or another limitation.
+>
+> 2. **Establish operational significance.** Identify who runs the tracer and whether its output or exit status gates any security decision. Distinguish missed candidate detection from a demonstrated production execution vulnerability. A clean scan must not become a safety certificate.
+>
+> 3. **Explain the mechanisms and propose a bounded design.** Cover source/sink identification, symbol resolution, argument-to-parameter propagation, return summaries, and file-content-to-execution relationships only as needed for the reproduced cases. Specify supported cases, unresolved behavior, analysis bounds, and residual limitations. Sanitizer exemptions require sink-specific justification; names alone cannot establish safety.
+>
+> 4. **Define acceptance evidence before implementation.** Include regression cases that fail on the current version, negative controls against unrelated same-name functions, multi-file fixtures, and checks that existing detections survive. Address text/JSON reporting and exit-status compatibility wherever the proposal affects them.
+>
+> 5. **Produce an independently reviewed G0 record**, preferably `campaigns/T2-remediation/G0-design-F011.md`, with reproduction commands, evidence, proposed changes, alternatives, and explicit exclusions. Update the finding's evidence state only to the extent demonstrated; keep its disposition `OPEN`.
+>
+> Investigation fixtures, tests, and documentation are authorized now. Production implementation or wholesale analyzer replacement requires the subsequent Council design ruling. If the evidence shows a bounded repair is inadequate, present that conclusion and a concrete broader alternative at G0.
+>
+> **Sequence: F-011 G0 → Council design ruling → authorized implementation and independent review → F-040.** New evidence of operational exposure may justify reprioritization; report it to Council rather than silently opening a second workstream.
+>
+> Proceed through the Director/Worker/Reviewer loop without further Human Principal per-item check-ins. The next checkpoint is the concrete, reviewed G0 package.
+
+### Current locked decisions
+
+- F-014: `FIXED` (commit `da12736` implementation, `69f2ae2` ledger closure, Fablefy PASS, Council-accepted).
+- F-011: G0 investigation/design AUTHORIZED, bounded to `tools/interpreter_trace.py` per Council's five-part spec above. Implementation NOT authorized. Disposition must remain `OPEN` through G0 -- only the evidence state may move.
+- F-040: strictly deferred, not to be started in parallel with F-011.
+- Linux-verification prerequisite for F-006: still outstanding, still environmentally blocked on this Windows machine; bring forward promptly if an authorized Linux environment becomes available, per Council's SS103 instruction.
+
+### Open Questions
+
+- Whether F-011's investigation will find the false-negative gaps to be bounded-repairable or will require Council to authorize a broader analyzer redesign -- G0 must present both paths if the evidence points that way.
+- Whether any G0 finding surfaces new operational-exposure evidence that would justify reprioritizing F-040 ahead of its current deferred position (per Council: report to Council, do not silently open a second workstream).
+
+### Next Authorized Work
+
+Begin F-011 G0: reproduce and classify the four named gap categories (write-then-execute, cross-file propagation, return-value taint, sanitizer handling) against `tools/interpreter_trace.py` with minimal fixtures and benign controls; establish who actually consumes the tracer's output/exit status and whether it gates any security decision; propose a bounded design if the evidence supports one; define acceptance evidence up front; produce `campaigns/T2-remediation/G0-design-F011.md` and commission a fresh Fablefy review of it before any implementation is proposed to Council.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here -- this section is a compact index, not a substitute for `campaigns/T2-remediation/G1-review-T2-F014.md` or Council's verbatim ruling above.
+2. Do not treat F-011's G0 authorization as implementation authorization -- Council's own words: investigation/fixtures/tests/documentation only; "production implementation or wholesale analyzer replacement requires the subsequent Council design ruling."
+3. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability.
+4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
