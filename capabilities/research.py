@@ -22,24 +22,21 @@ module's own hermetic tests use to reach their local test servers — the
 opt-out is a real parameter with a real caller (tests), not a bypass that
 exists for no reason.
 
-Known, real, deliberately UNFIXED residual gap (do not overstate what the
-above closes): this is resolve-then-check, not connection pinning — a DNS
-answer that is public at resolve time and private at TCP-connect time
-(classic DNS-rebinding TOCTOU) is NOT defended against, because
-`urllib.request` resolves again internally at connect time and this module
-does not control that connection at the socket level. Closing that
-requires connecting directly to the already-validated IP while still
-presenting the correct Host header/SNI — a materially larger change
-(a custom `HTTPConnection`/`HTTPSConnection` subclass) not attempted here.
-Flag before this module is ever exposed to an adversary capable of
-controlling DNS answers between resolve and connect.
+F-009 connection pinning: each request and redirect resolves once, validates
+all answers, and connects directly to one validated numeric socket address.
+IPv4 and IPv6 are supported; HTTPS verifies the original hostname and chain.
+Automatic proxies are disabled for this path. Known availability limitation:
+only the first validated address is attempted; multi-address fallback is
+not implemented.
 """
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import re
 import socket
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -66,25 +63,116 @@ def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
     )
 
 
-def _check_url_is_not_ssrf_target(url: str, allow_private_networks: bool) -> None:
-    if allow_private_networks:
-        return
-    host = urllib.parse.urlparse(url).hostname
-    if not host:
-        raise ResearchError(f"cannot determine host for {url!r}")
+@dataclass(frozen=True)
+class _ConnectionPin:
+    scheme: str
+    hostname: str
+    port: int
+    family: int
+    sockaddr: tuple
+
+
+def _request_destination(url: str) -> tuple[str, str, int]:
     try:
-        addrinfos = socket.getaddrinfo(host, None)
-    except socket.gaierror as exc:
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        raise ResearchError(f"invalid URL {url!r}: {exc}") from exc
+    if parsed.scheme not in ("http", "https") or not host:
+        raise ResearchError(f"cannot determine http(s) host for {url!r}")
+    return parsed.scheme, host, port if port is not None else (443 if parsed.scheme == "https" else 80)
+
+
+def _check_url_is_not_ssrf_target(url: str, allow_private_networks: bool) -> _ConnectionPin:
+    scheme, host, port = _request_destination(url)
+    try:
+        addrinfos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
         raise ResearchError(f"DNS resolution failed for host {host!r}: {exc}") from exc
-    for _family, _type, _proto, _canonname, sockaddr in addrinfos:
-        ip = ipaddress.ip_address(sockaddr[0])
-        if _is_blocked_ip(ip):
+    if not addrinfos:
+        raise ResearchError(f"DNS resolution returned no addresses for host {host!r}")
+    validated = []
+    for answer in addrinfos:
+        sockaddr = None
+        try:
+            family, socktype, proto, _canonname, sockaddr = answer
+            ip = ipaddress.ip_address(sockaddr[0])
+            if (family not in (socket.AF_INET, socket.AF_INET6)
+                    or socktype != socket.SOCK_STREAM
+                    or proto not in (0, socket.IPPROTO_TCP)
+                    or ip.version != (4 if family == socket.AF_INET else 6)
+                    or not isinstance(sockaddr, tuple)
+                    or len(sockaddr) != (2 if family == socket.AF_INET else 4)
+                    or sockaddr[1] != port
+                    or (family == socket.AF_INET6 and (
+                        not isinstance(sockaddr[2], int) or not 0 <= sockaddr[2] <= 0xfffff
+                        or not isinstance(sockaddr[3], int) or not 0 <= sockaddr[3] <= 0xffffffff))):
+                raise ValueError("unsupported or inconsistent socket address")
+        except (ValueError, TypeError, IndexError) as exc:
+            raise ResearchError(f"invalid DNS address for host {host!r}: {sockaddr!r}") from exc
+        if not allow_private_networks and _is_blocked_ip(ip):
             raise ResearchError(
                 f"refusing to fetch {url!r}: host {host!r} resolves to "
                 f"{ip} (private/loopback/link-local/reserved/multicast — "
                 f"SSRF protection). Pass allow_private_networks=True to "
                 f"override for a known-trusted internal target."
             )
+        validated.append(_ConnectionPin(scheme, host, port, family, sockaddr))
+    # Selection happens only AFTER the entire answer set has passed policy.
+    return validated[0]
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host, *, pin: _ConnectionPin, **kwargs):
+        super().__init__(host, **kwargs)
+        self._pin = pin
+
+    def connect(self):
+        if self._tunnel_host:
+            raise ResearchError("proxies are unsupported by the pinned connection path")
+        sock = socket.socket(self._pin.family, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(self.timeout)
+            sock.connect(self._pin.sockaddr)
+        except BaseException:
+            sock.close()
+            raise
+        self.sock = sock
+
+
+class _PinnedHTTPSConnection(_PinnedHTTPConnection):
+    default_port = 443
+
+    def connect(self):
+        context = ssl.create_default_context()
+        if not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED:
+            raise ResearchError("pinned HTTPS requires certificate and hostname verification")
+        super().connect()
+        try:
+            self.sock = context.wrap_socket(self.sock, server_hostname=self._pin.hostname)
+        except BaseException:
+            self.close()
+            raise
+
+
+def _pin_for_request(req) -> _ConnectionPin:
+    pin = getattr(req, "_connection_pin", None)
+    if (not isinstance(pin, _ConnectionPin)
+            or (pin.scheme, pin.hostname, pin.port) != _request_destination(req.full_url)
+            or req.has_proxy() or req._tunnel_host):
+        raise ResearchError("missing or mismatched connection pin (proxies unsupported)")
+    return pin
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PinnedHTTPConnection, req, pin=_pin_for_request(req))
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPSConnection, req, pin=_pin_for_request(req))
 
 
 class _SSRFSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -99,8 +187,11 @@ class _SSRFSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not newurl.startswith(("http://", "https://")):
             raise ResearchError(f"refusing redirect to non-http(s) url: {newurl!r}")
-        _check_url_is_not_ssrf_target(newurl, self._allow_private_networks)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        pin = _check_url_is_not_ssrf_target(newurl, self._allow_private_networks)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            redirected._connection_pin = pin
+        return redirected
 
 
 class _TextExtractor(HTMLParser):
@@ -212,11 +303,15 @@ def fetch_and_extract(
         # URLError handler via a different code path — this check closes
         # the negative-timeout case specifically, and makes both explicit.)
         raise ResearchError(f"timeout must be a positive number, got {timeout!r}")
-    _check_url_is_not_ssrf_target(url, allow_private_networks)
+    pin = _check_url_is_not_ssrf_target(url, allow_private_networks)
     opener = urllib.request.build_opener(
-        _SSRFSafeRedirectHandler(allow_private_networks)
+        urllib.request.ProxyHandler({}),
+        _PinnedHTTPHandler(),
+        _PinnedHTTPSHandler(),
+        _SSRFSafeRedirectHandler(allow_private_networks),
     )
     req = urllib.request.Request(url, headers={"User-Agent": "jarvis-research-mmi/0.1"})
+    req._connection_pin = pin
     # `timeout=` passed to urlopen only bounds each individual blocking
     # socket operation, not the total wall-clock time of resp.read() — a
     # slow/malicious server can drip small chunks, each comfortably inside
@@ -274,6 +369,8 @@ def fetch_and_extract(
         # a urllib.error.URLError, so it was leaking past the wrapper above
         # instead of honoring this module's ResearchError contract.
         raise ResearchError(f"fetch timed out for {url!r}: {exc}") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        raise ResearchError(f"fetch failed for {url!r}: {exc}") from exc
 
     html = raw.decode("utf-8", errors="replace")
     parser = _TextExtractor()

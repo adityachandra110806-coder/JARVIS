@@ -1,4 +1,5 @@
 import http.server
+import socket
 import threading
 import urllib.request
 
@@ -282,3 +283,201 @@ def test_real_fetch_against_example_com():
     assert "Example Domain" in result.title
     assert result.byte_count > 0
     assert "illustrative" in result.text_excerpt.lower() or "example" in result.text_excerpt.lower()
+
+
+# Public test-only certificate/key; never used outside hermetic TLS tests.
+_TLS_CERT = '-----BEGIN CERTIFICATE-----\nMIIDRjCCAi6gAwIBAgIUbonfXjK45StlrD6G1dbpIW/K/cYwDQYJKoZIhvcNAQEL\nBQAwITEfMB0GA1UEAwwWcGlubmVkLmV4YW1wbGUuaW52YWxpZDAeFw0yNjA5MTAx\nMDA2NThaFw0zNjA5MDcxMDA2NThaMCExHzAdBgNVBAMMFnBpbm5lZC5leGFtcGxl\nLmludmFsaWQwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDowZXMLl/a\n6E2CEwSo8gCeNhXJzlGI01ZXmXF7iL0VPxOxlMsw4r5HuZAn9jYp+YaeVOriZC7Z\n3Jq3tPJPwDZWxItWGp1Ve1+hrfbRSZW+EVHIn5d1g/nmWuQ9kD9XtbYUW1Vla2MD\nmyGFWVrbGOgiH5Zbs4IeCMuTYv+5O0FBNrT6QoSRM5Rdo7QXbUgRX7Dlo+ymWmxX\nOadKIyzrabtDy3MfbDbqTwQHFyFiVoUamidIuEXQxcEddZ5LVQWvmz3qfkUmkIRP\nogaFCDbWsbb3D/OuWkvvW9EMtufPxcip3f2h1Kw2rs9thkbNXmprkKvZjwN4xgzA\nizb22b+L0KvfAgMBAAGjdjB0MB0GA1UdDgQWBBRzb+VH4RQuKdqQBfbF+38nCjWF\nnjAfBgNVHSMEGDAWgBRzb+VH4RQuKdqQBfbF+38nCjWFnjAPBgNVHRMBAf8EBTAD\nAQH/MCEGA1UdEQQaMBiCFnBpbm5lZC5leGFtcGxlLmludmFsaWQwDQYJKoZIhvcN\nAQELBQADggEBAKw18aMLug8EDhR/7ee/qd/XPfDmmc29N5JlAvSIaB4weKEMHb9Q\n6/UrRrxos/g/HF/pcWWqIW4eW3nWYUgFk/aFwx7NpnfmfvVVK7fjCOilImSD1Jjh\nq3OZqQVkJo3KiVGe7bFwXb5iNaJT0xZbJFkglO/OlL55gedznvs1x0Yv0SvoDDUR\nCIZdjWd04hYNusLX3+YsI3fCcPr7fJIS/Au8mYSoYdmiW19VCKHM0Tqcuo7OZbDa\nA9OwC1dOW0emBodMKP/dtNXYZ5ZIcRDnqakNNGw83ANyXsDTRo+bhfAVajRtzvU/\nz5OBOF2Y8OR0UoATHzKUE2mIFlrFg84T2Jw=\n-----END CERTIFICATE-----\n'
+_TLS_KEY = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDowZXMLl/a6E2C\nEwSo8gCeNhXJzlGI01ZXmXF7iL0VPxOxlMsw4r5HuZAn9jYp+YaeVOriZC7Z3Jq3\ntPJPwDZWxItWGp1Ve1+hrfbRSZW+EVHIn5d1g/nmWuQ9kD9XtbYUW1Vla2MDmyGF\nWVrbGOgiH5Zbs4IeCMuTYv+5O0FBNrT6QoSRM5Rdo7QXbUgRX7Dlo+ymWmxXOadK\nIyzrabtDy3MfbDbqTwQHFyFiVoUamidIuEXQxcEddZ5LVQWvmz3qfkUmkIRPogaF\nCDbWsbb3D/OuWkvvW9EMtufPxcip3f2h1Kw2rs9thkbNXmprkKvZjwN4xgzAizb2\n2b+L0KvfAgMBAAECggEACwWr0dT6XhP1I61B4bxAEj3ubzWRf+C+LHzMNnTlu11W\n0eiBbMm4CA5+CJ5stzUlTlcoHltvKor7Wqq7dNJd4GMDVCsDe1pRz4a88vFAoZUR\nYeZI1lxPF70DJPUxQraMrk8a7qgUssWEY1u1ZT27NG55gNMx3Lk+5rZf9MYdE3js\nHOlws5m9aXMRZ5PCfGgvC/mHq9iu1vOIWozveKLzw/SkKlLx2BVV7qLeQy98Zciu\nYeEf+m5OOOEzpnGqSbNt7cuZKY/AXCURncOd6DOFr4kpr4hhgO5tJ3pqp1fwhDJS\nHbOw0CC3se53M9gTrgVDnmdOCmpzlLzQeJSAcO+79QKBgQD7hjCyG2Ruj7eaI0XH\naEhrgMUgVWEwDV6VDp7Ep5B3RKuARSasMTa9G9sUV7deobGgrOx5/jNP4T5Tj4+r\nGozidEfCrIB2u7QRJkNKbcPY9tTPT/hPs160F/ueotq8sG36dZfkS6VdkxPsEssy\nGHg6TocgLRMB7zaTpOnSOQcyXQKBgQDs5eXjXeSCyx6N9d98W39VN/MT94cj0eNg\nlrl8d/IkyFxcW2WTDUy84NuMhYHxXowLKThnGcbPLFfpzHLY4bXWZBA9LJKjIuLi\nNKPfg/2sQZLZaaMGENqApmdimfV+NVZAIROJM4p4Rmjbd12vBB5J5N2zOoBam9iZ\nzS0B3i0rawKBgQCeLsZxPMjsv3W4enZn8i2ZbmKK8ycsETxqgcdX5gn0+DrjcJnh\nsRG73MjrAj9QRGBxrE8MadHbaszHwIGaGhiAUqDOza38/g9Auc+X/3AsAw/TUXfY\np/XnTS3xlnn6MPr5iPr9mJVnRBhDX45q8vipsrlIgxBxJwAr2osyqqrcAQKBgC9E\nH34h+bnu9QW2DQUu7FUAeMt/E8Od2RQofpHLDNEx+NukkLuqZ6k35BZBfQ+/oYmI\ni+xmRDiJzHCljjSftDw2ctcB0bAjAcnIXvn1x+NaogYnAZPwQOhySyZtOYIY+kCJ\nWPCDDBm7UqiXRGXrGG/97g4Ymgt6FNl7CoPY5IJJAoGAMngVNU4+Xlbf9tggq4Gz\nQvecPphmv11bpSePw0OkQfHSL0fWLz4MzRG2VFtNtjFQ5HFVm7S0ztQ35x8/ZHGW\nebHzLaZP7MKqjrNKYpz+4l6nUReiYCjoYSPjv3fW19HAVUTeITqegjkCUeN+bkKm\nmKz5maNj6x+JTnP6UAmVw3E=\n-----END PRIVATE KEY-----\n'
+
+
+def _answer(ip, port, family=None):
+    import socket
+    family = family or socket.AF_INET
+    sockaddr = (ip, port, 0, 0) if family == socket.AF_INET6 else (ip, port)
+    return (family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", sockaddr)
+
+
+@pytest.mark.parametrize("family,ip", [(socket.AF_INET, "8.8.8.8"), (socket.AF_INET6, "2606:4700:4700::1111")])
+def test_actual_socket_consumes_validated_endpoint(monkeypatch, family, ip):
+    import socket
+    calls = []
+    class RecordingSocket:
+        def __init__(self, af, kind):
+            calls.append((af, kind))
+        def settimeout(self, timeout):
+            calls.append(timeout)
+        def connect(self, address):
+            calls.append(address)
+            raise OSError("instrumented stop: no external network")
+        def close(self):
+            calls.append("closed")
+    answer = _answer(ip, 8123, family)
+    lookups = []
+    def resolve(host, port, **kwargs):
+        lookups.append((host, port))
+        # A second lookup would reveal the private rebinding destination.
+        return [answer if len(lookups) == 1 else _answer("127.0.0.1", port)]
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(socket, "socket", RecordingSocket)
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **kw: pytest.fail("unpinned connect"))
+    with pytest.raises(ResearchError, match="instrumented stop"):
+        fetch_and_extract("http://pin.example.invalid:8123", timeout=1.25)
+    assert calls == [(family, socket.SOCK_STREAM), 1.25, answer[4], "closed"]
+    assert lookups == [("pin.example.invalid", 8123)]
+
+
+def test_rebinding_does_not_trigger_second_resolution(monkeypatch, local_http_server):
+    import socket
+    port = urllib.parse.urlsplit(local_http_server).port
+    lookups = []
+    def resolve(host, requested_port, **kwargs):
+        lookups.append((host, requested_port))
+        return [_answer("127.0.0.1", port if len(lookups) == 1 else 1)]
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    result = fetch_and_extract(f"http://rebind.example.invalid:{port}/", allow_private_networks=True)
+    assert result.title == "Local Test Page"
+    assert lookups == [("rebind.example.invalid", port)]
+
+
+@pytest.mark.parametrize("same_host", [False, True])
+def test_redirect_hop_uses_fresh_pin(monkeypatch, same_host):
+    import socket
+    seen = []
+    class RedirectHandler(_CannedHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers["Host"]))
+            if self.path == "/start":
+                self.send_response(302)
+                host = "first.example.invalid" if same_host else "second.example.invalid"
+                self.send_header("Location", f"http://{host}:{destination.server_port}/end")
+                self.end_headers()
+            else:
+                super().do_GET()
+    servers = [http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler) for _ in range(2)]
+    source, destination = servers
+    threads = [threading.Thread(target=s.serve_forever, daemon=True) for s in servers]
+    for t in threads:
+        t.start()
+    lookups, connections = [], []
+    real_connect = research._PinnedHTTPConnection.connect
+    def resolve(host, port, **kwargs):
+        lookups.append((host, port))
+        return [_answer("127.0.0.1", port)]
+    def connect(conn):
+        connections.append(conn._pin)
+        real_connect(conn)
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(research._PinnedHTTPConnection, "connect", connect)
+    try:
+        result = fetch_and_extract(f"http://first.example.invalid:{source.server_port}/start", allow_private_networks=True)
+        assert result.status == 200
+        assert len(lookups) == len(connections) == 2
+        assert [p.sockaddr for p in connections] == [("127.0.0.1", s.server_port) for s in servers]
+        assert [(p.hostname, p.port) for p in connections] == lookups
+        assert seen[-1] == ("/end", f"{lookups[-1][0]}:{destination.server_port}")
+    finally:
+        for s, t in zip(servers, threads):
+            s.shutdown()
+            s.server_close()
+            t.join(timeout=5)
+
+
+@pytest.mark.parametrize("blocked", ["127.0.0.1", "::1"])
+def test_mixed_public_private_answers_rejected(monkeypatch, blocked):
+    import socket
+    family = socket.AF_INET6 if ":" in blocked else socket.AF_INET
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [_answer("8.8.8.8", 80), _answer(blocked, 80, family)])
+    monkeypatch.setattr(socket, "socket", lambda *a: pytest.fail("must validate all answers before connecting"))
+    with pytest.raises(ResearchError, match="SSRF protection"):
+        fetch_and_extract("http://mixed.example.invalid/")
+
+
+@pytest.mark.parametrize("answers", [[], [_answer("not-an-ip", 80)], [(999, 1, 6, "", ("8.8.8.8", 80))], [_answer("8.8.8.8", 81)]])
+def test_invalid_dns_answers_fail_closed(monkeypatch, answers):
+    monkeypatch.setattr(research.socket, "getaddrinfo", lambda *a, **kw: answers)
+    with pytest.raises(ResearchError):
+        fetch_and_extract("http://invalid.example.invalid/")
+
+
+def test_proxy_discovery_cannot_change_endpoint(monkeypatch, local_http_server):
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.setenv(name, "http://proxy.example.invalid:9999")
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: pytest.fail("proxy discovery must be disabled"))
+    connections = []
+    real_connect = research._PinnedHTTPConnection.connect
+    def connect(conn):
+        connections.append(conn._pin.sockaddr)
+        real_connect(conn)
+    monkeypatch.setattr(research._PinnedHTTPConnection, "connect", connect)
+    assert fetch_and_extract(local_http_server, allow_private_networks=True).status == 200
+    assert connections == [("127.0.0.1", urllib.parse.urlsplit(local_http_server).port)]
+
+
+@pytest.fixture
+def local_tls_server(tmp_path):
+    import ssl
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    cert.write_text(_TLS_CERT)
+    key.write_text(_TLS_KEY)
+    hosts, sni = [], []
+    class TLSHandler(_CannedHandler):
+        def do_GET(self):
+            hosts.append(self.headers["Host"])
+            super().do_GET()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    context.set_servername_callback(lambda sock, name, ctx: sni.append(name))
+    server = http.server.HTTPServer(("127.0.0.1", 0), TLSHandler)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_port, cert, hosts, sni
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("hostname,trusted,success", [("pinned.example.invalid", True, True), ("wrong.example.invalid", True, False), ("pinned.example.invalid", False, False)])
+def test_real_tls_checks_original_hostname_and_trust(monkeypatch, local_tls_server, hostname, trusted, success):
+    import ssl
+    port, cert, hosts, sni = local_tls_server
+    monkeypatch.setattr(research.socket, "getaddrinfo", lambda *a, **kw: [_answer("127.0.0.1", port)])
+    real_context = ssl.create_default_context
+    contexts = []
+    def context_factory():
+        context = real_context(cafile=str(cert)) if trusted else ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        contexts.append(context)
+        return context
+    monkeypatch.setattr(ssl, "create_default_context", context_factory)
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: pytest.fail("HTTPS proxy discovery"))
+    url = f"https://{hostname}:{port}/"
+    if success:
+        assert fetch_and_extract(url, allow_private_networks=True).title == "Local Test Page"
+        assert hosts == [f"{hostname}:{port}"]
+    else:
+        with pytest.raises(ResearchError) as error:
+            fetch_and_extract(url, allow_private_networks=True)
+        assert "CERTIFICATE_VERIFY_FAILED" in str(error.value)
+        assert hosts == []
+    assert sni == [hostname]
+    assert all(c.check_hostname and c.verify_mode == ssl.CERT_REQUIRED for c in contexts)
+
+
+def test_redirect_limit_still_enforced(monkeypatch):
+    class LoopHandler(_CannedHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "/loop")
+            self.end_headers()
+    server = http.server.HTTPServer(("127.0.0.1", 0), LoopHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with pytest.raises(ResearchError, match="redirect error"):
+            fetch_and_extract(f"http://127.0.0.1:{server.server_port}/loop", allow_private_networks=True)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
