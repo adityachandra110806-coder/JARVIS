@@ -65,35 +65,44 @@ def claim_1_cold_open_race(trials: int = 15, threads_per_trial: int = 8) -> None
         db_path = os.path.join(tmp_dir, "fresh.db")
         try:
             errors = []
-            ledgers = []
+            cleanup_errors = []
             barrier = threading.Barrier(threads_per_trial)
 
             def worker():
+                ledger = None
                 try:
                     barrier.wait(timeout=5.0)
                     ledger = DecisionLedger(db_path)
-                    ledgers.append(ledger)
-                except Exception as exc:  # noqa: BLE001 -- capturing exactly what happens
-                    errors.append(f"{type(exc).__name__}: {exc}")
+                except BaseException as exc:  # noqa: BLE001 -- capturing exactly what happens
+                    errors.append(exc)
+                finally:
+                    if ledger is not None:
+                        try:
+                            ledger.close()
+                        except BaseException as exc:
+                            cleanup_errors.append(exc)
 
             threads = [threading.Thread(target=worker) for _ in range(threads_per_trial)]
             for t in threads:
                 t.start()
             for t in threads:
                 t.join(timeout=10.0)
+                if t.is_alive():
+                    raise RuntimeError("cold-open worker exceeded join timeout")
 
-            for ledger in ledgers:
-                try:
-                    ledger.close()
-                except Exception:
-                    pass
+            if cleanup_errors:
+                raise cleanup_errors[0]
+            for exc in errors:
+                if not (isinstance(exc, sqlite3.OperationalError)
+                        and any(word in str(exc).lower() for word in ("locked", "busy"))):
+                    raise exc
 
             if errors:
                 failures.append((trial, errors))
             else:
                 successes += 1
         finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+            shutil.rmtree(tmp_dir)
 
     print(f"CLAIM 1 (cold-open race): {successes}/{trials} trials completed with zero errors, "
           f"{len(failures)}/{trials} trials hit an uncaught exception in at least one thread.")
@@ -114,21 +123,42 @@ def claim_2_cross_thread_use() -> None:
     then used (a real .propose() call) from a second thread."""
     tmp_dir = tempfile.mkdtemp(prefix="f014_repro_")
     db_path = os.path.join(tmp_dir, "shared.db")
+    ledger = None
     try:
         ledger = DecisionLedger(db_path)
         error_holder = {}
+        cleanup_errors = []
 
         def use_from_other_thread():
             try:
                 ledger.propose("cross-thread-test", {"x": 1})
-            except Exception as exc:  # noqa: BLE001
-                error_holder["error"] = f"{type(exc).__name__}: {exc}"
+            except BaseException as exc:  # noqa: BLE001
+                error_holder["error"] = exc
+            finally:
+                exc = error_holder.get("error")
+                original_affinity_error = (isinstance(exc, sqlite3.ProgrammingError)
+                                           and "same thread" in str(exc))
+                # Against the original implementation this worker never owned
+                # a connection: the constructing/main thread must close it.
+                if not original_affinity_error:
+                    try:
+                        ledger.close()
+                    except BaseException as exc:
+                        cleanup_errors.append(exc)
 
         t = threading.Thread(target=use_from_other_thread)
         t.start()
         t.join(timeout=10.0)
+        if t.is_alive():
+            raise RuntimeError("cross-thread worker exceeded join timeout")
+        if cleanup_errors:
+            raise cleanup_errors[0]
 
         if "error" in error_holder:
+            exc = error_holder["error"]
+            if not (isinstance(exc, sqlite3.ProgrammingError)
+                    and "same thread" in str(exc)):
+                raise exc
             print(f"CLAIM 2 (cross-thread use): REPRODUCED -- {error_holder['error']}")
             print("  A DecisionLedger instance constructed in one thread cannot be used "
                   "from a second thread (sqlite3's own check_same_thread=True default, "
@@ -138,9 +168,10 @@ def claim_2_cross_thread_use() -> None:
             print("CLAIM 2 (cross-thread use): NOT REPRODUCED -- the cross-thread call "
                   "completed without raising. Investigate before trusting this as a clean "
                   "bill of health; report exact Python/sqlite3 version.")
-        ledger.close()
     finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        if ledger is not None:
+            ledger.close()
+        shutil.rmtree(tmp_dir)
 
 
 if __name__ == "__main__":

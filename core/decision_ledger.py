@@ -56,7 +56,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import random
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -112,10 +115,49 @@ class DecisionLedger:
     """
 
     def __init__(self, db_path: str = "jarvis_decisions.db"):
-        self.db_path = db_path
-        self.conn = sqlite3.connect(db_path, isolation_level=None, timeout=30.0)
-        self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.executescript(SCHEMA)
+        self.db_path = db_path if db_path == ":memory:" else os.path.abspath(db_path)
+        self._owner_thread = threading.current_thread()
+        self._local = threading.local()
+        self._conn()  # Preserve eager initialization in the constructing thread.
+
+    def _connect_with_retry(self) -> sqlite3.Connection:
+        """Retry the whole idempotent open/WAL/schema sequence on contention.
+
+        SQLite's WAL mode-switch race can escape its busy timeout. These
+        six attempts add five backoff sleeps, not an overall time budget.
+        Publish only fully initialized connections to the calling thread.
+        """
+        for attempt in range(6):
+            conn = None
+            try:
+                conn = sqlite3.connect(self.db_path, isolation_level=None, timeout=30.0)
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.executescript(SCHEMA)
+            except BaseException as exc:
+                if conn is not None:
+                    conn.close()
+                if (not isinstance(exc, sqlite3.OperationalError)
+                        or not any(word in str(exc).lower() for word in ("locked", "busy"))
+                        or attempt == 5):
+                    raise
+                time.sleep(0.05 * (2 ** attempt) + random.random() * 0.02)
+            else:
+                self._local.conn = conn
+                return conn
+
+    def _conn(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            # Thread objects, unlike thread identifiers, are not recycled.
+            if self.db_path == ":memory:" and threading.current_thread() is not self._owner_thread:
+                raise RuntimeError("DecisionLedger(':memory:') can only be used by its constructing thread")
+            conn = self._connect_with_retry()
+        return conn
+
+    @property
+    def conn(self) -> sqlite3.Connection:
+        """Calling thread's connection; :memory: is constructing-thread only."""
+        return self._conn()
 
     # ------------------------------------------------------------ propose
 
@@ -204,4 +246,15 @@ class DecisionLedger:
         ]
 
     def close(self) -> None:
-        self.conn.close()
+        """Close only this thread's connection; each worker owns its cleanup.
+
+        Other threads remain usable. A later access by this thread reopens
+        a connection (for :memory:, this starts a new empty database).
+        Closing an unused thread's connection is a no-op, never a lazy open.
+        """
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            finally:
+                self._local.conn = None
