@@ -80,6 +80,80 @@ def test_latch_is_one_way_within_the_process(tmp):
     assert ks.status().halted, "removing the halt file must not un-halt a running process"
 
 
+def test_halt_file_permission_error_fails_closed(tmp, monkeypatch):
+    """F-007 (Tranche 1): a halt file that exists but cannot be stat'ed must
+    fail closed, never read as absent.
+
+    Prior implementation called os.path.exists(self.halt_file) inside a
+    try/except. CPython's os.path.exists() internally catches
+    (OSError, ValueError) and returns False rather than raising, so a
+    PermissionError from stat() could never reach that except clause --
+    this regression proves that failure mode directly by patching os.stat
+    (which the fixed implementation calls directly and which DOES raise)
+    rather than os.path.exists (which would prove nothing about the fix).
+    """
+    halt = os.path.join(tmp, "HALT")
+    db = os.path.join(tmp, "s.db")
+    ks = KillSwitch(db, halt)
+
+    # Healthy DB, unlatched process, halt file genuinely absent: no other
+    # halt source can mask the defect this test targets.
+    assert not ks.status().halted
+
+    real_stat = os.stat
+
+    def _denies_halt_file(path, *args, **kwargs):
+        if os.fspath(path) == halt:
+            raise PermissionError(13, "Permission denied", halt)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", _denies_halt_file)
+    st = ks.status()
+    assert st.halted, "a permission-denied halt file must fail closed, not read as absent"
+    assert HaltSource.FAIL_CLOSED in st.sources
+    monkeypatch.undo()
+    # status() latches on ANY detected halt source, including a transient
+    # FAIL_CLOSED (test_latch_is_one_way_within_the_process above pins this
+    # same one-way behavior for HALT_FILE) -- so once the fault has been
+    # observed once, this process must stay halted even after the fault
+    # clears. This is intentional: a transient unexplained failure to
+    # establish safety state must not be trusted less permanently than an
+    # explicit halt.
+    st = ks.status()
+    assert st.halted, "a KillSwitch that has ever failed closed must stay latched halted"
+    assert HaltSource.PROCESS_LATCH in st.sources
+
+    # A different OSError (not FileNotFoundError, not PermissionError) must
+    # also fail closed -- the fix distinguishes only FileNotFoundError as
+    # "genuinely absent"; every other OSError is FAIL_CLOSED. Use a fresh
+    # KillSwitch so the previous block's latch doesn't mask this assertion.
+    ks2 = KillSwitch(os.path.join(tmp, "s2.db"), halt)
+    assert not ks2.status().halted
+
+    def _other_os_error(path, *args, **kwargs):
+        if os.fspath(path) == halt:
+            raise OSError(5, "I/O error", halt)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", _other_os_error)
+    st = ks2.status()
+    assert st.halted
+    assert HaltSource.FAIL_CLOSED in st.sources
+    monkeypatch.undo()
+
+    # A genuine halt (trip(), persisted via the DB source) must remain
+    # correctly reported both while an unrelated stat fault is injected and
+    # after it clears -- the fix must not mask a real halt behind FAIL_CLOSED,
+    # nor depend on the halt-file check to detect it.
+    ks3 = KillSwitch(os.path.join(tmp, "s3.db"), os.path.join(tmp, "OTHER_HALT"))
+    ks3.trip("operator halted")
+    assert ks3.status().halted
+    monkeypatch.setattr(os, "stat", _denies_halt_file)  # denies the unrelated `halt` path only
+    assert ks3.status().halted, "an unrelated stat fault must not un-halt a genuinely tripped switch"
+    monkeypatch.undo()
+    assert ks3.status().halted, "the trip must persist independently of any halt-file stat outcome"
+
+
 def test_there_is_no_arm_api():
     """The asymmetry is the safety property: it may stop itself, never start itself."""
     assert not hasattr(KillSwitch, "arm")

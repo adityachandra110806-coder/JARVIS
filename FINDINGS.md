@@ -16,15 +16,15 @@ Authoritative findings ledger for the JARVIS Remediation Campaign, Tranche 1.
 - **Severity:** P0
 - **Affected module:** `security/scope_guard.py` (`FORBIDDEN_RELATIVE`), `core/bootstrap.py` (`forbidden_absolute=`)
 - **Exact claim:** `FORBIDDEN_RELATIVE` (scope_guard.py:56-80) protects `tools/registry.py`, a path that does not exist anywhere in this repository. The real frozen registry, `core/tool_registry.py`, is absent from `FORBIDDEN_RELATIVE`. `core/bootstrap.py:52` passes only `(safety_db, audit_db, autonomy_db, self.halt_file)` as `forbidden_absolute` — the audit checkpoint witness, idempotency ledger, recovery-guard lease store, recovery-claims store, persistent recovery-authorizer state, objection-log DB/checkpoint, and decision-ledger DB are all absent.
-- **Evidence state:** `CODE-READ-ONLY` — re-read `security/scope_guard.py:56-80` and `core/bootstrap.py:45-55` directly this session; confirmed `tools/registry.py` does not exist via repo listing and `core/tool_registry.py` is not string-matched anywhere in `FORBIDDEN_RELATIVE`.
-- **Reproduction status:** not yet reproduced as a failing test against the canonical tree (planned for T1-B).
-- **Relevant test/evidence location:** none yet (pre-remediation).
+- **Evidence state:** `REPRODUCED` — fixed and covered by a passing regression suite this session: `security/protected_state_registry.py` (new classification registry), `security/scope_guard.py` `FORBIDDEN_RELATIVE` corrected (stale path removed, `core/tool_registry.py`/`core/mission_runner.py`/registry-module-itself added), `core/bootstrap.py` now derives `forbidden_absolute` from the registry. `tests/test_protected_state_registry.py` (9 tests) and `tests/test_bootstrap.py::test_runtime_protects_newly_classified_runtime_state` all pass.
+- **Reproduction status:** regression tests written and passing against the canonical tree (commit pending, T1-B).
+- **Relevant test/evidence location:** `tests/test_protected_state_registry.py`, `tests/test_bootstrap.py::test_runtime_protects_newly_classified_runtime_state`, `tests/test_h0.py::test_governance_source_files_and_existing_entries_blocked` (updated to drop the stale-path expectation).
 - **Security/authority impact:** the actual chokepoint registry and multiple durable safety-state stores have zero Layer-1/Layer-2 write protection despite the repo's own "OS-enforced, defense-in-depth" design principle.
-- **Current disposition:** `OPEN`
-- **Remediation status:** planned, T1-B (protected-state inventory architecture + drift detection)
-- **Reviewer status:** none yet
-- **Council dependency:** none for the mechanical fix itself (correcting a stale path and adding a classification mechanism is an internal-correctness fix, not a scope/architecture change). Flagged for awareness only.
-- **Notes:** Campaign Order §9 requires a mechanically testable inventory/classification/drift-detection system, not another hardcoded list.
+- **Current disposition:** `WAITING_FOR_INDEPENDENT_REVIEW` — implemented and tested this session per Council's 2026-09-10 ruling on the T1-B design; not yet Fablefy-reviewed. Per that same ruling, "a reviewer PASS is evidence, not merge authorization."
+- **Remediation status:** implemented, T1-B commit pending
+- **Reviewer status:** not yet reviewed
+- **Council dependency:** technical approach approved by Council 2026-09-10 (single classification registry, independent-discovery drift test, no exemptions on the listed artifacts). See `campaigns/T1-remediation/G0-design.md`.
+- **Notes:** Campaign Order §9's "complete inventory + explicit classification + drift detection" requirement is implemented via `security/protected_state_registry.py`'s `SOURCE_ARTIFACTS`/`RUNTIME_ARTIFACTS` tables plus an independent regex-based scanner (`discover_undeclared_persistent_state_literals`) that does not consult the registry to decide what counts as a candidate. Documented discovery limits: text-based not AST-based (misses runtime-concatenated filenames), scoped to `core/`, `infrastructure/`, `security/` only.
 
 ### F-002 — C-4 objection mechanism not wired into Runtime
 
@@ -45,39 +45,39 @@ Authoritative findings ledger for the JARVIS Remediation Campaign, Tranche 1.
 - **Severity:** P0
 - **Affected module:** `core/audit_log.py` (checkpoint witness file, `f"{db_path}.checkpoint"`)
 - **Exact claim:** `core/audit_log.py`'s own docstring (lines ~28-35) describes the checkpoint file as an independent tamper witness requiring host-level protection; `core/bootstrap.py:52` does not include the checkpoint path in `forbidden_absolute`.
-- **Evidence state:** `CODE-READ-ONLY` — confirmed via direct read of `core/audit_log.py:28-35,140-144` and `core/bootstrap.py:45-55` this session.
-- **Reproduction status:** not yet reproduced as a failing test.
+- **Evidence state:** `REPRODUCED` — `security/protected_state_registry.py::audit_checkpoint_paths()` now derives the checkpoint + lock paths from `audit_db` (mirroring `AuditLog`'s own `f"{db_path}.checkpoint"` derivation), and `core/bootstrap.py` includes both in `forbidden_absolute`. Covered by `tests/test_protected_state_registry.py::test_audit_checkpoint_paths_mirror_audit_log_derivation` and `tests/test_bootstrap.py::test_runtime_protects_newly_classified_runtime_state`.
+- **Reproduction status:** regression tests written and passing (commit pending, T1-B — folded into the same classification-registry mechanism as F-001/F-004 rather than a separate list-append, per Campaign Order §8/§9).
 - **Security/authority impact:** the second independent witness that is supposed to detect audit-row deletion/tampering is itself unprotected — an attacker who can write to the working directory can rewrite both the DB and its witness consistently.
-- **Current disposition:** `OPEN`
-- **Remediation status:** planned, T1-D
-- **Reviewer status:** none yet
+- **Current disposition:** `WAITING_FOR_INDEPENDENT_REVIEW`
+- **Remediation status:** implemented, T1-B commit pending. Note: `core/scope_guard.enforcement_report()` still only iterates the source-file set and does not yet check `forbidden_absolute` entries (including this checkpoint) for OS-writability — that correction is T1-D, not this cluster.
+- **Reviewer status:** not yet reviewed
 - **Council dependency:** none for the mechanical fix.
-- **Notes:** Campaign Order §8 explicitly warns: "Do not merely append filenames to a static list" — must be part of the same classification system as F-001/F-004.
+- **Notes:** Campaign Order §8 explicitly warns: "Do not merely append filenames to a static list" — implemented as part of the same classification system as F-001/F-004, not a standalone append.
 
 ### F-004 — Runtime durable-state protection incomplete (no explicit classification)
 
 - **Severity:** P0
 - **Affected module:** repo-wide — every security-relevant persistent artifact
 - **Exact claim:** none of the following have an explicit protected/exempted/classified status anywhere in the codebase: `jarvis_intent.db` (idempotency ledger), `jarvis_recovery_guard.db`, `jarvis_recovery_claims.db`, `jarvis_recovery_authorizer.db` (persisted blast-radius counters), objection-log DB/checkpoint, `jarvis_decisions.db` (A0 decision ledger).
-- **Evidence state:** `CODE-READ-ONLY` — confirmed by grepping each module's default DB path constant and cross-checking against `FORBIDDEN_RELATIVE`/`forbidden_absolute` this session; none appear.
-- **Reproduction status:** not yet reproduced as a failing test.
+- **Evidence state:** `REPRODUCED` — all four now classified `PROTECTED` in `security/protected_state_registry.py::RUNTIME_ARTIFACTS` and included in `core/bootstrap.py`'s `forbidden_absolute`. The three genuinely unbound artifacts (`core/objection.py`'s checkpoint, `core/decision_ledger.py`, `core/coordinator.py`'s CLI-admin path) are classified `UNRESOLVED` with an explicit rationale each, per Council's 2026-09-10 instruction not to invent production paths for unwired components. Covered by `tests/test_protected_state_registry.py` (resolution + unresolved-artifact tests) and `tests/test_bootstrap.py`.
+- **Reproduction status:** regression tests written and passing (commit pending, T1-B).
 - **Security/authority impact:** same class as F-001/F-003 — durable safety/authorization state is writable by any process with filesystem access to the working directory.
-- **Current disposition:** `OPEN`
-- **Remediation status:** planned, T1-B/T1-D
-- **Reviewer status:** none yet
-- **Council dependency:** none for classification itself. Any decision to *exempt* a given artifact (rather than protect it) is a judgment call this ledger will record as a proposed classification for review, not a unilateral Claude/Codex decision.
+- **Current disposition:** `WAITING_FOR_INDEPENDENT_REVIEW`
+- **Remediation status:** implemented, T1-B commit pending
+- **Reviewer status:** not yet reviewed
+- **Council dependency:** Council ruled 2026-09-10 that no exemption is authorized for any of the four resolvable artifacts; the three UNRESOLVED entries stay UNRESOLVED (not EXEMPT, not invented) per that same ruling.
 
 ### F-005 — MissionRunner absent from protected inventory
 
 - **Severity:** P0
 - **Affected module:** `core/mission_runner.py`
 - **Exact claim:** `core/mission_runner.py` — the module that itself calls `ScopeGuard.check_path()` at GATE 3 and is the real production execution chokepoint — is not present in `FORBIDDEN_RELATIVE` and therefore has no OS/ScopeGuard write protection itself.
-- **Evidence state:** `CODE-READ-ONLY` — confirmed via direct string-search of `FORBIDDEN_RELATIVE` contents this session; `mission_runner.py` does not appear.
-- **Reproduction status:** not yet reproduced as a failing test.
+- **Evidence state:** `REPRODUCED` — `core/mission_runner.py` added to `FORBIDDEN_RELATIVE` and `security/protected_state_registry.py::SOURCE_ARTIFACTS`. Covered by `tests/test_protected_state_registry.py::test_stale_tools_registry_path_is_gone_and_real_registry_is_protected` and `tests/test_h0.py::test_governance_source_files_and_existing_entries_blocked`.
+- **Reproduction status:** regression tests written and passing (commit pending, T1-B).
 - **Security/authority impact:** the gate-enforcement chokepoint itself can be silently modified by any process with filesystem write access, invalidating every other gate's guarantee.
-- **Current disposition:** `OPEN`
-- **Remediation status:** planned, T1-B
-- **Reviewer status:** none yet
+- **Current disposition:** `WAITING_FOR_INDEPENDENT_REVIEW`
+- **Remediation status:** implemented, T1-B commit pending
+- **Reviewer status:** not yet reviewed
 - **Council dependency:** none for the mechanical fix.
 
 ### F-006 — Enforcement reporting can overclaim OS enforcement
@@ -98,13 +98,13 @@ Authoritative findings ledger for the JARVIS Remediation Campaign, Tranche 1.
 - **Severity:** P0
 - **Affected module:** `core/safety.py:118-124` (`KillSwitch.status()`)
 - **Exact claim:** `os.path.exists(self.halt_file)` is CPython stdlib behavior that internally catches `(OSError, ValueError)` — which includes `PermissionError` — and returns `False` rather than raising. The surrounding `try/except Exception` at safety.py:118-124 can therefore never observe a `PermissionError` raised *by* `exists()` itself, because `exists()` never raises one; it silently returns `False`. A halt file that exists but cannot be stat'ed due to a permission error is therefore reported as absent, not as fail-closed.
-- **Evidence state:** `CODE-READ-ONLY` — verified this session by direct read of `core/safety.py:118-124` combined with documented CPython `genericpath.exists()` semantics (`try: os.stat(path) except (OSError, ValueError): return False`). This is deterministic stdlib behavior, not a claim requiring platform-specific empirical proof to establish the code defect exists — but Campaign Order §18 requires an actual reproduction test as part of remediation, which has not yet been written/run in this session (SS101 reported reproducing it via a throwaway, uncommitted script in a prior session-portion; not re-run here).
-- **Reproduction status:** pending — T1-C must add a committed regression test that forces a `PermissionError` on stat of the halt file path and proves current behavior returns `halted=False`.
+- **Evidence state:** `REPRODUCED` — `core/safety.py`'s `KillSwitch.status()` now calls `os.stat()` directly (`FileNotFoundError` → absent; any other `OSError` → `HaltSource.FAIL_CLOSED`), per Council's 2026-09-10-approved design. `tests/test_h0.py::test_halt_file_permission_error_fails_closed` patches `os.stat` narrowly (delegating all other paths to the real `os.stat`) to inject a `PermissionError` and a separate generic `OSError`, and proves: (a) a permission-denied halt file fails closed with `FAIL_CLOSED`; (b) `KillSwitch`'s existing one-way process latch (already covered by `test_latch_is_one_way_within_the_process`) correctly keeps the process halted even after the injected fault clears — this is intentional pre-existing behavior, not a new side effect, and the test was corrected mid-session after initially asserting the opposite; (c) a genuine `trip()`-based halt on an unrelated `KillSwitch` instance is unaffected by an injected stat fault on a different halt-file path.
+- **Reproduction status:** regression test written and passing against the canonical tree (commit pending, T1-C).
 - **Security/authority impact:** Critical — a permission-denied halt file (e.g., misconfigured ownership, a partially-applied hardening step) is indistinguishable from "no halt requested," defeating the one signal `KillSwitch` exists to make authoritative.
-- **Current disposition:** `OPEN`
-- **Remediation status:** planned, T1-C
-- **Reviewer status:** none yet
-- **Council dependency:** none — this is a pure fail-closed correctness fix with no scope/architecture change; consistent with Campaign Order §11.
+- **Current disposition:** `WAITING_FOR_INDEPENDENT_REVIEW`
+- **Remediation status:** implemented, T1-C commit pending
+- **Reviewer status:** not yet reviewed
+- **Council dependency:** fix design approved by Council 2026-09-10 (this exact `os.stat()`/`FileNotFoundError`/`OSError` shape, preserving the existing catch-all and all other gate ordering).
 
 ---
 
@@ -148,3 +148,4 @@ Each entry below is carried forward from SS101 (HANDOVER.md, commit `edd27fc`) a
 ## Change log
 
 - 2026-09-10: Initial creation. F-001 through F-007 re-verified against canonical tree (commit `edd27fc`, branch `master`) this session. F-008 through F-033 carried forward from SS101/HANDOVER.md as `NOT-YET-VERIFIED` pending this campaign's own reproduction discipline.
+- 2026-09-10: T1-B (F-001/F-003/F-004/F-005) and T1-C (F-007) implemented and covered by passing regression tests, per Council's 2026-09-10 ruling on the technical design (`campaigns/T1-remediation/G0-design.md`). All five moved to `WAITING_FOR_INDEPENDENT_REVIEW` pending Fablefy adversarial review; none are `FIXED` yet (Council: "a reviewer PASS is evidence, not merge authorization"). F-006 remains `OPEN`, deliberately not touched by T1-B/T1-C per Council's instruction to keep T1-D's enforcement-report correction a separate, later cluster.

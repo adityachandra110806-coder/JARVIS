@@ -115,13 +115,28 @@ class KillSwitch:
             sources.append(HaltSource.PROCESS_LATCH)
             details.append(self._latch_reason or "latched earlier this process")
 
+        # F-007 (Tranche 1, 2026-09-10): os.path.exists() is stdlib-guaranteed
+        # to catch (OSError, ValueError) internally and return False rather
+        # than raise -- so a PermissionError on stat could never reach the
+        # except clause that was wrapped around exists() here, and a halt
+        # file that exists but cannot be stat'ed read as "absent" instead of
+        # fail-closed. os.stat() raises directly, so FileNotFoundError (truly
+        # absent) can be distinguished from every other OSError (cannot be
+        # established -> fail closed), preserving this branch's original
+        # fail-closed intent for the failure mode it could never actually see.
         try:
-            if os.path.exists(self.halt_file):
-                sources.append(HaltSource.HALT_FILE)
-                details.append(f"halt file present: {self.halt_file}")
+            os.stat(self.halt_file)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            sources.append(HaltSource.FAIL_CLOSED)
+            details.append(f"cannot stat halt file: {exc}")
         except Exception as exc:  # noqa: BLE001
             sources.append(HaltSource.FAIL_CLOSED)
             details.append(f"cannot stat halt file: {exc}")
+        else:
+            sources.append(HaltSource.HALT_FILE)
+            details.append(f"halt file present: {self.halt_file}")
 
         try:
             conn = sqlite3.connect(self.db_path, isolation_level=None)
