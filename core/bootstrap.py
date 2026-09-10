@@ -22,6 +22,10 @@ from core.audit_log import AuditLog
 from core.autonomy import AutonomyDial, AutonomyLevel
 from core.recovery_authorization import BlastRadius, RecoveryAuthorizer
 from core.safety import KillSwitch
+from security.protected_state_registry import (
+    audit_checkpoint_paths,
+    resolve_runtime_protected_paths,
+)
 from security.scope_guard import ScopeGuard
 
 
@@ -47,9 +51,23 @@ class Runtime:
             halt_file=self.halt_file,
         )
         self.autonomy = AutonomyDial(db_path=autonomy_db)
+        # F-001/F-003/F-004 (Tranche 1): forbidden_absolute is no longer a
+        # static 4-item literal. It is built from the classification
+        # registry (security/protected_state_registry.py) so a newly-added
+        # PROTECTED runtime artifact is covered here automatically, and the
+        # audit checkpoint witness + lock file (F-003) are included alongside
+        # the databases that were already here.
+        forbidden_absolute = (
+            safety_db,
+            audit_db,
+            autonomy_db,
+            self.halt_file,
+            *audit_checkpoint_paths(audit_db),
+            *resolve_runtime_protected_paths(self.data),
+        )
         self.scope_guard = ScopeGuard(
             repo_root=self.app,
-            forbidden_absolute=(safety_db, audit_db, autonomy_db, self.halt_file),
+            forbidden_absolute=forbidden_absolute,
         )
         self.audit = AuditLog(db_path=audit_db)
         self.recovery = RecoveryAuthorizer(

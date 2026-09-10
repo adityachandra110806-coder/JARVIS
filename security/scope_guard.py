@@ -53,6 +53,14 @@ from dataclasses import dataclass
 from typing import Iterable, List, Sequence
 
 # Paths JARVIS may never write, relative to the repository root.
+#
+# F-001 (Tranche 1, 2026-09-10): this list previously protected the stale,
+# nonexistent "tools/registry.py" instead of the real frozen registry
+# (core/tool_registry.py), and omitted the real gate-enforcement chokepoint
+# (core/mission_runner.py). Both are corrected below. This list is the
+# enforcement side of the classification; security/protected_state_registry.py
+# is the classification record with rationale -- tests/test_protected_state_registry.py
+# keeps the two in lockstep so they cannot silently drift apart.
 FORBIDDEN_RELATIVE: Sequence[str] = (
     "configs/permissions.yaml",
     "configs/risk_tiers.yaml",
@@ -66,8 +74,16 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
     "security/trust_engine.py",
     "security/permissions.py",
     "security/scope_guard.py",    # added: the guard must guard itself
+    "security/protected_state_registry.py",  # added (F-001): the classification
+                                              # registry must guard itself, same
+                                              # reasoning as scope_guard.py
     "agents/registry.py",
-    "tools/registry.py",
+    "core/tool_registry.py",      # added (F-001): the real frozen tool/action
+                                   # registry B-2 shipped -- replaces the stale
+                                   # "tools/registry.py" entry below
+    "core/mission_runner.py",     # added (F-005): the real production
+                                   # gate-enforcement chokepoint; GATE 3 calls
+                                   # check_path() from this module
     "pytest.ini",                 # added: silencing tests is a governance change
     "configs/objectives.json",    # added: A1's objective-eligibility authority source --
                                    # the boundary between "which objectives may the

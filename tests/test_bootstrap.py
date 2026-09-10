@@ -241,6 +241,34 @@ def test_runtime_protects_all_configured_state_paths_under_wide_root(
     runtime.scope_guard.check_path(str(tmp_path / "state" / "ordinary.db"))
 
 
+def test_runtime_protects_newly_classified_runtime_state(env, monkeypatch):
+    """F-001/F-003/F-004 (Tranche 1): forbidden_absolute must now also cover
+    the artifacts security/protected_state_registry.py classifies PROTECTED,
+    not just the original four (safety/audit/autonomy DBs + halt file)."""
+    from core.mission_runner import LEDGER_FILENAME, RECOVERY_GUARD_FILENAME
+    from core.persistent_recovery_authorizer import RECOVERY_AUTHORIZER_STATE_FILENAME
+    from infrastructure.persistent_guards import RECOVERY_CLAIM_STATE_FILENAME
+
+    runtime = Runtime()
+    data_dir = runtime.data
+    for filename in (
+        LEDGER_FILENAME,
+        RECOVERY_GUARD_FILENAME,
+        RECOVERY_AUTHORIZER_STATE_FILENAME,
+        RECOVERY_CLAIM_STATE_FILENAME,
+    ):
+        target = os.path.join(data_dir, filename)
+        with pytest.raises(ScopeViolation, match="protected runtime state"):
+            runtime.scope_guard.check_path(target)
+
+    audit_db = os.environ["JARVIS_AUDIT_DB"]
+    checkpoint = f"{audit_db}.checkpoint"
+    with pytest.raises(ScopeViolation, match="protected runtime state"):
+        runtime.scope_guard.check_path(checkpoint)
+    with pytest.raises(ScopeViolation, match="protected runtime state"):
+        runtime.scope_guard.check_path(f"{checkpoint}.lock")
+
+
 # ------------------------------------------------------------ the halt file
 
 def test_present_halt_file_reports_halted(env):

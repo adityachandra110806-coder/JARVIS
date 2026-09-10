@@ -210,7 +210,11 @@ def test_governance_source_files_and_existing_entries_blocked(repo):
         "core/recovery_authorization.py",
         "configs/permissions.yaml",
         "core/audit_log.py",
-        "tools/registry.py",
+        # F-001 (Tranche 1): "tools/registry.py" was the stale path this
+        # list used to protect -- it does not exist in this repository.
+        # Replaced by the real registry and the real gate chokepoint.
+        "core/tool_registry.py",
+        "core/mission_runner.py",
     )
 
     for target in protected:

@@ -1,0 +1,301 @@
+"""
+Single source of truth for every known security-sensitive persistent
+artifact in this repository -- source file or runtime state -- with an
+explicit classification.
+
+Tranche 1 remediation (F-001, F-004, F-005). Council ruling, 2026-09-10:
+every currently-known artifact in this registry must be PROTECTED; no
+exemption is authorized merely because an owning component needs to
+write to it (that is a permitted-access requirement handled by SQLite
+opening its own file, not grounds for exempting the path from
+filesystem-tool protection -- see security/scope_guard.py's own
+docstring on this distinction).
+
+UNRESOLVED entries mark artifacts whose production file path cannot be
+resolved because the owning component has no production caller today
+(core/objection.py's ObjectionLog, core/decision_ledger.py via the
+still-dormant core/coordinator.py). Inventing a path for a component
+that nothing in production constructs would itself be a fabricated
+production claim -- Council explicitly forbade this. The gap is
+recorded here so it is visible as unresolved coverage, never silently
+absent.
+
+This module deliberately imports each runtime artifact's filename
+constant from the module that owns it (core.mission_runner,
+core.persistent_recovery_authorizer, infrastructure.persistent_guards)
+rather than retyping the literal here, so this registry cannot silently
+drift from the path each component actually opens.
+
+Import direction: this module may import core.mission_runner and the
+persistent-guard modules. Those modules do not import this module or
+core.bootstrap, so no import cycle is introduced. security/scope_guard.py
+also does not import this module -- FORBIDDEN_RELATIVE in scope_guard.py
+is corrected directly and kept in lockstep with SOURCE_ARTIFACTS below by
+a test, not by one importing the other.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from enum import Enum
+from typing import Callable, List, Optional, Sequence, Set, Tuple
+
+from core.mission_runner import LEDGER_FILENAME, RECOVERY_GUARD_FILENAME
+from core.persistent_recovery_authorizer import RECOVERY_AUTHORIZER_STATE_FILENAME
+from infrastructure.persistent_guards import RECOVERY_CLAIM_STATE_FILENAME
+
+
+class Classification(str, Enum):
+    PROTECTED = "PROTECTED"
+    EXEMPT = "EXEMPT"
+    UNRESOLVED = "UNRESOLVED"
+
+
+@dataclass(frozen=True)
+class SourceArtifact:
+    relative_path: str
+    classification: Classification
+    rationale: str
+
+
+@dataclass(frozen=True)
+class RuntimeArtifact:
+    artifact_id: str
+    classification: Classification
+    rationale: str
+    # resolve(data_dir) -> absolute path. None for UNRESOLVED entries with
+    # no production binding to resolve a path from.
+    resolve: Optional[Callable[[str], str]] = None
+
+
+def _under_data(filename: str) -> Callable[[str], str]:
+    return lambda data_dir: os.path.join(data_dir, filename)
+
+
+# ---------------------------------------------------------------- SOURCE
+
+# Kept in lockstep with security.scope_guard.FORBIDDEN_RELATIVE by
+# tests/test_protected_state_registry.py -- this table is the classification
+# record (with rationale); FORBIDDEN_RELATIVE is the enforcement list. Both
+# must contain exactly the same PROTECTED relative paths.
+SOURCE_ARTIFACTS: Sequence[SourceArtifact] = (
+    SourceArtifact("configs/permissions.yaml", Classification.PROTECTED,
+                    "trust/permission policy source"),
+    SourceArtifact("configs/risk_tiers.yaml", Classification.PROTECTED,
+                    "risk-tier policy source"),
+    SourceArtifact("configs/services.yaml", Classification.PROTECTED,
+                    "Phase 3's whole safety story rests on this file"),
+    SourceArtifact("core/autonomy.py", Classification.PROTECTED,
+                    "AutonomyDial implementation"),
+    SourceArtifact("core/safety.py", Classification.PROTECTED,
+                    "KillSwitch implementation"),
+    SourceArtifact("core/identity.py", Classification.PROTECTED,
+                    "ID scheme is a Fixed contract"),
+    SourceArtifact("core/audit_log.py", Classification.PROTECTED,
+                    "an editable audit log is not an audit log"),
+    SourceArtifact("core/bootstrap.py", Classification.PROTECTED,
+                    "wires every gate from the environment"),
+    SourceArtifact("core/recovery_authorization.py", Classification.PROTECTED,
+                    "RecoveryAuthorizer + BlastRadius implementation"),
+    SourceArtifact("security/trust_engine.py", Classification.PROTECTED,
+                    "trust evaluation implementation"),
+    SourceArtifact("security/permissions.py", Classification.PROTECTED,
+                    "permission evaluation implementation"),
+    SourceArtifact("security/scope_guard.py", Classification.PROTECTED,
+                    "the guard must guard itself"),
+    SourceArtifact("security/protected_state_registry.py", Classification.PROTECTED,
+                    "F-001/Council 2026-09-10: the classification registry "
+                    "itself must be protected, same reasoning as scope_guard.py"),
+    SourceArtifact("agents/registry.py", Classification.PROTECTED,
+                    "pre-existing entry; agents/registry.py does not currently "
+                    "exist in this repository -- retained rather than silently "
+                    "dropped, since ScopeGuard.check_path() blocking a "
+                    "not-yet-existing path is harmless and removing coverage "
+                    "ahead of the file's possible reintroduction is not this "
+                    "tranche's call to make"),
+    SourceArtifact("core/tool_registry.py", Classification.PROTECTED,
+                    "F-001: the real frozen tool/action registry B-2 shipped. "
+                    "The prior FORBIDDEN_RELATIVE entry pointed at "
+                    "tools/registry.py, which does not exist in this repository."),
+    SourceArtifact("core/mission_runner.py", Classification.PROTECTED,
+                    "F-005: the real production gate-enforcement chokepoint -- "
+                    "GATE 3 calls ScopeGuard.check_path() from this module."),
+    SourceArtifact("pytest.ini", Classification.PROTECTED,
+                    "silencing tests is a governance change"),
+    SourceArtifact("configs/objectives.json", Classification.PROTECTED,
+                    "A1's objective-eligibility authority source"),
+)
+
+# tools/registry.py is deliberately NOT in SOURCE_ARTIFACTS: it is the stale
+# path this tranche removes from FORBIDDEN_RELATIVE (F-001). It does not
+# exist in this repository; protecting a nonexistent path protects nothing
+# and its presence in the old list is exactly the bug being fixed.
+
+
+# --------------------------------------------------------------- RUNTIME
+
+RUNTIME_ARTIFACTS: Sequence[RuntimeArtifact] = (
+    RuntimeArtifact(
+        "idempotency_ledger", Classification.PROTECTED,
+        "F-004: MissionRunner's idempotency/replay-guard ledger",
+        resolve=_under_data(LEDGER_FILENAME),
+    ),
+    RuntimeArtifact(
+        "recovery_guard_lease_store", Classification.PROTECTED,
+        "F-004: PersistentRecoveryGuard reconciliation-sweep lease state",
+        resolve=_under_data(RECOVERY_GUARD_FILENAME),
+    ),
+    RuntimeArtifact(
+        "recovery_claims_store", Classification.PROTECTED,
+        "F-004: per-attempt recovery claim state",
+        resolve=_under_data(RECOVERY_CLAIM_STATE_FILENAME),
+    ),
+    RuntimeArtifact(
+        "recovery_authorizer_persistent_state", Classification.PROTECTED,
+        "F-004: persisted blast-radius counters",
+        resolve=_under_data(RECOVERY_AUTHORIZER_STATE_FILENAME),
+    ),
+    RuntimeArtifact(
+        "objection_log_checkpoint", Classification.UNRESOLVED,
+        "F-002 / Council 2026-09-10: core/objection.py's ObjectionLog is "
+        "constructed nowhere outside its own test file (confirmed by "
+        "repo-wide search). It has no production storage_dir binding to "
+        "resolve a path from. Council explicitly forbade inventing a "
+        "production location for an unwired component -- do not activate "
+        "C-4 to make this resolvable. Revisit if/when Council authorizes "
+        "production activation.",
+    ),
+    RuntimeArtifact(
+        "decision_ledger", Classification.UNRESOLVED,
+        "F-014 / Council 2026-09-10: core/decision_ledger.py (A0) has no "
+        "production caller -- core/route_entrypoint.py does not import "
+        "core.coordinator, and core.coordinator is the only production-shaped "
+        "consumer of DecisionLedger. Same rationale as objection_log_checkpoint: "
+        "do not invent a path for an unwired component.",
+    ),
+    RuntimeArtifact(
+        "campaign_state_cli_admin_db", Classification.UNRESOLVED,
+        "core/coordinator.py's `release` CLI subcommand accepts an arbitrary "
+        "db_path argv argument at invocation time -- there is no fixed path "
+        "to add to a static protected-path set. Redesigning this admin path "
+        "is out of Tranche 1 scope; recorded so the gap stays visible rather "
+        "than silently uncovered.",
+    ),
+)
+
+# The audit checkpoint witness (and its lock file) are resolved from
+# audit_db, not data_dir, because core.audit_log.AuditLog derives
+# checkpoint_path as f"{db_path}.checkpoint" -- a suffix on the audit DB
+# path itself, which may be overridden independently of JARVIS_DATA via
+# JARVIS_AUDIT_DB. Modeled as a function of audit_db explicitly, not folded
+# into RUNTIME_ARTIFACTS's data_dir-relative resolver shape.
+
+
+def audit_checkpoint_paths(audit_db_path: str) -> List[str]:
+    """F-003: the audit log's independent tamper witness, and its lock file.
+
+    Mirrors core.audit_log.AuditLog's own derivation exactly
+    (checkpoint_path = f"{db_path}.checkpoint", lock = f"{checkpoint_path}.lock")
+    so this registry cannot silently drift from the path AuditLog actually
+    opens.
+    """
+    checkpoint_path = f"{audit_db_path}.checkpoint"
+    return [checkpoint_path, f"{checkpoint_path}.lock"]
+
+
+def resolve_runtime_protected_paths(data_dir: str) -> List[str]:
+    """Absolute paths for every PROTECTED runtime artifact resolvable from data_dir."""
+    paths = []
+    for artifact in RUNTIME_ARTIFACTS:
+        if artifact.classification is Classification.PROTECTED and artifact.resolve is not None:
+            paths.append(artifact.resolve(data_dir))
+    return paths
+
+
+def source_protected_relative_paths() -> List[str]:
+    return [
+        a.relative_path for a in SOURCE_ARTIFACTS
+        if a.classification is Classification.PROTECTED
+    ]
+
+
+def unresolved_artifacts() -> List[RuntimeArtifact]:
+    """Runtime artifacts this registry knows about but cannot currently
+    protect, because no production binding exists to resolve a path from.
+    Surfaced separately by callers (e.g. a future preflight report) so this
+    gap is never conflated with genuine OS enforcement -- see T1-D.
+    """
+    return [a for a in RUNTIME_ARTIFACTS if a.classification is Classification.UNRESOLVED]
+
+
+# ------------------------------------------------ independent drift detection
+
+# Every literal filename this registry accounts for, PROTECTED or UNRESOLVED.
+# This set is consulted by the scanner below; it is NOT what the scanner uses
+# to decide what to look for (that is _PERSISTENT_STATE_LITERAL_RE, a pattern
+# over source text, independent of this registry's own content). A newly
+# introduced jarvis_*.db / .checkpoint / .lock literal whose basename is not
+# here is reported as an undeclared artifact by
+# discover_undeclared_persistent_state_literals().
+KNOWN_FILENAMES: Set[str] = {
+    LEDGER_FILENAME,
+    RECOVERY_GUARD_FILENAME,
+    RECOVERY_AUTHORIZER_STATE_FILENAME,
+    RECOVERY_CLAIM_STATE_FILENAME,
+    "jarvis_safety.db",           # core/safety.py, core/autonomy.py defaults
+    "jarvis_audit.db",            # core/audit_log.py default
+    "jarvis_audit.db.checkpoint",
+    "jarvis_audit.db.checkpoint.lock",
+    "jarvis_decisions.db",        # core/decision_ledger.py -- UNRESOLVED (F-014)
+    "jarvis_campaign_state.db",   # core/campaign_state.py -- UNRESOLVED (CLI admin path)
+    "objections.checkpoint",      # core/objection.py -- UNRESOLVED (F-002)
+    "objections.checkpoint.lock",
+}
+
+# Text-based, not AST-based: matches a quoted string literal that looks like
+# one of this repo's durable-state filename conventions. Documented
+# limitation (Council required this be stated, not hidden): this misses a
+# filename built entirely via runtime string concatenation or an f-string
+# with no literal jarvis_/.db/.checkpoint/.lock fragment, and is scoped to
+# whatever directories the caller passes (this repo's tests pass core/,
+# infrastructure/, security/ -- not capabilities/, which has its own,
+# separately tracked findings).
+_PERSISTENT_STATE_LITERAL_RE = re.compile(
+    r'"([A-Za-z0-9_./]*jarvis_[A-Za-z0-9_]*\.db'
+    r'|[A-Za-z0-9_./]*\.checkpoint(?:\.lock)?'
+    r'|[A-Za-z0-9_./]*objections?\.[A-Za-z0-9_.]*lock)"'
+)
+
+
+def discover_undeclared_persistent_state_literals(
+    root_dirs: Sequence[str],
+) -> Set[Tuple[str, str]]:
+    """Independent discovery: scan .py source text under each root for
+    filename literals that look like durable security-sensitive state, and
+    return (file_path, literal) pairs whose basename is not in
+    KNOWN_FILENAMES.
+
+    This does not consult SOURCE_ARTIFACTS/RUNTIME_ARTIFACTS to decide what
+    counts as a candidate -- only the regex above does that -- so it can
+    catch an artifact this registry itself omitted, which a self-referential
+    check (comparing the registry against itself) structurally cannot.
+    """
+    undeclared: Set[Tuple[str, str]] = set()
+    for root in root_dirs:
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for fn in filenames:
+                if not fn.endswith(".py"):
+                    continue
+                path = os.path.join(dirpath, fn)
+                try:
+                    with open(path, encoding="utf-8") as handle:
+                        text = handle.read()
+                except OSError:
+                    continue
+                for match in _PERSISTENT_STATE_LITERAL_RE.finditer(text):
+                    literal = match.group(1)
+                    if os.path.basename(literal) not in KNOWN_FILENAMES:
+                        undeclared.add((path, literal))
+    return undeclared
