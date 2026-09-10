@@ -1,0 +1,150 @@
+# FINDINGS.md
+
+Authoritative findings ledger for the JARVIS Remediation Campaign, Tranche 1.
+
+**Provenance note:** the prior conversational/HANDOVER.md record of these findings (SS101, commit `edd27fc`) is not itself durable evidence per Tranche 1 Campaign Order §6 ("the previous conversational summary is not an authoritative evidence artifact"). Every entry below has been re-verified against the canonical tree in this session before being recorded here. Where an entry has not yet been re-verified this session, its evidence state says so explicitly.
+
+**Evidence states (exactly these four):** `REPRODUCED`, `CODE-READ-ONLY`, `INCOMPLETE-AUDIT`, `NOT-YET-VERIFIED`
+**Disposition values (exactly these):** `FIXED`, `MITIGATED`, `ACCEPTED RISK`, `N/A`, `OPEN`, `WAITING_FOR_COUNCIL`, `WAITING_FOR_INDEPENDENT_REVIEW`
+
+---
+
+## P0 Findings (Tranche 1 scope)
+
+### F-001 — Protected-state inventory materially incomplete
+
+- **Severity:** P0
+- **Affected module:** `security/scope_guard.py` (`FORBIDDEN_RELATIVE`), `core/bootstrap.py` (`forbidden_absolute=`)
+- **Exact claim:** `FORBIDDEN_RELATIVE` (scope_guard.py:56-80) protects `tools/registry.py`, a path that does not exist anywhere in this repository. The real frozen registry, `core/tool_registry.py`, is absent from `FORBIDDEN_RELATIVE`. `core/bootstrap.py:52` passes only `(safety_db, audit_db, autonomy_db, self.halt_file)` as `forbidden_absolute` — the audit checkpoint witness, idempotency ledger, recovery-guard lease store, recovery-claims store, persistent recovery-authorizer state, objection-log DB/checkpoint, and decision-ledger DB are all absent.
+- **Evidence state:** `CODE-READ-ONLY` — re-read `security/scope_guard.py:56-80` and `core/bootstrap.py:45-55` directly this session; confirmed `tools/registry.py` does not exist via repo listing and `core/tool_registry.py` is not string-matched anywhere in `FORBIDDEN_RELATIVE`.
+- **Reproduction status:** not yet reproduced as a failing test against the canonical tree (planned for T1-B).
+- **Relevant test/evidence location:** none yet (pre-remediation).
+- **Security/authority impact:** the actual chokepoint registry and multiple durable safety-state stores have zero Layer-1/Layer-2 write protection despite the repo's own "OS-enforced, defense-in-depth" design principle.
+- **Current disposition:** `OPEN`
+- **Remediation status:** planned, T1-B (protected-state inventory architecture + drift detection)
+- **Reviewer status:** none yet
+- **Council dependency:** none for the mechanical fix itself (correcting a stale path and adding a classification mechanism is an internal-correctness fix, not a scope/architecture change). Flagged for awareness only.
+- **Notes:** Campaign Order §9 requires a mechanically testable inventory/classification/drift-detection system, not another hardcoded list.
+
+### F-002 — C-4 objection mechanism not wired into Runtime
+
+- **Severity:** P0
+- **Affected module:** `core/objection.py`, `core/bootstrap.py` / production `Runtime` construction
+- **Exact claim:** `ObjectionLog` (`core/objection.py`) is constructed nowhere outside its own test file. Confirmed by repo-wide grep for `ObjectionLog(` this session: only `tests/test_objection.py` constructs it.
+- **Evidence state:** `CODE-READ-ONLY`
+- **Reproduction status:** N/A (absence-of-caller finding, confirmed by exhaustive grep)
+- **Security/authority impact:** C-4's "disagree loudly" mechanism has zero behavioral effect on the live system today.
+- **Current disposition:** `WAITING_FOR_COUNCIL` (per Campaign Order §12: do not activate C-4 in production without Council authorization; internal hardening/testing only)
+- **Remediation status:** N/A for activation. Internal correctness hardening of `core/objection.py` itself (independent of activation) is in-scope if time permits, tracked separately.
+- **Reviewer status:** none yet
+- **Council dependency:** YES — production activation requires an explicit Council ruling. Do not manufacture one.
+- **Notes:** Because it is unwired, it also has no `forbidden_absolute` protection entry even conceptually possible yet (see F-001).
+
+### F-003 — Audit checkpoint witness lacks required host-level protection
+
+- **Severity:** P0
+- **Affected module:** `core/audit_log.py` (checkpoint witness file, `f"{db_path}.checkpoint"`)
+- **Exact claim:** `core/audit_log.py`'s own docstring (lines ~28-35) describes the checkpoint file as an independent tamper witness requiring host-level protection; `core/bootstrap.py:52` does not include the checkpoint path in `forbidden_absolute`.
+- **Evidence state:** `CODE-READ-ONLY` — confirmed via direct read of `core/audit_log.py:28-35,140-144` and `core/bootstrap.py:45-55` this session.
+- **Reproduction status:** not yet reproduced as a failing test.
+- **Security/authority impact:** the second independent witness that is supposed to detect audit-row deletion/tampering is itself unprotected — an attacker who can write to the working directory can rewrite both the DB and its witness consistently.
+- **Current disposition:** `OPEN`
+- **Remediation status:** planned, T1-D
+- **Reviewer status:** none yet
+- **Council dependency:** none for the mechanical fix.
+- **Notes:** Campaign Order §8 explicitly warns: "Do not merely append filenames to a static list" — must be part of the same classification system as F-001/F-004.
+
+### F-004 — Runtime durable-state protection incomplete (no explicit classification)
+
+- **Severity:** P0
+- **Affected module:** repo-wide — every security-relevant persistent artifact
+- **Exact claim:** none of the following have an explicit protected/exempted/classified status anywhere in the codebase: `jarvis_intent.db` (idempotency ledger), `jarvis_recovery_guard.db`, `jarvis_recovery_claims.db`, `jarvis_recovery_authorizer.db` (persisted blast-radius counters), objection-log DB/checkpoint, `jarvis_decisions.db` (A0 decision ledger).
+- **Evidence state:** `CODE-READ-ONLY` — confirmed by grepping each module's default DB path constant and cross-checking against `FORBIDDEN_RELATIVE`/`forbidden_absolute` this session; none appear.
+- **Reproduction status:** not yet reproduced as a failing test.
+- **Security/authority impact:** same class as F-001/F-003 — durable safety/authorization state is writable by any process with filesystem access to the working directory.
+- **Current disposition:** `OPEN`
+- **Remediation status:** planned, T1-B/T1-D
+- **Reviewer status:** none yet
+- **Council dependency:** none for classification itself. Any decision to *exempt* a given artifact (rather than protect it) is a judgment call this ledger will record as a proposed classification for review, not a unilateral Claude/Codex decision.
+
+### F-005 — MissionRunner absent from protected inventory
+
+- **Severity:** P0
+- **Affected module:** `core/mission_runner.py`
+- **Exact claim:** `core/mission_runner.py` — the module that itself calls `ScopeGuard.check_path()` at GATE 3 and is the real production execution chokepoint — is not present in `FORBIDDEN_RELATIVE` and therefore has no OS/ScopeGuard write protection itself.
+- **Evidence state:** `CODE-READ-ONLY` — confirmed via direct string-search of `FORBIDDEN_RELATIVE` contents this session; `mission_runner.py` does not appear.
+- **Reproduction status:** not yet reproduced as a failing test.
+- **Security/authority impact:** the gate-enforcement chokepoint itself can be silently modified by any process with filesystem write access, invalidating every other gate's guarantee.
+- **Current disposition:** `OPEN`
+- **Remediation status:** planned, T1-B
+- **Reviewer status:** none yet
+- **Council dependency:** none for the mechanical fix.
+
+### F-006 — Enforcement reporting can overclaim OS enforcement
+
+- **Severity:** P0
+- **Affected module:** `core/bootstrap.py` (`preflight`), `core/safety.py`/`security/scope_guard.py` (`enforcement_report()`)
+- **Exact claim:** `core/bootstrap.py:68-69,84-98` computes `os_enforced` from only `KillSwitch.enforcement_report()` and `ScopeGuard.enforcement_report()`, and `ScopeGuard.enforcement_report()` (scope_guard.py, iterating `_forbidden_real`/`_forbidden_absolute_real`) only reflects the incomplete inventory described in F-001/F-004/F-005. `preflight` can therefore print "Controls are OS-enforced" while multiple durable governance artifacts remain fully writable.
+- **Evidence state:** `CODE-READ-ONLY` this session (SS101 previously reported an empirical reproduction under a simulated fully-root-owned deployment in a throwaway script; that reproduction has not been re-run or committed as a test in this session, so it is not re-asserted as `REPRODUCED` here pending T1-D).
+- **Reproduction status:** pending re-verification under T1-D.
+- **Security/authority impact:** the single headline safety signal operators rely on before starting the daemon is misleading by construction until F-001/F-004/F-005 are fixed and the inventory the report reflects is complete.
+- **Current disposition:** `OPEN`
+- **Remediation status:** planned, T1-D (depends on T1-B)
+- **Reviewer status:** none yet
+- **Council dependency:** none for the mechanical fix.
+
+### F-007 — KillSwitch PermissionError fail-open bug
+
+- **Severity:** P0
+- **Affected module:** `core/safety.py:118-124` (`KillSwitch.status()`)
+- **Exact claim:** `os.path.exists(self.halt_file)` is CPython stdlib behavior that internally catches `(OSError, ValueError)` — which includes `PermissionError` — and returns `False` rather than raising. The surrounding `try/except Exception` at safety.py:118-124 can therefore never observe a `PermissionError` raised *by* `exists()` itself, because `exists()` never raises one; it silently returns `False`. A halt file that exists but cannot be stat'ed due to a permission error is therefore reported as absent, not as fail-closed.
+- **Evidence state:** `CODE-READ-ONLY` — verified this session by direct read of `core/safety.py:118-124` combined with documented CPython `genericpath.exists()` semantics (`try: os.stat(path) except (OSError, ValueError): return False`). This is deterministic stdlib behavior, not a claim requiring platform-specific empirical proof to establish the code defect exists — but Campaign Order §18 requires an actual reproduction test as part of remediation, which has not yet been written/run in this session (SS101 reported reproducing it via a throwaway, uncommitted script in a prior session-portion; not re-run here).
+- **Reproduction status:** pending — T1-C must add a committed regression test that forces a `PermissionError` on stat of the halt file path and proves current behavior returns `halted=False`.
+- **Security/authority impact:** Critical — a permission-denied halt file (e.g., misconfigured ownership, a partially-applied hardening step) is indistinguishable from "no halt requested," defeating the one signal `KillSwitch` exists to make authoritative.
+- **Current disposition:** `OPEN`
+- **Remediation status:** planned, T1-C
+- **Reviewer status:** none yet
+- **Council dependency:** none — this is a pure fail-closed correctness fix with no scope/architecture change; consistent with Campaign Order §11.
+
+---
+
+## Preserved findings — out of Tranche 1 scope (must not disappear)
+
+Each entry below is carried forward from SS101 (HANDOVER.md, commit `edd27fc`) and from Campaign Order §13-14. **Evidence state for all of these is `NOT-YET-VERIFIED` in this session** unless noted — they have not been re-reproduced against the canonical tree during Tranche 1 state-establishment; SS101's own descriptions (`REPRODUCED` in that session's methodology, via throwaway/uncommitted scripts) are the prior report, not this ledger's independent confirmation.
+
+| ID | Title | Prior severity | Disposition |
+|---|---|---|---|
+| F-008 | Unconstrained `run_python` / `schedule_task` free-form-string-to-interpreter reachability (disclosed design decision, `capabilities/local_dispatcher.py:114-163`) | High (disclosed/accepted) | `OPEN` (out-of-tranche) |
+| F-009 | DNS-rebinding TOCTOU in `capabilities/research.py` `web_fetch` | High | `OPEN` (out-of-tranche) |
+| F-010 | `capabilities/cross_device_sync.py` unauthenticated, unbounded, non-loopback-bound HTTP server | High | `OPEN` (out-of-tranche) |
+| F-011 | `tools/interpreter_trace.py` taint-analysis false negatives (write-then-execute, cross-file propagation, return-value taint, no sanitizer model, etc.) | High | `OPEN` (out-of-tranche) |
+| F-012 | CLAUDE.md factual drift (Tool/Agent Registry, "disagree loudly" both claimed absent; both exist) | High | `OPEN` — directly relevant to remediated security boundary; documentation correction IS in-scope for T1-E where it concerns F-001/F-002/F-005/F-007 |
+| F-013 | `capabilities/reflection.py` risk-tier mistier bug now actively failing `pytest -q` (5 failures) | High | `OPEN` (out-of-tranche; but affects baseline — see REMEDIATION_STATE.md baseline test results) |
+| F-014 | `core/decision_ledger.py` (A0): no hash chain, no checkpoint witness, cold-open race → uncaught `sqlite3.OperationalError`, cross-thread `sqlite3.ProgrammingError`, unindexed `decision_id` scan, no G0/G1 record | High | `OPEN` (out-of-tranche) |
+| F-015 | `core/objection.py` (C-4) deep-adversarial follow-up: CAS-exhaustion silently swallowed with zero logging; crash-window silent permanent drop; exception-contract violations (`KeyError` vs documented `ValueError`; `UnrecoverableCampaignState` not a `ValueError` subclass); test-count documentation mismatch (39 claimed vs 30 actual); no G1-review file | High | `OPEN` (out-of-tranche) |
+| F-016 | `core/campaign_state.py` schema-bootstrap non-atomicity (crash between `CREATE TABLE`/`CREATE TRIGGER` leaves a self-healing deletion-protection gap) | High | `OPEN` (out-of-tranche) |
+| F-017 | Windows-dev-masking-Linux-production gaps: `os.access(W_OK)` only tests NTFS read-only attribute; `scope_guard.py` `check_path()` crashes with bare `ValueError` on Windows extended-length (`\\?\`) paths (fix exists in `local_dispatcher.py`'s `_confine()`, never ported); symlink-escape tests self-skip on this host in two modules; `enforcement_report()["os_enforced"]==True` is always achieved via monkeypatch in tests, never a real permission-denied filesystem state | High | `OPEN` (out-of-tranche; directly relevant to F-006/F-007's "no monkeypatched OS evidence" requirement — see REMEDIATION_STATE.md re: Linux availability) |
+| F-018 | `persistent_recovery_authorizer.py`/`infrastructure/persistent_guards.py` live-wired into `core/route_entrypoint.py`, but `PersistentRecoveryGuard`'s reconciliation-sweep heartbeat gate is currently unsatisfiable (no sweep scheduler exists) — every real recovery-type `/route` step fails closed today | High | `OPEN` (out-of-tranche; disclosed operational gap, not a hidden one) |
+| F-019 | `core/planner.py` `AuthorityEnvelope` "type-level-immutable" overstated: no `__post_init__` field-type validation; plain `list` accepted and left mutable in place | Medium | `OPEN` (out-of-tranche) |
+| F-020 | `AutonomyDial.operator=True` is a plain unauthenticated boolean; `permits_planning()` never called anywhere in production (`OBSERVE`/`PROPOSE` behaviorally identical) | Medium | `OPEN` (out-of-tranche) |
+| F-021 | `RecoveryAuthorizer` "read once at bootstrap" is actually once per step-dispatch process (`route_entrypoint.py` constructs a fresh `Runtime()` per step) | Medium | `OPEN` (out-of-tranche) |
+| F-022 | Blast-radius TIME axis has no `JARVIS_*` env wiring in `core/bootstrap.py` (unrestricted by default) | Medium | `OPEN` (out-of-tranche) |
+| F-023 | `AuditLog`'s four-phase model has zero ordering/completeness enforcement inside `AuditLog` itself (caller-only discipline) | Medium | `OPEN` (out-of-tranche) |
+| F-024 | `core/identity.py`: `STRICT`/`SEALED` modes code-identical; `audit_ids()` unescaped SQL-identifier interpolation (no production caller); non-string input raises raw `TypeError` not `InvalidId` | Medium | `OPEN` (out-of-tranche) |
+| F-025 | `core/plan_safety.py`: `RenderedLesson` no `__post_init__` validation (allowlist-only-by-convention); `continuous_cycle.py`'s `high_risk_actions` defaults to `()` with no wiring to `tool_registry.known_risk_tier()` → `max_high_risk_steps` would be a silent no-op if activated | Medium | `OPEN` (out-of-tranche) |
+| F-026 | B-2/C-4 campaign directories missing required G0/G1 pairing (`B2-tool-registry` and `C4-disagree-loudly` have no `G1-review*.md` file; `A5-event-class-taxonomy` has an unpaired G1 with no G0; two campaign dirs use no G0/G1 naming at all) | Medium | `OPEN` (out-of-tranche; directly informs T1's own G0/G1 review-artifact requirement — see REMEDIATION_STATE.md) |
+| F-027 | `capabilities/deployment.py`, `voice.py`, `smart_home.py`, `cross_device_sync.py`, `security_assistant.py` bypass the H0 gate sequence by construction with no docstring disclosure of that fact (unlike `scheduling.py`/`local_dispatcher.py`) | Medium | `OPEN` (out-of-tranche; each such bypass is an "unauthorized H0 bypass" per Campaign Order §12 — `WAITING_FOR_COUNCIL` if remediation is ever proposed) |
+| F-028 | `capabilities/scheduling_demo.py` creates a real persistent Windows Scheduled Task with zero MissionRunner/audit/authorization involvement if run directly | Medium | `OPEN` (out-of-tranche) |
+| F-029 | `core/mission_runner.py` minor asymmetry: first kill-switch check sits outside `run_step()`'s exception handler, post-approval recheck sits inside it (untested asymmetry, currently non-exploitable); approver literally named `"UNKNOWN"` indistinguishable from "no approver supplied" | Low | `OPEN` (out-of-tranche) |
+| F-030 | B-2 registry "chokepoint" covers only 4 of 14 listed actions with independent tier backstop; every other action is pure planner self-report (disclosed/tested limitation) | Medium | `OPEN` (out-of-tranche) |
+| F-031 | `core/bootstrap.py` raw SQLite failure mode (referenced by Campaign Order §14; not yet independently re-verified this session) | Unknown | `NOT-YET-VERIFIED` |
+| F-032 | Ollama/local-inference provider documentation/code mismatch (referenced by Campaign Order §14; not yet independently re-verified this session) | Unknown | `NOT-YET-VERIFIED` |
+| F-033 | Undocumented H0 bypasses beyond F-027 (general category, per Campaign Order §14) | Unknown | `INCOMPLETE-AUDIT` |
+
+**Explicitly out of scope for Tranche 1** (per Campaign Order §13/§28): DNS-rebinding/SSRF architecture (F-009), durable-state concurrency (part of F-014), decision-ledger durability/tamper evidence (F-014), objection durability hardening beyond internal correctness (F-015, activation itself is F-002), interpreter-trace reconstruction (F-011), E-2 execution boundaries (F-008), unauthorized capability bypasses (F-027), A0-A5 supporting infrastructure, full documentation reconciliation beyond what directly concerns F-001/F-002/F-005/F-007, Linux production-environment security verification beyond what T1-D's real-OS-evidence requirement demands.
+
+---
+
+## Change log
+
+- 2026-09-10: Initial creation. F-001 through F-007 re-verified against canonical tree (commit `edd27fc`, branch `master`) this session. F-008 through F-033 carried forward from SS101/HANDOVER.md as `NOT-YET-VERIFIED` pending this campaign's own reproduction discipline.
