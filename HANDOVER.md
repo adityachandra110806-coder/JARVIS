@@ -10983,3 +10983,44 @@ Begin F-040 G0: establish authoritative registry ground truth for `192.88.99.0/2
 3. F-040's authorization is investigation/G0-report only -- Council's own words: "No production fix is authorized." Do not treat a completed G0 as implementation authorization.
 4. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability.
 5. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
+
+## SS107 -- F-040 G0 complete, Fablefy PASS; BLOCKED on Council (Codex workspace out of credits)
+
+**Written:** 2026-09-11, continuing the same session as SS106. Records: F-040's completed G0 investigation, Fablefy's PASS review (with one corrected scoping gap), and a genuine external blocker encountered submitting the disposition request to Council.
+
+### F-040 G0: complete, reviewed, awaiting Council ruling
+
+Full investigation committed: `campaigns/T2-remediation/G0-design-F040.md` (final state, commit `baabccd`), `campaigns/T2-remediation/repro_f040_6to4_classification.py`, `campaigns/T2-remediation/G1-review-T2-F040-G0.md`. Registry ground truth confirmed via direct IANA fetch (both Director and Fablefy independently); Python 3.12.10 behavior reproduced and root-caused to CPython's own `_private_networks` table omission; `web_fetch`'s live `MissionRunner`-dispatched path confirmed by both parties; no JARVIS-internal SSRF exposure pathway found after Fablefy actively tried to break that conclusion via three angles (DNS rebinding, F-009 redirect-pinning interaction, legacy 6to4 tunneling). Fablefy found one real scoping gap (a third policy option implicit but never formalized) and it was corrected with a visible marker before submission -- otherwise a clean PASS, no factual errors, unlike this campaign's earlier F-014/F-011 G0 documents.
+
+### BLOCKED: Codex/Astra workspace out of credits
+
+Submitting the disposition-ruling request to Council (`codex exec -m gpt-6-astra`) failed with:
+```
+ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to continue.
+```
+This is a genuine external resource blocker, not a bug or a bypassable gate -- no amount of retrying or rerouting fixes it; it requires a human with billing access to refill the workspace. Per the Human Principal's standing instruction this session ("go ahead, ask me directly if Council's unavailable but first always ask the council"), Council was consulted first (this submission attempt) and found genuinely unavailable, so this is being surfaced to the Human Principal directly now rather than worked around.
+
+The full disposition-ruling request text (all five of Council's required prerequisites, the three policy options, the operational-relevance findings, and the specific question of whether a documentation-only remedy needs the full Worker/Reviewer cycle) is preserved and ready to resubmit verbatim once Council is available again -- see the scratch file this session wrote it to, or reconstruct from this section's own summary and `G0-design-F040.md` directly.
+
+### Current locked decisions
+
+- F-011: `FIXED` (bounded) for §2a/§2d, §2b/§2c deferred -- unchanged from SS106.
+- F-040: G0 complete and Fablefy-PASSed. **Disposition ruling (Option A/B/C) not yet obtained -- blocked on Council/Codex credit availability, not on any remaining investigation work.**
+- Linux-verification prerequisite for F-006: still outstanding, still environmentally blocked on this Windows machine.
+
+### Open Questions
+
+- When Codex/Astra workspace credits will be refilled -- outside this session's control.
+- Whether the Human Principal wants the Director to wait, escalate, or take any other action while blocked.
+
+### Next Authorized Work
+
+Once Council is available again: resubmit the F-040 disposition request (preserved above/in scratch), obtain the ruling, then either (a) if Option A is chosen and Council permits a documentation-only change to bypass the full Worker/Reviewer cycle, apply it directly and record the ruling; or (b) if Option B/C or a variant is chosen, route through the standard Director-design/Council-authorize/Worker-implement/Fablefy-review cycle used throughout this campaign. Until Council is available, no further autonomous progress on F-040 is possible -- this is not a "keep investigating" gap, it is a "waiting on an external resource" gap.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here -- this section is a compact index, not a substitute for `campaigns/T2-remediation/G0-design-F040.md` or `campaigns/T2-remediation/G1-review-T2-F040-G0.md`.
+2. Do not retry Council submission in a tight loop hoping credits refill imminently -- this is an external, human-actioned blocker; space out retries reasonably (the session's own dynamic-loop pacing already does this).
+3. Do not treat this blocker as license to self-authorize F-040's disposition -- Council's ruling is still required per its own explicit item 5 instruction and this campaign's standing discipline (Council rules, Director does not self-certify).
+4. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability (this section is itself evidence of why that check matters).
+5. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
