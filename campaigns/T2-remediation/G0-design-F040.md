@@ -109,13 +109,28 @@ that decision belongs to Council per its explicit instruction:
   under any of the six other explicit checks; it is publicly-allocated space with a deprecated
   *intended use*, which is a materially different category from the private-network ranges
   this blocklist exists to stop.
-- **Option B — add `192.88.99.0/24` to the blocklist as a defense-in-depth/registry-conformance
-  measure.** Rationale: even though it isn't private address space, IANA explicitly says it
-  should not be treated as globally reachable, and a security-focused blocklist arguably
-  should track the authoritative registry's "Globally Reachable" column directly rather than
-  relying on Python's own approximation of it — closing this specific, now-confirmed gap
-  removes one instance of "the tool's own model of the internet disagrees with the
-  authoritative source" without waiting for a broader `is_global` redesign.
+- **Option B — add `192.88.99.0/24` to the blocklist as a one-off, defense-in-depth/
+  registry-conformance measure.** Rationale: even though it isn't private address space, IANA
+  explicitly says it should not be treated as globally reachable, and a security-focused
+  blocklist arguably should track the authoritative registry's "Globally Reachable" column
+  directly rather than relying on Python's own approximation of it — closing this specific,
+  now-confirmed gap removes one instance of "the tool's own model of the internet disagrees
+  with the authoritative source."
+- **Option C — a systematic fix: maintain a local table mirroring IANA's full "Globally
+  Reachable" registry column, rather than a one-off hardcoded range.** Rationale: §2 found
+  this gap via a targeted, single-block investigation; there is no reason to believe
+  `192.88.99.0/24` is the only IANA special-purpose entry Python's `_private_networks` table
+  has never incorporated (the campaign's own F-039 investigation and the CPython issue tracker
+  citation in §2 both point at other known mismatches, e.g. `100.64.0.0/10`, `192.0.0.0/24`
+  sub-entries). Closing only this one block leaves the same class of gap open for the next
+  IANA deprecation this stdlib table never catches up to. This option was implicit in this
+  document's own §2 discussion ("without waiting for a broader `is_global` redesign") in its
+  first draft, but not presented to Council as a formal, weighable choice — corrected here per
+  Fablefy's review (`campaigns/T2-remediation/G1-review-T2-F040-G0.md`), which found the
+  narrower framing unnecessarily limited Council's visible decision space. This option is a
+  materially larger undertaking than B (it requires establishing and maintaining a table
+  against a registry that itself changes over time, not a single boolean check) and was not
+  investigated in depth here — flagged for Council's awareness, not fully scoped.
 
 ## 4. Genuine operational relevance
 
@@ -157,22 +172,26 @@ SSRF pathway was found for this specific finding.**
 ## 5. Disposition — recommendation, not a final decision
 
 Given §4's finding, this document's recommendation is: **Option A (no blocklist code change)
-combined with an explicit documentation note**, rather than Option B. Rationale: the evidence
-does not show this discrepancy creates a concrete SSRF exposure distinct from what `web_fetch`
-already accepts by design; adding code to block one specific deprecated-but-still-public /24
-without a broader principled criterion for "which deprecated public ranges should also be
-blocked" risks exactly the kind of narrow, unprincipled patch Council's earlier F-040
+combined with an explicit documentation note**, rather than Option B or C. Rationale: the
+evidence does not show this discrepancy creates a concrete SSRF exposure distinct from what
+`web_fetch` already accepts by design; adding code to block one specific deprecated-but-still-
+public /24 without a broader principled criterion for "which deprecated public ranges should
+also be blocked" risks exactly the kind of narrow, unprincipled patch Council's earlier F-040
 deferral ruling warned against ("Council does not authorize a blanket address-range policy
-change on the strength of the current summary"). A documentation-only remedy — a code comment
-near `_is_blocked_ip()` recording that Python's `is_global` does not track every IANA
-special-purpose registry entry, with this specific block named as a confirmed, known instance
-— would accurately disclose the limitation without an unjustified code change.
+change on the strength of the current summary") — and Option C, while more principled than B,
+is a materially larger undertaking not investigated in depth by this document, per §3's note.
+A documentation-only remedy — a code comment near `_is_blocked_ip()` recording that Python's
+`is_global` does not track every IANA special-purpose registry entry, with this specific block
+named as a confirmed, known instance — would accurately disclose the limitation without an
+unjustified code change.
 
 This is a recommendation for Council's decision, not a self-authorization: per Council's own
-instruction, "present the decision for Council approval," this document does not implement
-either option. If Council disagrees with this reading of the operational-relevance evidence,
-or believes registry-conformance itself (independent of a concretely demonstrated exposure) is
-sufficient justification for Option B, that is Council's call to make.
+instruction, "present the decision for Council approval," this document does not implement any
+option. If Council disagrees with this reading of the operational-relevance evidence, believes
+registry-conformance itself (independent of a concretely demonstrated exposure) is sufficient
+justification for Option B, or wants Option C's systematic-table approach scoped as a
+follow-on G0 given its broader value beyond this single finding, that is Council's call to
+make.
 
 ## 6. Evidence-state update
 
@@ -181,3 +200,17 @@ discrepancy itself, confirmed via direct IANA registry fetch and CPython source 
 independently re-runnable via `campaigns/T2-remediation/repro_f040_6to4_classification.py`).
 Disposition remains `OPEN` — this document authorizes no code change and reaches no final
 policy decision; that is reserved for Council.
+
+## 7. Corrections (Fablefy review, 2026-09-11)
+
+Fablefy independently re-verified every checkable claim in this document (re-fetched the IANA
+registry itself, re-ran the repro script, independently read the CPython source and the cited
+issue tracker, and independently confirmed the `web_fetch` dispatch wiring) and found no
+factual errors or false citations. One scoping gap was found and corrected: §3's first draft
+presented only two policy options (A: no change, B: add this one range to the blocklist), while
+implicitly acknowledging a third, more systematic option ("without waiting for a broader
+`is_global` redesign") only as a parenthetical aside rather than a formal, weighable choice —
+unnecessarily narrowing Council's visible decision space. Corrected by adding Option C
+(a systematic table mirroring IANA's full registry) as a named, explicit option in §3, and
+updating §5's disposition recommendation to reference it. Full review write-up:
+`campaigns/T2-remediation/G1-review-T2-F040-G0.md`.
