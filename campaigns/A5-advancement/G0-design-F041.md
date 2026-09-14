@@ -303,8 +303,17 @@ pre-existing (nothing dispatched yet) and new (partial dispatch) cases it can no
 Similarly, `CycleResult.step_results`'s own existing documentation limits populated results to
 `CONSUMED` or mid-mission `PREFLIGHT_REFUSED` — this design adds `STOPPED` and
 `WITHHELD_AT_EXECUTE_RECHECK` to the set of outcomes that can carry a non-empty `step_results`,
-which the existing docstring does not disclose. Worker must update both docstrings to match the
-new behavior as part of this implementation, not as a separate, later cleanup.
+which the existing docstring does not disclose. **A third docstring, found by Independent
+Reviewer round 3 (round 7 correction): `CycleOutcome.STOPPED`'s own existing documentation
+currently says it means "either `run_coordinator_cycle()`'s own A5 check, or the mandatory
+fresh pre-dispatch recheck, returned `A5GateVerdict.STOPPED`."** Under this design, a per-step
+`peek_eligibility()` returning `INELIGIBLE` mid-walk also produces `CycleOutcome.STOPPED`, even
+though *neither* of those two existing evaluations returned `A5GateVerdict.STOPPED` for that
+cycle (both returned `PROCEED`) — the existing docstring's causal claim becomes incomplete.
+Worker must update all three docstrings (`WITHHELD_AT_EXECUTE_RECHECK`, `step_results`,
+`STOPPED`) to match the new behavior as part of this implementation, not as a separate, later
+cleanup. `STOPPED`'s terminal-for-the-loop behavior itself is unchanged — only the causal
+documentation needs to name the new path.
 
 ## 6. Required test coverage (Worker, once implementation is authorized)
 
@@ -522,3 +531,35 @@ round 6 (this revision):
 Reviewer's closing assessment: the narrow helper-and-loop mechanism itself remains supported;
 defects found are in the document's precision, not the underlying approach. Ready for a further
 Independent Reviewer pass on round 6.
+
+## 10. Independent Reviewer round 3 (2026-09-14): NEEDS-CORRECTION (one low-severity finding); round 7 applied
+
+Fresh Independent Reviewer session (no inherited context), reviewing round 6. **All six of
+round 6's corrections confirmed accurate against source** — the conditional two-call baseline
+and its loop-comment scoping; the `side_effect_free=False` precondition for Test 6b (confirmed
+necessary, with the added precision that the *persisted entry itself*, not just the retry's
+step field, must carry `False`, since both the atomic claim and `MissionRunner`'s preview read
+the existing entry's own declaration); the boundary-timing injection for Test 4 (confirmed
+constructible via monkeypatching `route_entrypoint.build_dispatcher`, with the added precision
+that the fixture must use dispatchable, non-Tier-3 steps); the dispatch-to-audit process-death
+window (confirmed real, `mission_runner.py` dispatches before recording the outcome row); §7/§8
+consistency (confirmed, no remaining contradiction); and both docstring corrections (confirmed
+accurate against the actual current docstring text, quoted verbatim by the reviewer).
+
+**One new, low-severity finding**, applied above (§5): a *third* existing docstring,
+`CycleOutcome.STOPPED`'s own text ("either `run_coordinator_cycle()`'s own A5 check, or the
+mandatory fresh pre-dispatch recheck, returned `A5GateVerdict.STOPPED`"), also becomes
+incomplete under this design — a per-step `INELIGIBLE` peek mid-walk now produces `STOPPED`
+without either existing evaluation itself having returned that verdict. `STOPPED`'s
+terminal-for-the-loop behavior is unchanged; only its causal documentation needed a third
+addition alongside the two round-6 already found.
+
+Reviewer's closing assessment: "the fresh review otherwise supports the narrow design... The
+disclosed audit and persistence limitations remain limitations, not newly solved guarantees."
+No rebuttal of any round-6 correction. **This is the first round to find only a single small
+documentation-completeness gap, with the core mechanism, tests, and prior corrections all
+independently confirmed rather than newly challenged** — a real narrowing across three
+Independent Reviewer rounds (round 1: 6 defects incl. a false core-safety-claim baseline;
+round 2: 6 defects incl. two more false claims; round 3: 1 low-severity documentation gap, zero
+false claims found). Ready to submit to Council for the actual G0-approval/implementation-
+authorization ruling.
