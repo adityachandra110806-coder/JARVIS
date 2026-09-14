@@ -11223,3 +11223,28 @@ Commission the bounded Fablefy verification per Council's SS112 coverage list, t
 2. Do not treat finding 4 as closed based on this section alone -- Fablefy verification and Council's closure ruling are both still outstanding.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS114 -- Fablefy PASS on finding 4's third correction (ed28b06); Council closure ruling requested
+
+**Written:** 2026-09-14, same session as SS108-SS113. Per SS113's next step, commissioned a bounded Fablefy verification of `ed28b06` against exactly Council's SS112 coverage list.
+
+### Fablefy verdict: PASS
+
+All required coverage confirmed independently: the five originally-reported bypass variants (space-before-suffix, space-after-dot, NBSP, doubled dot, trailing dot) FORBIDDEN with zero budget charge on both `authorize()` and `reserve_recovery()`; the two clean repeated-suffix cases still correctly FORBIDDEN via the deny-list path (not the malformed-name path), no regression; the `demo-api@blue.service` positive control still `AUTO_APPROVED` and correctly budget-charged, proving no over-rejection.
+
+Fablefy additionally searched adversarially beyond the five known variants (per this campaign's standing method) and found no further bypass within Council's authorized scope: the full Unicode whitespace/invisible-character family (EN/EM/thin/ideographic/zero-width/word-joiner/soft-hyphen/RTL-override/tab/CR/VT/form-feed), a fullwidth-dot disguise attempt, backslash/slash/NUL, empty-segment dot placements, case variants, embedded newlines, and `@`/`:` template-instance tricks -- the last category correctly identified as NOT bypasses (they resolve to genuinely different base names than any `PERMANENT_DENY` entry; that exact-match deny-list logic predates this fix and was outside Council's authorized scope). Also checked and cleared a ReDoS concern: 200,001-character malformed/well-formed inputs resolve in <25ms, no catastrophic backtracking (the pattern has no ambiguous partition points). Targeted regression subset: 17/17 passed.
+
+### Current locked decisions
+
+- Finding 4: third correction Fablefy-PASSed. All eleven `REVIEW_REMEDIATION_2026-09-12.md` findings now have standing independent-reviewer acceptance (findings 1,2,5-11 from the `2dc7cdf` Fablefy review; finding 3 from the `59590f3` bounded re-verification in SS111; finding 4 from this section).
+- Nothing else changed from SS113.
+
+### Next Authorized Work
+
+Submit to Council for the closure ruling on all eleven findings, citing this section plus SS109-SS113 for the full chain of evidence.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Do not self-declare the eleven findings CLOSED -- Council's own closure ruling, not a Fablefy PASS alone, is what this campaign's standing discipline requires (per SS108's original condition).
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
