@@ -11402,3 +11402,19 @@ Commission a fresh Fablefy review of round 5 (the real WSL evidence and the four
 3. F-040 implementation remains NOT authorized under any circumstance.
 4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS120 -- Fablefy PASS on round 5 (independently re-ran WSL repro itself); trivial typo fixed (`8eb4560`); resubmitting to Council for third G0-gate attempt
+
+**Written:** 2026-09-14, same session as SS116-SS119.
+
+Fablefy reviewed round 5 by independently re-executing, not trusting the transcript: confirmed the WSL2 Ubuntu-24.04 distribution is real (`wsl -l -v`), ran the reproduction script inside it itself, independently re-derived the IPv6 prefix-length arithmetic from first principles, and confirmed no stale duplicates of the previously-fixed phrases remain live. **Verdict: PASS**, with one trivial cosmetic typo (a truncated address label) -- fixed directly (`8eb4560`) rather than treated as a new round, per Fablefy's own assessment that it doesn't affect any claim's validity. Fablefy's explicit recommendation: satisfy the G0 gate.
+
+### Next Authorized Work
+
+Resubmit to Council for a third G0-gate ruling attempt.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. F-040 implementation remains NOT authorized under any circumstance regardless of this ruling's outcome.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
