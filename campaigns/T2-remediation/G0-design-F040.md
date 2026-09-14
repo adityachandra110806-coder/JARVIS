@@ -9,70 +9,128 @@ with a disposition recommendation before any remedy is proposed. Disposition for
 
 ## 1. Registry ground truth
 
-Retrieved 2026-09-11 from IANA's IPv4 Special-Purpose Address Registry
-(`https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml`):
+Retrieved 2026-09-11 (parent entry) and re-confirmed 2026-09-14 (full re-fetch, plus the
+more-specific-entry search Council's SS108 ruling required) from IANA's IPv4 Special-Purpose
+Address Registry
+(`https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml`,
+page self-reports "Last Updated: 2025-10-09" as of the 2026-09-14 fetch):
 
-| Field | Value |
-|---|---|
-| Address Block | `192.88.99.0/24` |
-| Name | "Deprecated (6to4 Relay Anycast)" |
-| RFC | RFC 7526 |
-| Allocation Date | 2001-06 |
-| Termination Date | 2015-03 |
-| Source | False |
-| Destination | False |
-| Forwardable | False |
-| **Globally Reachable** | **False** |
-| Reserved-by-Protocol | False |
+| Field | Parent: `192.88.99.0/24` | More-specific entry: `192.88.99.2/32` |
+|---|---|---|
+| Name | "Deprecated (6to4 Relay Anycast)" | "6a44-relay anycast address" |
+| RFC | RFC 7526 | RFC 6751 |
+| Allocation Date | 2001-06 | 2012-10 |
+| Termination Date | 2015-03 | N/A (not terminated) |
+| Source | False | True |
+| Destination | False | True |
+| Forwardable | False | True |
+| **Globally Reachable** | **False** | **False** |
+| Reserved-by-Protocol | False | False |
 
-RFC 7526 (published 2015) formally deprecated the 6to4 anycast relay mechanism this block was
-allocated for, and IANA's registry has recorded it with `Globally Reachable = False` since that
-termination date. Registry "Globally Reachable" is a distinct field from "Reserved-by-Protocol"
-or "Source"/"Destination"/"Forwardable" — none of which are set, meaning this block is not
-classified as private, reserved, or protocol-special in the way `10.0.0.0/8` or
-`192.168.0.0/16` are. It occupies a narrower, specific category: publicly-allocated address
-space whose intended global-reachability use case has been formally deprecated. **This
-registry classification is not interchangeable with Python's `is_global`/`is_private`
-dichotomy**, which is a binary partition with no analog for "allocated, not private, but no
-longer intended to be globally reachable."
+**Registry field definition (2026-09-14, quoted from the registry page's own legend), per
+Council's SS108 requirement to establish exact field meanings:** "Globally Reachable" indicates
+"whether an IP datagram whose destination address is drawn from the allocated special-purpose
+address block is forwardable beyond a specified administrative domain."
+
+**More-specific entries and exceptions (Council's SS108 requirement, previously unestablished):**
+one more-specific entry exists inside `192.88.99.0/24` — `192.88.99.2/32`, allocated under a
+*different* RFC (6751, "6a44 relay" — a distinct historical automatic-tunneling mechanism from
+6to4, sharing address space but not deprecation status) and, unlike the parent block, **not
+terminated**. This is a genuine exception to the parent block's blanket deprecation: one address
+inside the range remains an active protocol allocation. Despite that, its `Globally Reachable`
+value is still `False` — the same as the parent's — so it does not change F-040's underlying
+finding (Python's `is_global` disagreeing with IANA) in a way that depends on which specific
+address inside the block is queried; §2 below reproduces this exact address to confirm that
+directly rather than assuming it from the registry table alone. No other more-specific or
+excepted entries within `192.88.99.0/24` were found on the registry page as of this fetch;
+absence here means "not found by this search of the current page," not an independently-audited
+claim that IANA has never allocated any other sub-block, in any historical registry snapshot.
+
+RFC 7526 (published 2015) formally deprecated the 6to4 anycast relay mechanism the parent block
+was allocated for, and IANA's registry has recorded it with `Globally Reachable = False` since
+that termination date. Registry "Globally Reachable" is a distinct field from
+"Reserved-by-Protocol" or "Source"/"Destination"/"Forwardable" — none of which are set for the
+parent, meaning it is not classified as private, reserved, or protocol-special in the way
+`10.0.0.0/8` or `192.168.0.0/16` are. It occupies a narrower, specific category: publicly-
+allocated address space whose intended global-reachability use case has been formally
+deprecated. **This registry classification is not interchangeable with Python's
+`is_global`/`is_private` properties. Correction (2026-09-14, replacing this document's original
+"binary partition" characterization, per Council's SS108 finding of an internal inconsistency):**
+`is_global`/`is_private` are not a clean logical complement even within CPython's own
+implementation — `is_global` is computed as `not is_private` with explicit, hardcoded exceptions
+in both directions (confirmed by direct read of the actual fix that shipped for a related gap,
+GH-113171/PR#113179: e.g. `192.0.0.9/32` and `192.0.0.10/32` are carved out of an otherwise
+non-global `192.0.0.0/24`, and IPv4 CGNAT space `100.64.0.0/10` gets its own explicit non-global
+carve-out per this campaign's own F-039 finding). The correct characterization is: CPython
+*approximates* the registry's per-block "Globally Reachable" column via a maintained table of
+ranges plus specific exceptions, and that approximation can independently lag behind the
+registry for any given range — as it does here — rather than "no analog exists" for a
+block/exception structure. CPython's own model already has that structure; it simply hasn't been
+extended to cover this particular block.
 
 ## 2. Python-version behavior
 
 This application's stated supported runtime is Python 3.12, standard library only
 (`CLAUDE.md`: "This repo uses Python 3.12 and the standard library only"). No other Python
-version is documented as supported or deployed. Reproduced on the actual runtime in use this
-session, Python 3.12.10 (`campaigns/T2-remediation/repro_f040_6to4_classification.py`,
-committed and independently re-runnable):
+version is documented as supported or deployed. `CLAUDE.md` additionally names Ubuntu 24.04 LTS
+as the target production OS running the daemon as an unprivileged systemd service — this is
+this application's one other explicitly established deployed runtime point, alongside the dev
+machine's own interpreter. Reproduced on the actual runtime in use this session, Python 3.12.10
+(`campaigns/T2-remediation/repro_f040_6to4_classification.py`, committed and independently
+re-runnable; extended 2026-09-14 to include the exception address identified in §1):
 
 ```
 192.88.98.255    is_global=True   (control, one address below the block)
 192.88.99.0      is_global=True   (network base)
 192.88.99.1      is_global=True   (interior)
+192.88.99.2      is_global=True   (the RFC 6751 exception address identified in §1 -- behaves
+                                    identically to a plain interior address, not specially)
+192.88.99.3      is_global=True   (interior, immediately after the exception address)
 192.88.99.128    is_global=True   (interior)
 192.88.99.254    is_global=True   (interior)
 192.88.99.255    is_global=True   (last address of the block)
 192.88.100.0     is_global=True   (control, one address above the block)
 ```
 
-All five addresses inside `192.88.99.0/24` report `is_global=True`; the discrepancy is scoped
-exactly to the block (the two control addresses immediately outside it behave identically and
-correctly, ruling out a broader boundary-arithmetic bug).
+Every address inside `192.88.99.0/24` reports `is_global=True`, including the registry's own
+documented exception address (`192.88.99.2`) — the discrepancy is scoped exactly to the block
+and is uniform across it, not selectively different for the one address IANA itself treats
+differently for allocation purposes. The two control addresses immediately outside the block
+behave identically and correctly, ruling out a broader boundary-arithmetic bug.
+
+**Exact-runtime caveat (Council's SS108 requirement to reproduce on the explicitly established
+supported/deployed set, addressed 2026-09-14):** the table above was executed directly on
+Python 3.12.10 (this dev machine), not on Ubuntu 24.04's shipped Python 3.12.3 (per a live web
+search, 2026-09-14 — Ubuntu 24.04 LTS's default `python3` is 3.12.3). This document does NOT
+claim to have independently executed this reproduction on 3.12.3 itself — that would require
+the hardened Ubuntu 24.04 host, out of reach for a routine G0 investigation. Instead, §2's root
+cause finding below is checked against the actual code change that shipped for the one relevant,
+confirmed CPython backport in this version range, which is a stronger check than assuming no
+change occurred.
 
 **Root cause, confirmed by direct source read**
 (`C:\Users\DELL\AppData\Local\Programs\Python\Python312\Lib\ipaddress.py:1580-1600`): CPython's
 `_IPv4Constants._private_networks` list — the table `is_private` (and therefore `is_global`,
-computed as `not is_private` with a separate carve-out for `100.64.0.0/10`, per this
-campaign's own F-039 investigation) is derived from — does not include `192.88.99.0/24` at
-all. This is a straightforward, confirmed omission, not a documented or version-conditional
-behavior: CPython's `ipaddress` module's private-ranges table has simply never incorporated
-this specific 2015 deprecation. A targeted search of CPython's own issue tracker
-(`python/cpython#113171`, "ipaddress considers some not globally reachable addresses global
-and vice versa" — the closest matching known issue) confirms active, ongoing work correcting
-several `is_global`/`is_private` special-purpose-registry mismatches in recent CPython
-versions, but that specific issue's tracked diff does not mention `192.88.99.0/24` — this
-exact gap does not appear to be a currently-tracked, already-scheduled CPython fix as of this
-investigation. This is a genuine, standing library behavior, not a transient bug expected to
-self-resolve on the next stdlib update.
+computed as `not is_private` with explicit exceptions in both directions, per §1's correction) is
+derived from — does not include `192.88.99.0/24` at all. This is a straightforward, confirmed
+omission, not a documented or version-conditional behavior.
+
+**Strengthened version-history check (2026-09-14, replacing the original document's weaker
+"closest matching issue" framing with a direct read of the actual shipped fix):** CPython issue
+`python/cpython#113171` ("ipaddress considers some not globally reachable addresses global and
+vice versa") was fixed and backported across multiple branches including the 3.11/3.12 series
+(landing as of 3.11.10 per the backport commits). This document does not merely note that the
+*issue title* doesn't mention this block — it reads the actual shipped diff
+(`python/cpython` PR #113179) directly: that fix added `100.64.0.0/10`-adjacent corrections,
+widened `192.0.0.0/29` to `192.0.0.0/24` with two new `/32` exceptions
+(`192.0.0.9`, `192.0.0.10`), and added two IPv6 ranges (`64:ff9b:1::/48`, `2002::/16`) plus six
+IPv6 `/32`-or-narrower exceptions. **`192.88.99.0/24` is not added, removed, or referenced
+anywhere in that diff.** This is a directly-verified negative result, not an inference from a
+non-matching issue title: the one confirmed relevant CPython fix in this timeframe provably does
+not touch this block, on any patch release carrying it (3.11.10+, and by extension the
+corresponding 3.12.x point releases, including both 3.12.3 and 3.12.10). This is a genuine,
+standing library behavior, not a transient bug already scheduled to self-resolve on the next
+stdlib update within the 3.12 series.
 
 ## 3. Application policy — presented for Council's decision, not decided here
 
@@ -162,12 +220,32 @@ and untrusted to the caller — a property `web_fetch` already accepts by design
 rest of the public internet, not a new or distinct SSRF pathway into JARVIS's own
 infrastructure.
 
-**No JARVIS-internal exposure pathway was found.** Unlike F-009 (DNS rebinding into
-`127.0.0.1`/private ranges) or F-039 (CGNAT space that could route to shared/carrier
-infrastructure), this misclassification does not let a caller reach anything private,
-internal, loopback, or otherwise sensitive to this deployment. Reporting this plainly per
-Council's instruction: **no operational dependency establishing a distinct exploitable
-SSRF pathway was found for this specific finding.**
+**No JARVIS-internal exposure pathway was found, within the bounds of what this investigation
+actually checked.** Unlike F-009 (DNS rebinding into `127.0.0.1`/private ranges) or F-039
+(CGNAT space that could route to shared/carrier infrastructure), this misclassification was not
+found, by this investigation, to let a caller reach anything private, internal, loopback, or
+otherwise sensitive to this deployment. Reporting this plainly per Council's instruction: **no
+operational dependency establishing a distinct exploitable SSRF pathway was found for this
+specific finding, as of this investigation.**
+
+**Concrete reassessment triggers (added 2026-09-14, per Council's SS108 instruction to narrow
+deployment-safety claims and record when they should be revisited rather than treated as
+permanent):** this finding's "no exposure pathway" conclusion should be re-examined if any of
+the following occur, without waiting for a new independent discovery of the same gap:
+1. `_is_blocked_ip()`'s policy changes from "block private/internal, allow everything else
+   public" to something that relies on `is_global` as a more general reachability guarantee
+   than it currently does.
+2. `192.88.99.0/24` (or `192.88.99.2/32` specifically) is ever reannounced, delegated, or
+   reused by IANA or a routing entity for a purpose with a different risk profile than "orphaned/
+   deprecated public space" — this document's conclusion rests on the block's current
+   deprecated/unused status, not a permanent property of the address range.
+3. A future consumer of `is_global` (beyond `capabilities/research.py`'s `_is_blocked_ip()`)
+   is added that treats it as a complete proxy for IANA's "Globally Reachable" column, without
+   the qualification this document and §1's correction establish.
+4. A CPython release backports a fix that changes this block's classification in a way that
+   interacts unexpectedly with `_is_blocked_ip()`'s other checks (unlikely given the direct
+   PR-diff read in §2, but the underlying table is externally maintained, not controlled by this
+   project).
 
 ## 5. Disposition — recommendation, not a final decision
 
@@ -214,3 +292,46 @@ unnecessarily narrowing Council's visible decision space. Corrected by adding Op
 (a systematic table mirroring IANA's full registry) as a named, explicit option in §3, and
 updating §5's disposition recommendation to reference it. Full review write-up:
 `campaigns/T2-remediation/G1-review-T2-F040-G0.md`.
+
+## 8. Corrections (session 2, 2026-09-14, addressing Council's SS108 ruling)
+
+Council reviewed this document (as it stood after §7) at the disposition-ruling stage and found
+it did not actually satisfy its own original five-part G0 authorization (`HANDOVER.md` SS106),
+despite SS107 having reported it complete. Full ruling text preserved in `HANDOVER.md` SS108.
+Four specific gaps were named; each is addressed at the section noted, not merely asserted fixed
+here:
+
+1. **"Registry completeness unestablished"** (more-specific entries/exceptions and field
+   definitions not established) — addressed in §1: found and documented the one real
+   more-specific entry inside the block (`192.88.99.2/32`, RFC 6751, a live allocation distinct
+   from the parent's deprecation), quoted the registry's own "Globally Reachable" field
+   definition, and recorded the registry page's own version stamp.
+2. **"Exception-address behavior unestablished"** — addressed in §2: the repro script
+   (`repro_f040_6to4_classification.py`) now includes `192.88.99.2` explicitly and was re-run
+   live 2026-09-14; it reports `is_global=True` identically to the surrounding interior
+   addresses, confirming the omission is uniform across the block including its one documented
+   exception.
+3. **Internal inconsistency** ("binary partition" claim vs. the document's own CGNAT
+   discussion) — addressed in §1: replaced the "binary partition, no analog" characterization
+   with a corrected description of CPython's actual model (a maintained table plus explicit
+   per-direction exceptions), backed by a direct read of the real shipped fix for a related gap
+   (GH-113171/PR#113179) rather than an abstract claim.
+4. **Overclaimed exposure-safety language** — addressed in §4: added four concrete
+   reassessment triggers and qualified the "no exposure pathway" conclusion as bounded by what
+   this investigation actually checked, not a permanent property claim.
+
+Additionally strengthened beyond the four named gaps, using the same investigation pass: §2's
+CPython-version-history claim was upgraded from "the closest matching issue's title doesn't
+mention this block" to a direct read of the actual shipped diff, confirming by inspection (not
+inference from a non-matching title) that the one relevant real fix in this timeframe does not
+touch `192.88.99.0/24`; and §2 now explicitly distinguishes what was executed on this dev
+machine's Python 3.12.10 from what is inferred (not independently executed) about Ubuntu
+24.04's deployed 3.12.3, rather than silently treating them as equivalent.
+
+**This document's status remains unchanged: investigation/design only, no implementation
+authorized.** Evidence state for the core discrepancy remains `REPRODUCED` (strengthened, not
+newly established — see above). Disposition remains `OPEN`, pending a fresh Fablefy review of
+this corrected document and a new Council ruling. Per Council's SS108 condition to preserve
+correction history rather than silently rewrite it, §§1/2/4's edits above are additive
+corrections layered onto the original text, following this document's own established
+convention from §7.

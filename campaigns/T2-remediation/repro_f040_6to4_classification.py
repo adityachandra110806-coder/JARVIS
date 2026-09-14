@@ -15,6 +15,13 @@ Termination Date 2015-03, Globally Reachable = False. Retrieved 2026-09-11
 from https://www.iana.org/assignments/iana-ipv4-special-registry/
 iana-ipv4-special-registry.xhtml.
 
+Updated 2026-09-14 per Council's SS108 ruling (HANDOVER.md) requiring
+exception-address reproduction: the same registry page also lists a
+more-specific entry inside this block, 192.88.99.2/32 ("6a44-relay anycast
+address", RFC 6751, allocated 2012-10, not terminated -- a live protocol
+allocation distinct from the parent block's 2015 deprecation), also with
+Globally Reachable = False. That address is now included below.
+
 Usage: python campaigns/T2-remediation/repro_f040_6to4_classification.py
 """
 
@@ -24,13 +31,18 @@ import ipaddress
 import sys
 
 # Representative addresses: network base, an interior address, the
-# boundary/last address, and one address just outside the block on each
-# side (to confirm the discrepancy is scoped exactly to the /24 and does
-# not leak into neighboring, correctly-classified space).
+# boundary/last address, the registry's own documented more-specific
+# exception entry (and the address immediately after it), and one address
+# just outside the block on each side (to confirm the discrepancy is scoped
+# exactly to the /24 and does not leak into neighboring, correctly-
+# classified space).
 ADDRESSES = [
     ("192.88.98.255", "one below the block (control, expect is_global=True)"),
     ("192.88.99.0", "network base"),
     ("192.88.99.1", "interior, the historically-documented anycast address"),
+    ("192.88.99.2", "the registry's own more-specific exception entry: "
+                     "RFC 6751 6a44-relay anycast, still-active allocation"),
+    ("192.88.99.3", "interior, immediately after the exception address"),
     ("192.88.99.128", "interior, arbitrary midpoint"),
     ("192.88.99.254", "interior, near top"),
     ("192.88.99.255", "broadcast/last address of the block"),
@@ -55,10 +67,17 @@ def main() -> int:
 
     print()
     if mismatches:
-        print(f"CONFIRMED: {len(mismatches)}/5 addresses inside 192.88.99.0/24 report "
-              f"is_global=True on this Python version, despite IANA's registry listing "
-              f"this block's Globally Reachable column as False (RFC 7526, deprecated "
-              f"2015-03). The two control addresses just outside the block are unaffected.")
+        in_block_total = sum(
+            1 for addr_str, _ in ADDRESSES
+            if ipaddress.ip_address(addr_str) in ipaddress.ip_network("192.88.99.0/24")
+        )
+        print(f"CONFIRMED: {len(mismatches)}/{in_block_total} addresses inside "
+              f"192.88.99.0/24 report is_global=True on this Python version, despite IANA's "
+              f"registry listing this block's Globally Reachable column as False (RFC 7526, "
+              f"deprecated 2015-03) -- including 192.88.99.2, the registry's own documented "
+              f"more-specific exception entry (RFC 6751), which behaves identically to a "
+              f"plain interior address rather than being specially handled either way. The "
+              f"two control addresses just outside the block are unaffected.")
         return 0
     else:
         print("NOT REPRODUCED on this Python version -- addresses inside the block did "
