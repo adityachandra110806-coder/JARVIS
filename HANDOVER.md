@@ -11473,3 +11473,33 @@ None mandatory -- the task the Human Principal authorized this session ("Begin F
 2. G0 satisfaction is not remedy selection and not implementation authorization -- do not conflate them in any future session.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS123 -- COUNCIL RULING: F-040 remedy selected -- Option A (no blocklist change, document the limitation)
+
+**Written:** 2026-09-14, same session as SS106-SS122. Per the Human Principal's explicit authorization to request Council's remedy-option ruling.
+
+### Council ruling: Option A selected
+
+No code change to `_is_blocked_ip()`'s blocklist logic. Reasoning: the discrepancy is real but precisely bounded (only `192.88.99.2/32` carries an explicit IANA `Globally Reachable=False`; the parent `/24`'s field is blank, not declared); `_is_blocked_ip()`'s predicate already checks six explicit classes beyond private/internal (confirmed by Council's own execution across all 256 addresses in the block: every classification `False`, `_is_blocked_ip=False`); §4's investigation found no demonstrated distinct internal exposure pathway while explicitly excluding deployment topology/routing from scope; Option B's whole-block restriction lacks sufficient justification on this record; Option C introduces an unscoped registry-maintenance obligation neither warranted nor requested. **This ruling explicitly did not authorize implementation** -- Council required a separate authorization step even for the documentation remedy, since it "still entails a file edit."
+
+## SS124 -- COUNCIL RULING: F-040 documentation-comment implementation authorized, routed through Worker
+
+**Written:** 2026-09-14, same session, immediately following SS123.
+
+### Council ruling: implementation authorized, narrowly scoped
+
+Authorized: a comment adjacent to `_is_blocked_ip()` in `capabilities/research.py` covering exactly five points -- (1) verified Python classification/predicate behavior across `192.88.99.0/24`, bounded to the investigated runtimes; (2) `192.88.99.2/32`'s explicit IANA `Globally Reachable=False`; (3) the parent `/24`'s blank registry field, not to be characterized as `False`; (4) the absence of deployment-network topology/routing verification; (5) a reference to `campaigns/T2-remediation/G0-design-F040.md` §4's reassessment triggers.
+
+**Routing: through Worker, not Director self-implementation** -- Council explicitly declined to extend the Director's G0-document-authoring precedent to implementing a selected remedy in a source file, per this campaign's standing discipline (`REVIEW_INDEX.md`'s recorded Human Principal instruction that implementation/rework routes through Codex).
+
+**Explicitly NOT authorized**: predicate or blocklist changes, any other executable change, broader remediation, any claim of verified routability or absence of SSRF exposure beyond what's demonstrated, bypassing independent review, or declaring F-040 fixed/closed. Implementation authorization is not merge or final-acceptance authorization -- the reviewed result still requires a Council closure ruling.
+
+### Next Authorized Work
+
+Commission Worker to implement exactly the five-point comment above. Director independently re-verifies. Commission independent review (Fablefy) of factual accuracy and confirm the diff is comment-only (no behavioral change). Submit to Council for final acceptance/closure.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Do not let Worker or the Director expand scope beyond the exact five-point comment specified above.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
