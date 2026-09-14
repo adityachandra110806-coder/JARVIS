@@ -11640,3 +11640,31 @@ Resume by resubmitting the pending F-041 ruling request (full text preserved in 
 2. Do not treat this blocker as license to self-authorize F-041's design approval or either open governance question -- Council's ruling is still required.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS130 -- Council ruling on F-041 round 3: further corrections required; cycle-granularity RULED (F-045); independent-review gate RULED (WAITING_FOR_INDEPENDENT_REVIEW)
+
+**Written:** 2026-09-14, same session as SS128-SS129. Credits refilled; F-041 resubmitted and ruled on.
+
+### Council's ruling
+
+**(a) Design corrections required** (all applied, commit `97ae2bf`): one remaining instance of the false "once per outer cycle" claim outside the historical correction quotations; the "zero time has elapsed" justification for skipping the eligibility peek at `index == 0` is false (`steps_list` copying and `validate_plan_graph()` intervene) -- the `index == 0` special case is removed entirely, `peek_eligibility()` now called unconditionally every iteration; test 3 (streak isolation) needs a direct helper-level test in addition to the integration test, since the walk terminates at the first `UNKNOWN` by construction and can't alone prove arbitrary-length isolation; the "preserve completed-step results" claim conflated three distinct things (ephemeral in-process lists; `IdempotencyLedger`'s hash-only SKIP, which prevents duplicate side effects but does not return the original result -- confirmed against `mission_runner.py:1208-1219`'s own code comment; `AuditLog`'s genuinely durable per-step rows) -- split apart precisely.
+
+**(b) "Cycle" granularity -- RULED.** Means one outer `run_one_continuous_cycle()` invocation, per `A5_CONTRACT.md` lines 417-442 and 531-544. Not an acceleration bug: the dispatch-time `evaluate_cycle()` call is only reached after the AUTHORITY-time call already resolved `Eligible` (which resets the streak), so at most one real observation per outer cycle counts. Logged as **F-045**, disposition `N/A` (ruling-resolved, no code change needed).
+
+**(c) Fablefy role independence for A5 Advancement -- RULED.** Campaign Order §23 requires `WAITING_FOR_INDEPENDENT_REVIEW` given the disclosed shared model/harness between Fablefy and the Director in this environment. The T1/T2 `REVIEW_INDEX.md` precedent (`ROLE_SEPARATION = INDEPENDENT` for the identical relationship) does **not** override this campaign's stricter, explicitly-written gate. Fablefy's defect findings themselves remain valid evidence -- Council independently re-confirmed several of them directly against source. But a Fablefy PASS/FAIL cannot by itself discharge this gate for A5 work.
+
+### Current locked decisions
+
+- F-041's G0 design (round 4, `97ae2bf`) has all of Council's required corrections applied. **Status: `WAITING_FOR_INDEPENDENT_REVIEW`, not yet closeable.**
+- **This same gate applies to every A5 Advancement G0 design**, not just F-041 -- F-042 and F-044 will face it too once their designs are written.
+- F-045 recorded, `N/A`, resolved by ruling.
+
+### Next Authorized Work
+
+Ask Council what concretely satisfies the independent-review gate for A5 G0 designs (candidates surfaced, not chosen: a separately-invoked, firewalled `codex exec -m gpt-6-astra` session explicitly framed as an independent-reviewer role distinct from Council and Worker; or another mechanism not yet identified). No further G0 closure for F-041, F-042, or F-044 proceeds until this is answered.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Do not treat Fablefy's PASS/FAIL as sufficient to close any A5 Advancement G0 design -- Council's §23 ruling is explicit and applies campaign-wide, not just to F-041.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
