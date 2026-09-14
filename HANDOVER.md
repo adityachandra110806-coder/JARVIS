@@ -11112,3 +11112,21 @@ Submit the eleven findings plus this section's correction summary to Council for
 4. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability.
 5. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
 
+## SS110 -- Correction: SS109 misattributed post-correction review; Council withheld closure pending bounded Fablefy re-verification of 59590f3
+
+**Written:** 2026-09-14, same session as SS108/SS109. Council reviewed the closure request for the eleven `REVIEW_REMEDIATION_2026-09-12.md` findings and found a real attribution error in SS109, not a code defect.
+
+**The error:** SS109's "Next Authorized Work" paragraph implied Fablefy had already reviewed the corrected fixes in `59590f3`. That is false -- SS109's own chronology correctly shows Fablefy found the two original defects in `2dc7cdf`, but the subsequent correction (`59590f3`) was verified only by Worker (mutation test, before/after repro) and Director (independent repro, full suite rerun), never by Fablefy. Fablefy's original probes establish the two FAILs; they cannot also establish acceptance of a fix written after those probes ran. This section corrects the record without editing SS109 in place, per this document's standing convention.
+
+**Council's ruling:** CLOSURE WITHHELD. Nine of eleven findings retain their original Fablefy PASS evidence from the review of `2dc7cdf`. Findings 3 and 4 are corrected per SS109 but not yet independently accepted -- a bounded Fablefy re-verification of `59590f3` specifically (not a full eleven-finding re-review, per Council: "unnecessary unless that check discovers a broader regression") is required before the eleven findings may collectively be marked CLOSED. The Director's full-suite rerun (1341 passed, 2 skipped, 0 failed) is corroborating, not substituting, evidence.
+
+### Next Authorized Work
+
+Commission Fablefy for a bounded re-verification of commit `59590f3` only (findings 3 and 4's corrections) -- confirm the finding-3 regression now actually distinguishes fixed from unfixed behavior (not just that it passes), and confirm the finding-4 repeated-suffix cases are genuinely forbidden without budget consumption, using Fablefy's own adversarial-fixture method rather than re-reading the committed tests. Then resubmit to Council for the closure ruling.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Do not claim Fablefy has reviewed a commit it has not actually reviewed -- SS109's error above is the concrete cautionary example.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section, SS109, or earlier sections in place.
+
