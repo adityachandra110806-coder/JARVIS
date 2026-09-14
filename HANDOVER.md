@@ -11248,3 +11248,39 @@ Submit to Council for the closure ruling on all eleven findings, citing this sec
 2. Do not self-declare the eleven findings CLOSED -- Council's own closure ruling, not a Fablefy PASS alone, is what this campaign's standing discipline requires (per SS108's original condition).
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS115 -- COUNCIL RULING: all eleven review-remediation findings CLOSED (with one wording correction)
+
+**Written:** 2026-09-14, same session as SS108-SS114. Final closure ruling obtained.
+
+### Correction to SS113's wording (Council-caught, not a code defect)
+
+SS113 described the finding-4 validation as running "before suffix stripping." That's imprecise: in the actual code (`core/recovery_authorization.py`), `_norm(service)` runs first (line ~143) and produces the stripped/lowercased form used for deny-list matching; the malformed-name regex separately validates the **original, only-outer-trimmed** `service.strip()` string, independent of `_norm()`'s output -- not literally "before" it in execution order, but validating a different (unstripped) string so a malformed spelling can't hide behind suffix removal. Functionally this is exactly what SS112/SS113/SS114 already established and tested; only the prose description of the ordering was imprecise. Preserved here per the append-only convention rather than editing SS113 in place.
+
+### COUNCIL RULING: CLOSED WITH CONDITIONS
+
+Council independently read HANDOVER.md SS108-SS114 and `git show ed28b06`/current HEAD before ruling. Verdict: **the eleven `REVIEW_REMEDIATION_2026-09-12.md` findings are CLOSED**, effective this section, subject to:
+
+1. This wording correction being recorded (done, above) rather than requiring further code or review work.
+2. SS108's caller/configuration obligations and authority limits carry forward unchanged: approval-digest computation before presenting to a human, `reserve_recovery()` adoption by new recovery callers, `JARVIS_SYNC_TOKEN` configuration for cross-device sync, protected transport for cross-device deployment. This ruling closes only these eleven findings -- it grants no deployment or activation authority.
+3. F-040 and the separately-reserved human-only decisions (A5 taxonomy authorship, M8 activation, F-C2-3/F-C9-6 run_python tier) are explicitly unchanged and unaffected by this closure.
+
+### Current locked decisions
+
+- **The eleven `REVIEW_REMEDIATION_2026-09-12.md` findings: CLOSED** (Council ruling, this section). Full evidence chain: `2dc7cdf` (original fix, findings 1,2,5-11 Fablefy-PASSed) -> `59590f3` (findings 3/4 first correction, finding 3 Fablefy-PASSed in SS111) -> `ed28b06` (finding 4 third correction, Fablefy-PASSed in SS114) -> this section (Council closure).
+- F-040: unchanged since SS108 -- G0 correction (registry enumeration, exception-address evidence) still outstanding.
+- F-C2-3/F-C9-6, A5 taxonomy authorship, M8 activation: unchanged, still reserved to the Human Principal.
+
+### Open Questions
+
+- None blocking for this workstream. F-040 G0 correction remains available as separately-authorized next work (SS108) whenever pursued.
+
+### Next Authorized Work
+
+None mandatory. Available, not required: F-040 G0 correction per SS108's conditions (registry more-specific-entry/exception enumeration, exception-address reproduction, resolve the "binary partition" vs. CGNAT inconsistency).
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. The eleven review-remediation findings are genuinely closed as of this section -- a future session doesn't need to re-litigate them absent new evidence of a regression.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
