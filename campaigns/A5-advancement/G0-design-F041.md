@@ -574,3 +574,12 @@ this repository; (3) a fresh full hermetic-suite reproduction plus explicit acco
 outstanding Layer 5-6 (adversarial/end-to-end) obligations `HANDOVER.md` SS128 already flagged
 as owed. See `HANDOVER.md`'s next section for the full ruling and the work now in progress
 against these three prerequisites.
+
+## 11. Independent Reviewer round 4 (2026-09-14): PASS -- prerequisite 1 (review closure) satisfied
+
+A fourth, narrowly-scoped Independent Reviewer pass (fresh session) confirmed round 7's fix to
+the `CycleOutcome.STOPPED` docstring correction fully and correctly resolves round 3's one
+finding, with no new issues on this specific point. **Verdict: PASS.** Council's prerequisite 1
+(formal independent-review closure, distinct from Council's own source check) is satisfied.
+Prerequisites 2 (§30 Readiness Review) and 3 (fresh full-suite baseline + Layer 5-6 accounting)
+remain outstanding as of this section.
