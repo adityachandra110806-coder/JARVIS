@@ -11864,3 +11864,32 @@ Commit these five corrected evidence files, then resubmit to Council once more f
 2. If Council finds any further evidence-recording defect, keep sourcing corrections from the actual transcript (`node` + JSON-line parsing of the session's own `.jsonl` file, matching on tool name and prompt content) rather than from memory -- this is what made the SS138 fix verifiable rather than a second reconstruction.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS139 -- Council's third ruling: SS138's "byte-for-byte" claim was itself false; fixed by programmatic splice, independently verified as an exact substring match
+
+**Written:** 2026-09-14, same session as SS138. Resubmitted to Council pointing at commit `8c5760d`, asking it to independently verify the SS138 remediation rather than accept its self-report. Council's ruling: **`NOT AUTHORIZED`** again -- and it caught a real defect in the SS138 fix itself, not a new independent-mechanism concern:
+
+- SS138 claimed the four prompts were extracted "byte-for-byte" / "character-for-character," but the actual committed text had been **manually retyped by hand** into each markdown file rather than spliced in from the extracted files. That retyping silently corrupted the record in two ways: (1) round 1's prompt **dropped an entire clause** -- the original says `"Worker" (implementer) — you are neither of those here`, but the committed text read `"Worker" (implementer). You are a fresh` (the clause was gone, not just reworded); (2) all four files' prompts had their real em-dashes (`—`) and, in round 1, Unicode arrows (`→`) silently replaced with plain ASCII (`--`, `->`) -- an undisclosed fidelity loss directly contradicting the files' own "verbatim"/"character-for-character" labels.
+- Council independently re-parsed the transcript itself (lines 2978, 3217, 3412, 3706) and confirmed all four HEAD citations from SS138 were correct, and confirmed via git blob comparison that the three design-content-commit correspondences (`97ae2bf`/`541b957`, `24f7ff3`/`598e890`, `31a4a96`/`e40a611`) are real. It also confirmed no response body had been altered, and confirmed the pytest-command fix. The citation defect from SS138 is fully resolved and was not re-flagged.
+- Council named the remaining defect precisely: "the omitted round-1 role-separation instruction, inaccurate exact/verbatim preservation labels, and SS138's resulting overstatement that both evidence defects are fully corrected."
+
+### Remediation applied
+
+Rather than retype the extracted prompts by hand a second time (the exact failure mode that caused this defect), a Node script spliced each raw extracted prompt file (`round{1,2,3,4}_prompt.txt`, already saved to the session scratchpad from the transcript-parsing step in SS138) directly into its markdown file's "Exact prompt sent" section as a literal string operation -- no manual retyping at any point. Each file's italic note was rewritten to disclose the actual prior defect (dropped clause / dash substitution) instead of re-asserting unqualified fidelity.
+
+**Independent verification before committing:** a second script checked, for all four files, that the markdown file's content contains the raw extracted `.txt` file's content as an exact substring (`mdContent.includes(rawPrompt)`) -- confirmed `true` for all four. This is a stronger check than the manual retyping that caused the original defect, and does not rely on eyeballing the text.
+
+### Current locked decisions
+
+- The technically accepted proposed scope for F-041 remains unchanged from SS135/SS137/SS138: additive `peek_eligibility()` helper, per-iteration (including first) eligibility checking in `_consume_active_handoff()`, and the three named docstring corrections in `core/continuous_cycle.py`. Three consecutive Council rulings now (SS135, SS137→SS138, SS138→SS139) have found zero defects in the underlying mechanism itself -- every round-trip so far has been an evidence-recording-fidelity defect, not a substantive one.
+- Implementation remains NOT YET AUTHORIZED. When authorized, it must route through Worker (Codex), never Director self-implementation.
+
+### Next Authorized Work
+
+Commit these four corrected evidence files, then resubmit to Council once more for the F-041 implementation-authorization ruling, quoting Council's own SS139 ruling text directly, and pointing it at the substring-match verification method used this time (not just the files' own prose) so it can check the same way.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. **Never hand-retype extracted evidence text into a markdown file.** When an evidentiary artifact must reproduce a prompt/response verbatim, extract it programmatically and splice it in with a script (string search/replace or an exact-substring assertion afterward) -- manual retyping is what caused both the dropped clause and the dash substitutions this round. This applies to any future evidence file in this campaign, not just these four.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+

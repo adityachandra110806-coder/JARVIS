@@ -17,69 +17,38 @@ response text, not re-derived.)**
 
 ## Exact prompt sent (the complete, unabridged review packet)
 
-*Extracted verbatim from this session's own Agent tool-call record (transcript line 2978) after
-Council flagged that the previously committed version of this file had truncated this section
-with a placeholder. Reproduced character-for-character below, apart from re-wrapping long lines
-for markdown readability.*
+*Extracted programmatically, byte-for-byte, from this session's own Agent tool-call
+record (transcript line 2978) via a Node script reading the transcript JSONL and writing the
+raw `prompt` field to a file with no intermediate manual retyping. A first attempt at this file
+(now superseded) retyped the prompt by hand and, in doing so, silently dropped a clause ("you
+are neither of those here") and substituted plain hyphens/ASCII arrows for the original's
+em-dashes and Unicode arrows -- Council's independent transcript diff caught this. The text
+below is now spliced in directly from the extracted file, unedited.*
 
-You are acting in the role of "Independent Reviewer" for the JARVIS repo's A5 Advancement
-Campaign (repository: C:\Users\DELL\Downloads\jarvis-h0, HEAD = 541b957). This role is distinct
-from both "Council" (governance/ruling authority) and "Worker" (implementer). You are a fresh
-session with no prior context on this campaign beyond what's in this prompt. READ-ONLY -- do
-not write, edit, or modify any files.
+You are acting in the role of "Independent Reviewer" for the JARVIS repo's A5 Advancement Campaign (repository: C:\Users\DELL\Downloads\jarvis-h0, HEAD = 541b957). This role is distinct from both "Council" (governance/ruling authority) and "Worker" (implementer) — you are neither of those here. You are a fresh session with no prior context on this campaign beyond what's in this prompt. READ-ONLY — do not write, edit, or modify any files.
 
-Your task: independently, adversarially review the design document at
-`campaigns/A5-advancement/G0-design-F041.md` (a proposed technical design -- nothing has been
-implemented yet, there is no code diff to review, only the design itself). This document
-addresses a gap in `core/continuous_cycle.py`: its step-dispatch loop currently checks A5
-eligibility once before a multi-step mission's dispatch loop begins, but never rechecks between
-individual steps, so a revocation mid-mission isn't observed until the next outer cycle.
+Your task: independently, adversarially review the design document at `campaigns/A5-advancement/G0-design-F041.md` (a proposed technical design — nothing has been implemented yet, there is no code diff to review, only the design itself). This document addresses a gap in `core/continuous_cycle.py`: its step-dispatch loop currently checks A5 eligibility once before a multi-step mission's dispatch loop begins, but never rechecks between individual steps, so a revocation mid-mission isn't observed until the next outer cycle.
 
-Evidence packet -- read these directly yourself, do not trust any characterization of them
-other than what you find by reading:
-1. `campaigns/A5-advancement/G0-design-F041.md` -- the design under review (has been through 4
-   correction rounds; each correction is marked inline, e.g. "Correction (round N, ...)" --
-   read the current, final state of the document, not just the correction markers).
-2. `A5_CONTRACT.md` -- the authored A5 governance contract. At minimum read §5 (A0-A4
-   relationship), §11 (lines ~337-547, the Event->Outcome->Response pipeline and "Persists"
-   streak rule), §15 (Objective Selection), §22 (Continuous Operation), §23 (State and
-   Persistence, the eligibility-streak mechanism and its disclosed limitations), §26
-   (Interruptibility and Stop Conditions).
-3. `core/continuous_cycle.py` -- specifically `_consume_active_handoff()` and
-   `run_one_continuous_cycle()`.
-4. `core/coordinator.py` -- specifically `run_coordinator_cycle()` and its module docstring
-   (lines ~10-45).
-5. `core/a5_gate.py` -- specifically `evaluate_cycle()` and its private eligibility-resolution
-   helper.
-6. `core/eligibility_streak.py` -- the streak mechanism.
-7. `core/mission_runner.py` -- specifically the `ResumeAction.SKIP` handling (around line
-   1195-1220) and its idempotency-ledger interaction.
-8. `core/idempotency.py` -- the `IdempotencyLedger` the design's retry-safety claim depends on.
-9. `FINDINGS.md` -- search for "F-041" and "F-045" for the tracked findings this design
-   addresses.
+Evidence packet — read these directly yourself, do not trust any characterization of them other than what you find by reading:
+1. `campaigns/A5-advancement/G0-design-F041.md` — the design under review (has been through 4 correction rounds; each correction is marked inline, e.g. "Correction (round N, ...)" — read the current, final state of the document, not just the correction markers).
+2. `A5_CONTRACT.md` — the authored A5 governance contract. At minimum read §5 (A0-A4 relationship), §11 (lines ~337-547, the Event→Outcome→Response pipeline and "Persists" streak rule), §15 (Objective Selection), §22 (Continuous Operation), §23 (State and Persistence, the eligibility-streak mechanism and its disclosed limitations), §26 (Interruptibility and Stop Conditions).
+3. `core/continuous_cycle.py` — specifically `_consume_active_handoff()` and `run_one_continuous_cycle()`.
+4. `core/coordinator.py` — specifically `run_coordinator_cycle()` and its module docstring (lines ~10-45).
+5. `core/a5_gate.py` — specifically `evaluate_cycle()` and its private eligibility-resolution helper.
+6. `core/eligibility_streak.py` — the streak mechanism.
+7. `core/mission_runner.py` — specifically the `ResumeAction.SKIP` handling (around line 1195-1220) and its idempotency-ledger interaction.
+8. `core/idempotency.py` — the `IdempotencyLedger` the design's retry-safety claim depends on.
+9. `FINDINGS.md` — search for "F-041" and "F-045" for the tracked findings this design addresses.
 
-Your job: adversarially attack this design document's claims. For each claim the document
-makes about its own correctness/safety, try to find a way it's wrong, incomplete, or
-unsupported by what you can verify in the actual source. Specifically scrutinize:
-- Does the proposed `peek_eligibility()` function's design (as described, not yet implemented)
-  actually achieve what it claims -- a non-mutating eligibility check that never touches the
-  durable UNKNOWN-streak, regardless of how many times it's called?
-- Is the document's account of `evaluate_cycle()`'s current behavior (what it does, when it's
-  called, how many times per outer cycle) accurate against the actual current source?
-- Is the document's account of `IdempotencyLedger`'s `SKIP` behavior (what it does and doesn't
-  preserve) accurate?
-- Are the required tests listed (§6) actually sufficient to catch the failure modes the design
-  claims to guard against, or do you see gaps?
-- Does anything in this design implicitly redefine, weaken, or contradict `A5_CONTRACT.md`'s
-  existing text, rather than filling a genuinely open gap?
-- Is there anything else wrong, missing, or underspecified that you find on your own
-  independent read, not prompted by the questions above?
+Your job: adversarially attack this design document's claims. For each claim the document makes about its own correctness/safety, try to find a way it's wrong, incomplete, or unsupported by what you can verify in the actual source. Specifically scrutinize:
+- Does the proposed `peek_eligibility()` function's design (as described, not yet implemented) actually achieve what it claims — a non-mutating eligibility check that never touches the durable UNKNOWN-streak, regardless of how many times it's called?
+- Is the document's account of `evaluate_cycle()`'s current behavior (what it does, when it's called, how many times per outer cycle) accurate against the actual current source?
+- Is the document's account of `IdempotencyLedger`'s `SKIP` behavior (what it does and doesn't preserve) accurate?
+- Are the required tests listed (§6) actually sufficient to catch the failure modes the design claims to guard against, or do you see gaps?
+- Does anything in this design implicitly redefine, weaken, or contradict `A5_CONTRACT.md`'s existing text, rather than filling a genuinely open gap?
+- Is there anything else wrong, missing, or underspecified that you find on your own independent read, not prompted by the questions above?
 
-Produce a report with a clear verdict: PASS (no defects found that block moving toward
-implementation authorization), FAIL (real defects found that must be corrected first), or
-NEEDS-CORRECTION (mostly sound but specific fixable issues found) -- with concrete detail,
-file:line citations, and reasoning for whatever you find. Do not assume the document's own
-self-assessment of its corrections is accurate -- verify independently.
+Produce a report with a clear verdict: PASS (no defects found that block moving toward implementation authorization), FAIL (real defects found that must be corrected first), or NEEDS-CORRECTION (mostly sound but specific fixable issues found) — with concrete detail, file:line citations, and reasoning for whatever you find. Do not assume the document's own self-assessment of its corrections is accurate — verify independently.
 
 ## Full raw response (verbatim, as returned by the codex exec -m gpt-6-astra session)
 

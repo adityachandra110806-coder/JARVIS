@@ -16,64 +16,37 @@ any ambiguity).
 
 ## Exact prompt sent (the complete, unabridged review packet)
 
-*Extracted verbatim from this session's own Agent tool-call record (transcript line 3217).*
+*Extracted programmatically, byte-for-byte, from this session's own Agent tool-call
+record (transcript line 3217) via a Node script reading the transcript JSONL and writing the
+raw `prompt` field to a file with no intermediate manual retyping. A prior version of this
+file's prompt section (now superseded) was manually retyped and, while it preserved every
+substantive instruction, silently substituted plain hyphens for the original's em-dashes --
+Council's independent transcript diff caught this. The text below is spliced in directly from
+the extracted file, unedited.*
 
-You are acting in the role of "Independent Reviewer" for the JARVIS repo's A5 Advancement
-Campaign (repository: C:\Users\DELL\Downloads\jarvis-h0, HEAD = 598e890). This role is distinct
-from both "Council" (governance/ruling authority) and "Worker" (implementer). You are a fresh
-session with no prior context on this campaign beyond what's in this prompt. READ-ONLY -- do
-not write, edit, or modify any files.
+You are acting in the role of "Independent Reviewer" for the JARVIS repo's A5 Advancement Campaign (repository: C:\Users\DELL\Downloads\jarvis-h0, HEAD = 598e890). This role is distinct from both "Council" (governance/ruling authority) and "Worker" (implementer). You are a fresh session with no prior context on this campaign beyond what's in this prompt. READ-ONLY — do not write, edit, or modify any files.
 
-Your task: independently, adversarially review the design document at
-`campaigns/A5-advancement/G0-design-F041.md` -- now at its 5th correction round (§8 records
-what changed and why in round 5; the rest of the document is the current, corrected state). A
-prior Independent Reviewer pass (round 1, on round 4 of the document) found six defect
-categories, all supposedly corrected in this round 5. Do not trust that self-report -- verify
-independently whether the corrections are actually complete and correct, and separately look
-for anything else wrong on your own fresh read.
+Your task: independently, adversarially review the design document at `campaigns/A5-advancement/G0-design-F041.md` — now at its 5th correction round (§8 records what changed and why in round 5; the rest of the document is the current, corrected state). A prior Independent Reviewer pass (round 1, on round 4 of the document) found six defect categories, all supposedly corrected in this round 5. Do not trust that self-report — verify independently whether the corrections are actually complete and correct, and separately look for anything else wrong on your own fresh read.
 
-Evidence packet -- read these directly yourself:
-1. `campaigns/A5-advancement/G0-design-F041.md` -- the design under review, current final state
-   (§8 documents the round-5 corrections; verify each one, don't just read the summary).
-2. `A5_CONTRACT.md` -- §5, §11 (lines ~337-547), §15, §22, §23, §26.
-3. `core/continuous_cycle.py` -- `_consume_active_handoff()`, `run_one_continuous_cycle()`,
-   `run_continuous_cycle()` (the outer repeating driver -- check its `cycles` list accumulation,
-   referenced in the design's round-5 correction #3).
-4. `core/coordinator.py` -- `run_coordinator_cycle()` and its module docstring.
-5. `core/a5_gate.py` -- `evaluate_cycle()` and `_resolve_eligibility()` (check its exact
-   parameter order -- the design's round-5 correction #6 claims to have fixed a
-   reversed-argument bug; verify this against the actual current signature).
-6. `core/eligibility_streak.py` -- the streak mechanism, and `core/campaign_state.py`'s
-   `CampaignStateStore` for the `generation` field the design's corrected Test 3 now relies on
-   (verify this field actually exists and behaves as the design assumes -- changes on every
-   write, even a same-value write).
-7. `core/mission_runner.py` -- the `ResumeAction.SKIP` handling and `StepOutcome`'s actual
-   fields (verify the design's claim that there's no dedicated `result_hash` field).
-8. `core/idempotency.py` -- `IdempotencyLedger`, specifically what happens for entries that are
-   `FAILED` or still `IN_FLIGHT` versus `COMPLETED` (the design's corrected Test 6b depends on
-   this distinction being real).
-9. `FINDINGS.md` -- F-041 and F-045.
+Evidence packet — read these directly yourself:
+1. `campaigns/A5-advancement/G0-design-F041.md` — the design under review, current final state (§8 documents the round-5 corrections; verify each one, don't just read the summary).
+2. `A5_CONTRACT.md` — §5, §11 (lines ~337-547), §15, §22, §23, §26.
+3. `core/continuous_cycle.py` — `_consume_active_handoff()`, `run_one_continuous_cycle()`, `run_continuous_cycle()` (the outer repeating driver — check its `cycles` list accumulation, referenced in the design's round-5 correction #3).
+4. `core/coordinator.py` — `run_coordinator_cycle()` and its module docstring.
+5. `core/a5_gate.py` — `evaluate_cycle()` and `_resolve_eligibility()` (check its exact parameter order — the design's round-5 correction #6 claims to have fixed a reversed-argument bug; verify this against the actual current signature).
+6. `core/eligibility_streak.py` — the streak mechanism, and `core/campaign_state.py`'s `CampaignStateStore` for the `generation` field the design's corrected Test 3 now relies on (verify this field actually exists and behaves as the design assumes — changes on every write, even a same-value write).
+7. `core/mission_runner.py` — the `ResumeAction.SKIP` handling and `StepOutcome`'s actual fields (verify the design's claim that there's no dedicated `result_hash` field).
+8. `core/idempotency.py` — `IdempotencyLedger`, specifically what happens for entries that are `FAILED` or still `IN_FLIGHT` versus `COMPLETED` (the design's corrected Test 6b depends on this distinction being real).
+9. `FINDINGS.md` — F-041 and F-045.
 
 Specifically verify:
-- Does `core/campaign_state.py`'s `CampaignStateStore` actually have a `generation` field that
-  changes on every write, including a write of an unchanged value? (This is load-bearing for
-  the design's corrected Test 3a.)
-- Is `_resolve_eligibility()`'s actual parameter order really `(objectives_path, objective_id)`
-  as the design now claims, and does the design's corrected `peek_eligibility()` signature and
-  call site actually match it now?
-- Does `run_continuous_cycle()`'s `cycles` list actually retain every `CycleResult` across
-  iterations within one process, as the design's round-5 correction #3 claims?
-- Does `IdempotencyLedger` actually distinguish `COMPLETED` from `FAILED`/`IN_FLIGHT` entries in
-  a way that would make the design's Test 6b meaningful (i.e., is there a real different code
-  path for a non-`COMPLETED` prior attempt, or does everything get treated the same)?
-- Read the whole document fresh for any remaining internal inconsistency, unsupported claim, or
-  citation that doesn't say what it claims -- don't limit yourself to just the six items round 5
-  claims to have fixed.
+- Does `core/campaign_state.py`'s `CampaignStateStore` actually have a `generation` field that changes on every write, including a write of an unchanged value? (This is load-bearing for the design's corrected Test 3a.)
+- Is `_resolve_eligibility()`'s actual parameter order really `(objectives_path, objective_id)` as the design now claims, and does the design's corrected `peek_eligibility()` signature and call site actually match it now?
+- Does `run_continuous_cycle()`'s `cycles` list actually retain every `CycleResult` across iterations within one process, as the design's round-5 correction #3 claims?
+- Does `IdempotencyLedger` actually distinguish `COMPLETED` from `FAILED`/`IN_FLIGHT` entries in a way that would make the design's Test 6b meaningful (i.e., is there a real different code path for a non-`COMPLETED` prior attempt, or does everything get treated the same)?
+- Read the whole document fresh for any remaining internal inconsistency, unsupported claim, or citation that doesn't say what it claims — don't limit yourself to just the six items round 5 claims to have fixed.
 
-Produce a report with: (1) a clear verdict -- PASS, FAIL, or NEEDS-CORRECTION; (2) for each of
-the six round-5 corrections, confirm independently whether it actually holds up, with file:line
-citations; (3) any new defects found on your own fresh read; (4) a closing statement on whether
-this document is ready to move toward Council's implementation-authorization ruling.
+Produce a report with: (1) a clear verdict — PASS, FAIL, or NEEDS-CORRECTION; (2) for each of the six round-5 corrections, confirm independently whether it actually holds up, with file:line citations; (3) any new defects found on your own fresh read; (4) a closing statement on whether this document is ready to move toward Council's implementation-authorization ruling.
 
 ## Full raw response (verbatim, as returned by the codex exec -m gpt-6-astra session)
 
