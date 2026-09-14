@@ -11615,3 +11615,28 @@ Submit the Phase 1 state map, all four findings, and F-041/F-042/F-043's explici
 2. Any future citation of "HANDOVER.md SS-next" or similar forward-reference should be treated as unverified until the actual section is confirmed present in the committed file -- this section's own absence-then-discovery is the concrete cautionary example.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS129 -- BLOCKED: Council unavailable (Codex/Astra workspace out of credits) on F-041 G0 design ruling
+
+**Written:** 2026-09-14, same session as SS128. After F-041's G0 design went through two correction rounds (Fablefy round 1; a self-caught incomplete-fix round found by a Council submission that was itself interrupted mid-analysis by an infrastructure failure, not a ruling; then a third correction round fixing the two remaining instances the interrupted attempt had flagged, commit `8ddac3f`), a fresh Council submission for the design's approval plus two open governance questions (§7 of `campaigns/A5-advancement/G0-design-F041.md`: A5_CONTRACT.md's "cycle" granularity for the Persists rule; Fablefy's own role-independence self-assessment) failed with:
+```
+[codex] Codex error: Your workspace is out of credits. Ask your workspace owner to refill in order to continue.
+```
+
+This is the identical external/billing blocker F-040 hit earlier this session (SS107, prior campaign) — genuine, not bypassable, not a bug. Per that precedent and the Human Principal's standing instruction to surface a genuinely-unavailable Council directly rather than retry-loop or self-authorize in its place: this is being surfaced now.
+
+### Current locked decisions
+
+- F-041's G0 design (round 3, `8ddac3f`) is complete and Fablefy-clean on its core approach, awaiting Council's ruling on approval-to-proceed plus the two open governance questions. **Not yet ruled on.**
+- F-042 and F-044's G0 designs have not yet been started this session (only F-041 was worked, given its complexity).
+- No implementation has been proposed, authorized, or performed for any A5 Advancement finding.
+
+### Next Authorized Work
+
+Resume by resubmitting the pending F-041 ruling request (full text preserved in this session's own record) once Council/Codex credits are confirmed available again. Do not retry in a tight loop hoping credits refill imminently. Once unblocked, proceed to F-042 and F-044's G0 designs.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Do not treat this blocker as license to self-authorize F-041's design approval or either open governance question -- Council's ruling is still required.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
