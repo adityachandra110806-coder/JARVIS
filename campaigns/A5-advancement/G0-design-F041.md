@@ -83,9 +83,11 @@ multi-step mission would add yet more streak-recording calls beyond today's exis
 additional streak-recording calls beyond that baseline, for any mission length, regardless of
 which path was taken to reach the step-walk loop at all.
 
-**Proposed resolution (corrected, round 4, Council review): separate the durable
-streak-affecting eligibility determination — already happening twice per outer cycle today, by
-existing design, unchanged by this proposal — from a new stop-decision-only eligibility check
+**Proposed resolution (corrected, round 6, Independent Reviewer round 2 — this exact sentence
+was still stating the baseline unconditionally after round 5's correction elsewhere in this
+section): separate the durable streak-affecting eligibility determination — whatever it
+already is on the specific coordinator-outcome path taken this cycle, per §3's conditional
+baseline above, unchanged by this proposal — from a new stop-decision-only eligibility check
 added on every step-loop iteration, which never touches the streak regardless of mission
 length.**
 
@@ -156,9 +158,17 @@ correctness depended on it.
     while index is not None:
         # Unconditional, every iteration including index 0 -- see correction
         # above. Never touches the durable streak (that stays exclusively
-        # evaluate_cycle()'s job -- already called twice per outer cycle
-        # today, by existing design; this peek adds zero further streak
-        # touches on top of that baseline, for any mission length -- Sec3).
+        # evaluate_cycle()'s job). NOTE (round 6, Independent Reviewer round
+        # 2): by the time this loop is reached at all, both of today's
+        # existing evaluate_cycle() calls for THIS specific cycle have
+        # already happened (coordinator.py's AUTHORITY-time call resolved
+        # PROCEED, and continuous_cycle.py's dispatch-time call resolved
+        # PROCEED again, immediately above this loop) -- so within this
+        # reached loop specifically, the baseline is the two-call figure;
+        # this is a locally-true statement about a cycle that got this far,
+        # not the unconditional, every-cycle claim Sec3 explicitly warns
+        # against. This peek adds zero further streak touches on top of
+        # whichever baseline applied, for any mission length.
         peek = peek_eligibility(objectives_path, objective_id)  # matches
         # _resolve_eligibility()'s own parameter order (objectives_path
         # first) -- an earlier draft of this signature had them reversed,
@@ -234,16 +244,21 @@ correctness depended on it.
      that it happened and hashed to a known value, and only for entries the ledger recorded as
      genuinely `COMPLETED` (failed or still-in-flight prior entries are not silently skipped the
      same way — see the corrected Test 6 in §6).
-  3. **`AuditLog`'s per-step audit rows are the durable record of what each *dispatched* step
-     actually did**, written independently by `MissionRunner` as each step dispatches,
-     unaffected by anything in this design or by an outer-loop retry. **Correction (round 5,
-     Independent Reviewer): this must not be read as claiming the new eligibility STOP decision
-     itself is durably audited.** The stop/withhold reason this design produces exists only in
-     the in-process `CycleResult` returned to the caller (per (1) above) — `A5_CONTRACT.md`
-     §23/§28 already, separately, discloses that eligibility-observation auditability is an
-     unimplemented, not-yet-authorized concern, and this design does not change that. `AuditLog`
-     durably records what dispatched steps did; it does not durably record why the walk stopped
-     dispatching more of them.
+  3. **`AuditLog`'s per-step audit rows are `MissionRunner`'s durable record of dispatched
+     steps' outcomes, written independently of anything in this design or an outer-loop
+     retry** — with two disclosed limits, not one. **Correction (round 5, Independent Reviewer):
+     this must not be read as claiming the new eligibility STOP decision itself is durably
+     audited.** The stop/withhold reason this design produces exists only in the in-process
+     `CycleResult` returned to the caller (per (1) above) — `A5_CONTRACT.md` §23/§28 already,
+     separately, discloses that eligibility-observation auditability is an unimplemented,
+     not-yet-authorized concern, and this design does not change that. **Correction (round 6,
+     Independent Reviewer round 2): the claim that `AuditLog` durably records "what dispatched
+     steps did" is itself too broad.** Dispatch happens before outcome recording in
+     `MissionRunner`, so a real process-death window exists between "a step was dispatched" and
+     "its outcome was durably audited," during which the audit row for that specific step does
+     not yet exist. `AuditLog` durably records a dispatched step's outcome once `MissionRunner`
+     reaches that recording point, not unconditionally "what dispatched steps did"; it does not
+     durably record why the walk stopped dispatching more of them at all.
 
   Practical consequence for the retry scenario: the already-dispatched steps from a withheld
   attempt WILL be resubmitted to `run_one_step()` on the next outer-loop pass; duplicate-dispatch
@@ -277,6 +292,19 @@ correctness depended on it.
   `run_one_step()`/`MissionRunner`.
 - Does not change `MissionRunner`'s own gate sequence, audit behavior, or idempotency ledger in
   any way.
+
+**In scope, not a non-goal (new, round 6, Independent Reviewer round 2): existing
+`continuous_cycle.py` docstrings that this design's behavior will make inaccurate must be
+updated as part of implementation, not left stale.** Specifically: `WITHHELD_AT_EXECUTE_RECHECK`'s
+own existing documentation currently states "nothing is dispatched" — this design intentionally
+makes that outcome reachable *after* some steps have already dispatched (a mid-walk `UNKNOWN`
+peek), so that claim becomes false for the new case and must be corrected to describe both the
+pre-existing (nothing dispatched yet) and new (partial dispatch) cases it can now mean.
+Similarly, `CycleResult.step_results`'s own existing documentation limits populated results to
+`CONSUMED` or mid-mission `PREFLIGHT_REFUSED` — this design adds `STOPPED` and
+`WITHHELD_AT_EXECUTE_RECHECK` to the set of outcomes that can carry a non-empty `step_results`,
+which the existing docstring does not disclose. Worker must update both docstrings to match the
+new behavior as part of this implementation, not as a separate, later cleanup.
 
 ## 6. Required test coverage (Worker, once implementation is authorized)
 
@@ -319,13 +347,21 @@ correctness depended on it.
      specific coordinator-outcome path — not an equality comparison against a second
      equally-instrumented run, which cannot distinguish "correct" from "off by the same amount
      in both runs."
-4. **Corrected label (round 5, Independent Reviewer): this is NOT an in-flight-interruption
-   test — no synchronous design can test that, and the original wording overclaimed it.**
-   `run_one_step()` is a synchronous call; by the time this design's code can act on its result,
-   that call has already returned. What this test actually establishes: for a given walk,
-   `run_one_step()` is called at most once per `index` value visited (no accidental double-call
-   or retry introduced by adding the `peek_eligibility()` check), which is a straightforward
-   call-count assertion, not a claim about interrupting execution.
+4. **Corrected label (round 5, Independent Reviewer; sharpened round 6): this is NOT an
+   in-flight-*interruption* test, but a real boundary-timing test can still be constructed.**
+   `run_one_step()` is synchronous, so nothing in this design can interrupt a call already in
+   progress. **Correction (round 6, Independent Reviewer round 2): round 5's claim that "no
+   synchronous design can test" the related scenario was itself an overclaim** — a test
+   dispatcher can change eligibility *during* a step's synchronous `run_one_step()` call (e.g.
+   from within a fake dispatcher invoked by it), let that call finish normally, and then observe
+   whether the *next* boundary check (before the following step) correctly picks up the change.
+   Corrected test, two parts: (a) the original call-count assertion — for a given walk,
+   `run_one_step()` is called at most once per `index` value visited, no accidental double-call
+   introduced by adding `peek_eligibility()`; (b) a real boundary-timing test — flip eligibility
+   from inside a fake dispatcher during step N's dispatch, assert step N still completes and is
+   recorded normally (this design never interrupts a call in progress), and assert the peek
+   before step N+1 correctly observes the change and stops/withholds — proving the check fires
+   at the *next* boundary, not during the call that changed it.
 5. Full regression: existing `tests/test_continuous_cycle.py` suite unchanged in outcome.
 6. **Outer-retry duplicate-dispatch test. Corrected (round 5, Independent Reviewer): the
    original success criteria ("`CONSUMED` + correct total step count") were underspecified.**
@@ -344,10 +380,16 @@ correctness depended on it.
      steps execute exactly once each; assert the mission reaches `CycleOutcome.CONSUMED` with
      every step accounted for.
    - **6b (non-happy path, new):** same shape, but the last step dispatched before the withhold
-     left a `FAILED` or still-`IN_FLIGHT` idempotency-ledger entry rather than `COMPLETED` —
-     assert the retry does NOT silently skip it (that would be the "blanket skip" this design
-     must not assume), and instead surfaces whatever `MissionRunner`'s own existing
-     verification/escalation path already does for that case, unmodified by this design.
+     left a `FAILED` or still-`IN_FLIGHT` idempotency-ledger entry rather than `COMPLETED`.
+     **Precondition (round 6, Independent Reviewer round 2): the fixture step must explicitly
+     set `side_effect_free=False`** — a side-effect-free non-`COMPLETED` entry can legitimately
+     return `RUN` rather than requiring verification/escalation, which would make this test
+     accidentally exercise the wrong path. Coordinator-translated steps already default to
+     `side_effect_free=False` (`core/coordinator.py:207-210`), so this matches production
+     shape, not an artificial fixture choice. With that precondition: assert the retry does NOT
+     silently skip the entry (that would be the "blanket skip" this design must not assume), and
+     instead surfaces whatever `MissionRunner`'s own existing verification/escalation path
+     (`VERIFY_FIRST`/`ESCALATE`) already does for that case, unmodified by this design.
 
 ## 7. Open questions for Council, not resolved by this document
 
@@ -383,16 +425,22 @@ correctness depended on it.
    independently re-confirmed by Council's own direct source reads) — but a Fablefy PASS/FAIL
    cannot, by itself, discharge this campaign's independence gate. **This design's status is
    `WAITING_FOR_INDEPENDENT_REVIEW`, not closeable on Fablefy review alone.**
-5. **What satisfies the independent-review gate, concretely — not yet resolved, requesting
-   Council's guidance.** Given Council's own ruling above, what constitutes an acceptable
-   "separately invoked, firewalled reviewer" for A5 G0 designs specifically? Candidates this
-   document does not presume to choose between: (a) a fresh, separately-invoked
-   `codex exec -m gpt-6-astra` session, explicitly framed as an independent reviewer role
-   distinct from both Council and Worker, given a firewalled review packet per Campaign Order
-   §20 — noting this would share a provider (OpenAI) with both Council and Worker, even though
-   distinct in role and prompt-context from each; (b) some other mechanism not yet identified.
-   No implementation or further G0 closure should proceed for F-041 (or F-042/F-044) until this
-   is answered, since the same gate applies to all A5 Advancement G0 designs, not just this one.
+5. **What satisfies the independent-review gate, concretely — RULED by Council (2026-09-14).**
+   **Correction (round 6, Independent Reviewer round 2): this item still said "not yet
+   resolved" after §8 already recorded Council's ruling on it — a real internal contradiction,
+   fixed here.** Council ruled: a fresh, separately-invoked `codex exec -m gpt-6-astra` session,
+   explicitly framed as an "Independent Reviewer" role distinct from both Council and Worker,
+   given a firewalled review packet per Campaign Order §20, satisfies this gate — sharing a
+   provider (OpenAI) with Council and Worker does not itself disqualify it, since §23's
+   shared-stack concern is about Director-vs-reviewer specifically. Conditions: the reviewer
+   must be a fresh session with no inherited Director/Council/Worker context; must receive the
+   complete §20 packet without a preferred verdict; must produce its own findings without
+   implementing changes or exercising Council's approval authority. **This ruling qualified the
+   mechanism only — it did not itself complete or approve any review.** The two genuinely
+   remaining gates for F-041 specifically are: (a) a clean Independent Reviewer pass (in
+   progress — see §8; round 1 found real defects, corrected in round 5; round 2 found further
+   real defects, corrected in round 6, this revision; a fresh pass on round 6 is next); (b)
+   Council's own separate G0-approval/implementation-authorization ruling, not yet requested.
 
 ## 8. Independent Reviewer round 1 (2026-09-14): NEEDS-CORRECTION; round 5 applied
 
@@ -435,3 +483,42 @@ The reviewer's own assessment: no contradiction found between the narrow propose
 replacement — these are correctness/precision defects in the document, not a rejection of the
 underlying design. Ready for a fresh Independent Reviewer pass on round 5, then Council's actual
 approval/implementation-authorization ruling.
+
+## 9. Independent Reviewer round 2 (2026-09-14): NEEDS-CORRECTION; round 6 applied
+
+Fresh Independent Reviewer session (no inherited context from round 1), reviewing round 5,
+instructed specifically not to trust round 5's own self-report. **Verdict: NEEDS-CORRECTION.**
+Confirmed five of round 5's six corrections hold up on independent re-verification (streak
+isolation, first-step checking, same-process retention, retry/COMPLETED-vs-FAILED distinction,
+parameter order/result-hash precision) — each re-checked directly against source
+(`core/campaign_state.py`'s `generation` field confirmed to increment on every successful
+transition including same-value writes; `core/a5_gate.py`'s actual parameter order confirmed;
+`run_continuous_cycle()`'s `cycles` accumulation confirmed; `core/idempotency.py`'s
+COMPLETED/FAILED/IN_FLIGHT distinction confirmed real). Found further defects, all corrected in
+round 6 (this revision):
+
+1. The "twice per outer cycle" baseline was still stated unconditionally in two places (§3's
+   "Proposed resolution" sentence; the loop's inline code comment) despite round 5's correction
+   elsewhere in the same section — fixed both; the loop-comment instance is now explicitly
+   scoped to "given this cycle already reached the loop," not a general claim.
+2. Test 6b needs an explicit `side_effect_free=False` precondition — a side-effect-free
+   non-`COMPLETED` entry can legitimately return `RUN` rather than requiring verification/
+   escalation, which would silently test the wrong path. Added, matching production's actual
+   default for coordinator-translated steps.
+3. Round 5's claim that "no synchronous design can test" in-flight boundary timing was itself
+   an overclaim — a fake dispatcher can change eligibility during a step's synchronous call and
+   let the next boundary check observe it. Test 4 extended with this real boundary-timing case.
+4. The `AuditLog`-durability compliance point was still too broad ("durably records what
+   dispatched steps did") — narrowed to acknowledge the real process-death window between
+   dispatch and outcome-recording.
+5. §7 item 5 still said "not yet resolved" after §8 had already recorded Council's ruling on
+   the same question — direct internal contradiction, fixed to state the ruling and narrow to
+   the two genuinely remaining gates (a clean review pass; Council's separate approval ruling).
+6. **New finding, not a correction of a prior round:** this design's behavior makes two
+   existing `continuous_cycle.py` docstrings inaccurate (`WITHHELD_AT_EXECUTE_RECHECK`'s "nothing
+   is dispatched" claim; `CycleResult.step_results`'s outcome-scope list) — added as explicit,
+   in-scope implementation work in §5, not left as an undisclosed side effect.
+
+Reviewer's closing assessment: the narrow helper-and-loop mechanism itself remains supported;
+defects found are in the document's precision, not the underlying approach. Ready for a further
+Independent Reviewer pass on round 6.
