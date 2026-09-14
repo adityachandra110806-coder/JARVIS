@@ -11072,3 +11072,43 @@ Council also flagged an internal inconsistency: G0 calls `is_global`/`is_private
 4. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability.
 5. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
 
+## SS109 -- Fablefy review of 2dc7cdf found two defects; Worker-fixed, Director-reverified, correction committed
+
+**Written:** 2026-09-14, same session as SS108. Per SS108's required next step, commissioned Fablefy to independently review the actual committed diff at `2dc7cdf` (the eleven review-remediation findings) before treating them as closed.
+
+### Fablefy verdict: CORRECTION ROUND NEEDED (not full closure)
+
+Fablefy ran the suite itself (1339 passed, 2 skipped, 0 failed, matching the Director's figures exactly) and built its own adversarial fixtures for all eleven findings rather than trusting the committed regression tests. Nine of eleven PASSed with strong proof -- notably extending coverage beyond what was committed: a raw-TLS-handshake-hang probe against HTTPS for the timeout fix (finding 9), a genuine cross-host redirect probe for the sync-auth fix (finding 11), and a real 16-OS-process concurrency stress test for the recovery-budget fix (finding 5, exactly 5/5 slots granted under contention, no more). Two findings failed:
+
+- **Finding 3** (omitted-resource byte-budget bypass): production fix in `core/executor.py` genuinely correct, but the regression test used `scope_target="output.txt"`, which was never a resolvable entry in `_SCOPE_TARGET_TO_FILENAME` -- so the test passed via an unrelated "unresolvable scope target" rejection, not the byte-budget check, and would have passed identically with the fix fully reverted. Fablefy proved this by dynamically loading the pre-fix `core/executor.py` module and running the test's own assertions against it.
+- **Finding 4** (protected-service suffix bypass): fix was incomplete -- `_norm()` stripped only one trailing `.service`, so `"vault.service.service"` normalized to `"vault.service"` and bypassed the permanent-deny check, reaching `AUTO_APPROVED` instead of `FORBIDDEN`. Reproduced live by Fablefy.
+
+### Correction implemented and independently re-verified
+
+Routed to Worker (Codex/`gpt-6-astra`) per Fablefy's own recommendation and this campaign's discipline against Director self-implementation (the SS102 lapse). Worker: retargeted the finding-3 test at `"sandbox_slot_a"`; changed `_norm()` in `core/recovery_authorization.py` to strip `.service` suffixes in a loop rather than once; added parametrized regression coverage for doubled/tripled suffixes across `authorize()`, `reserve_recovery()`, and budget non-consumption. Worker mutation-tested finding 3 (fails with the check removed, passes restored) and reproduced finding 4's before/after (`AUTO_APPROVED` -> `FORBIDDEN`).
+
+Director independently re-verified before committing: reproduced the finding-4 repro directly (`RecoveryAuthorizer(pre_authorized={'vault.service.service'}).authorize(...)` -> `FORBIDDEN`, `reserve_recovery(...)` -> `FORBIDDEN`, zero budget charged), and ran the full suite fresh: **1341 passed, 2 skipped, 0 failed** (235.79s). Worker's own run had hit one transient `WinError 10053` (`ConnectionAbortedError`) in a sync-authentication test, consistent with the known transient Windows local-socket flake `REVIEW_REMEDIATION_2026-09-12.md`'s own "Earlier test failures" section already documents; it did not reproduce on the Director's rerun, treated as flake, not a new regression, until/unless it recurs.
+
+Committed as `59590f3`, on top of `2dc7cdf`.
+
+### Current locked decisions
+
+- The eleven `REVIEW_REMEDIATION_2026-09-12.md` findings: both Fablefy-found gaps now fixed and independently re-verified (`59590f3`). **Not yet Council-closed** -- Fablefy's own recommendation was "a short re-verification pass, not a full re-review" before Council closes; that re-verification is what this section records, but Council's own closure ruling has not yet been obtained.
+- F-040: unchanged from SS108 -- G0 correction (registry enumeration, exception-address evidence) still outstanding, not started this section.
+
+### Open Questions
+
+- None blocking -- next step is procedural (submit to Council for closure ruling).
+
+### Next Authorized Work
+
+Submit the eleven findings plus this section's correction summary to Council for a closure ruling (not a full re-review -- Fablefy already reviewed the corrected diff's specific fixes via its own mutation/repro technique described above; Council's role here is the closure disposition itself, per this campaign's standing Council-rules/Director-does-not-self-certify discipline). Separately, not blocking: F-040 G0 correction per SS108.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Do not treat the eleven findings as Council-closed based on this section alone -- a Council closure ruling is still required; this section only records the Fablefy-found correction round and its independent re-verification.
+3. If the `WinError 10053` sync-test flake recurs on a future run, treat it as a real signal needing investigation, not an automatic flake -- one non-reproduction is not proof it's permanently benign.
+4. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability.
+5. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
+
