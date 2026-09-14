@@ -268,9 +268,14 @@ def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
 
 The `or not ip.is_global` clause (added by F-039's fix) exists to catch address classes that
 are *neither* `is_private` *nor* `is_global` under Python's model — the CGNAT `100.64.0.0/10`
-shared-address-space case F-039 found. `192.88.99.0/24` is a different shape of problem: it
-*is* `is_global=True` under Python's model (so the `or not ip.is_global` clause does not catch
-it), while IANA's own registry says it should not be treated as globally reachable.
+shared-address-space case F-039 found. **Correction (round 6, Council review):** this
+paragraph's closing clause previously said "`192.88.99.0/24`... while IANA's own registry says
+it should not be treated as globally reachable" — attributing a declared registry judgment to
+the whole `/24`, the same overreach already corrected elsewhere in this document but missed
+here. Corrected: every address in `192.88.99.0/24` *is* `is_global=True` under Python's model
+(so the `or not ip.is_global` clause does not catch any of them); the registry-declared
+`Globally Reachable=False` value this document actually relies on belongs specifically to
+`192.88.99.2/32`, not the parent block, whose own field is blank (§1).
 
 **Correction (2026-09-14, round 3, Council review):** this document's prior text said "Two
 genuinely distinct policy options exist" despite the three lettered options (A/B/C) immediately
@@ -329,28 +334,24 @@ misclassification is exploitable.
 **Concrete consequence of misclassification, examined:** a `web_fetch` call directed at an
 address inside `192.88.99.0/24` would currently be **allowed** (not blocked) by
 `_is_blocked_ip()`. What could an attacker (or a misbehaving planner) actually reach there?
-`192.88.99.0/24` is publicly-allocated IPv4 space — it is not, and has never been, part of any
-RFC 1918 private range, loopback, link-local, or CGNAT space that could route to JARVIS's own
-internal network or a co-located private resource. **Correction (2026-09-14, round 3, Council
-review):** this document's prior text asserted fetching an address in this block behaves
-"identically" to fetching any other arbitrary public IPv4 address. That categorical wording is
-withdrawn — no deployment-routing evidence was gathered to establish behavioral equivalence;
-the claim actually supported is narrower: this block is not part of any private/internal/
-loopback/link-local/CGNAT range this deployment's own network could be reached through, which is
-what §4's exposure-pathway conclusion below actually rests on. The block being formally
-"deprecated" per RFC 7526 does not, by itself, establish that the address space is unused or
-unreachable in practice: **RFC 7526 §2 explicitly states that deprecation carries no specific
-normative meaning and that deprecated functionality may continue to be used for an extended
-period** — so this document does not claim the space is actually dormant, only that IANA has
-formally deprecated its originally-intended use. **Correction (round 5, Council review):** this
-paragraph's closing sentence previously asserted, categorically, that reaching this block is
-"not a new or distinct SSRF pathway into JARVIS's own infrastructure" — an inference beyond
-what deployment-routing evidence (none was gathered) can support, the same overreach pattern as
-the withdrawn "identically" claim above. Withdrawn. The supported conclusion is narrower, and is
-what §4's own boxed finding below actually states: no distinct *internal* exposure pathway was
-found, because this block is absent from every private/internal/loopback/link-local/CGNAT check
-this deployment's own routing decisions rely on — not a categorical claim about what class of
-SSRF exposure reaching this specific block does or does not constitute in general.
+`192.88.99.0/24` is publicly-allocated IPv4 space. **Correction (round 6, Council review,
+tightening rounds 3 and 5's own corrections):** every claim in this paragraph is limited to
+Python `ipaddress` classification and `_is_blocked_ip()`'s predicate — this document has not
+examined this deployment's actual network topology or routing behavior, and no sentence here
+should be read to claim it has. `ipaddress.ip_address(...).is_private`,
+`.is_loopback`, `.is_link_local`, and the CGNAT `100.64.0.0/10` special-case (per F-039) all
+evaluate `False` for every address in this block — that is a classification fact about the
+addresses themselves under Python's model, checked directly by this investigation's own repro
+script, not a claim about what `_is_blocked_ip()`'s caller's network can or cannot actually
+reach. The block being formally "deprecated" per RFC 7526 does not, by itself, establish that
+the address space is unused or unreachable in practice: **RFC 7526 §2 explicitly states that
+deprecation carries no specific normative meaning and that deprecated functionality may
+continue to be used for an extended period** — so this document does not claim the space is
+actually dormant, only that IANA has formally deprecated its originally-intended use. The
+supported conclusion, and what §4's own boxed finding below actually states, is: no distinct
+*internal* exposure pathway was found, because this block does not match `_is_blocked_ip()`'s
+private/loopback/link-local/CGNAT classification checks — a statement about the code predicate
+and Python's address classification, not a claim about this deployment's actual routing.
 
 **No JARVIS-internal exposure pathway was found, within the bounds of what this investigation
 actually checked.** Unlike F-009 (DNS rebinding into `127.0.0.1`/private ranges) or F-039
@@ -372,9 +373,14 @@ the following occur, without waiting for a new independent discovery of the same
    **Correction (2026-09-14, round 3, Council review):** this trigger's original wording
    assumed the block is currently "unused," which was never independently demonstrated and, per
    RFC 7526 §2's own disclosed norm (deprecated functionality may persist in active use for an
-   extended period), should not be assumed either way. This document's conclusion rests on the
-   block's current deprecation status and its absence from every private/internal-routing check
-   this deployment relies on — not on an assumption that nothing is actually listening there.
+   extended period), should not be assumed either way. **Correction (round 6, Council review):**
+   this trigger's own fix still said the conclusion rests on the block's absence from every
+   private/internal-routing check "this deployment relies on" — a routing claim beyond what was
+   examined. This document's conclusion rests on the block's current deprecation status and its
+   absence from Python's `is_private`/`is_loopback`/`is_link_local`/CGNAT classification (the
+   checks `_is_blocked_ip()` itself performs) — not on an assumption that nothing is actually
+   listening there, and not on any examined claim about this deployment's actual network
+   routing.
 3. A future consumer of `is_global` (beyond `capabilities/research.py`'s `_is_blocked_ip()`)
    is added that treats it as a complete proxy for IANA's "Globally Reachable" column, without
    the qualification this document and §1's correction establish.
@@ -603,3 +609,12 @@ No implementation authorized, proposed, or performed. This document's status rem
 ## 13. Fablefy review round 4 (2026-09-14): PASS
 
 Fablefy independently re-ran the actual commands rather than trusting this document's transcript: confirmed the WSL2 "Ubuntu-24.04" distribution genuinely exists (`wsl -l -v`), independently ran the reproduction script inside it and got an identical result, and independently `grep`-confirmed `192.88.99.0/24`'s absence from the installed `_private_networks` table. Independently re-derived the IPv6 prefix-length arithmetic from first principles (128 total bits; `/48` -> 80 host bits -> 2^80; `/32` -> 96 host bits -> 2^96; `/28` -> 100 host bits -> 2^100) and confirmed it matches the corrected document. Confirmed no live duplicate of the stale "exceptions in both directions" phrase remains, and confirmed §3/§4's narrowed claims are live (the withdrawn categorical claims exist only inside correction notes, not as active text). One trivial, non-blocking cosmetic typo found (a truncated address label, `` `/4:112::/48` `` missing its `2001:` prefix, in §1) — fixed directly rather than treated as a new round. **Recommendation: satisfy the G0 gate.** Ready for a fresh Council G0-gate submission.
+
+## 14. Council review round 5 (2026-09-14): G0-GATE still NOT SATISFIED; propagation completed (round 6)
+
+Council read all 13 sections plus HANDOVER.md SS106/SS108/SS116-SS120, and evaluated the document against each of the original five SS106 criteria individually (see the table in `HANDOVER.md` SS121 for the full breakdown). **Three of the four round-4 findings now fully resolved**: runtime reproduction accepted on the submitted record (Council's own attempt to independently re-run the WSL reproduction hit `Wsl/Service/E_ACCESSDENIED` from its own environment, but explicitly stated this "does not contradict the recorded runs"); IPv6 arithmetic independently re-derived and confirmed correct; the stale §2 phrase confirmed resolved. **The fourth (registry/exposure propagation) was only partially resolved** — two specific active passages, not previously touched by rounds 3 or 5's fixes to *other* sentences making the same category of claim, still overreached:
+
+1. **§3's introductory paragraph** (separate from the Option B rationale already fixed in round 5): still attributed a registry non-global judgment to the whole `192.88.99.0/24` rather than specifically `192.88.99.2/32`. Fixed.
+2. **§4's surrounding prose and reassessment Trigger 2**: made claims about "this deployment's own network" and routing "this deployment relies on" — exceeding what was actually examined (Python address classification and the `_is_blocked_ip()` code predicate, not real network topology/routing). Fixed by rewriting both to strictly scope every claim to classification/predicate language.
+
+**Council confirmed, again, the core discrepancy itself** and disputed nothing about it. No implementation authorized, proposed, or performed at any point across six rounds. Ready for a fourth Council G0-gate submission.
