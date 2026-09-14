@@ -11668,3 +11668,21 @@ Ask Council what concretely satisfies the independent-review gate for A5 G0 desi
 2. Do not treat Fablefy's PASS/FAIL as sufficient to close any A5 Advancement G0 design -- Council's §23 ruling is explicit and applies campaign-wide, not just to F-041.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS131 -- Council rules the independent-review mechanism: a firewalled, separately-invoked Codex/gpt-6-astra "Independent Reviewer" role satisfies Campaign Order §23
+
+**Written:** 2026-09-14, same session as SS130.
+
+### Council's ruling
+
+**Satisfies**, with conditions: a fresh Codex (`gpt-6-astra`) session, invoked in an explicit "Independent Reviewer" role distinct from both Council and Worker, qualifies -- §23's shared-stack disqualification concerns Director-vs-adversarial-reviewer specifically; it does not require a third provider distinct from both Council and Worker. Conditions Council attached: the reviewer must be a fresh session with no inherited Director/Council/Worker conversation or memory; must receive the complete §20 evidence packet without a preferred verdict or persuasive reasoning; must produce its own adversarial findings without implementing changes or exercising Council approval authority; the invocation, actual model identity, packet revision, and resulting review must be recorded as evidence. **This ruling qualifies the mechanism only -- it does not complete any G0 review.** Each A5 design remains `WAITING_FOR_INDEPENDENT_REVIEW` until that review actually occurs.
+
+### Next Authorized Work
+
+Commission the Independent Reviewer role (fresh Codex/`gpt-6-astra` session, firewalled §20 packet) for F-041's G0 design (`97ae2bf`). Record the invocation and result. If findings surface, route through the same correction discipline as any other review. Once clean, resubmit to Council for the actual G0-approval/implementation-authorization ruling (still separate from this mechanism ruling).
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. The Independent Reviewer role must receive a genuinely firewalled packet -- no Director-authored verdict, no persuasive framing, matching Campaign Order §20 exactly.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
