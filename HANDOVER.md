@@ -11741,3 +11741,32 @@ Submit to Council for the actual G0-approval/implementation-authorization ruling
 1. Re-verify against actual repository state before acting on anything here.
 2. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS135 -- COUNCIL RULING: F-041 G0 design APPROVED WITH CONDITIONS; three implementation prerequisites named
+
+**Written:** 2026-09-14, same session as SS132-SS134. Council's ruling on the round-7 design, after independently re-checking the substantive review history against actual source.
+
+### Council's ruling
+
+**VERDICT: APPROVED WITH CONDITIONS.** No substantive mechanism defect identified — Council independently re-verified the eligibility/streak-isolation reasoning, first-step checking, retry/audit precision, and all three round-7 docstring corrections directly against source (`core/a5_gate.py`, `core/coordinator.py`, `core/continuous_cycle.py`, `core/mission_runner.py`, `core/idempotency.py`, `core/campaign_state.py`). Caught two record discrepancies (fixed, `2f7d0de`): SS132 cited the wrong commit for what was submitted to the first Independent Reviewer pass; the design's own §8 closing sentence was stale.
+
+**Implementation is NOT authorized now.** Three prerequisites required first:
+1. **Independent-review closure**: round 3's own verdict was `NEEDS-CORRECTION` (one low-severity finding, fixed in round 7) — Council's own source check does not substitute for the reviewer's own closure under this campaign's correction-loop discipline. A fresh, confirming Independent Reviewer pass on round 7 is required.
+2. **§30 Readiness Review**: `A5_CONTRACT.md`'s fourteen-point readiness review, required "before implementation begins" per the contract's own text, has never been performed anywhere in this repository (confirmed by grep in the A5-02 checkpoint, still true).
+3. **Baseline evidence**: a fresh full hermetic-suite reproduction (not just the targeted A5-related subset run during Phase 1), plus explicit accounting of the Layer 5-6 (Fablefy-adversarial, end-to-end mission) obligations `HANDOVER.md` SS128 already flagged as owed.
+
+**Once authorized, implementation routes through Worker, never Director self-implementation** — unchanged from this campaign's standing discipline throughout.
+
+### Current locked decisions
+
+- F-041's G0 design is technically sound per three independent review rounds plus Council's own check. Implementation-authorization is blocked on the three named prerequisites, not on any remaining design defect.
+
+### Next Authorized Work
+
+Work through all three prerequisites: (1) commission a fresh, confirming Independent Reviewer pass on round 7; (2) produce the §30 Readiness Review; (3) rerun the full hermetic suite and write up the Layer 5-6 accounting. Then resubmit to Council for actual implementation authorization.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Do not treat "no substantive design defect" as equivalent to "implementation authorized" — these are explicitly separate gates per this ruling.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
