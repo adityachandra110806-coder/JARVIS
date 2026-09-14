@@ -11503,3 +11503,29 @@ Commission Worker to implement exactly the five-point comment above. Director in
 2. Do not let Worker or the Director expand scope beyond the exact five-point comment specified above.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS125 -- F-040 comment implemented (`665dbfe`), Director-reverified, Fablefy PASS; Council closure ruling requested
+
+**Written:** 2026-09-14, same session as SS106-SS124.
+
+### Implementation and independent re-verification
+
+Worker implemented exactly the five authorized points as a comment adjacent to `_is_blocked_ip()` in `capabilities/research.py` (14 lines, 0 deletions). Director independently re-verified: read the diff directly (comment-only, predicate untouched), ran the full suite fresh (1355 passed, 2 skipped, 0 failed, 253.11s -- identical to the pre-edit baseline). Committed as `665dbfe`.
+
+### Fablefy review: PASS
+
+Independently re-verified all five required points against primary sources rather than trusting either the design document or the implementation's own claims: ran the classification check itself on both the dev machine (Python 3.12.10) and the WSL2 Ubuntu-24.04 environment (Python 3.12.3), live-fetched the IANA registry itself (confirmed `192.88.99.2/32`'s explicit `Globally Reachable=False` and the parent `/24`'s blank field), confirmed the comment does not overclaim on deployment topology/routing, and confirmed its pointer to `G0-design-F040.md` §4's reassessment triggers is accurate. No factual error, overclaim, or omission found.
+
+### Current locked decisions
+
+- F-040's authorized remedy (Option A, documentation comment) is implemented, independently re-verified by both Director and Fablefy. **Not yet Council-closed.**
+
+### Next Authorized Work
+
+Submit to Council for the final closure ruling on F-040.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Do not self-declare F-040 closed -- Council's own closure ruling is required, per this campaign's standing discipline.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
