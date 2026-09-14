@@ -29,21 +29,29 @@ page self-reports "Last Updated: 2025-10-09" as of the 2026-09-14 fetch):
 
 **Correction (2026-09-14, Fablefy review round 2, addressing a defect Fablefy independently
 found in this document's own registry-data table):** the parent row's five extended columns
-(Source/Destination/Forwardable/Globally Reachable/Reserved-by-Protocol) are genuinely blank in
-IANA's live registry HTML — not populated with `False` — confirmed by a raw-cell fetch of the
-same "Last Updated: 2025-10-09" page, and confirmed as an outlier: scanning the full 32-row
-table, `192.88.99.0/24` is the only entry with these columns blank; even far older entries
-(`0.0.0.0/8`, 1981; `10.0.0.0/8`, 1996) have them fully populated. This document's original
-Sept-11 draft, and this round's own §1 correction before Fablefy's review, both stated `False`
-for these cells — an unstated inference from RFC 7526's deprecation/termination semantics,
+(Source/Destination/Forwardable/Globally Reachable/Reserved-by-Protocol) show no value in
+IANA's live registry — not `False` — confirmed by two independent targeted fetches of this
+specific row from the same "Last Updated: 2025-10-09" page. This document's original Sept-11
+draft, and this round's own §1 correction before Fablefy's review, both stated `False` for
+these cells — an unstated inference from RFC 7526's deprecation/termination semantics,
 presented as if directly read from the registry. That inference is reasonable (a formally
 deprecated, terminated allocation is not, in effect, meant to be globally reachable) but it is
 not the same claim as "the registry's Globally Reachable field says False for this row," which
-is what the original text asserted. **The document's core finding does not depend on the
-parent row's blank cells**: §2's reproduction and this section's more-specific-entry finding
-both rest on `192.88.99.2/32`, which *does* carry an explicit, registry-declared
-`Globally Reachable = False` — a real, directly-read field value Python's `is_global`
-contradicts, independent of how the parent row is characterized.
+is what the original text asserted. **Correction (2026-09-14, round 3, Council review):** this
+document's prior text also claimed `192.88.99.0/24` was "the only entry with these columns
+blank" out of "the full 32-row table." That specific comparative claim is **withdrawn as
+unverifiable with the tools available this session**: three separate attempts to enumerate and
+compare across the full registry table returned three different totals (32, 26, and separately
+25 from Council's own independent count) — the extraction tool available in this environment is
+demonstrably unreliable for whole-table counting, though it has consistently and repeatably
+confirmed blank values for this one specific, individually-queried row. This document therefore
+makes no claim about how many other registry rows share this property, only that this specific
+row's fields are blank — which is what the core finding below actually depends on. **The
+document's core finding does not depend on the parent row's blank cells at all**: §2's
+reproduction and this section's more-specific-entry finding both rest on `192.88.99.2/32`,
+which *does* carry an explicit, registry-declared `Globally Reachable = False` — a real,
+directly-read field value Python's `is_global` contradicts, independent of how the parent row
+is characterized.
 
 **Registry field definition (2026-09-14, quoted from the registry page's own legend), per
 Council's SS108 requirement to establish exact field meanings:** "Globally Reachable" indicates
@@ -56,10 +64,14 @@ one more-specific entry exists inside `192.88.99.0/24` — `192.88.99.2/32`, all
 6to4, sharing address space but not deprecation status) and, unlike the parent block, **not
 terminated**. This is a genuine exception to the parent block's blanket deprecation: one address
 inside the range remains an active protocol allocation. Despite that, its `Globally Reachable`
-value is still `False` — the same as the parent's — so it does not change F-040's underlying
-finding (Python's `is_global` disagreeing with IANA) in a way that depends on which specific
-address inside the block is queried; §2 below reproduces this exact address to confirm that
-directly rather than assuming it from the registry table alone. No other more-specific or
+value is explicitly recorded as `False` — **correction (2026-09-14, round 3): unlike the
+parent's blank cells, this is a directly registry-declared value, not the "same as the parent's"
+value as an earlier draft of this correction stated (the parent has no declared value to be the
+same as)** — so this specific address's classification does not change F-040's underlying
+finding (Python's `is_global` disagreeing with IANA's one directly-declared value for this
+block) in a way that depends on which specific address inside the block is queried; §2 below
+reproduces this exact address to confirm that directly rather than assuming it from the registry
+table alone. No other more-specific or
 excepted entries within `192.88.99.0/24` were found on the registry page as of this fetch;
 absence here means "not found by this search of the current page," not an independently-audited
 claim that IANA has never allocated any other sub-block, in any historical registry snapshot.
@@ -75,22 +87,40 @@ an explicit `Globally Reachable = False`. The parent row's other extended column
 explicitly unset-`False`, meaning it is not classified as private, reserved, or protocol-special
 in the way `10.0.0.0/8` or `192.168.0.0/16` are — those blocks have their extended columns
 explicitly populated. This block occupies a narrower, specific category: publicly-allocated
-address space whose intended global-reachability use case has been formally deprecated, with a
-legacy registry row that predates the extended-column fields being populated for older entries.
+address space whose intended global-reachability use case has been formally deprecated.
+**Correction (2026-09-14, round 3, Council review):** this document's prior text speculated the
+blank cells reflect "a legacy row that predates the extended-column fields being populated for
+older entries." That explanation is withdrawn — it was not established by any evidence actually
+gathered, only assumed. This document does not know why IANA's registry leaves this specific
+row's extended columns unpopulated; it only reports that they are.
 **This registry classification is not interchangeable with Python's
 `is_global`/`is_private` properties. Correction (2026-09-14, replacing this document's original
 "binary partition" characterization, per Council's SS108 finding of an internal inconsistency):**
 `is_global`/`is_private` are not a clean logical complement even within CPython's own
-implementation — `is_global` is computed as `not is_private` with explicit, hardcoded exceptions
-in both directions (confirmed by direct read of the actual fix that shipped for a related gap,
-GH-113171/PR#113179: e.g. `192.0.0.9/32` and `192.0.0.10/32` are carved out of an otherwise
-non-global `192.0.0.0/24`, and IPv4 CGNAT space `100.64.0.0/10` gets its own explicit non-global
-carve-out per this campaign's own F-039 finding). The correct characterization is: CPython
-*approximates* the registry's per-block "Globally Reachable" column via a maintained table of
-ranges plus specific exceptions, and that approximation can independently lag behind the
-registry for any given range — as it does here — rather than "no analog exists" for a
-block/exception structure. CPython's own model already has that structure; it simply hasn't been
-extended to cover this particular block.
+implementation. **Correction (2026-09-14, round 3, Council review, replacing an imprecise
+description):** two distinct mechanisms are involved, not one unified "exceptions in both
+directions" system as an earlier draft of this correction stated. First, `is_private` itself is
+computed from a maintained `_private_networks` table with its own explicit exception list,
+`_private_networks_exceptions` — confirmed by direct read of the actual shipped fix for a
+related gap (GH-113171, merged as `python/cpython` commit `40d75c2b7f5c67e254d0a025e0f2e2c7ada7f69f`
+/ PR #113179): that fix widened `192.0.0.0/29` to `192.0.0.0/24` in `_private_networks` and
+added `192.0.0.9/32` and `192.0.0.10/32` to `_private_networks_exceptions`, carving those two
+specific addresses back out as globally reachable within an otherwise non-global /24. (The same
+fix's IPv6 side added `64:ff9b:1::/48` and `2002::/16` to `_private_networks` and added six
+exceptions to `_private_networks_exceptions` — `2001:1::1/128`, `2001:1::2/128`, `2001:3::/32`,
+`2001:4:112::/48`, `2001:20::/28`, `2001:30::/28` — a mix of prefix lengths, not uniformly `/32`
+or narrower as an earlier draft of this correction stated; `/28` and `/48` each cover a *wider*
+address range than `/32`, not narrower.) Second, and separately, `is_global` (IPv4) is computed
+as membership-excluded-from-a-public-network-check combined with `not is_private` — the CGNAT
+`100.64.0.0/10` special-case (per this campaign's own F-039 finding) is a distinct, separate
+non-complement carve-out in `is_global`'s own logic, not an entry in `is_private`'s exceptions
+list. `192.88.99.0/24` is confirmed absent from both `_private_networks` and
+`_private_networks_exceptions` in the GH-113171 fix, and is not part of the separate CGNAT
+special-case either. The correct characterization is: CPython *approximates* the registry's
+per-block "Globally Reachable" column via these two related-but-distinct maintained mechanisms,
+and that approximation can independently lag behind the registry for any given range — as it
+does here — rather than "no analog exists" for a block/exception structure. CPython's own model
+already has that structure; it simply hasn't been extended to cover this particular block.
 
 ## 2. Python-version behavior
 
@@ -123,14 +153,10 @@ differently for allocation purposes. The two control addresses immediately outsi
 behave identically and correctly, ruling out a broader boundary-arithmetic bug.
 
 **Exact-runtime caveat (Council's SS108 requirement to reproduce on the explicitly established
-supported/deployed set, addressed 2026-09-14):** the table above was executed directly on
-Python 3.12.10 (this dev machine), not on Ubuntu 24.04's shipped Python 3.12.3 (per a live web
-search, 2026-09-14 — Ubuntu 24.04 LTS's default `python3` is 3.12.3). This document does NOT
-claim to have independently executed this reproduction on 3.12.3 itself — that would require
-the hardened Ubuntu 24.04 host, out of reach for a routine G0 investigation. Instead, §2's root
-cause finding below is checked against the actual code change that shipped for the one relevant,
-confirmed CPython backport in this version range, which is a stronger check than assuming no
-change occurred.
+supported/deployed set):** the table above was executed directly on Python 3.12.10 (this dev
+machine), not on Ubuntu 24.04's actually-shipped package. See the "exact deployed-package
+precision" correction below this section for the precise package revision and why the
+distinction does not change this document's conclusion.
 
 **Root cause, confirmed by direct source read**
 (`C:\Users\DELL\AppData\Local\Programs\Python\Python312\Lib\ipaddress.py:1580-1600`): CPython's
@@ -142,24 +168,48 @@ omission, not a documented or version-conditional behavior.
 **Strengthened version-history check (2026-09-14, replacing the original document's weaker
 "closest matching issue" framing with a direct read of the actual shipped fix):** CPython issue
 `python/cpython#113171` ("ipaddress considers some not globally reachable addresses global and
-vice versa") was fixed and backported across multiple branches including the 3.11/3.12 series
-(landing as of 3.11.10 per the backport commits). This document does not merely note that the
-*issue title* doesn't mention this block — it reads the actual shipped diff
-(`python/cpython` PR #113179) directly: that fix added `100.64.0.0/10`-adjacent corrections,
-widened `192.0.0.0/29` to `192.0.0.0/24` with two new `/32` exceptions
-(`192.0.0.9`, `192.0.0.10`), and added two IPv6 ranges (`64:ff9b:1::/48`, `2002::/16`) plus six
-IPv6 `/32`-or-narrower exceptions. **`192.88.99.0/24` is not added, removed, or referenced
-anywhere in that diff.** This is a directly-verified negative result, not an inference from a
-non-matching issue title: the one confirmed relevant CPython fix in this timeframe provably does
-not touch this block, on any patch release carrying it (3.11.10+, and by extension the
-corresponding 3.12.x point releases, including both 3.12.3 and 3.12.10). This is a genuine,
-standing library behavior, not a transient bug already scheduled to self-resolve on the next
-stdlib update within the 3.12 series.
+vice versa") was fixed and merged as commit `40d75c2b7f5c67e254d0a025e0f2e2c7ada7f69f` (PR
+#113179), then backported to older branches including a dedicated `[3.12]` backport, PR #118177
+(merged 2024-04-24). This document reads the actual shipped diff directly rather than the issue
+title: the merged fix widened IPv4 `192.0.0.0/29` to `192.0.0.0/24` in `_private_networks`, with
+two new `_private_networks_exceptions` entries (`192.0.0.9/32`, `192.0.0.10/32`); on the IPv6
+side it added `64:ff9b:1::/48` and `2002::/16` to `_private_networks` (removing
+`2001:2::/48`/`2001:10::/28`) and added six IPv6 exceptions of mixed prefix lengths —
+`2001:1::1/128`, `2001:1::2/128`, `2001:3::/32`, `2001:4:112::/48`, `2001:20::/28`,
+`2001:30::/28` (**correction, round 3, Council review: not uniformly "/32 or narrower" as this
+document previously stated — `/28` and `/48` each cover a wider address range than `/32`, not
+narrower**). This fix does not touch `100.64.0.0/10` (that CGNAT carve-out is a separate,
+distinct mechanism in `is_global`'s own logic per §1's correction, not part of this diff).
+**`192.88.99.0/24` is not added, removed, or referenced anywhere in this diff.** This is a
+directly-verified negative result, not an inference from a non-matching issue title.
+
+**Correction (2026-09-14, round 3, Council review) — exact deployed-package precision:**
+upstream Python 3.12.3 itself released 2024-04-09, *before* PR #118177's 3.12 backport merged
+(2024-04-24) — so a hypothetical vanilla-upstream 3.12.3 build would not carry that backport.
+Ubuntu 24.04 LTS does not ship vanilla upstream 3.12.3, however: its actual package is
+`python3.12` version `3.12.3-1ubuntu0.17` on amd64/i386 (the typical production architecture;
+other listed architectures ship the unpatched `3.12.3-1`), and Canonical's own security
+tracking (CVE-2024-4032) records this exact GH-113171 fix landing in Ubuntu's package at
+revision `3.12.3-1ubuntu0.1`, carried forward into the current `ubuntu0.17`. **This distinction
+does not change this document's conclusion either way**: the fix is confirmed absent from
+`192.88.99.0/24` regardless of which of these package revisions is examined, because the
+directly-read diff above shows this specific block was never part of what that fix changed. The
+finding is robust to Ubuntu's exact patch revision, precisely because the relevant diff proves
+the block untouched rather than assuming a version boundary. This document does not claim to
+have independently executed the reproduction script on any Ubuntu-packaged interpreter itself —
+that would require the hardened host, out of reach for a routine G0 investigation — only that
+the one confirmed relevant fix, on any revision carrying it, does not affect this block's
+classification. This is a genuine, standing library behavior, not a transient bug already
+scheduled to self-resolve on the next stdlib update within the 3.12 series.
 
 ## 3. Application policy — presented for Council's decision, not decided here
 
 `capabilities/research.py`'s `_is_blocked_ip()` (the sole consumer of `is_global` relevant to
-this finding) implements a **block-private/internal, allow-everything-else** policy:
+this finding) implements a policy that blocks private/internal address space *and several other
+explicitly-named non-global classes*, allowing everything else. **Correction (2026-09-14,
+round 3, Council review):** this document's prior text called this a "block-private/internal,
+allow-everything-else" policy, which understates what the code actually checks — it is not
+solely a private/internal check:
 
 ```python
 def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
@@ -180,8 +230,12 @@ shared-address-space case F-039 found. `192.88.99.0/24` is a different shape of 
 *is* `is_global=True` under Python's model (so the `or not ip.is_global` clause does not catch
 it), while IANA's own registry says it should not be treated as globally reachable.
 
-Two genuinely distinct policy options exist, and this document does not choose between them —
-that decision belongs to Council per its explicit instruction:
+**Correction (2026-09-14, round 3, Council review):** this document's prior text said "Two
+genuinely distinct policy options exist" despite the three lettered options (A/B/C) immediately
+below it — a leftover from before Option C was added per the original 2026-09-11 Fablefy
+review (§7); this is corrected to "Three" here, since the inconsistency existed uncaught since
+that round. Three genuinely distinct policy options exist, and this document does not choose
+between them — that decision belongs to Council per its explicit instruction:
 
 - **Option A — no blocklist change.** Leave `_is_blocked_ip()` as-is. Rationale: the policy's
   stated purpose (per its own name and the surrounding SSRF-prevention design established in
@@ -230,19 +284,22 @@ address inside `192.88.99.0/24` would currently be **allowed** (not blocked) by
 `_is_blocked_ip()`. What could an attacker (or a misbehaving planner) actually reach there?
 `192.88.99.0/24` is publicly-allocated IPv4 space — it is not, and has never been, part of any
 RFC 1918 private range, loopback, link-local, or CGNAT space that could route to JARVIS's own
-internal network or a co-located private resource. Fetching an address in this block behaves,
-from JARVIS's own network perspective, identically to fetching any other arbitrary public IPv4
-address the tool is explicitly designed to allow — which is `web_fetch`'s entire intended
-function as a research capability. The block being "deprecated" means the address space is
-unlikely to have a live, legitimate 6to4-relay service listening there anymore (RFC 7526's own
-termination note), so in the ordinary case a request to it most likely times out or reaches
-whatever unrelated entity currently holds routing for that space (an "orphaned prefix" —
-these can occasionally be reannounced by third parties in ways the original allocation didn't
-intend, a general internet-routing hygiene concern, not a JARVIS-specific one). This is the
-same category of exposure as fetching any other public IP whose current operator is unknown
-and untrusted to the caller — a property `web_fetch` already accepts by design for the entire
-rest of the public internet, not a new or distinct SSRF pathway into JARVIS's own
-infrastructure.
+internal network or a co-located private resource. **Correction (2026-09-14, round 3, Council
+review):** this document's prior text asserted fetching an address in this block behaves
+"identically" to fetching any other arbitrary public IPv4 address. That categorical wording is
+withdrawn — no deployment-routing evidence was gathered to establish behavioral equivalence;
+the claim actually supported is narrower: this block is not part of any private/internal/
+loopback/link-local/CGNAT range this deployment's own network could be reached through, which is
+what §4's exposure-pathway conclusion below actually rests on. The block being formally
+"deprecated" per RFC 7526 does not, by itself, establish that the address space is unused or
+unreachable in practice: **RFC 7526 §2 explicitly states that deprecation carries no specific
+normative meaning and that deprecated functionality may continue to be used for an extended
+period** — so this document does not claim the space is actually dormant, only that IANA has
+formally deprecated its originally-intended use, and that whatever currently holds routing for
+it (deprecated or not) is, from this deployment's own network perspective, just another
+untrusted, unknown-operator public IP address — the same category of exposure `web_fetch`
+already accepts by design for the entire rest of the public internet, not a new or distinct
+SSRF pathway into JARVIS's own infrastructure.
 
 **No JARVIS-internal exposure pathway was found, within the bounds of what this investigation
 actually checked.** Unlike F-009 (DNS rebinding into `127.0.0.1`/private ranges) or F-039
@@ -260,9 +317,13 @@ the following occur, without waiting for a new independent discovery of the same
    public" to something that relies on `is_global` as a more general reachability guarantee
    than it currently does.
 2. `192.88.99.0/24` (or `192.88.99.2/32` specifically) is ever reannounced, delegated, or
-   reused by IANA or a routing entity for a purpose with a different risk profile than "orphaned/
-   deprecated public space" — this document's conclusion rests on the block's current
-   deprecated/unused status, not a permanent property of the address range.
+   reused by IANA or a routing entity for a purpose with a materially different risk profile.
+   **Correction (2026-09-14, round 3, Council review):** this trigger's original wording
+   assumed the block is currently "unused," which was never independently demonstrated and, per
+   RFC 7526 §2's own disclosed norm (deprecated functionality may persist in active use for an
+   extended period), should not be assumed either way. This document's conclusion rests on the
+   block's current deprecation status and its absence from every private/internal-routing check
+   this deployment relies on — not on an assumption that nothing is actually listening there.
 3. A future consumer of `is_global` (beyond `capabilities/research.py`'s `_is_blocked_ip()`)
    is added that treats it as a complete proxy for IANA's "Globally Reachable" column, without
    the qualification this document and §1's correction establish.
@@ -368,18 +429,81 @@ independently fetched CPython PR #113179's actual diff and confirmed a dedicated
 backport PR (#118177) exists, and independently confirmed Ubuntu 24.04's shipped Python via
 packages.ubuntu.com). Verdict: **NEEDS-FURTHER-CORRECTION** — three of the four gaps confirmed
 genuinely closed; the fourth (registry completeness) was found half-closed: the *enumeration*
-of more-specific entries was accurate and complete (scanned all 32 registry rows; `192.88.99.2/32`
-is the only one touching this block), but Fablefy found the parent row's table values in this
-document were wrong — stated as `False` when the live registry leaves those five columns
-genuinely blank, confirmed as an outlier against the other 31 rows (even 1981's `0.0.0.0/8` has
-them populated). Corrected above (§1's table and prose, and the RFC 7526 paragraph) rather than
-disputed — independently re-verified via a direct raw-cell fetch before applying the fix, which
-confirmed Fablefy's finding exactly. Fablefy separately assessed §4's reassessment triggers as
-substantive, not perfunctory, with one noted (non-blocking) weakness: none are backed by an
-automated check, only a future human's judgment — recorded here as a follow-on suggestion for
-Council's awareness, not a new gap requiring correction before this G0 gate.
+of more-specific entries was accurate and complete (`192.88.99.2/32` is the only one touching
+this block), but Fablefy found the parent row's table values in this document were wrong —
+stated as `False` when the live registry leaves those five columns with no value. **Correction
+(round 3, Council review): Fablefy's own count of "32 registry rows"/"31 other rows" is
+withdrawn as unverifiable — see §1's correction; this specific whole-table comparative count
+could not be reliably established with available tools (three separate attempts returned three
+different totals: 32, 26, and Council's own 25).** The underlying blank-vs-`False` finding
+itself is unaffected by this withdrawal — it was independently reconfirmed via a
+per-row-targeted fetch, not the whole-table count. Corrected above (§1's table and prose, and
+the RFC 7526 paragraph). Fablefy separately assessed §4's reassessment triggers as substantive,
+not perfunctory, with one noted (non-blocking) weakness: none are backed by an automated check,
+only a future human's judgment — recorded here as a follow-on suggestion for Council's
+awareness, not a new gap requiring correction before this G0 gate.
 
 **This document's status remains unchanged: investigation/design only, no implementation
-authorized.** The core finding and Option A recommendation are unaffected by this correction —
-they rested on `192.88.99.2/32`'s explicit registry value throughout, not the parent row's now-
-corrected cells. Ready for Council's G0-gate ruling.
+authorized.** **Correction (round 3, Council review):** this section's original text claimed
+the core finding "rested on `192.88.99.2/32`'s explicit registry value throughout" — that
+overstates continuity. Reading this document as it stood before commit `14a57d3` shows the
+*original* finding (2026-09-11) rested entirely on the parent row's then-incorrectly-asserted
+`False` value; `192.88.99.2/32` was not part of the document at all until round 1's correction.
+The corrected, current state of the finding — as of this section and after round 3's fixes
+below — rests on `192.88.99.2/32`'s explicit registry value; it did not do so "throughout" the
+document's history. Ready for Council's G0-gate ruling, per §10 below.
+
+## 10. Council review round 3 (2026-09-14): G0-GATE RULING NOT SATISFIED; corrections applied
+
+Council independently read this document in full plus HANDOVER.md SS106/SS108/SS116, and
+independently re-verified every external claim rather than trusting this document's or
+Fablefy's summaries (re-fetching the IANA registry, fetching the actual PR #113179 patch
+directly by commit hash `40d75c2b7f5c67e254d0a025e0f2e2c7ada7f69f`, running the reproduction
+script itself with all 256 addresses in the block, and independently checking Ubuntu's exact
+package revision and CVE-2024-4032 record). **Ruling: G0-GATE NOT SATISFIED** at the version
+submitted for that ruling (`c94eb3e`). Six categories of real defects were found, all addressed
+in this round:
+
+1. **Gap 1 cross-reference not updated**: §1's exception-address paragraph still said the
+   exception's `False` value was "the same as the parent's" after the parent was corrected to
+   blank — self-contradictory. Fixed above.
+2. **Row-count claim unverifiable**: this document's and Fablefy's "32 total rows" claim
+   conflicted with Council's own independent count of 25, and a further independent check this
+   round returned 26 — three different totals from three attempts, indicating the extraction
+   method is unreliable for whole-table counting in this environment. Withdrawn rather than
+   adjudicated; the underlying blank-cell finding (independently reconfirmed via a
+   per-row-targeted query, not a whole-table count) is unaffected.
+3. **Exact deployed-runtime evidence incomplete**: Council correctly noted this document had
+   not established Ubuntu's exact shipped package revision or whether the relevant backport
+   landed in it. Added: Ubuntu 24.04 ships `python3.12` `3.12.3-1ubuntu0.17` (amd64/i386) with
+   Canonical's own CVE-2024-4032 backport of this exact fix landing at `ubuntu0.1`; vanilla
+   upstream 3.12.3 (released before the fix's 3.12 backport PR #118177 merged) would not carry
+   it. Both cases are now covered explicitly, and the conclusion is shown to be robust to either
+   because the diff itself proves `192.88.99.0/24` untouched regardless of revision.
+4. **Diff-content imprecision**: this document mischaracterized the CGNAT `100.64.0.0/10`
+   carve-out as part of the same "exceptions" mechanism the PR#113179 diff added, and
+   mischaracterized the diff's IPv6 exceptions as uniformly "/32 or narrower" when two are
+   `/28` (wider than `/32`, not narrower). Both corrected with the exact prefix lengths and a
+   clarified distinction between `is_private`'s exceptions table and `is_global`'s separate
+   CGNAT special-case.
+5. **Overclaimed exposure/behavioral-equivalence language**: "identically" language in §4 and
+   an unverified "unused" assumption in reassessment trigger 2 both narrowed, with RFC 7526 §2's
+   own explicit statement (deprecated functionality carries no specific normative meaning and
+   may persist in use) now cited directly rather than assumed away.
+6. **Miscellaneous accuracy defects**: §3's "Two genuinely distinct policy options" text
+   (predating Option C's addition in the original 2026-09-11 Fablefy round, never corrected
+   since) fixed to "Three"; §3's "block-private/internal, allow-everything-else" policy
+   description corrected to acknowledge `_is_blocked_ip()` also blocks reserved/loopback/
+   multicast/unspecified addresses, not solely private/internal ones; the reproduction script's
+   own docstring and terminal output, which still asserted the parent block's Globally Reachable
+   field as `False`, corrected to attribute that specific declared value to `192.88.99.2/32`
+   only.
+
+**Council found the core discrepancy (Python's `is_global=True` for `192.88.99.2/32` despite
+its registry-declared `Globally Reachable=False`) itself well-established and did not dispute
+it.** All six defect categories are presentational/precision corrections to the surrounding
+investigation, not challenges to the underlying finding. No implementation was authorized,
+proposed, or performed in this round. This document's status remains investigation/design only;
+a fresh Fablefy review of this round's corrections, followed by a new Council G0-gate
+submission, is the next step per this campaign's standing discipline — self-declaring this round
+sufficient would repeat exactly the error Council caught at `c94eb3e`.
