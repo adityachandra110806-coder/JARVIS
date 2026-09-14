@@ -11418,3 +11418,29 @@ Resubmit to Council for a third G0-gate ruling attempt.
 2. F-040 implementation remains NOT authorized under any circumstance regardless of this ruling's outcome.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS121 -- Council round 5: 3 of 4 prior findings resolved, propagation completed at two specific passages (round 6, `a8fa115`)
+
+**Written:** 2026-09-14, same session as SS116-SS120. Council's third independent-verification ruling, this time scored against each of the original five SS106 criteria individually:
+
+| SS106 criterion | Status |
+|---|---|
+| 1. Registry ground truth | Satisfied |
+| 2. Python behavior (deployed runtime) | Satisfied on the submitted execution record -- Council's own attempt to independently re-run the WSL reproduction hit `Wsl/Service/E_ACCESSDENIED` from its own environment, explicitly noted as not contradicting the recorded runs |
+| 3. Explicit application policy | Not fully satisfied (see below) |
+| 4. Genuine operational relevance | Not fully satisfied (see below) |
+| 5. Disposition before remedy | Satisfied as a recommendation (not adopted by this ruling) |
+
+Two specific active passages, not touched by earlier rounds' fixes to *other* sentences making the same category of claim, still overreached: §3's introductory paragraph (distinct from the already-fixed Option B rationale) still attributed a registry non-global judgment to the whole `/24`; §4's surrounding prose and reassessment Trigger 2 made claims about "this deployment's own network" and routing "this deployment relies on" that exceed what was actually examined (Python classification and the code predicate, not real network topology). Both fixed in round 6 (`a8fa115`) by strictly scoping every claim to classification/predicate language and swept the whole document for any remaining instance of the same phrasing pattern (none found).
+
+Council confirmed the core discrepancy again, unchanged, across all three of its rulings.
+
+### Next Authorized Work
+
+Resubmit to Council for a fourth G0-gate ruling attempt.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. F-040 implementation remains NOT authorized under any circumstance.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
