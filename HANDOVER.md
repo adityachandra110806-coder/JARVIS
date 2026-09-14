@@ -11196,3 +11196,30 @@ Route finding 4's third correction to Worker per Council's exact conditions abov
 2. Rejecting malformed names outright satisfies Council's condition -- a minimal validation/reject approach is sufficient, full separator-normalization is not required.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS113 -- Third correction round implemented, Director-reverified, committed (ed28b06); bounded Fablefy verification requested
+
+**Written:** 2026-09-14, same session as SS108-SS112. Per SS112's authorized scope, Worker implemented finding 4's third correction.
+
+### Implementation
+
+`core/recovery_authorization.py`'s `authorize()` now validates the original (only outer-trimmed) service string against `re.fullmatch(r"[A-Za-z0-9_:@-]+(?:\.[A-Za-z0-9_:@-]+)*", ...)` before suffix stripping or deny-list matching -- malformed names (embedded whitespace, NBSP, doubled dots, trailing dots) are rejected as `FORBIDDEN` outright, satisfying Council's "reject outright, full normalization not mandated" scope. `reserve_recovery()` shares this automatically via its existing call to `authorize()`. Regression tests added to `tests/test_review_regressions.py` for all five reported variants, the two clean-repeated-suffix no-regression cases, and a `demo-api@blue.service` positive control.
+
+### Independent re-verification (Director)
+
+Reproduced all five variants directly (`FORBIDDEN`, budget uncharged), the two clean-repeated-suffix cases (`FORBIDDEN`, unchanged), and the positive control (`AUTO_APPROVED`, unchanged) -- separately from Worker's own report, same results. Full suite: **1355 passed, 2 skipped, 0 failed** (243.26s), matching Worker's independently-reported count exactly. Committed as `ed28b06`, on top of `67609d7`.
+
+### Current locked decisions
+
+- Finding 4: corrected for a third time; Director-independently-reverified. **Not yet Fablefy-verified or Council-closed** -- per SS112's conditions, a bounded Fablefy verification covering whitespace/NBSP, doubled/trailing dots, clean repeated suffixes (no-regression), and a positive control, across both `authorize()` and `reserve_recovery()`, is still required before resubmitting to Council.
+- Findings 1, 2, 3, 5-11: unchanged, standing evidence from prior sections.
+
+### Next Authorized Work
+
+Commission the bounded Fablefy verification per Council's SS112 coverage list, then resubmit to Council for the closure ruling on all eleven findings.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Do not treat finding 4 as closed based on this section alone -- Fablefy verification and Council's closure ruling are both still outstanding.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
