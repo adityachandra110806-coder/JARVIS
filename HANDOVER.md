@@ -11284,3 +11284,36 @@ None mandatory. Available, not required: F-040 G0 correction per SS108's conditi
 2. The eleven review-remediation findings are genuinely closed as of this section -- a future session doesn't need to re-litigate them absent new evidence of a regression.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS116 -- F-040 G0 corrected against SS108's four gaps (14a57d3, 1b61f30); Fablefy-reviewed (NEEDS-FURTHER-CORRECTION -> corrected); G0-gate ruling requested from Council
+
+**Written:** 2026-09-14, new session (continuing this repo's work after SS115's closure). Per the Human Principal's explicit instruction to pursue F-040 next but strictly G0-only ("Begin F-040 G0 correction only. Do not implement until Council has reviewed and approved the G0 package"), corrected `campaigns/T2-remediation/G0-design-F040.md` against the four gaps Council named in SS108, then obtained a fresh Fablefy review of the corrected document. **No implementation has been proposed, authorized, or performed for F-040 at any point this session.**
+
+### Correction round 1 (commit `14a57d3`)
+
+Addressed all four SS108 gaps with primary-source research, not assertion: (1) fetched the live IANA registry and found the one real more-specific entry inside the block, `192.88.99.2/32` (RFC 6751, a live allocation distinct from the parent's 2015 deprecation, `Globally Reachable=False`); quoted the registry's own field-definition legend. (2) Extended `repro_f040_6to4_classification.py` to include `192.88.99.2` and re-ran it live -- `is_global=True`, identical to surrounding interior addresses. (3) Corrected the "binary partition" characterization by directly reading the actual shipped CPython fix for a related gap (GH-113171/PR#113179) -- confirmed it does not touch this block, and confirmed Ubuntu 24.04 ships Python 3.12.3 (this dev machine runs 3.12.10). (4) Added four concrete reassessment triggers and narrowed absolute exposure-safety language to what was actually investigated.
+
+### Fablefy review: NEEDS-FURTHER-CORRECTION -- one real defect found, corrected
+
+Fablefy independently re-verified all four corrections against live sources (raw IANA registry fetch, its own run of the repro script, its own fetch of the actual PR diff, independent confirmation of Ubuntu's shipped Python version) and found three gaps genuinely closed. The fourth (registry completeness) was **half-closed**: the more-specific-entry enumeration was accurate and complete, but Fablefy caught the document's own registry table asserting the parent row's five extended columns as `False` when the live registry actually leaves them **blank** -- confirmed as a genuine outlier (the only blank row of 32 in the table, even far older entries fully populated). Director independently re-verified this via a direct raw-cell fetch before applying the fix (confirmed exactly), then corrected the table and prose (commit `1b61f30`) to state "BLANK in registry" and distinguish the RFC 7526 deprecation-semantics inference from a directly-read field value. The document's core finding and Option A recommendation are unaffected -- they already rested on `192.88.99.2/32`'s explicit registry value, not the parent row.
+
+Fablefy also assessed the four reassessment triggers as substantive (each names a specific, checkable condition), with a non-blocking noted weakness: none are backed by an automated check, only a future human's judgment -- recorded for Council's awareness, not treated as a new gap.
+
+### Current locked decisions
+
+- F-040's G0 document has now been corrected against all four of Council's SS108 gaps, with the correction itself independently Fablefy-reviewed and one real defect (registry table accuracy) found and fixed within that review cycle.
+- **No implementation authorized or proposed.** Disposition remains `OPEN`. This section requests only the G0-gate ruling -- whether Council considers its original five-part authorization now satisfied -- not a remedy-option ruling.
+
+### Open Questions
+
+- Council ruling requested: does the corrected G0 document now satisfy Council's original five-part authorization (`HANDOVER.md` SS106) and the four gaps named in SS108? If yes, what is the next authorized step (Council's own call, per the Human Principal's explicit instruction not to let Claude or Codex decide F-040 is "good enough")? If not, what remains missing?
+
+### Next Authorized Work
+
+Submit this section plus the corrected `campaigns/T2-remediation/G0-design-F040.md` to Council for the G0-gate ruling. Do not propose or authorize implementation regardless of the ruling's content without a further, explicit Council authorization step -- per this session's standing instruction.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. F-040 implementation is NOT authorized by this section under any circumstance -- only the G0-gate question is being asked.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
