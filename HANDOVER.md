@@ -11317,3 +11317,35 @@ Submit this section plus the corrected `campaigns/T2-remediation/G0-design-F040.
 2. F-040 implementation is NOT authorized by this section under any circumstance -- only the G0-gate question is being asked.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS117 -- Council: F-040 G0-gate NOT SATISFIED at `c94eb3e`; correction round 3 applied (`8351dbf`); fresh Fablefy review requested before resubmission
+
+**Written:** 2026-09-14, same session as SS116. Council's response to SS116's G0-gate-only request.
+
+### Council ruling: G0-GATE NOT SATISFIED (at `c94eb3e`)
+
+Council independently re-verified every external claim in the document (re-fetched the IANA registry, fetched PR #113179's actual patch by commit hash, ran the reproduction script itself across all 256 addresses in the block, independently checked Ubuntu's exact package revision and its CVE-2024-4032 record) rather than trusting the document's or Fablefy's summaries, and found six categories of real defects -- some pre-existing since the original 2026-09-11 draft, not all introduced by this session's corrections. Full ruling text preserved in the task transcript; summary: a stale cross-reference contradicting the just-corrected parent-row fix; an unverifiable "32-row" comparative claim (Council's own independent count was 25, a different total again from a repeat check); incomplete exact-deployed-runtime evidence (Ubuntu's precise package revision and CVE record); imprecise description of the CGNAT mechanism and the CPython diff's exact IPv6 exception prefix lengths (some `/28`, not uniformly `/32`-or-narrower); overclaimed "identically" exposure language and an unverified "unused" assumption in a reassessment trigger; and a latent "Two options" vs. three-lettered-options inconsistency dating to the original Fablefy round that nobody had caught until now. **Council explicitly did not dispute the core finding** (`192.88.99.2/32`'s registry-declared `Globally Reachable=False` vs. Python's `is_global=True`) -- all six categories are precision/presentation defects in the surrounding investigation.
+
+### Correction round 3 applied (commit `8351dbf`)
+
+All six categories addressed directly in `campaigns/T2-remediation/G0-design-F040.md` (now 10 sections) and `repro_f040_6to4_classification.py`'s docstring/output message. Full detail in the document's own new §10. Repro script re-run after edits, confirmed still working and matching the corrected claims exactly.
+
+### Current locked decisions
+
+- F-040's G0 document has been through three correction rounds now (session-1 draft -> Fablefy PASS-with-one-gap -> Council SS108 NOT-SATISFIED -> round-1 correction -> Fablefy NEEDS-FURTHER-CORRECTION -> round-2 correction -> Council SS117 NOT-SATISFIED -> round-3 correction, this section). Disposition remains `OPEN`. **No implementation authorized at any point.**
+- The core discrepancy finding itself has never been disputed by any reviewer across all three rounds -- only the surrounding investigation's precision.
+
+### Open Questions
+
+- Whether round 3's corrections are sufficient, per a fresh independent review -- not yet obtained.
+
+### Next Authorized Work
+
+Commission a fresh Fablefy review of round 3's corrections (commit `8351dbf`) specifically -- the six categories named above -- before resubmitting to Council for another G0-gate ruling attempt. Continue this cycle until a clean pass is obtained; do not self-declare the gate satisfied.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. F-040 implementation remains NOT authorized under any circumstance.
+3. If a web-search/fetch tool gives inconsistent results across repeated queries for the same fact (as happened with the registry row-count claim across this session), treat that as a tool-reliability finding worth disclosing, not grounds to pick whichever answer is convenient.
+4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
