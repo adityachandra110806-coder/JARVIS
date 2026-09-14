@@ -40,6 +40,7 @@ Interaction with the rest of H0:
 
 from __future__ import annotations
 
+import re
 import time
 import threading
 from collections import deque
@@ -143,6 +144,11 @@ class RecoveryAuthorizer:
 
         if not name:
             return Authorization(RecoveryVerdict.FORBIDDEN, 3, "empty service name", service)
+
+        # Check original spelling so suffix removal cannot hide bad separators.
+        # Keep outer trimming; require nonempty ASCII name segments internally.
+        if re.fullmatch(r"[A-Za-z0-9_:@-]+(?:\.[A-Za-z0-9_:@-]+)*", service.strip()) is None:
+            return Authorization(RecoveryVerdict.FORBIDDEN, 3, "malformed service name", service)
 
         if name.split("@", 1)[0] in PERMANENT_DENY:
             return Authorization(

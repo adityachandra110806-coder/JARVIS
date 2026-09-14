@@ -47,11 +47,41 @@ def test_service_units_cannot_escape_permanent_denial(service):
 
 
 @pytest.mark.parametrize("service", ["vault.service.service", "postgresql.service.service.service"])
-def test_repeated_service_suffixes_cannot_escape_permanent_denial(service):
-    auth = RecoveryAuthorizer(pre_authorized={service})
+@pytest.mark.parametrize("require_auto", [True, False])
+def test_repeated_service_suffixes_cannot_escape_permanent_denial(service, require_auto):
+    auth = RecoveryAuthorizer(pre_authorized={service.upper()})
     assert auth.authorize(service).verdict is RecoveryVerdict.FORBIDDEN
-    assert auth.reserve_recovery(service, require_auto=False).verdict is RecoveryVerdict.FORBIDDEN
+    assert auth.reserve_recovery(service, require_auto=require_auto).verdict is RecoveryVerdict.FORBIDDEN
     assert auth.state()["recoveries_in_window"] == 0
+
+
+@pytest.mark.parametrize("service", [
+    "vault .service.service",
+    "vault. service.service",
+    "vault.service\u00a0.service",
+    "vault..service.service",
+    "vault.service.service.",
+])
+@pytest.mark.parametrize("require_auto", [True, False])
+def test_malformed_service_suffixes_cannot_charge_recovery_budget(service, require_auto):
+    # Config matching is normalized, not byte-for-byte.
+    auth = RecoveryAuthorizer(pre_authorized={service.upper()})
+    assert auth.authorize(service).verdict is RecoveryVerdict.FORBIDDEN
+    assert auth.state()["recoveries_in_window"] == 0
+    assert auth.reserve_recovery(service, require_auto=require_auto).verdict is RecoveryVerdict.FORBIDDEN
+    assert auth.state()["recoveries_in_window"] == 0
+    assert auth.state()["distinct_services_in_window"] == []
+
+
+@pytest.mark.parametrize("require_auto", [True, False])
+def test_well_formed_service_can_reserve_recovery(require_auto):
+    service = "demo-api@blue.service"
+    auth = RecoveryAuthorizer(pre_authorized={service.upper()})
+    assert auth.authorize(service).verdict is RecoveryVerdict.AUTO_APPROVED
+    assert auth.state()["recoveries_in_window"] == 0
+    assert auth.reserve_recovery(service, require_auto=require_auto).verdict is RecoveryVerdict.AUTO_APPROVED
+    assert auth.state()["recoveries_in_window"] == 1
+    assert auth.state()["distinct_services_in_window"] == ["demo-api@blue"]
 
 
 @pytest.mark.parametrize("value", ["false", "true", 0, 1, None, [], {}])
