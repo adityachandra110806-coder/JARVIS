@@ -11166,3 +11166,33 @@ Submit this section to Council for the severity/next-step ruling above. If Counc
 2. Do not treat the eleven findings as closeable until Council's ruling on finding 4's residual gap is obtained and recorded.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS112 -- Council: third bounded correction round required for finding 4; closure still withheld
+
+**Written:** 2026-09-14, same session as SS108-SS111. Council ruled on SS111's severity question.
+
+### Council ruling: THIRD BOUNDED CORRECTION ROUND REQUIRED
+
+Council read `core/recovery_authorization.py`'s current `_norm()` directly and independently confirmed all five bypass variants from SS111, plus a material refinement Fablefy's report didn't fully spell out: `_pre_authorized_norm` compares *normalized* config values, so the malformed input does not need to appear byte-for-byte in `pre_authorized` -- a normalized match is enough for a real config entry to be reachable this way. Council declined to accept the gap as residual risk: the module explicitly promises pre-authorization cannot override the permanent deny list, and accepting the gap would weaken that stated boundary. Council also corrected the Director's SS111 description of one case ("leading space before vault" vs. the actual "space before the suffix").
+
+**Conditions for the correction:**
+- Worker must add service-name validation/canonicalization so these malformed protected-name variants cannot reach `AUTO_APPROVED` or consume recovery budget. **Rejecting malformed names outright is acceptable -- separator-collapsing normalization is not mandated.**
+- Independent Fablefy verification of the correction commit is required, covering: whitespace/NBSP variants, doubled dots, trailing dots, clean repeated suffixes (already-passing case, must not regress), and legitimate-service positive controls -- across both `authorize()` and `reserve_recovery()`. All malformed/protected cases must remain forbidden with zero budget charge.
+- Finding 3 and the other nine findings' PASS dispositions stand unchanged, not to be re-litigated absent new evidence of a broader regression.
+- Return to Council after the bounded Fablefy verification -- do not self-declare closure.
+
+### Current locked decisions
+
+- Findings 1, 2, 3, 5-11: closed evidence stands (Fablefy PASS from `2dc7cdf` review, finding 3 additionally PASSed on `59590f3` in SS111).
+- Finding 4: still open. Third correction round authorized, scope = validation/rejection of malformed service-name variants (not necessarily full normalization).
+- The eleven findings as a whole: **not closeable yet.**
+
+### Next Authorized Work
+
+Route finding 4's third correction to Worker per Council's exact conditions above. After Worker implements and Director independently re-verifies, commission a bounded Fablefy verification (the specific coverage list Council named), then resubmit to Council for closure.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Rejecting malformed names outright satisfies Council's condition -- a minimal validation/reject approach is sufficient, full separator-normalization is not required.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
