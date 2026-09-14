@@ -490,8 +490,10 @@ all applied in round 5 (this revision):
 The reviewer's own assessment: no contradiction found between the narrow proposed mechanism and
 `A5_CONTRACT.md` (§§5, 11, 15, 23), and the core helper-and-loop approach does not need
 replacement — these are correctness/precision defects in the document, not a rejection of the
-underlying design. Ready for a fresh Independent Reviewer pass on round 5, then Council's actual
-approval/implementation-authorization ruling.
+underlying design. **Correction (Council review of round 7): this closing sentence was stale**
+— it said "ready for a fresh Independent Reviewer pass on round 5" after §9 and §10 (rounds 2
+and 3 of review, covering rounds 6 and 7 of the document) had already happened. See §10 for the
+actual, current status.
 
 ## 9. Independent Reviewer round 2 (2026-09-14): NEEDS-CORRECTION; round 6 applied
 
@@ -561,5 +563,14 @@ documentation-completeness gap, with the core mechanism, tests, and prior correc
 independently confirmed rather than newly challenged** — a real narrowing across three
 Independent Reviewer rounds (round 1: 6 defects incl. a false core-safety-claim baseline;
 round 2: 6 defects incl. two more false claims; round 3: 1 low-severity documentation gap, zero
-false claims found). Ready to submit to Council for the actual G0-approval/implementation-
-authorization ruling.
+false claims found). **Update (Council review, same day): submitted for the actual G0-approval/
+implementation-authorization ruling. Result: `APPROVED WITH CONDITIONS`** — no substantive
+mechanism defect found on Council's own independent source check, but implementation itself
+remains unauthorized pending three prerequisites: (1) formal closure of the Independent
+Reviewer round-3 `NEEDS-CORRECTION` verdict via a fresh confirming pass on round 7 (Council's
+own source check does not substitute for the reviewer's own closure under the correction loop);
+(2) `A5_CONTRACT.md` §30's fourteen-point Readiness Review, never yet performed anywhere in
+this repository; (3) a fresh full hermetic-suite reproduction plus explicit accounting of the
+outstanding Layer 5-6 (adversarial/end-to-end) obligations `HANDOVER.md` SS128 already flagged
+as owed. See `HANDOVER.md`'s next section for the full ruling and the work now in progress
+against these three prerequisites.
