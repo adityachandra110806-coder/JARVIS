@@ -156,8 +156,11 @@ coincidence a future reader could break by changing either function independentl
                     )
                 # UNKNOWN: withhold further dispatch this cycle, without
                 # asserting revocation and without touching the durable
-                # streak (that stays exclusively evaluate_cycle()'s job,
-                # once per outer cycle -- see Sec3 above).
+                # streak (that stays exclusively evaluate_cycle()'s job --
+                # already called twice per outer cycle today, by existing
+                # design; this peek adds zero further streak touches on
+                # top of that baseline, for any mission length -- see
+                # Sec3 above).
                 return CycleResult(
                     CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK, objective_id, snapshot.mission_id,
                     reason=(
@@ -204,10 +207,20 @@ coincidence a future reader could break by changing either function independentl
   `WITHHELD_AT_EXECUTE_RECHECK` outcome, the same vocabulary the pre-loop check already uses for
   this exact case — no new outcome type invented.
 - **"Must resolve the streak-accounting interaction"** — `peek_eligibility()` never calls
-  `record_eligibility_result()`; the durable streak is touched exactly once per outer cycle,
-  by the existing pre-loop `evaluate_cycle()` call, unchanged from today. The three-consecutive-
-  UNKNOWN "Persists" threshold continues to mean three outer cycles, exactly as `A5_CONTRACT.md`
-  §11 specifies — not redefined by this design.
+  `record_eligibility_result()`. **Correction (Fablefy review round 1; this exact bullet was
+  the "compliance argument" instance of the false baseline claim that survived round 2's first
+  editing pass uncorrected — caught only when Council's own independent read found it repeated
+  here):** the durable streak is NOT touched "exactly once per outer cycle... unchanged from
+  today" — it is already touched twice per outer cycle today, deliberately
+  (`coordinator.py:280` at AUTHORITY time, `continuous_cycle.py:338` at dispatch time), per §3's
+  correction above. What this design actually adds is **zero further streak-recording calls
+  beyond that existing two-per-outer-cycle baseline, for any mission length** — the per-step
+  `peek_eligibility()` calls this design introduces never call `record_eligibility_result()` at
+  all, regardless of how many steps a mission has. Whether "the three-consecutive-UNKNOWN
+  Persists threshold means three outer cycles" or "three `evaluate_cycle()` calls" is exactly
+  §7 open question 2's unresolved interpretive question — this design does not need that
+  question answered to be safe (it adds no new streak touches under either reading), but this
+  bullet must not assert one reading as settled fact the way this instance previously did.
 
 ## 5. What this design does NOT do (explicit non-goals, matching Campaign Order §19)
 
