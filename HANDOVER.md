@@ -11375,3 +11375,30 @@ Resubmit to Council for a fresh G0-gate ruling attempt.
 2. F-040 implementation remains NOT authorized under any circumstance.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS119 -- Council round 4: G0-gate still NOT SATISFIED; four items corrected with real WSL evidence (round 5, `a6c0f92`)
+
+**Written:** 2026-09-14, same session as SS116-SS118. Council's second independent-verification ruling.
+
+### Council ruling: G0-GATE STILL NOT SATISFIED (at `baf6602`)
+
+Council independently re-ran the reproduction script itself (Python 3.12.10) and re-checked the IANA registry, again not disputing the core discrepancy. Found four further items: (1) deployed-runtime reproduction remained inference-based (diff read + package metadata), not actually executed on a matching interpreter -- Council explicitly said a matching isolated environment could supply this without accessing the hardened host; (2) an arithmetic error in round 3's own IPv6-prefix-width fix (`/48` is narrower than `/32`, not wider -- only `/28` is wider); (3) a stale "exceptions in both directions" phrase left over in §2 after §1 already replaced that characterization; (4) §3/§4 registry and exposure qualifications not propagated consistently (Option B's rationale still attributed a declared value to the whole /24; §4 retained a categorical SSRF-pathway claim despite disclosed absent routing evidence).
+
+### Round 5 applied (`a6c0f92`) -- first real (not inferred) deployed-runtime evidence
+
+This session located a local WSL2 "Ubuntu-24.04" distribution -- a real Ubuntu 24.04 installation, not a simulation. Ran the actual reproduction script on it directly: `python3.12` `3.12.3-1ubuntu0.15` (confirmed via `dpkg -s`), identical result to the dev machine (all seven in-block addresses `is_global=True`), plus direct source-level confirmation via `grep` on the installed `/usr/lib/python3.12/ipaddress.py` that `192.88.99.0/24` is genuinely absent from `_private_networks` on this exact deployed-matching package. This directly satisfies Council's original SS106 item 2 requirement with executed evidence rather than another inference chain. The other three items fixed with precise corrections (exact IPv6 bit-math, corrected cross-reference, narrowed claims).
+
+### Current locked decisions
+
+- F-040's G0 document has been through five correction rounds across three reviewer types (Fablefy x3, Council x2). The core discrepancy has never been disputed by any reviewer, on any interpreter, across any round. Disposition remains `OPEN`. No implementation authorized at any point.
+
+### Next Authorized Work
+
+Commission a fresh Fablefy review of round 5 (the real WSL evidence and the four corrections), then resubmit to Council for a third G0-gate ruling attempt.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. A local WSL2 "Ubuntu-24.04" distribution is available in this environment and can provide real (not simulated) Ubuntu 24.04 package-behavior evidence without requiring the separately-hardened production host -- useful precedent for future deployed-runtime verification needs on this or other findings.
+3. F-040 implementation remains NOT authorized under any circumstance.
+4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
