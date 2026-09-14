@@ -11529,3 +11529,30 @@ Submit to Council for the final closure ruling on F-040.
 2. Do not self-declare F-040 closed -- Council's own closure ruling is required, per this campaign's standing discipline.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS126 -- COUNCIL RULING: F-040 CLOSED
+
+**Written:** 2026-09-14, same session as SS106-SS125. Final ruling.
+
+### Council ruling: CLOSED
+
+All five SS124 requirements confirmed covered without omission or overclaim, directly inspected against `capabilities/research.py`'s current content and `665dbfe`'s exact diff (14 comment additions, 0 deletions, predicate unchanged). SS122-SS125's chain of evidence (G0 satisfaction, Option A selection, implementation authorization, independent review) confirmed sufficient. **F-040 is CLOSED.**
+
+### Summary of the full F-040 arc, this session
+
+G0 investigation: 6 correction rounds (Fablefy x3, Council x4 -- 3 NOT-SATISFIED, then SATISFIED), spanning SS107/SS108 (from the prior session) through SS116-SS122 (this session). Notable: this session's round 5 introduced the first genuinely-executed (not inferred) deployed-runtime evidence, via a local WSL2 Ubuntu-24.04 environment -- a reusable technique for future Linux-deployed-runtime verification on this Windows dev machine. Remedy selection: Option A (SS123). Implementation: a narrowly-scoped, Council-specified five-point documentation comment, routed through Worker per this campaign's standing discipline against Director self-implementation (SS124), independently re-verified by both Director and Fablefy (SS125), closed by Council (this section). No blocklist/predicate code was ever changed. No implementation was ever performed without explicit, narrowly-scoped Council authorization.
+
+### Current locked decisions
+
+- **F-040: CLOSED.**
+- `FINDINGS.md`'s F-040 row (last touched 2026-09-10, predating this entire arc) is stale and should be updated to reflect this closure -- see the companion update in the same commit as this section, per this session's own earlier finding that `FINDINGS.md`/`REVIEW_INDEX.md` had already drifted from HANDOVER.md once this session (the eleven review-remediation findings).
+
+### Next Authorized Work
+
+None mandatory. F-011 §2b/§2c remain the other open item in this campaign's ledger, deferred, disclosure-only, not touched this session.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. F-040 is genuinely closed -- a future session doesn't need to re-litigate it absent new evidence of a regression or a newly-discovered gap.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
