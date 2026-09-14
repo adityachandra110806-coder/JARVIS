@@ -11893,3 +11893,33 @@ Commit these four corrected evidence files, then resubmit to Council once more f
 2. **Never hand-retype extracted evidence text into a markdown file.** When an evidentiary artifact must reproduce a prompt/response verbatim, extract it programmatically and splice it in with a script (string search/replace or an exact-substring assertion afterward) -- manual retyping is what caused both the dropped clause and the dash substitutions this round. This applies to any future evidence file in this campaign, not just these four.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS140 -- Fourth Council verification attempt did not return a ruling: Codex workspace ran out of credits mid-check (infrastructure block, not a governance finding); campaign paused here
+
+**Written:** 2026-09-14, same session as SS136-SS139. Resubmitted to Council a fourth time, pointing at commit `4f7e87f` (the SS139 fix) and explicitly asking it to re-derive the byte-level comparison itself rather than trust the prior `mdContent.includes(...)` assertion. The Codex/`gpt-6-astra` job (`task-mu1k6ohx-rzf18j`) started normally, read the transcript, located all four Agent prompts at the expected lines, and was mid-way through comparing them against the committed Git blobs when it stopped. Its job log records the actual cause directly:
+
+```
+[2026-09-14T18:12:11.237Z] Codex error: Your workspace is out of credits. Ask your workspace owner to refill in order to continue.
+[2026-09-14T18:12:11.653Z] Turn failed.
+```
+
+**This is not a Council ruling of any kind -- not AUTHORIZED, not NOT AUTHORIZED, not a defect finding.** It is an external infrastructure limit (the Codex CLI workspace's credit balance), unrelated to the merits of the evidence or the F-041 mechanism. No verdict should be inferred from it. Retrying immediately would fail identically until credits are refilled -- this was not attempted, per the standing rule against retrying a known-dead path in a sleep loop.
+
+### Current state of the campaign as of this pause
+
+- **F-041 design (G0):** APPROVED WITH CONDITIONS by Council at SS135. Independently adversarially reviewed across 4 Independent Reviewer rounds (SS132-SS134, plus the round-4 PASS recorded at commit `65924ea`) -- closed, no open design defect. Technically accepted scope: additive `core.a5_gate.peek_eligibility(objectives_path, objective_id)` helper; unconditional per-iteration (including the first) eligibility checking inside `core/continuous_cycle.py`'s `_consume_active_handoff()`, returning `CycleOutcome.STOPPED` on INELIGIBLE / `WITHHELD_AT_EXECUTE_RECHECK` on UNKNOWN; three named docstring corrections (`CycleOutcome.STOPPED`, `CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK`, `CycleResult.step_results`).
+- **Evidence-recording remediation:** three full Council round-trips (SS137, SS138, SS139) all completed successfully (no infrastructure failures in those three) and all returned `NOT AUTHORIZED` -- but every single one of the three defects found was in evidence-recording fidelity (missing raw evidence; missing/mis-cited packets; hand-retyping corruption), never in the underlying mechanism. Council reconfirmed the mechanism itself as sound at each of the three checkpoints.
+- **Fourth round-trip:** in progress when this note was written; did not complete due to the credits exhaustion above. The SS139 fix (commit `4f7e87f`) has NOT yet received a completed, independent Council ruling. It remains unverified by Council, even though this session's own script-based substring check passed.
+- **Implementation authorization: still NOT GRANTED.** No production code has been touched. `core/continuous_cycle.py`, `core/a5_gate.py`, and every other production module referenced by the design remain unmodified throughout this entire campaign.
+- **Human-only reserves, untouched throughout:** A5 event-class taxonomy content authorship; M8/full-A5 activation; `run_python`'s risk_tier dispute (F-C2-3/F-C9-6).
+- **Disclosed, independent tracking item (not a blocker to F-041):** the Layer 6 gap -- no genuine end-to-end happy-path A5 mission test exists yet.
+
+### Next Authorized Work
+
+Once the Codex/`gpt-6-astra` workspace's credits are refilled (an operator/billing action outside this campaign's governance loop), resubmit to Council a fifth time with the same request as SS139's resubmission (verify commit `4f7e87f` independently, re-deriving the byte comparison rather than trusting the prior script's self-report). Do not treat SS140 as any kind of approval, rejection, or precedent -- it is a null result and must be re-attempted in full once the infrastructure block clears.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Before commissioning any further Codex/gpt-6-astra work in this campaign, if a job fails, check its job log (`C:\Users\DELL\.claude\plugins\data\codex-openai-codex\state\jarvis-h0-f131dea54693a8b2\jobs\<job-id>.log`) for the actual failure cause before assuming it produced a ruling or drawing any governance conclusion from a partial/failed run.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
