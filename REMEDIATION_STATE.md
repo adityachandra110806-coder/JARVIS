@@ -2,7 +2,89 @@
 
 Continuity/resume artifact for the JARVIS Remediation Campaign.
 
-## CURRENT CHECKPOINT — 2026-09-10, post-Council-review (supersedes everything below)
+## CURRENT CHECKPOINT — 2026-09-14, A5 Advancement Campaign, Phase 1 complete (supersedes everything below)
+
+> Everything from "## CURRENT CHECKPOINT — 2026-09-10" onward is now history for the prior
+> (T1/T2-remediation) campaign, which closed cleanly (F-040 CLOSED, HANDOVER.md SS126). **Do
+> not resume from it** for A5 Advancement work — resume from this section.
+
+- **Campaign:** JARVIS A5 Advancement Campaign, per `campaigns/A5-advancement/CAMPAIGN_ORDER.md`
+  (committed verbatim, `91b2364`). **Authority-model discrepancy recorded, not resolved** (same
+  issue the prior campaign's own Campaign Order raised): see the note at the top of that file
+  and `campaigns/B2-tool-registry/HUMAN-PRINCIPAL-DEC-1.md`.
+- **Canonical tree:** `C:\Users\DELL\Downloads\jarvis-h0`, branch `master`, HEAD at Phase 1 start
+  `397e043`. `git status` clean except pre-existing untracked scratch/log clutter. 12 alternate
+  worktrees present, all read-only evidence, none targeted.
+- **Phase 1 (state reconstruction) status: COMPLETE.** Per Campaign Order §31, no A5 production
+  code was modified this phase — investigation only. Two parallel read-only investigations were
+  run (full reports in this session's record; key findings extracted below and in `FINDINGS.md`
+  F-041 through F-044).
+- **A5 state map (concrete, source-verified):**
+  - Real call chain confirmed: `continuous_cycle.run_one_continuous_cycle()` ->
+    `coordinator.run_coordinator_cycle()` (AUTHORITY+occupancy, never imports
+    `route_entrypoint`/`mission_runner` — enforced by test) -> `continuous_cycle._consume_active_handoff()`
+    -> unmodified `route_entrypoint.run_one_step()` -> `MissionRunner.run_step()` — the identical
+    function `/route` itself uses. All five H0 gates apply on this path, confirmed by direct
+    gate-sequence read.
+  - `PlanSafety.validate_plan_graph()` enforced at `continuous_cycle.py` (before dispatch, after
+    the one eligibility check) — not inside `MissionRunner` itself (deliberate, per
+    `mission_runner.py`'s own docstring; orchestration-layer responsibility).
+  - Structurally bounded to Tier-1/2, non-recovery actions only, **by construction**:
+    `coordinator.translate_plan_to_steps()` never sets `risk_tier` (defaults to the highest/
+    safest band) or `service` (so `RecoveryExecutor`/`RecoveryGuard` are never reached from this
+    path) — not a policy choice that could silently drift, a structural absence.
+  - `AuthorityEnvelope` (`core/planner.py`) is a frozen dataclass with only immutable-typed
+    fields — no mutator API exists anywhere; independently pinned by
+    `test_case_j_authority_envelope_is_structurally_immutable`. No self-modification of
+    autonomy/risk-tier/authority scope found anywhere in the A0-A5 pipeline (zero matches for
+    escalation patterns across all four core pipeline files).
+  - **`core/executor.py` (A3) is a second execution path with zero H0-gate coverage** — see
+    F-042. Currently unreachable from production (no imports from it in
+    coordinator/continuous_cycle/route_entrypoint/mission_runner), scoped to one hardcoded
+    write, but not structurally guarded against future accidental wiring.
+  - No time-based eligibility cadence exists (F-043) — eligibility is content-plus-streak only.
+  - Mid-mission eligibility revocation is not rechecked between steps (F-041) — a real,
+    previously-undocumented gap in exactly the dimension Campaign Order §11 asked about.
+  - No CLI/systemd entrypoint exists for `continuous_cycle.py`, `objective_selector.py`, or
+    `a5_gate.py` (`__main__`/`main()` grep: zero matches in all three). Only `coordinator.py`
+    has a CLI, scoped to a manual operator `release` action. Concretely confirms CLAUDE.md's
+    "built and reviewed, not activated" framing at the code level, not just documentation.
+  - `core/reconciliation_sweep.py` is H0/A4-adjacent (RecoveryGuard/BlastRadius), **not** part
+    of the A0-A5 objective pipeline — scope correction, not a defect.
+- **Test-evidence baseline (Campaign Order §18's Layers 1-4), reproduced this session:**
+  - `pytest tests/test_a1_objective_selection.py tests/test_a5_gate.py tests/test_decision_ledger_concurrency.py tests/test_campaign_registration.py tests/test_eligibility_streak.py tests/test_campaign_state.py tests/test_coordinator.py tests/test_persistent_recovery_authorizer.py -q` -> **131 passed**, zero warnings.
+  - `pytest tests/ -k "a0 or a1 or a2 or a3 or a5 or coordinator or continuous_cycle or decision_ledger" -v --tb=short` -> **148 passed, 964 deselected**, zero warnings.
+  - Real crash/restart evidence confirmed via genuine OS-process kills (not same-process
+    simulation) for A0 (`test_a0_persistent_state.py`, 3 cases), A1 claim durability
+    (`test_a1_objective_selection.py`, incl. `test_restart_does_not_reselect_a_claimed_objective`),
+    A3 mid-write (`test_a3_bounded_execution.py`, cases J/K/M), and eligibility-streak
+    (`test_eligibility_streak.py`). One exception found and logged as F-044 (A5-gate's own
+    restart test is same-process simulation only).
+  - Real concurrency confirmed via genuine `threading.Barrier`-synchronized multi-thread races
+    (decision_ledger, A1 claims, A5-gate, coordinator, campaign_state, continuous_cycle) and
+    genuine multi-OS-process races (`test_decision_ledger_concurrency.py::test_synchronized_process_cold_opens`,
+    4 real subprocesses). Zero SQLite lock warnings, zero thread exceptions in any captured run.
+  - **Not yet done** (Campaign Order §18 Layers 5-6): Fablefy adversarial review of this state
+    map/any implementation, and a full end-to-end mission test through governed execution to
+    final state under the specific stress conditions §§9-17 name (this phase was investigation
+    only, no implementation to review yet).
+- **New findings this phase:** F-041 (mid-mission revocation not rechecked, `WAITING_FOR_COUNCIL`),
+  F-042 (A3/executor.py ungated second execution path, `WAITING_FOR_COUNCIL`), F-043 (no
+  time-based cadence exists, `WAITING_FOR_COUNCIL` on whether one was ever intended), F-044
+  (A5-gate restart test is same-process simulation, `OPEN`, ordinary-engineering candidate).
+  Full text: `FINDINGS.md`, "A5 Advancement findings" section.
+- **Council escalation status:** per Campaign Order §31, the Director stops here and presents
+  the state map, findings, and explicit authority questions (F-041/F-042/F-043's framing
+  questions) to Council for a scoping ruling before any Codex/Worker implementation begins.
+  **Not yet submitted as of this checkpoint** — next exact action.
+- **Next exact resumable action:** submit the Phase 1 state map + F-041/F-042/F-043's framing
+  questions to Council; await scoping ruling; only then propose/authorize G0 work packages
+  (A5-02 onward per the Campaign Order's own recommended sequence, adjusted to whatever Council
+  actually authorizes).
+
+---
+
+## CURRENT CHECKPOINT — 2026-09-10, post-Council-review (T1/T2-remediation campaign, historical)
 
 > Everything from "## Campaign identity" onward in this file is the **original state-establishment checkpoint**, written before any implementation began. It is preserved as history, per Council's own instruction ("preserve it as history, but provide a clearly superseding current checkpoint before closure"). **Do not resume from it** — resume from this section.
 
