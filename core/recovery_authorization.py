@@ -124,7 +124,10 @@ class RecoveryAuthorizer:
 
     @staticmethod
     def _norm(service: str) -> str:
-        return (service or "").strip().lower().removesuffix(".service")
+        name = (service or "").strip().lower()
+        while name.endswith(".service"):
+            name = name.removesuffix(".service")
+        return name
 
     def authorize(self, service: str) -> Authorization:
         with self._budget_lock:

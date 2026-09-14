@@ -46,6 +46,14 @@ def test_service_units_cannot_escape_permanent_denial(service):
     assert auth.state()["recoveries_in_window"] == 0
 
 
+@pytest.mark.parametrize("service", ["vault.service.service", "postgresql.service.service.service"])
+def test_repeated_service_suffixes_cannot_escape_permanent_denial(service):
+    auth = RecoveryAuthorizer(pre_authorized={service})
+    assert auth.authorize(service).verdict is RecoveryVerdict.FORBIDDEN
+    assert auth.reserve_recovery(service, require_auto=False).verdict is RecoveryVerdict.FORBIDDEN
+    assert auth.state()["recoveries_in_window"] == 0
+
+
 @pytest.mark.parametrize("value", ["false", "true", 0, 1, None, [], {}])
 def test_objective_source_rejects_non_boolean_eligibility(tmp_path, value):
     path = tmp_path / "objectives.json"
@@ -153,7 +161,7 @@ def test_omitted_resource_does_not_escape_explicit_byte_limit(tmp_path):
     from core.executor import execute_plan, ExecutionOutcome, SANDBOX_RESOURCE_NAME
     from core.idempotency import IdempotencyLedger
     from tests.test_a3_bounded_execution import _custom_case
-    envelope, state, plan = _custom_case("output.txt")
+    envelope, state, plan = _custom_case("sandbox_slot_a")
     envelope = replace(envelope, resource_limits=((SANDBOX_RESOURCE_NAME, 1),))
     sandbox = tmp_path / "sandbox"
     sandbox.mkdir()
