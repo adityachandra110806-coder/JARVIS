@@ -2,7 +2,94 @@
 
 Continuity/resume artifact for the JARVIS Remediation Campaign.
 
-## CURRENT CHECKPOINT — 2026-09-14, A5 Advancement Campaign, Phase 1 complete (supersedes everything below)
+## CURRENT CHECKPOINT — 2026-09-14, A5-02 (state-map correction), Council scoping ruling obtained (supersedes everything below)
+
+> Council reviewed the Phase 1 checkpoint immediately below this one and required three record
+> corrections plus flagged that Phase 1's investigation missed `A5_CONTRACT.md` (1307 lines, the
+> actual authored A5 governance contract, authored against frozen A4 checkpoint `47bb44b0`) —
+> Council itself had already read and cited it directly in its ruling. **Do not resume from the
+> Phase-1-only checkpoint below without reading this correction first.**
+
+- **Corrections to the Phase-1 state map, per Council's ruling (this session):**
+  1. **"Structurally bounded to Tier-1/2, non-recovery actions only" was WRONG.** Corrected:
+     `coordinator.translate_plan_to_steps()` never sets `risk_tier`, which defaults to the
+     highest band (Tier-3/`UNDECLARED_RISK_TIER`); `MissionRunner`'s GATE 4 denies Tier-3
+     without an approver. The continuous-cycle path today is **denied by default for every
+     action**, not "able to execute Tier-1/2 actions" — `dispatched=True` in a test does not by
+     itself establish actual execution occurred; see `tests/test_continuous_cycle.py:270`.
+  2. **The "KillSwitch mid-mission" comparison point was overstated.** `test_system_halted_mid_mission_propagates_uncaught`
+     trips the switch *before* the step-walk loop is entered, not between two already-dispatched
+     steps — it does not prove inter-step halting behavior. Retain only its exception-propagation
+     evidence.
+  3. **"131 passed" + "148 passed" are overlapping test selections, not 279 distinct tests**,
+     and neither reproduces the Campaign Order §3 full-suite baseline (the full 1355-test suite
+     was not rerun this phase, since no A5 code changed — this should have been stated
+     explicitly rather than implied by omission).
+- **`A5_CONTRACT.md` is the authoritative A5 governance document** and must be treated as such
+  going forward — it already resolves, or bears directly on, all three of Phase 1's
+  `WAITING_FOR_COUNCIL` framing questions:
+  - **§5** already establishes, as verified repository fact (not an open question), that A3
+    (`core/executor.py`) is NOT composed by A5 the way A0/A1/A2/A4 are, and never will be — F-042's
+    premise was already-settled contract content; Council's ruling on F-042 is about *hardening
+    enforcement* of an already-established boundary (an explicit guard + automated dependency
+    check), not new interpretation.
+  - **§11 (lines 371-466) and §15** already specify eligibility re-verification once per
+    *cycle* (i.e. once per `run_one_continuous_cycle()` call), which is what's currently
+    implemented. Council's F-041 ruling extends this to *step*-boundary rechecking within a
+    single cycle's multi-step dispatch — a genuine new resolution of a granularity question the
+    existing contract text left open, not a restatement of it. Treated as a Council ruling
+    recorded in `HANDOVER.md`/the G0 doc, layered on top of the existing contract text — the
+    contract document itself is not edited in place, matching this repo's established
+    frozen-document convention (cf. `campaigns/T2-remediation/G0-design-F040.md`'s treatment of
+    Council rulings vs. frozen source).
+  - **§27** already lists "action frequency" among required-but-possibly-unestablished resource/
+    time bounds, to be "identified as an explicit dependency/gap" if unestablished rather than
+    invented. Council's F-043 ruling is consistent with this: closes the *eligibility-mechanism*
+    question (content+streak is the complete, deliberate model; no cadence was ever intended
+    *there*) while explicitly NOT closing operational pacing as a deployment dependency —
+    matching §27's own framing exactly, not contradicting it.
+  - **§30 "Readiness Review"** (a 14-point checklist) and **§31 "Implementation Boundary"**
+    ("the existence of this contract does NOT authorize implementation... A5 implementation is
+    a future, separately authorized campaign") — grepped `campaigns/`, `.campaign/`, and
+    `HANDOVER.md`: **no readiness review document exists anywhere in this repository.** This is
+    an explicit, contract-named prerequisite gate for *implementation* specifically; Council's
+    ruling authorized *G0 design* work for F-041/F-042/F-044, which this checkpoint reads as
+    compatible with §31 (design/investigation, not implementation) but the readiness review
+    remains a real, outstanding gate before any Worker implementation begins — flag for the next
+    Council submission, not silently assumed either way.
+- **Council's concrete rulings, this session (full text: `HANDOVER.md` SS127/next section):**
+  - **F-041**: adopt a step-boundary revocation contract — verify eligibility before each next
+    step; on revocation, stop the remaining walk, terminate `STOPPED`; an in-flight synchronous
+    step may finish under existing controls (no forced interruption/rollback); preserve
+    completed-step results, mission identity, audit history, idempotency state; `UNKNOWN`
+    withholds further action without asserting revocation. G0 design authorized; must resolve
+    streak-accounting interaction (§11's "Persists"/three-consecutive-UNKNOWN counting) so added
+    checks don't redefine it.
+  - **F-042**: authorize designing an explicit architectural restriction plus an automated
+    dependency/reachability regression check that fails loudly on any future direct/transitive
+    wiring of `core/executor.py` into the governed path. A comment alone does not close this. No
+    runtime bypass, blanket-disabling assertion, deletion, or H0 retrofit approved.
+  - **F-043**: no time-based cadence was ever part of A5's intended design — content eligibility
+    plus the durable UNKNOWN streak is the complete, deliberate model (`continuous_cycle.py`
+    explicitly disclaims sleep/backoff, delegating pacing to its caller). Operational pacing
+    remains an open gap as a deployment dependency, not to be invented or declared "enforced."
+    No implementation authorized/needed for this finding as such.
+  - **F-044**: G0 design authorized for genuine subprocess-death restart-evidence coverage of
+    the A5-gate streak-reconstruction function, matching this repo's established real-restart-
+    test convention.
+  - **Authorized G0 work packages**: A5-02 (this correction pass, IN PROGRESS/this checkpoint),
+    F-041 (step-boundary revocation G0 design), F-042 (A3 isolation invariant G0 design), F-044
+    (restart evidence G0 design). None is an approved implementation; Fablefy review + a further
+    Council gate remain mandatory before any Worker implementation.
+- **Next exact resumable action:** write G0 design docs for F-041, F-042, F-044 (each citing
+  `A5_CONTRACT.md` as existing authority plus this session's Council ruling as the closing
+  decision for the specific open question each addresses); Fablefy-review each; then submit for
+  Council's G0-approval + implementation-authorization ruling, flagging the outstanding §30
+  Readiness Review question explicitly rather than proceeding around it.
+
+---
+
+## CURRENT CHECKPOINT — 2026-09-14, A5 Advancement Campaign, Phase 1 complete (historical — corrected above, do not resume from here)
 
 > Everything from "## CURRENT CHECKPOINT — 2026-09-10" onward is now history for the prior
 > (T1/T2-remediation) campaign, which closed cleanly (F-040 CLOSED, HANDOVER.md SS126). **Do
