@@ -21,11 +21,29 @@ page self-reports "Last Updated: 2025-10-09" as of the 2026-09-14 fetch):
 | RFC | RFC 7526 | RFC 6751 |
 | Allocation Date | 2001-06 | 2012-10 |
 | Termination Date | 2015-03 | N/A (not terminated) |
-| Source | False | True |
-| Destination | False | True |
-| Forwardable | False | True |
-| **Globally Reachable** | **False** | **False** |
-| Reserved-by-Protocol | False | False |
+| Source | **BLANK in registry** | True |
+| Destination | **BLANK in registry** | True |
+| Forwardable | **BLANK in registry** | True |
+| **Globally Reachable** | **BLANK in registry** | **False** |
+| Reserved-by-Protocol | **BLANK in registry** | False |
+
+**Correction (2026-09-14, Fablefy review round 2, addressing a defect Fablefy independently
+found in this document's own registry-data table):** the parent row's five extended columns
+(Source/Destination/Forwardable/Globally Reachable/Reserved-by-Protocol) are genuinely blank in
+IANA's live registry HTML — not populated with `False` — confirmed by a raw-cell fetch of the
+same "Last Updated: 2025-10-09" page, and confirmed as an outlier: scanning the full 32-row
+table, `192.88.99.0/24` is the only entry with these columns blank; even far older entries
+(`0.0.0.0/8`, 1981; `10.0.0.0/8`, 1996) have them fully populated. This document's original
+Sept-11 draft, and this round's own §1 correction before Fablefy's review, both stated `False`
+for these cells — an unstated inference from RFC 7526's deprecation/termination semantics,
+presented as if directly read from the registry. That inference is reasonable (a formally
+deprecated, terminated allocation is not, in effect, meant to be globally reachable) but it is
+not the same claim as "the registry's Globally Reachable field says False for this row," which
+is what the original text asserted. **The document's core finding does not depend on the
+parent row's blank cells**: §2's reproduction and this section's more-specific-entry finding
+both rest on `192.88.99.2/32`, which *does* carry an explicit, registry-declared
+`Globally Reachable = False` — a real, directly-read field value Python's `is_global`
+contradicts, independent of how the parent row is characterized.
 
 **Registry field definition (2026-09-14, quoted from the registry page's own legend), per
 Council's SS108 requirement to establish exact field meanings:** "Globally Reachable" indicates
@@ -47,13 +65,19 @@ absence here means "not found by this search of the current page," not an indepe
 claim that IANA has never allocated any other sub-block, in any historical registry snapshot.
 
 RFC 7526 (published 2015) formally deprecated the 6to4 anycast relay mechanism the parent block
-was allocated for, and IANA's registry has recorded it with `Globally Reachable = False` since
-that termination date. Registry "Globally Reachable" is a distinct field from
-"Reserved-by-Protocol" or "Source"/"Destination"/"Forwardable" — none of which are set for the
-parent, meaning it is not classified as private, reserved, or protocol-special in the way
-`10.0.0.0/8` or `192.168.0.0/16` are. It occupies a narrower, specific category: publicly-
-allocated address space whose intended global-reachability use case has been formally
-deprecated. **This registry classification is not interchangeable with Python's
+was allocated for. **Correction (2026-09-14, per the table correction above): the registry does
+not populate a `Globally Reachable` field value for the parent row at all** — it is blank, not
+`False`. Treating the parent block as effectively non-globally-reachable is an inference from
+RFC 7526's deprecation/termination semantics, not a directly-read registry field value; the
+document's finding rests instead on the more-specific `192.88.99.2/32` entry, which does carry
+an explicit `Globally Reachable = False`. The parent row's other extended columns
+("Reserved-by-Protocol", "Source"/"Destination"/"Forwardable") are likewise blank rather than
+explicitly unset-`False`, meaning it is not classified as private, reserved, or protocol-special
+in the way `10.0.0.0/8` or `192.168.0.0/16` are — those blocks have their extended columns
+explicitly populated. This block occupies a narrower, specific category: publicly-allocated
+address space whose intended global-reachability use case has been formally deprecated, with a
+legacy registry row that predates the extended-column fields being populated for older entries.
+**This registry classification is not interchangeable with Python's
 `is_global`/`is_private` properties. Correction (2026-09-14, replacing this document's original
 "binary partition" characterization, per Council's SS108 finding of an internal inconsistency):**
 `is_global`/`is_private` are not a clean logical complement even within CPython's own
@@ -335,3 +359,27 @@ this corrected document and a new Council ruling. Per Council's SS108 condition 
 correction history rather than silently rewrite it, §§1/2/4's edits above are additive
 corrections layered onto the original text, following this document's own established
 convention from §7.
+
+## 9. Corrections (Fablefy review, session 2, 2026-09-14)
+
+Fablefy independently re-verified §8's four claimed corrections against live sources (re-fetched
+the IANA registry raw HTML directly, re-ran `repro_f040_6to4_classification.py` itself,
+independently fetched CPython PR #113179's actual diff and confirmed a dedicated `[3.12]`
+backport PR (#118177) exists, and independently confirmed Ubuntu 24.04's shipped Python via
+packages.ubuntu.com). Verdict: **NEEDS-FURTHER-CORRECTION** — three of the four gaps confirmed
+genuinely closed; the fourth (registry completeness) was found half-closed: the *enumeration*
+of more-specific entries was accurate and complete (scanned all 32 registry rows; `192.88.99.2/32`
+is the only one touching this block), but Fablefy found the parent row's table values in this
+document were wrong — stated as `False` when the live registry leaves those five columns
+genuinely blank, confirmed as an outlier against the other 31 rows (even 1981's `0.0.0.0/8` has
+them populated). Corrected above (§1's table and prose, and the RFC 7526 paragraph) rather than
+disputed — independently re-verified via a direct raw-cell fetch before applying the fix, which
+confirmed Fablefy's finding exactly. Fablefy separately assessed §4's reassessment triggers as
+substantive, not perfunctory, with one noted (non-blocking) weakness: none are backed by an
+automated check, only a future human's judgment — recorded here as a follow-on suggestion for
+Council's awareness, not a new gap requiring correction before this G0 gate.
+
+**This document's status remains unchanged: investigation/design only, no implementation
+authorized.** The core finding and Option A recommendation are unaffected by this correction —
+they rested on `192.88.99.2/32`'s explicit registry value throughout, not the parent row's now-
+corrected cells. Ready for Council's G0-gate ruling.
