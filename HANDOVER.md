@@ -11706,3 +11706,21 @@ Commission a fresh Independent Reviewer pass on round 5. If clean, submit to Cou
 2. Each Independent Reviewer invocation must be genuinely fresh (no inherited context) and receive no preferred verdict -- per Council's SS131 conditions.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS133 -- Second Independent Reviewer pass on F-041: NEEDS-CORRECTION; round 6 applied (`31a4a96`)
+
+**Written:** 2026-09-14, same session as SS132. Fresh Independent Reviewer session (no inherited context), instructed not to trust round 5's self-report, confirmed 5 of round 5's 6 corrections hold up against source, and found further defects: "twice per outer cycle" still unconditional in two spots; Test 6b needed an explicit `side_effect_free=False` precondition; round 5's own "no synchronous design can test this" claim was itself an overclaim; the `AuditLog`-durability point was still too broad (a real process-death window exists between dispatch and outcome-recording); §7 item 5 directly contradicted §8's already-recorded ruling; and a new finding — two existing `continuous_cycle.py` docstrings become inaccurate under this design and must be updated as in-scope work. All corrected (`31a4a96`).
+
+### Current locked decisions
+
+- F-041's G0 design (round 6, `31a4a96`) has all round-2 Independent Reviewer corrections applied. Status remains `WAITING_FOR_INDEPENDENT_REVIEW` pending a clean pass.
+
+### Next Authorized Work
+
+Commission a third Independent Reviewer pass on round 6. Findings have narrowed in each round (major structural issues -> six defects -> six smaller/more nuanced defects) -- if round 3 comes back clean or with only trivial issues, proceed to Council's actual G0-approval/implementation-authorization ruling.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Do not assume convergence -- each round must still be independently verified, not assumed clean because prior rounds found fewer issues.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
