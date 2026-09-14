@@ -11804,3 +11804,26 @@ Resubmit to Council: report all three prerequisites' status, including the hones
 2. The Layer 6 end-to-end-mission-test gap is real and pre-existing -- not introduced by, and not a blocker inherent to, F-041's own design; let Council decide whether it gates F-041 specifically.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS137 -- Council found SS135-SS136 evidence not independently verifiable; raw evidence now committed; resubmitting
+
+**Written:** 2026-09-14, same session as SS136. Council's ruling on the SS136 prerequisite report returned `NOT AUTHORIZED on the evidence verified in this review` -- not a rejection of the mechanism or a new defect, but an **evidence hold**: Council could not independently confirm (a) SS131's requirement that Independent Reviewer invocations/packets/results be recorded as evidence -- SS132-SS134 recorded only summaries, and (b) the raw hermetic-suite output behind SS136's reported figure. Council explicitly separated the Layer 6 gap (ruled a pre-existing, independent tracking item, not a blocker to F-041 specifically) from this evidence hold.
+
+### Remediation: raw evidence committed
+
+- All four Independent Reviewer rounds' full raw responses, verbatim, with invocation mechanism/role/subject-commit metadata: `campaigns/A5-advancement/reviews/independent-reviewer-round-{1,2,3,4}.md` (`e070bc5`).
+- A fresh hermetic-suite run's complete raw output (command, progress, warnings, final tally, exit code): `campaigns/A5-advancement/reviews/baseline_suite_run_20260914.log` (`2a21f8b`). Result unchanged: 1355 passed, 2 skipped, 0 failed, exit code 0.
+
+### Current locked decisions
+
+- The evidence hold's specific cause (unreviewable raw evidence) is now addressed with committed, independently-readable files. The Layer 6 gap remains open as a separate tracking item, not a blocker to F-041.
+
+### Next Authorized Work
+
+Resubmit to Council, pointing directly at the newly-committed evidence files, for the actual implementation-authorization ruling.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Going forward in this campaign, commit raw reviewer/evidence output as durable files at the time it's obtained, not only as HANDOVER.md summaries -- this round-trip was avoidable.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
