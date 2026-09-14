@@ -11686,3 +11686,23 @@ Commission the Independent Reviewer role (fresh Codex/`gpt-6-astra` session, fir
 2. The Independent Reviewer role must receive a genuinely firewalled packet -- no Director-authored verdict, no persuasive framing, matching Campaign Order §20 exactly.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS132 -- First Independent Reviewer pass on F-041: NEEDS-CORRECTION; round 5 applied (`24f7ff3`)
+
+**Written:** 2026-09-14, same session as SS131. Commissioned the newly-ruled Independent Reviewer role (fresh, firewalled `codex exec -m gpt-6-astra`, no inherited context, no preferred verdict) for F-041's G0 design (`8ddac3f`). Verdict: `NEEDS-CORRECTION`. Six real defect categories found, all corrected (`24f7ff3`): round-4's streak-isolation tests didn't actually prove zero durable touches; §4.2/§4.3 still contradicted each other on first-step checking; the "doesn't survive same-process retry" claim was independently found false (the outer `cycles` list does retain results within one process); §3/§4.3 kept re-presenting the already-Council-ruled cycle-granularity question as open; the outer-retry test's success criteria were underspecified; several minor precision fixes (a reversed parameter order, a nonexistent `result_hash` field, a mislabeled "in-flight" test, an overclaimed audit-durability point).
+
+Reviewer's own assessment: no contradiction found between the proposed mechanism and `A5_CONTRACT.md`; the core helper-and-loop approach does not need replacement.
+
+### Current locked decisions
+
+- F-041's G0 design (round 5, `24f7ff3`) has all Independent-Reviewer-required corrections applied. Status remains `WAITING_FOR_INDEPENDENT_REVIEW` pending a fresh pass confirming round 5 is clean.
+
+### Next Authorized Work
+
+Commission a fresh Independent Reviewer pass on round 5. If clean, submit to Council for the actual G0-approval/implementation-authorization ruling (a separate gate from the independent-review mechanism ruling).
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Each Independent Reviewer invocation must be genuinely fresh (no inherited context) and receive no preferred verdict -- per Council's SS131 conditions.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
