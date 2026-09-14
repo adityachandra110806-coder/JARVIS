@@ -11556,3 +11556,33 @@ None mandatory. F-011 §2b/§2c remain the other open item in this campaign's le
 2. F-040 is genuinely closed -- a future session doesn't need to re-litigate it absent new evidence of a regression or a newly-discovered gap.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS127 -- A5 Advancement Campaign opened; Phase 1 state reconstruction complete (F-041-F-044); submitting to Council for scoping
+
+**Written:** 2026-09-14, same session as SS106-SS126, new campaign. A "JARVIS A5 ADVANCEMENT CAMPAIGN ORDER" was received and committed verbatim to `campaigns/A5-advancement/CAMPAIGN_ORDER.md` (`91b2364`), with the same authority-model discrepancy the Tranche 1 Campaign Order previously raised recorded rather than resolved (see that file's own note and `campaigns/B2-tool-registry/HUMAN-PRINCIPAL-DEC-1.md`).
+
+### Phase 1 complete: no A5 code touched, investigation only
+
+Two parallel read-only investigations mapped the full A0-A5 pipeline against actual source. Key confirmations: the real production call chain (`continuous_cycle` -> `coordinator` -> `route_entrypoint.run_one_step()` -> `MissionRunner.run_step()`, identical to `/route`'s own path) is gated by all five H0 gates; `PlanSafety` enforcement point confirmed at `continuous_cycle.py`, before dispatch; structural (not merely conventional) exclusion of Tier-3/recovery actions from this path, since `coordinator.translate_plan_to_steps()` never sets `risk_tier` or `service`; `AuthorityEnvelope` is a frozen dataclass with no mutator API anywhere; zero self-authorization/autonomy-escalation pathways found anywhere in the pipeline. Real crash/restart evidence (genuine subprocess kills) and real concurrency evidence (genuine thread-barrier races and multi-process races) reproduced and confirmed clean (131 + 148 relevant tests passing, zero warnings).
+
+### Four new findings (F-041-F-044, full text in FINDINGS.md)
+
+- **F-041**: mid-mission A5 eligibility revocation is not rechecked between steps in `continuous_cycle.py`'s step-walk loop -- a real, previously-undocumented gap matching Campaign Order §11's exact ask. `WAITING_FOR_COUNCIL` on the intended contract.
+- **F-042**: `core/executor.py` (A3) is a second execution path with zero H0-gate coverage, currently unreachable from production but not structurally guarded against future accidental wiring. `WAITING_FOR_COUNCIL` on whether hardening is wanted.
+- **F-043**: no time-based eligibility cadence exists anywhere in A5 -- only content-based eligibility plus a consecutive-UNKNOWN streak counter. `WAITING_FOR_COUNCIL` on whether a clock-gated cadence was ever part of the intended design (Campaign Order §10 assumes one should exist without defining it).
+- **F-044**: `test_a5_gate.py`'s restart test is same-process simulation, not a real subprocess kill, unlike this repo's own established real-restart-test convention for A0/A1/A3. `OPEN`, ordinary-engineering test-hardening candidate, not an authority question.
+
+### Current locked decisions
+
+- Phase 1 (state reconstruction) is COMPLETE per Campaign Order §31. No A5 production code modified.
+- `REMEDIATION_STATE.md` updated with a new superseding checkpoint (`b807477`); the prior T1/T2-remediation checkpoint preserved as history underneath it.
+
+### Next Authorized Work
+
+Submit the Phase 1 state map, all four findings, and F-041/F-042/F-043's explicit framing questions to Council for a scoping ruling. No G0 work package may begin before that ruling, per Campaign Order §31's explicit checkpoint requirement.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Do not design a fix for F-041, F-042, or F-043 before Council's contract-clarification ruling -- per Campaign Order §11/§19, inventing the semantics of an ambiguous or possibly-nonexistent feature is exactly what's prohibited.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
