@@ -801,6 +801,7 @@ def _dispatch_future_hhmm(minutes_ahead: int = 120) -> str:
     return when.strftime("%H:%M")
 
 
+@pytest.mark.live
 def test_schedule_task_creates_real_task_then_check_task_exists_reflects_it(dispatcher):
     name = _unique_dispatch_task_name("create_check")
     try:
@@ -819,6 +820,7 @@ def test_schedule_task_creates_real_task_then_check_task_exists_reflects_it(disp
         dispatcher({"action": "unschedule_task", "args": {"task_name": name}})
 
 
+@pytest.mark.live
 def test_unschedule_task_removes_real_task(dispatcher):
     name = _unique_dispatch_task_name("unschedule")
     dispatcher({
@@ -835,6 +837,7 @@ def test_unschedule_task_removes_real_task(dispatcher):
     assert check["exists"] is False
 
 
+@pytest.mark.live
 def test_check_task_exists_false_for_task_never_created(dispatcher):
     name = _unique_dispatch_task_name("never_created")
     result = dispatcher({"action": "check_task_exists", "args": {"task_name": name}})
@@ -860,6 +863,7 @@ def test_schedule_task_requires_command(dispatcher):
         })
 
 
+@pytest.mark.live
 def test_schedule_task_propagates_real_past_time_rejection(dispatcher):
     # Real evidence that F-05's original past-time protection (scheduling.py)
     # still holds through the dispatcher wiring, not just standalone.

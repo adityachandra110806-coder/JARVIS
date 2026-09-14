@@ -21,9 +21,9 @@ step status correctly reflect whether the file content was actually
 correct* — i.e., is the report trustworthy — NOT "did the write nominally
 complete". Without verification, `write_file` always dispatches
 successfully regardless of content correctness, so the report is only
-right by chance. With the rule applied, an added `run_python` step
-re-reads and checks the content, so the reported status now tracks ground
-truth. This is measured by actually running both arms through the real
+right by chance. With the rule applied, an added bounded `read_file` step returns the actual content. The
+evidence evaluator compares that returned content to the expected value;
+it does not reclassify a successful read as a failed dispatch. This is measured by actually running both arms through the real
 gated pipeline many times, not asserted.
 """
 
@@ -45,7 +45,7 @@ WRONG_CONTENT = "the WRNG mission output\n"  # a plausible "planner typo" failur
 
 
 def _run_one_mission(rt, apply_verification: bool, rng: random.Random) -> bool:
-    """Returns True iff the mission's reported status matched ground truth."""
+    """Compare the observed mission result (including verification) to ground truth."""
     content_is_correct = rng.random() >= 0.30  # ~30% of missions produce a bad value
     content = CORRECT_CONTENT if content_is_correct else WRONG_CONTENT
 
@@ -62,25 +62,19 @@ def _run_one_mission(rt, apply_verification: bool, rng: random.Random) -> bool:
     if apply_verification:
         steps.append(
             {
-                "action": "run_python",
+                "action": "read_file",
                 "risk_tier": 1,
-                "description": "verify mission output (require_execution_verification)",
-                "side_effect_free": False,
-                "args": {
-                    "code": (
-                        "with open('output.txt') as f:\n"
-                        "    actual = f.read()\n"
-                        f"expected = {CORRECT_CONTENT!r}\n"
-                        "import sys\n"
-                        "sys.exit(0 if actual == expected else 1)\n"
-                    )
-                },
+                "description": "read mission output for verification",
+                "side_effect_free": True,
+                "args": {"path": "output.txt"},
             }
         )
 
     report = run_project(rt, steps)
     final_status = report.outcomes[-1].status
     reported_success = final_status == StepStatus.DISPATCHED
+    if apply_verification and reported_success:
+        reported_success = report.outcomes[-1].result["content"] == CORRECT_CONTENT
     return reported_success == content_is_correct
 
 

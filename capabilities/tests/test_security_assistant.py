@@ -22,9 +22,15 @@ def test_no_false_positive_on_short_benign_assignment(tmp_path):
     assert findings == []
 
 
-def test_real_interpreter_trace_invocation_against_this_repo():
+def test_real_interpreter_trace_invocation_against_this_repo(tmp_path):
     import os
+    import shutil
     repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    output = run_interpreter_trace(repo_root)
+    # Scan the current production source, not accumulated adversarial fixtures
+    # and historical worktrees under the developer's checkout.
+    for directory in ("core", "security", "infrastructure", "capabilities", "tools"):
+        shutil.copytree(os.path.join(repo_root, directory), tmp_path / directory,
+                        ignore=shutil.ignore_patterns("__pycache__", "tests"))
+    output = run_interpreter_trace(str(tmp_path))
     assert "CRITICAL" in output
-    assert "0" in output.split("CRITICAL:")[1].split()[0]
+    assert int(output.split("CRITICAL:")[1].split()[0]) == 0

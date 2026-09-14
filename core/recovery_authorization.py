@@ -41,6 +41,7 @@ Interaction with the rest of H0:
 from __future__ import annotations
 
 import time
+import threading
 from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
@@ -94,6 +95,7 @@ class RecoveryAuthorizer:
     radius: BlastRadius = field(default_factory=BlastRadius)
     clock: Callable[[], float] = time.time
     _events: Deque[Tuple[float, str]] = field(default_factory=deque)
+    _budget_lock: object = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
 
     @property
     def _pre_authorized_norm(self) -> Set[str]:
@@ -122,9 +124,13 @@ class RecoveryAuthorizer:
 
     @staticmethod
     def _norm(service: str) -> str:
-        return (service or "").strip().lower()
+        return (service or "").strip().lower().removesuffix(".service")
 
     def authorize(self, service: str) -> Authorization:
+        with self._budget_lock:
+            return self._authorize(service)
+
+    def _authorize(self, service: str) -> Authorization:
         now = self.clock()
         self._trim(now)
         # Normalize ONCE and compare everything against the normalized form.
@@ -135,7 +141,7 @@ class RecoveryAuthorizer:
         if not name:
             return Authorization(RecoveryVerdict.FORBIDDEN, 3, "empty service name", service)
 
-        if name in PERMANENT_DENY:
+        if name.split("@", 1)[0] in PERMANENT_DENY:
             return Authorization(
                 RecoveryVerdict.FORBIDDEN, 3,
                 f"{name} is on the permanent deny list: auto-recovery would destroy "
@@ -163,7 +169,7 @@ class RecoveryAuthorizer:
                     service,
                 )
 
-        distinct = {s for _, s in self._events}
+        distinct = {self._norm(s) for _, s in self._events}
         if name not in distinct and len(distinct) >= self.radius.max_distinct_services_per_window:
             return Authorization(
                 RecoveryVerdict.REQUIRES_APPROVAL, 3,
@@ -186,12 +192,29 @@ class RecoveryAuthorizer:
             "pre-authorized service, within blast radius", service,
         )
 
+    def reserve_recovery(self, service: str, *, require_auto: bool = True) -> Authorization:
+        """Atomically authorize and charge an attempt before dispatch.
+
+        Reservations remain charged if subsequent work fails or the process
+        dies. Human-approved recoveries may exceed the unattended limits, but
+        never the permanent deny list. Completion must not charge again.
+        """
+        with self._budget_lock:
+            authorization = self.authorize(service)
+            if authorization.verdict is RecoveryVerdict.FORBIDDEN:
+                return authorization
+            if require_auto and authorization.verdict is not RecoveryVerdict.AUTO_APPROVED:
+                return authorization
+            self.record_recovery(service)
+            return authorization
+
     def record_recovery(self, service: str) -> None:
         """Call on every attempt — including failed ones. A failed restart
         still consumed blast radius and still perturbed the system."""
-        now = self.clock()
-        self._trim(now)
-        self._events.append((now, self._norm(service)))
+        with self._budget_lock:
+            now = self.clock()
+            self._trim(now)
+            self._events.append((now, self._norm(service)))
 
     def _trim(self, now: float) -> None:
         cutoff = now - self.radius.window_seconds
@@ -201,6 +224,10 @@ class RecoveryAuthorizer:
     # ------------------------------------------------------------- reporting
 
     def state(self) -> Dict[str, object]:
+        with self._budget_lock:
+            return self._state()
+
+    def _state(self) -> Dict[str, object]:
         now = self.clock()
         self._trim(now)
         return {

@@ -20,6 +20,14 @@ class Objective:
     eligible: bool
     priority: Optional[int] = None
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.objective_id, str) or not self.objective_id.strip():
+            raise ValueError("objective_id must be a non-empty string")
+        if type(self.eligible) is not bool:
+            raise ValueError("eligible must be a JSON boolean")
+        if self.priority is not None and type(self.priority) is not int:
+            raise ValueError("priority must be an integer or null")
+
 
 class SelectionOutcome(str, Enum):
     SELECT = "select"
@@ -38,7 +46,12 @@ def load_objectives(path: str) -> List[Objective]:
     """Read the Director-owned authority source without treating it as mutable state."""
     with open(path, encoding="utf-8") as stream:
         document = json.load(stream)
-    return [Objective(**entry) for entry in document["objectives"]]
+    if not isinstance(document, dict) or not isinstance(document.get("objectives"), list):
+        raise ValueError("objectives must be a list")
+    objectives = [Objective(**entry) for entry in document["objectives"]]
+    if len({obj.objective_id for obj in objectives}) != len(objectives):
+        raise ValueError("duplicate objective_id in authority source")
+    return objectives
 
 
 def select_candidate(objectives: List[Objective], already_claimed: Set[str]) -> Selection:

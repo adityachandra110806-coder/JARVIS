@@ -1,0 +1,337 @@
+"""Regression evidence for the September 11 review; no external services."""
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import urllib.error
+import urllib.request
+
+import pytest
+
+from core.audit_log import AuditLog
+from core.campaign_state import CampaignStateStore
+from core.recovery_authorization import BlastRadius, RecoveryAuthorizer, RecoveryVerdict
+from core.persistent_recovery_authorizer import PersistentRecoveryAuthorizer
+from core.route_entrypoint import FixedApprover, approval_digest
+from core.objective_selector import load_objectives
+
+
+@pytest.mark.parametrize("value", ["false", "deny", 1, [True], {"yes": True}, None, False])
+def test_only_literal_true_can_approve(value):
+    step = {"step_id": "s1", "action": "delete_file", "args": {"path": "one"}}
+    approver = FixedApprover(value, "decision", "s1", 0, "operator", mission_id="mission",
+                             content_digest=approval_digest("mission", 0, step))
+    assert approver(step, [])[0] is False
+
+
+def test_approval_cannot_follow_changed_content_or_mission():
+    step = {"step_id": "s1", "action": "delete_file", "args": {"path": "one"}}
+    digest = approval_digest("mission", 0, step)
+    approver = FixedApprover(True, "yes", "s1", 0, "operator", mission_id="mission", content_digest=digest)
+    assert approver(step, [])[0] is True
+    assert approver({**step, "args": {"path": "two"}}, [])[0] is False
+    other = FixedApprover(True, "yes", "s1", 0, "operator", mission_id="other", content_digest=digest)
+    assert other(step, [])[0] is False
+    legacy = FixedApprover(True, "yes", "s1", 0, "operator")
+    assert legacy(step, [])[0] is False
+
+
+@pytest.mark.parametrize("service", ["postgresql.service", "jarvis.service", "vault.service", "postgresql@main.service"])
+def test_service_units_cannot_escape_permanent_denial(service):
+    auth = RecoveryAuthorizer(pre_authorized={service})
+    assert auth.authorize(service).verdict is RecoveryVerdict.FORBIDDEN
+    assert auth.reserve_recovery(service, require_auto=False).verdict is RecoveryVerdict.FORBIDDEN
+    assert auth.state()["recoveries_in_window"] == 0
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, None, [], {}])
+def test_objective_source_rejects_non_boolean_eligibility(tmp_path, value):
+    path = tmp_path / "objectives.json"
+    path.write_text(json.dumps({"objectives": [{"objective_id": "one", "eligible": value}]}))
+    with pytest.raises(ValueError, match="boolean"):
+        load_objectives(str(path))
+
+
+def test_malformed_eligibility_withholds_a_previously_claimed_objective(tmp_path):
+    from core.a5_gate import evaluate_cycle, A5GateVerdict
+    from core.decision_ledger import DecisionLedger
+    ledger = DecisionLedger(str(tmp_path / "decisions.db"))
+    cs = CampaignStateStore(str(tmp_path / "campaign.db"))
+    source = tmp_path / "objectives.json"
+    source.write_text('{"objectives": [{"objective_id": "one", "eligible": "false"}]}')
+    try:
+        claim = ledger.propose("a1-claim:one", {"objective_id": "one"})
+        ledger.commit(claim.decision_key)
+        assert evaluate_cycle(ledger, cs, "one", str(source)).verdict is A5GateVerdict.WITHHELD
+    finally:
+        ledger.close()
+        cs.close()
+
+
+@pytest.mark.parametrize("timeout", [True, float("nan"), float("inf")])
+def test_invalid_fetch_timeouts_are_rejected_before_network(timeout):
+    from capabilities.research import fetch_and_extract, ResearchError
+    with pytest.raises(ResearchError, match="timeout"):
+        fetch_and_extract("http://example.invalid", timeout=timeout)
+
+
+def test_scheduler_rejects_past_time_without_calling_os(monkeypatch):
+    from capabilities import scheduling
+    import datetime
+    class Clock(datetime.datetime):
+        @classmethod
+        def now(cls):
+            return cls(2026, 9, 11, 12, 0)
+    monkeypatch.setattr(scheduling.datetime, "datetime", Clock)
+    monkeypatch.setattr(scheduling.subprocess, "run", lambda *a, **k: pytest.fail("OS scheduler must not be called"))
+    with pytest.raises(scheduling.SchedulingError, match="not in the future"):
+        scheduling.create_one_shot_task("test", "test-command", "11:59")
+
+
+def test_sync_refuses_startup_without_a_token(monkeypatch):
+    from capabilities.cross_device_sync import _make_handler, SyncError
+    monkeypatch.delenv("JARVIS_SYNC_TOKEN", raising=False)
+    with pytest.raises(SyncError, match="TOKEN"):
+        _make_handler({}, threading.Lock())
+
+
+def test_sync_does_not_forward_credentials_on_redirect():
+    from capabilities.cross_device_sync import pull_state, SyncError
+    requests = []
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", "/different-destination")
+            self.end_headers()
+        def log_message(self, *args):
+            pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        with pytest.raises(SyncError, match="redirect"):
+            pull_state(f"http://127.0.0.1:{server.server_port}", token="x" * 32)
+        assert requests == ["/state"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)
+
+
+def test_recovery_budget_survives_process_death_before_dispatch(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+    db_path = str(tmp_path / "crash-budget.db")
+    script = """
+import os, sys
+from core.campaign_state import CampaignStateStore
+from core.persistent_recovery_authorizer import PersistentRecoveryAuthorizer
+from core.recovery_authorization import BlastRadius, RecoveryVerdict
+cs = CampaignStateStore(sys.argv[1])
+auth = PersistentRecoveryAuthorizer(cs, 'global', pre_authorized={'alpha', 'beta'},
+    radius=BlastRadius(max_total_recoveries_per_window=1))
+assert auth.reserve_recovery('alpha').verdict is RecoveryVerdict.AUTO_APPROVED
+os._exit(0)
+"""
+    subprocess.run([sys.executable, "-c", script, db_path],
+                   cwd=str(Path(__file__).resolve().parents[1]), check=True, timeout=15)
+    cs = CampaignStateStore(db_path)
+    try:
+        auth = PersistentRecoveryAuthorizer(cs, "global", pre_authorized={"alpha", "beta"},
+            radius=BlastRadius(max_total_recoveries_per_window=1))
+        assert auth.reserve_recovery("beta").verdict is RecoveryVerdict.REQUIRES_APPROVAL
+        assert len(cs.read("global").payload["events"]) == 1
+    finally:
+        cs.close()
+
+
+def test_omitted_resource_does_not_escape_explicit_byte_limit(tmp_path):
+    from core.executor import execute_plan, ExecutionOutcome, SANDBOX_RESOURCE_NAME
+    from core.idempotency import IdempotencyLedger
+    from tests.test_a3_bounded_execution import _custom_case
+    envelope, state, plan = _custom_case("output.txt")
+    envelope = replace(envelope, resource_limits=((SANDBOX_RESOURCE_NAME, 1),))
+    sandbox = tmp_path / "sandbox"
+    sandbox.mkdir()
+    ledger = IdempotencyLedger(str(tmp_path / "ledger.db"))
+    try:
+        result = execute_plan(ledger, "run", plan.objective_id, envelope, state, plan, str(sandbox))
+        assert result.outcome is ExecutionOutcome.REJECTED
+        assert list(sandbox.iterdir()) == []
+    finally:
+        ledger.close()
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_two_services_cannot_reserve_the_same_global_allowance(tmp_path, persistent):
+    db = str(tmp_path / "budget.db")
+    CampaignStateStore(db).close()
+    radius = BlastRadius(max_distinct_services_per_window=1, max_total_recoveries_per_window=1)
+    shared = RecoveryAuthorizer(pre_authorized={"alpha", "beta"}, radius=radius)
+    barrier = threading.Barrier(2, timeout=5)
+
+    def reserve(service):
+        cs = CampaignStateStore(db) if persistent else None
+        auth = PersistentRecoveryAuthorizer(cs, "global", pre_authorized={"alpha", "beta"}, radius=radius) if cs else shared
+        try:
+            barrier.wait()
+            return auth.reserve_recovery(service).verdict
+        finally:
+            if cs:
+                cs.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(reserve, ["alpha", "beta"]))
+    assert results.count(RecoveryVerdict.AUTO_APPROVED) == 1
+    assert results.count(RecoveryVerdict.REQUIRES_APPROVAL) == 1
+    if persistent:
+        cs = CampaignStateStore(db)
+        try:
+            restarted = PersistentRecoveryAuthorizer(cs, "global", pre_authorized={"alpha", "beta"}, radius=radius)
+            assert restarted.authorize("alpha").verdict is RecoveryVerdict.REQUIRES_APPROVAL
+            assert len(cs.read("global").payload["events"]) == 1
+        finally:
+            cs.close()
+
+
+def test_audit_verification_waits_for_checkpoint_and_database_commit(tmp_path):
+    writer = AuditLog(str(tmp_path / "audit.db"))
+    checkpoint_written = threading.Event()
+    release_writer = threading.Event()
+    verifier_started = threading.Event()
+    original = writer._append_checkpoint
+
+    def pause(*args):
+        original(*args)
+        checkpoint_written.set()
+        assert release_writer.wait(5)
+
+    writer._append_checkpoint = pause
+
+    def append():
+        try:
+            writer.record_intent("test", "operator", "probe", {})
+        finally:
+            writer.close()
+
+    def verify():
+        reader = AuditLog(writer.db_path)
+        try:
+            verifier_started.set()
+            return reader.verify_chain()
+        finally:
+            reader.close()
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            writing = pool.submit(append)
+            assert checkpoint_written.wait(5)
+            checking = pool.submit(verify)
+            assert verifier_started.wait(5)
+            try:
+                time.sleep(0.1)
+                assert not checking.done(), "verification observed the uncommitted checkpoint"
+            finally:
+                release_writer.set()
+            writing.result(timeout=5)
+            assert checking.result(timeout=5)["intact"] is True
+    finally:
+        release_writer.set()
+        writer.close()
+
+
+def test_unschedule_only_accepts_tasks_created_by_this_dispatcher(tmp_path, monkeypatch):
+    from capabilities import local_dispatcher as module
+    app = tmp_path / "app"
+    work = app / "workspace"
+    work.mkdir(parents=True)
+    dispatcher = module.LocalDispatcher(str(work), str(app), str(tmp_path / "memory.db"), "test")
+    tasks = {"unrelated"}
+    deleted = []
+    monkeypatch.setattr(module, "task_exists", lambda name: name in tasks)
+    monkeypatch.setattr(module, "create_one_shot_task", lambda name, *args: tasks.add(name))
+    monkeypatch.setattr(module, "delete_task", lambda name: deleted.append(name))
+    for name in ("unrelated", "*", "missing"):
+        with pytest.raises(module.LocalDispatchError):
+            dispatcher({"action": "unschedule_task", "args": {"task_name": name}})
+    assert deleted == []
+    dispatcher({"action": "schedule_task", "args": {"task_name": "owned", "command": "test", "start_time_hhmm": "23:59"}})
+    dispatcher({"action": "unschedule_task", "args": {"task_name": "owned"}})
+    assert deleted == ["owned"]
+
+
+def test_sync_requires_authentication_for_reads_and_writes():
+    from capabilities.cross_device_sync import _make_handler, pull_state, push_state
+    token = "test-token-" + "x" * 32
+    state = {"counter": 0}
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(state, threading.Lock(), token))
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    try:
+        for body in (None, b'{"counter": 999}'):
+            request = urllib.request.Request(url + "/state", data=body)
+            with pytest.raises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(request, timeout=2)
+            assert error.value.code == 401
+        assert state["counter"] == 0
+        assert pull_state(url, token=token)["counter"] == 0
+        assert push_state(url, {"counter": 1}, token=token)["counter"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)
+
+
+def test_video_exact_frame_limit_is_accepted(tmp_path):
+    from capabilities.video_understanding import synthesize_test_video, analyze_video, VideoUnderstandingError
+    path = str(tmp_path / "motion.mp4")
+    synthesize_test_video(path, n_frames=3)
+    assert analyze_video(path, max_frames=3).frame_count == 3
+    with pytest.raises(VideoUnderstandingError, match="max_frames"):
+        analyze_video(path, max_frames=2)
+
+
+@pytest.mark.parametrize("mode", ["headers", "redirects", "empty"])
+def test_total_fetch_timeout_includes_headers_redirects_and_empty_response(mode):
+    from capabilities.research import fetch_and_extract, ResearchError
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            try:
+                if mode == "headers":
+                    for part in (b"HTTP/1.0 200 OK\r\n", b"X-Slow: a", b"a", b"a", b"a", b"\r\n\r\n"):
+                        self.wfile.write(part)
+                        self.wfile.flush()
+                        time.sleep(0.15)
+                elif mode == "redirects":
+                    time.sleep(0.15)
+                    self.send_response(302)
+                    self.send_header("Location", self.path + "x")
+                    self.end_headers()
+                else:
+                    time.sleep(0.7)
+                    self.send_response(200)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        started = time.monotonic()
+        with pytest.raises(ResearchError):
+            fetch_and_extract(f"http://127.0.0.1:{server.server_port}/", timeout=0.4, allow_private_networks=True)
+        assert time.monotonic() - started < 0.9
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)

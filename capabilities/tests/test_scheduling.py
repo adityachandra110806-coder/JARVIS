@@ -1,4 +1,4 @@
-"""Real, hermetic tests for capabilities/scheduling.py against the actual
+"""Real, opt-in integration tests for capabilities/scheduling.py against the actual
 Windows Task Scheduler (`schtasks.exe`) — no mocking of the OS scheduler.
 
 Scope: this module's own contract is create/query/delete against the real
@@ -55,6 +55,7 @@ def _unique_task_name(label: str) -> str:
 # Positive: real create -> real query -> real delete round trip
 # ---------------------------------------------------------------------------
 
+@pytest.mark.live
 def test_create_then_task_exists_true():
     name = _unique_task_name("create_exists")
     assert task_exists(name) is False, "task name must not already exist before create"
@@ -65,6 +66,7 @@ def test_create_then_task_exists_true():
         delete_task(name)
 
 
+@pytest.mark.live
 def test_delete_removes_task_from_real_scheduler():
     name = _unique_task_name("delete_removes")
     create_one_shot_task(name, "cmd.exe /c exit", _future_hhmm())
@@ -73,6 +75,7 @@ def test_delete_removes_task_from_real_scheduler():
     assert task_exists(name) is False
 
 
+@pytest.mark.live
 def test_create_accepts_task_name_with_spaces():
     name = f"Jarvis Test Spaced {uuid.uuid4().hex[:8]}"
     try:
@@ -86,11 +89,13 @@ def test_create_accepts_task_name_with_spaces():
 # Negative / boundary: real scheduler rejects malformed input
 # ---------------------------------------------------------------------------
 
+@pytest.mark.live
 def test_task_exists_false_for_task_that_was_never_created():
     name = _unique_task_name("never_created")
     assert task_exists(name) is False
 
 
+@pytest.mark.live
 def test_create_with_malformed_time_raises_schedulingerror():
     name = _unique_task_name("bad_time")
     with pytest.raises(SchedulingError):
@@ -99,6 +104,7 @@ def test_create_with_malformed_time_raises_schedulingerror():
     assert task_exists(name) is False
 
 
+@pytest.mark.live
 def test_create_with_empty_time_raises_schedulingerror():
     name = _unique_task_name("empty_time")
     with pytest.raises(SchedulingError):
@@ -106,6 +112,7 @@ def test_create_with_empty_time_raises_schedulingerror():
     assert task_exists(name) is False
 
 
+@pytest.mark.live
 def test_schedulingerror_message_includes_schtasks_diagnostic():
     # Use a task name schtasks itself rejects (contains a real forbidden
     # character) so this exercises the real subprocess-diagnostic wrapping
@@ -123,6 +130,7 @@ def test_schedulingerror_message_includes_schtasks_diagnostic():
 # reaching the real OS call.
 # ---------------------------------------------------------------------------
 
+@pytest.mark.live
 def test_create_with_past_time_raises_schedulingerror_before_calling_schtasks():
     # Landed from a real mutation-testing pass (C9-SCHEDULING-1.0 contract
     # review, F-C9-3): the original version of this test was not
@@ -198,6 +206,7 @@ def test_task_exists_with_non_str_task_name_raises_schedulingerror():
         task_exists(None)
 
 
+@pytest.mark.live
 def test_delete_of_nonexistent_task_does_not_raise():
     # Real, current, intentional contract: deleting a task that never
     # existed is a no-op, not an error. delete_task() distinguishes this
@@ -235,6 +244,7 @@ def test_delete_task_genuine_failure_raises_schedulingerror(monkeypatch):
 # State / idempotency-adjacent: re-create with the same name uses /f (force)
 # ---------------------------------------------------------------------------
 
+@pytest.mark.live
 def test_recreate_same_task_name_overwrites_via_force_flag():
     name = _unique_task_name("recreate")
     try:

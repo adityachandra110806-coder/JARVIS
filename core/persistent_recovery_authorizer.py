@@ -74,13 +74,18 @@ contention").
 
 from __future__ import annotations
 
+# September 11 remediation adds reserve_recovery(): admission now durably
+# charges the window before dispatch. The historical design notes above
+# describe the former completion-only accounting API, which remains available
+# to callers recording previously performed attempts.
+
 import random
 import time
 from collections import deque
 from typing import Optional
 
 from core.campaign_state import CampaignStateStore
-from core.recovery_authorization import Authorization, RecoveryAuthorizer
+from core.recovery_authorization import Authorization, RecoveryAuthorizer, RecoveryVerdict
 
 MAX_RETRIES = 48
 _BASE_BACKOFF_SECONDS = 0.01
@@ -194,4 +199,35 @@ class PersistentRecoveryAuthorizer(RecoveryAuthorizer):
             time.sleep(backoff * random.uniform(0.5, 1.0))
         raise RecordRecoveryRetryExhausted(
             f"record_recovery: exhausted {MAX_RETRIES} CAS retries for service={service!r}"
+        )
+
+    def reserve_recovery(self, service: str, *, require_auto: bool = True) -> Authorization:
+        """Compare-and-swap the decision and budget charge as one admission.
+
+        The shared event is durable before dispatch, including across process
+        death. A losing caller must recompute authorization from fresh state.
+        """
+        for attempt in range(MAX_RETRIES):
+            generation = self._refresh()
+            now = time.time()
+            snapshot = RecoveryAuthorizer(
+                pre_authorized=self.pre_authorized, radius=self.radius,
+                clock=lambda: now, _events=deque(self._events),
+            )
+            authorization = snapshot.authorize(service)
+            if authorization.verdict is RecoveryVerdict.FORBIDDEN:
+                return authorization
+            if require_auto and authorization.verdict is not RecoveryVerdict.AUTO_APPROVED:
+                return authorization
+            snapshot.record_recovery(service)
+            events = [{"ts": ts, "service": self._norm(s)} for ts, s in snapshot._events]
+            if self._cs.transition(
+                self._resource_key, generation, "active", "active", {"events": events},
+            ) is not None:
+                self._events = snapshot._events
+                return authorization
+            backoff = min(_MAX_BACKOFF_SECONDS, _BASE_BACKOFF_SECONDS * (2 ** attempt))
+            time.sleep(backoff * random.uniform(0.5, 1.0))
+        raise RecordRecoveryRetryExhausted(
+            f"reserve_recovery: exhausted {MAX_RETRIES} CAS retries for service={service!r}"
         )

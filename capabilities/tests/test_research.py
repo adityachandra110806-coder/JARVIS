@@ -322,7 +322,9 @@ def test_actual_socket_consumes_validated_endpoint(monkeypatch, family, ip):
     monkeypatch.setattr(socket, "create_connection", lambda *a, **kw: pytest.fail("unpinned connect"))
     with pytest.raises(ResearchError, match="instrumented stop"):
         fetch_and_extract("http://pin.example.invalid:8123", timeout=1.25)
-    assert calls == [(family, socket.SOCK_STREAM), 1.25, answer[4], "closed"]
+    assert calls[0] == (family, socket.SOCK_STREAM)
+    assert all(0 < timeout <= 1.25 for timeout in calls[1:-2])
+    assert calls[-2:] == [answer[4], "closed"]
     assert lookups == [("pin.example.invalid", 8123)]
 
 

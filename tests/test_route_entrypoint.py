@@ -42,7 +42,7 @@ from core.persistent_recovery_authorizer import (
 )
 from core.recovery_authorization import RecoveryAuthorizer
 from core.route_entrypoint import (
-    FixedApprover, build_dispatcher, build_recovery_authorizer, main, run_one_step,
+    FixedApprover, approval_digest, build_dispatcher, build_recovery_authorizer, main, run_one_step,
 )
 from infrastructure.guards import ProbeOutcome
 from infrastructure.persistent_guards import RECOVERY_CLAIM_STATE_FILENAME, write_heartbeat
@@ -176,6 +176,10 @@ def base_payload(fake_codex_bin, **overrides):
         "dispatcher": {"codex_bin": fake_codex_bin, "timeout_seconds": 10.0},
     }
     payload.update(overrides)
+    if payload.get("approval"):
+        payload["approval"].setdefault("content_digest", approval_digest(
+            payload["mission_id"], payload["index"], payload["step"],
+        ))
     return payload
 
 
@@ -507,12 +511,25 @@ def test_next_index_matches_public_helper(rt, env, fake_codex_bin):
 
 # ------------------------------------------------------------------ FixedApprover / build_dispatcher
 
+@pytest.mark.parametrize("approved", ["false", "deny", 1, [True]])
+def test_route_refuses_non_boolean_approval(rt, env, fake_codex_bin, approved):
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    payload = base_payload(fake_codex_bin, step={
+        "step_id": "s1", "action": "hello", "risk_tier": 3, "side_effect_free": False,
+    }, approval={"approved": approved, "note": "invalid", "step_id": "s1"})
+    result = run_one_step(payload, rt=rt)
+    assert result["status"] == "denied"
+
 def test_fixed_approver_returns_exactly_the_precomputed_decision_when_step_id_matches():
-    approver = FixedApprover(True, "human said yes", "s1", 0, "alice@example.com")
+    binding = {"mission_id": TEST_MISSION_ID, "content_digest": approval_digest(
+        TEST_MISSION_ID, 0, {"action": "x", "step_id": "s1"},
+    )}
+    approver = FixedApprover(True, "human said yes", "s1", 0, "alice@example.com", **binding)
     assert approver({"action": "x", "step_id": "s1"}, ["reason"]) == (
         True, "human said yes", "alice@example.com"
     )
-    approver2 = FixedApprover(False, "human said no", "s1", 0, "alice@example.com")
+    approver2 = FixedApprover(False, "human said no", "s1", 0, "alice@example.com", **binding)
     assert approver2({"action": "x", "step_id": "s1"}, ["reason"]) == (
         False, "human said no", "alice@example.com"
     )

@@ -112,8 +112,20 @@ class CampaignStateStore:
     def __init__(self, db_path: str = "jarvis_campaign_state.db"):
         self.db_path = db_path
         self.conn = sqlite3.connect(db_path, isolation_level=None, timeout=30.0)
-        self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.executescript(SCHEMA)
+        try:
+            for attempt in range(6):
+                try:
+                    self.conn.execute("PRAGMA journal_mode=WAL")
+                    self.conn.executescript(SCHEMA)
+                    break
+                except sqlite3.OperationalError as exc:
+                    if (getattr(exc, "sqlite_errorcode", None) not in
+                            (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or attempt == 5):
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
+        except BaseException:
+            self.conn.close()
+            raise
 
     # ------------------------------------------------------------ create
 

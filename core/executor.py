@@ -205,6 +205,13 @@ def execute_plan(
     if step.means != SANDBOX_WRITE_MEANS:
         return ExecutionResult(ExecutionOutcome.REJECTED, "unrecognized/unauthorized means")
 
+    byte_limit = envelope.resource_limit(SANDBOX_RESOURCE_NAME)
+    if byte_limit is not None and not (0 <= len(_EXPECTED_PAYLOAD) <= byte_limit):
+        return ExecutionResult(
+            ExecutionOutcome.REJECTED,
+            "fixed sandbox payload exceeds the bytes_written authority limit",
+        )
+
     target_path = _resolve_sandbox_target(
         sandbox_root,
         step.scope_target,

@@ -73,6 +73,7 @@ Payload (stdin, one JSON object)
       "step": {...},                  # the Step dict, exactly as validated
       "approval": {
         "approved": bool, "note": str, "principal": str | null,
+        "content_digest": str,       # approval_digest(mission_id, index, reviewed_step)
         "step_id": str                # REQUIRED — the canonical
                                        #   step_id_for() value of the step
                                        #   this approval was actually
@@ -204,6 +205,20 @@ from infrastructure.persistent_guards import (
 )
 
 
+def approval_digest(mission_id: str, index: int, step: Step) -> str:
+    """Compute before asking the human; carry this digest with their answer.
+
+    This binds the reviewed JSON content and mission, not just a reusable ID.
+    It is not a signature: the caller remains responsible for real consent.
+    """
+    import hashlib
+    content = json.dumps(
+        {"mission_id": mission_id, "index": index, "step": step},
+        sort_keys=True, separators=(",", ":"), allow_nan=False,
+    )
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
 class FixedApprover:
     """An `Approver` backed by a single, pre-obtained human decision, bound
     to the specific step it was obtained for.
@@ -239,6 +254,10 @@ class FixedApprover:
     `MissionRunner` can normalize it, record it as the approval actor, and bind
     it into the approval digest. `None` is intentional and becomes the explicit
     `UNKNOWN` marker; this adapter never fabricates a human identity.
+
+    The caller must also compute `approval_digest(mission_id, index, step)`
+    BEFORE asking the human, and carry that value as `content_digest`.
+    Legacy ID-only approvals are refused: IDs do not identify action content.
     """
 
     def __init__(
@@ -248,12 +267,17 @@ class FixedApprover:
         bound_step_id: Optional[str],
         index: int,
         approving_principal: Optional[str],
+        *,
+        mission_id: str = "",
+        content_digest: Optional[str] = None,
     ) -> None:
-        self._approved = bool(approved)
+        self._approved = approved is True
         self._note = str(note)
         self._bound_step_id = bound_step_id
         self._index = index
         self._approving_principal = approving_principal
+        self._mission_id = mission_id
+        self._content_digest = content_digest
 
     def __call__(self, step: Step, reasons):
         actual_step_id = step_id_for(step, self._index)
@@ -264,6 +288,9 @@ class FixedApprover:
                 f"dispatched resolves to step_id={actual_step_id!r}. "
                 f"Refusing rather than trusting the caller."
             ), self._approving_principal
+        if (not self._mission_id or not self._content_digest
+                or self._content_digest != approval_digest(self._mission_id, self._index, step)):
+            return False, "approval content digest missing or mismatched", self._approving_principal
         return self._approved, self._note, self._approving_principal
 
 
@@ -452,6 +479,7 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
         FixedApprover(
             approval["approved"], approval.get("note", ""),
             approval.get("step_id"), index, approval.get("principal"),
+            mission_id=mission_id, content_digest=approval.get("content_digest"),
         )
         if approval else None
     )

@@ -20,6 +20,7 @@ from capabilities.demo_harness import (
 )
 
 
+@pytest.mark.live
 def test_main_completes_and_cleans_up_its_own_temp_root(monkeypatch):
     # Landed after a real, reproduced defect (found in a later
     # capability-permanence review): AuditLog's cached WAL-mode sqlite3
@@ -78,7 +79,7 @@ def test_autonomous_project_composition_stops_at_the_failing_step():
             },
             {
                 "action": "run_python",
-                "risk_tier": 1,
+                "risk_tier": 3,
                 "description": "deliberately failing step",
                 "side_effect_free": False,
                 "args": {"code": "raise RuntimeError('deliberate failure')"},
@@ -91,7 +92,7 @@ def test_autonomous_project_composition_stops_at_the_failing_step():
                 "args": {"path": "report.txt"},
             },
         ]
-        report = run_project(rt, steps)
+        report = run_project(rt, steps, approver=lambda step, reasons: (True, "test-authored action", "test-operator"))
         assert len(report.outcomes) == 2, (
             "the third step (read_file) must never be dispatched once the "
             "second step fails unhandled — MissionRunner's documented "
@@ -182,14 +183,13 @@ def test_web_fetch_real_fetch_dispatches_successfully_through_missionrunner():
         shutil.rmtree(root, ignore_errors=True)
 
 
+@pytest.mark.live
 def test_schedule_task_step_produces_real_authorization_and_audit_rows():
     """C9 structural gap resolution: schedule_task now goes through real
     MissionRunner Authorization/Audit, same as web_fetch (F-C6-1).
-    `risk_tier: 1` here is a neutral placeholder to exercise the wiring —
-    the actual Tier classification is HUMAN_DECISION_REQUIRED (F-C9-6, see
-    C9-SCHEDULING-1.0.md and demo_harness.py's demo_scheduling_dispatches_
-    and_cleans_up docstring). Real OS calls; cleaned up in finally
-    regardless of outcome."""
+    Uses the registered Tier 3 and explicit consent for the test-authored
+    action. This opt-in test creates a real OS task; cleanup is performed
+    directly by the test operator, outside a new dispatcher session."""
     import datetime
     import uuid
 
@@ -205,7 +205,7 @@ def test_schedule_task_step_produces_real_authorization_and_audit_rows():
         rt = build_throwaway_runtime(root)
         steps = [{
             "action": "schedule_task",
-            "risk_tier": 1,
+            "risk_tier": 3,
             "description": "real scheduled task",
             "side_effect_free": False,
             "args": {
@@ -214,7 +214,7 @@ def test_schedule_task_step_produces_real_authorization_and_audit_rows():
                 "start_time_hhmm": start_time_hhmm,
             },
         }]
-        report = run_project(rt, steps)
+        report = run_project(rt, steps, approver=lambda step, reasons: (True, "test-authored action", "test-operator"))
         outcome = report.outcomes[0]
         assert outcome.status.value == "dispatched", outcome
         rows = rt.audit.conn.execute(
@@ -227,15 +227,9 @@ def test_schedule_task_step_produces_real_authorization_and_audit_rows():
         assert "authorization" in phases
         assert "outcome" in phases
     finally:
-        cleanup_steps = [{
-            "action": "unschedule_task",
-            "risk_tier": 1,
-            "description": "cleanup",
-            "side_effect_free": False,
-            "args": {"task_name": task_name},
-        }]
         if rt is not None:
-            run_project(rt, cleanup_steps)
+            from capabilities.scheduling import delete_task
+            delete_task(task_name)
             try:
                 rt.audit.close()
             except Exception:

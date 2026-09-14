@@ -93,7 +93,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import threading
 from typing import Any, Dict, Mapping
 
 from core.mission_runner import Step
@@ -272,6 +273,8 @@ class LocalDispatcher:
     memory_namespace: str
     timeout_seconds: float = 30.0
     max_file_bytes: int = _DEFAULT_MAX_FILE_BYTES
+    _owned_tasks: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
+    _task_lock: Any = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.max_file_bytes is None or self.max_file_bytes <= 0:
@@ -616,12 +619,16 @@ class LocalDispatcher:
                         "LocalDispatcher: unschedule_task requires "
                         "args.task_name (non-empty str)"
                     )
-                try:
-                    delete_task(task_name)
-                except SchedulingError as exc:
-                    raise LocalDispatchError(
-                        f"LocalDispatcher: unschedule_task failed: {exc}"
-                    ) from exc
+                with self._task_lock:
+                    if task_name not in self._owned_tasks or any(c in task_name for c in "*?"):
+                        raise LocalDispatchError("task was not created by this dispatcher session")
+                    try:
+                        delete_task(task_name)
+                    except SchedulingError as exc:
+                        raise LocalDispatchError(
+                            f"LocalDispatcher: unschedule_task failed: {exc}"
+                        ) from exc
+                    self._owned_tasks.remove(task_name)
                 return {"task_name": task_name, "deleted": True}
             # action == "schedule_task"
             task_name = sched_args.get("task_name")
@@ -642,12 +649,18 @@ class LocalDispatcher:
                     "LocalDispatcher: schedule_task requires "
                     "args.start_time_hhmm (non-empty str)"
                 )
-            try:
-                create_one_shot_task(task_name, command, start_time_hhmm)
-            except SchedulingError as exc:
-                raise LocalDispatchError(
-                    f"LocalDispatcher: schedule_task failed: {exc}"
-                ) from exc
+            if any(c in task_name for c in "*?"):
+                raise LocalDispatchError("wildcard task names are forbidden")
+            with self._task_lock:
+                try:
+                    if task_name not in self._owned_tasks and task_exists(task_name):
+                        raise LocalDispatchError("refusing to overwrite a task owned by another session")
+                    create_one_shot_task(task_name, command, start_time_hhmm)
+                except SchedulingError as exc:
+                    raise LocalDispatchError(
+                        f"LocalDispatcher: schedule_task failed: {exc}"
+                    ) from exc
+                self._owned_tasks.add(task_name)
             return {"task_name": task_name, "scheduled": True}
 
         if action == "describe_image":

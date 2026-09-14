@@ -124,10 +124,48 @@ def _check_url_is_not_ssrf_target(url: str, allow_private_networks: bool) -> _Co
     return validated[0]
 
 
+class _FetchBudget:
+    """Interrupt socket I/O at one deadline across headers, body and redirects."""
+    def __init__(self, timeout):
+        import threading
+        self.deadline = time.monotonic() + timeout
+        self._sockets = []
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(timeout, self._expire)
+        self._timer.daemon = True
+
+    def __enter__(self):
+        self.check()
+        self._timer.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._timer.cancel()
+
+    def check(self):
+        if time.monotonic() >= self.deadline:
+            raise ResearchError("fetch exceeded total timeout")
+
+    def watch(self, sock):
+        with self._lock:
+            self.check()
+            self._sockets.append(sock)
+            sock.settimeout(max(0.001, self.deadline - time.monotonic()))
+
+    def _expire(self):
+        with self._lock:
+            for sock in self._sockets:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+
 class _PinnedHTTPConnection(http.client.HTTPConnection):
-    def __init__(self, host, *, pin: _ConnectionPin, **kwargs):
+    def __init__(self, host, *, pin: _ConnectionPin, budget=None, **kwargs):
         super().__init__(host, **kwargs)
         self._pin = pin
+        self._budget = budget
 
     def connect(self):
         if self._tunnel_host:
@@ -135,6 +173,8 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
         sock = socket.socket(self._pin.family, socket.SOCK_STREAM)
         try:
             sock.settimeout(self.timeout)
+            if self._budget is not None:
+                self._budget.watch(sock)
             sock.connect(self._pin.sockaddr)
         except BaseException:
             sock.close()
@@ -151,7 +191,12 @@ class _PinnedHTTPSConnection(_PinnedHTTPConnection):
             raise ResearchError("pinned HTTPS requires certificate and hostname verification")
         super().connect()
         try:
-            self.sock = context.wrap_socket(self.sock, server_hostname=self._pin.hostname)
+            self.sock = context.wrap_socket(
+                self.sock, server_hostname=self._pin.hostname, do_handshake_on_connect=False,
+            )
+            if self._budget is not None:
+                self._budget.watch(self.sock)
+            self.sock.do_handshake()
         except BaseException:
             self.close()
             raise
@@ -168,12 +213,14 @@ def _pin_for_request(req) -> _ConnectionPin:
 
 class _PinnedHTTPHandler(urllib.request.HTTPHandler):
     def http_open(self, req):
-        return self.do_open(_PinnedHTTPConnection, req, pin=_pin_for_request(req))
+        return self.do_open(_PinnedHTTPConnection, req, pin=_pin_for_request(req),
+                            budget=getattr(req, "_fetch_budget", None))
 
 
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
     def https_open(self, req):
-        return self.do_open(_PinnedHTTPSConnection, req, pin=_pin_for_request(req))
+        return self.do_open(_PinnedHTTPSConnection, req, pin=_pin_for_request(req),
+                            budget=getattr(req, "_fetch_budget", None))
 
 
 class _SSRFSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -186,12 +233,18 @@ class _SSRFSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         self._allow_private_networks = allow_private_networks
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        budget = getattr(req, "_fetch_budget", None)
+        if budget is not None:
+            budget.check()
         if not newurl.startswith(("http://", "https://")):
             raise ResearchError(f"refusing redirect to non-http(s) url: {newurl!r}")
         pin = _check_url_is_not_ssrf_target(newurl, self._allow_private_networks)
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
         if redirected is not None:
             redirected._connection_pin = pin
+            redirected._fetch_budget = budget
+            if budget is not None:
+                budget.check()
         return redirected
 
 
@@ -295,7 +348,8 @@ def fetch_and_extract(
         raise ResearchError(f"url must be a str, got {type(url).__name__}")
     if not url.startswith(("http://", "https://")):
         raise ResearchError(f"refusing non-http(s) url: {url!r}")
-    if not isinstance(timeout, (int, float)) or timeout <= 0:
+    import math
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
         # Landed from a real, directly-reproduced gap found while extending
         # this campaign's mutation-testing coverage: a negative timeout let
         # a raw ValueError ("Timeout value out of range") leak from
@@ -313,6 +367,8 @@ def fetch_and_extract(
     )
     req = urllib.request.Request(url, headers={"User-Agent": "jarvis-research-mmi/0.1"})
     req._connection_pin = pin
+    budget = _FetchBudget(timeout)
+    req._fetch_budget = budget
     # `timeout=` passed to urlopen only bounds each individual blocking
     # socket operation, not the total wall-clock time of resp.read() — a
     # slow/malicious server can drip small chunks, each comfortably inside
@@ -323,7 +379,8 @@ def fetch_and_extract(
     # with an explicit wall-clock deadline closes that gap.
     deadline = time.monotonic() + timeout
     try:
-        with opener.open(req, timeout=timeout) as resp:
+        with budget, opener.open(req, timeout=timeout) as resp:
+            budget.check()
             status = resp.status
             chunks = []
             total_bytes = 0
@@ -337,6 +394,7 @@ def fetch_and_extract(
                 # exact drip pattern did not return until connection close,
                 # ~4s, regardless of the 1s timeout).
                 chunk = resp.read1(_READ_CHUNK_BYTES)
+                budget.check()
                 if not chunk:
                     break
                 chunks.append(chunk)

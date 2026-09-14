@@ -1260,6 +1260,25 @@ class MissionRunner:
                     risk_tier=risk_tier,
                 )
 
+        # Charge the global budget atomically before any dispatch. Per-service
+        # reservations alone cannot stop different services racing for one slot.
+        budget_reserved = False
+        if service:
+            require_auto = authorization.verdict is RecoveryVerdict.AUTO_APPROVED
+            try:
+                admission = self.rt.recovery.reserve_recovery(service, require_auto=require_auto)
+            except BaseException:
+                self._close_recovery(guard, service, recovered=False, budget_reserved=True)
+                raise
+            if (admission.verdict is RecoveryVerdict.FORBIDDEN
+                    or (require_auto and admission.verdict is not RecoveryVerdict.AUTO_APPROVED)):
+                self._close_recovery(guard, service, recovered=False, budget_reserved=True)
+                return self._refuse(
+                    index, step_id, correlation_id, StepStatus.BLOCKED,
+                    f"blocked_by_recovery_budget: {admission.reason}", risk_tier=risk_tier,
+                )
+            budget_reserved = True
+
         # GATE 7 — the real, atomic admission decision + claim (Blocker 1
         # fix), then intent/audit, per `/route` §4.7. `claim()` replaces the
         # former `begin()` here: GATE 6's preview above can race (two
@@ -1280,12 +1299,12 @@ class MissionRunner:
             )
         except BaseException:
             if guard is not None:
-                self._close_recovery(guard, service, recovered=False)
+                self._close_recovery(guard, service, recovered=False, budget_reserved=budget_reserved)
             raise
 
         if claim_result.action is not ResumeAction.RUN:
             if guard is not None:
-                self._close_recovery(guard, service, recovered=False)
+                self._close_recovery(guard, service, recovered=False, budget_reserved=budget_reserved)
             if claim_result.action is ResumeAction.SKIP:
                 record = claim_result.record
                 result_hash = record.result_hash if record is not None else None
@@ -1330,7 +1349,7 @@ class MissionRunner:
             )
         except BaseException:
             if guard is not None:
-                self._close_recovery(guard, service, recovered=False)
+                self._close_recovery(guard, service, recovered=False, budget_reserved=budget_reserved)
             raise
 
         result: Any = None
@@ -1365,10 +1384,11 @@ class MissionRunner:
             else:
                 completion_outcome = self.ledger.fail(intent.intent_key, intent.lease_token)
         finally:
-            # Blast-radius accounting closes on EVERY attempted recovery, in a
+            # The budget was already charged before dispatch. Close the
+            # per-service reservation on EVERY attempted recovery, in a
             # finally so it cannot be skipped by a raising probe, a failing
             # ledger write, or a BaseException unwinding the stack. Skipping
-            # `record_recovery()` would hand the next restart storm a free
+            # budget charge would hand the next restart storm a free
             # attempt, and leaving `begin_attempt()`'s lock set would wedge the
             # guard for this service permanently.
             #
@@ -1388,6 +1408,7 @@ class MissionRunner:
                         probe_failure = exc
                 self._close_recovery(
                     guard, service, recovered=recovered, prior_failure=probe_failure,
+                    budget_reserved=budget_reserved,
                 )
                 if probe_failure is not None:
                     raise probe_failure
@@ -1464,10 +1485,15 @@ class MissionRunner:
         service: Optional[str],
         recovered: bool,
         prior_failure: Optional[BaseException] = None,
+        budget_reserved: bool = False,
     ) -> None:
-        """Runs `guard.end_attempt()` then `self.rt.recovery.record_recovery()`,
-        both unconditionally — every attempt still consumes blast radius
-        and still releases its reservation, exactly as before. What
+        """Close the service reservation and preserve exception priority.
+
+        With `budget_reserved=True`, accounting was charged before dispatch
+        (or admission failed and there is no attempt to charge); never charge
+        twice. The default retains legacy standalone cleanup accounting.
+        Every dispatched attempt consumes blast radius and releases its guard.
+        Historical exception-priority contract:
         changes (A4, RecoveryAuthorizer-leg wiring, `G-RECOVERYAUTH-WIRING-1`):
         a new failure raised by either of those two calls is never
         allowed to silently replace a failure that was already decided
@@ -1496,7 +1522,7 @@ class MissionRunner:
             except BaseException as exc:  # noqa: BLE001 - re-raised or logged below
                 guard_exc = exc
         record_exc: Optional[BaseException] = None
-        if service:
+        if service and not budget_reserved:
             # Every attempt consumes blast radius, including failed ones —
             # `record_recovery`'s own docstring is explicit about this.
             # Unconditional, regardless of what end_attempt() above did.

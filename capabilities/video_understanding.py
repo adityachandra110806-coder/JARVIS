@@ -106,14 +106,14 @@ def analyze_video(
     centroids: List[Tuple[int, int, int]] = []
     frame_index = 0
     while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
         if frame_index >= max_frames:
             cap.release()
             raise VideoUnderstandingError(
                 f"video exceeded max_frames={max_frames} — aborting analysis"
             )
-        ok, frame = cap.read()
-        if not ok:
-            break
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         if prev_gray is not None:
             diff = cv2.absdiff(gray, prev_gray)

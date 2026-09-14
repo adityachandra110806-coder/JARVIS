@@ -567,6 +567,16 @@ class AuditLog:
     # -------------------------------------------------------- tamper check
 
     def verify_chain(self) -> Dict[str, Any]:
+        # Share the writer's cross-process lock so SQLite and its checkpoint
+        # witness belong to one completed append, including during preflight.
+        try:
+            with self._append_lock, self._checkpoint_lock():
+                return self._verify_chain_locked()
+        except (OSError, sqlite3.Error) as exc:
+            return {"intact": False, "broken_at_seq": None,
+                    "reason": f"audit verification unavailable: {exc}"}
+
+    def _verify_chain_locked(self) -> Dict[str, Any]:
         """Verify the SQLite and independently OS-protected checkpoint chains.
 
         The checkpoint must be protected outside Python so the service account
