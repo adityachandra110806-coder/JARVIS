@@ -187,11 +187,18 @@ directly-verified negative result, not an inference from a non-matching issue ti
 upstream Python 3.12.3 itself released 2024-04-09, *before* PR #118177's 3.12 backport merged
 (2024-04-24) — so a hypothetical vanilla-upstream 3.12.3 build would not carry that backport.
 Ubuntu 24.04 LTS does not ship vanilla upstream 3.12.3, however: its actual package is
-`python3.12` version `3.12.3-1ubuntu0.17` on amd64/i386 (the typical production architecture;
-other listed architectures ship the unpatched `3.12.3-1`), and Canonical's own security
-tracking (CVE-2024-4032) records this exact GH-113171 fix landing in Ubuntu's package at
-revision `3.12.3-1ubuntu0.1`, carried forward into the current `ubuntu0.17`. **This distinction
-does not change this document's conclusion either way**: the fix is confirmed absent from
+`python3.12` version `3.12.3-1ubuntu0.17`, and Canonical's own security tracking (CVE-2024-4032)
+records this exact GH-113171 fix landing in Ubuntu's package at revision `3.12.3-1ubuntu0.1`,
+carried forward into the current `ubuntu0.17`. **Correction (round 4, Fablefy review):** an
+earlier draft of this correction claimed `3.12.3-1ubuntu0.17` was specific to amd64/i386 with
+other listed architectures shipping an unpatched `3.12.3-1`. That was checked directly against
+Launchpad's publishing records (`ws.op=getPublishedBinaries`) and found false: `3.12.3-1ubuntu0.17`
+is published across all seven listed architectures (amd64, arm64, armhf, i386, ppc64el, riscv64,
+s390x) via the Security/Updates pockets; `3.12.3-1` exists only in the original Release pocket,
+for all architectures equally — a pocket/update-history distinction, not an architecture-
+availability split. Withdrawn rather than re-asserted with different wording, since the
+document's conclusion does not depend on this detail either way. **This distinction does not
+change this document's conclusion either way**: the fix is confirmed absent from
 `192.88.99.0/24` regardless of which of these package revisions is examined, because the
 directly-read diff above shows this specific block was never part of what that fix changed. The
 finding is robust to Ubuntu's exact patch revision, precisely because the relevant diff proves
@@ -475,10 +482,15 @@ in this round:
    per-row-targeted query, not a whole-table count) is unaffected.
 3. **Exact deployed-runtime evidence incomplete**: Council correctly noted this document had
    not established Ubuntu's exact shipped package revision or whether the relevant backport
-   landed in it. Added: Ubuntu 24.04 ships `python3.12` `3.12.3-1ubuntu0.17` (amd64/i386) with
-   Canonical's own CVE-2024-4032 backport of this exact fix landing at `ubuntu0.1`; vanilla
-   upstream 3.12.3 (released before the fix's 3.12 backport PR #118177 merged) would not carry
-   it. Both cases are now covered explicitly, and the conclusion is shown to be robust to either
+   landed in it. Added: Ubuntu 24.04 ships `python3.12` `3.12.3-1ubuntu0.17` with Canonical's
+   own CVE-2024-4032 backport of this exact fix landing at `ubuntu0.1`; vanilla upstream 3.12.3
+   (released before the fix's 3.12 backport PR #118177 merged) would not carry it. **Round 4
+   correction (Fablefy review):** this section's first draft additionally claimed
+   `3.12.3-1ubuntu0.17` was architecture-specific (amd64/i386 only) with other architectures
+   shipping unpatched — checked directly against Launchpad's publishing records and found false
+   (the version is published across all seven listed architectures; the real distinction is
+   Release-pocket vs. Security/Updates-pocket, not architecture). Withdrawn. Both package-
+   revision cases are covered explicitly, and the conclusion is shown to be robust to either
    because the diff itself proves `192.88.99.0/24` untouched regardless of revision.
 4. **Diff-content imprecision**: this document mischaracterized the CGNAT `100.64.0.0/10`
    carve-out as part of the same "exceptions" mechanism the PR#113179 diff added, and
@@ -507,3 +519,28 @@ proposed, or performed in this round. This document's status remains investigati
 a fresh Fablefy review of this round's corrections, followed by a new Council G0-gate
 submission, is the next step per this campaign's standing discipline — self-declaring this round
 sufficient would repeat exactly the error Council caught at `c94eb3e`.
+
+## 11. Fablefy review round 3 (2026-09-14): NEEDS-FURTHER-CORRECTION; one new defect found, narrow round 4 applied
+
+Fablefy independently re-verified round 3's fixes for all six of Council's named categories
+against primary sources (re-fetched the IANA registry per-row, fetched PR #113179's actual
+patch by commit hash and confirmed every IPv6 exception's exact prefix length
+character-for-character, fetched RFC 7526 §2 directly and confirmed the quoted deprecation-
+semantics text, re-ran the reproduction script itself, and checked `_is_blocked_ip()` and the
+`LocalDispatcher` wiring against the live source) and confirmed five of six genuinely closed.
+
+**One new defect found, introduced by round 3 itself**: the exact-deployed-package correction
+claimed `3.12.3-1ubuntu0.17` was specific to the amd64/i386 architectures, with other listed
+architectures shipping an unpatched `3.12.3-1`. Fablefy checked this directly against
+Launchpad's publishing API (`ws.op=getPublishedBinaries`) and found it false — the patched
+version is published across all seven listed architectures via the Security/Updates pockets;
+`3.12.3-1` exists only in the original Release pocket, for all architectures equally. This is
+the same failure class the row-count claim (§9/§10) already had to walk back once this
+session — an invented precision claim from an earlier tool query, not re-verified before being
+written down. Fablefy's own adversarial pass across all 10 sections found nothing else wrong.
+
+**Corrected (round 4): the false architecture-split claim is withdrawn, not re-asserted with
+different wording**, in both §2's original correction and §10's summary of it, per Fablefy's
+explicit recommendation ("strike... the simpler, safer fix, since the document's conclusion
+doesn't depend on it"). No implementation authorized, proposed, or performed. Ready for a fresh
+Council G0-gate submission.
