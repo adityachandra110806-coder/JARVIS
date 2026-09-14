@@ -53,6 +53,20 @@ class ResearchError(RuntimeError):
 
 
 def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
+    # F-040 documented limitation: on the investigated Python runtimes only
+    # (3.12.10 on this dev machine; 3.12.3-1ubuntu0.15 in a real Ubuntu 24.04
+    # WSL environment), every address in 192.88.99.0/24 was verified to report
+    # ipaddress.is_global=True and this predicate returns False (not blocked).
+    # IANA explicitly declares Globally Reachable=False for 192.88.99.2/32
+    # (RFC 6751, "6a44-relay anycast address"); Python's classification on
+    # those runtimes does not reflect that declaration. The parent
+    # 192.88.99.0/24 registry row leaves its extended fields, including
+    # Globally Reachable, blank/unpopulated: no declared value, not False.
+    # This finding establishes only Python classification and this predicate's
+    # behavior; actual deployment network topology and routing were not
+    # verified, so it establishes neither routability nor exposure or its absence.
+    # See campaigns/T2-remediation/G0-design-F040.md for the full investigation
+    # and Section 4 for reassessment triggers for this documented limitation.
     return (
         ip.is_private
         or ip.is_loopback
