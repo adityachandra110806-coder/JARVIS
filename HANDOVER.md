@@ -11349,3 +11349,29 @@ Commission a fresh Fablefy review of round 3's corrections (commit `8351dbf`) sp
 3. If a web-search/fetch tool gives inconsistent results across repeated queries for the same fact (as happened with the registry row-count claim across this session), treat that as a tool-reliability finding worth disclosing, not grounds to pick whichever answer is convenient.
 4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS118 -- Fablefy round 3: five of six categories confirmed closed, one new defect found and fixed (round 4, `baf6602`); resubmitting to Council
+
+**Written:** 2026-09-14, same session as SS116/SS117. Per SS117's next step, commissioned Fablefy to review round 3's corrections (`8351dbf`).
+
+### Fablefy verdict: NEEDS-FURTHER-CORRECTION -- narrow
+
+Independently re-verified all six of Council's SS117 categories against primary sources (per-row IANA fetch, PR #113179's actual patch by commit hash with exact IPv6 prefix lengths confirmed character-for-character, RFC 7526 §2 fetched directly, reproduction script re-run, `_is_blocked_ip()`/`LocalDispatcher` checked against live source). Five categories confirmed genuinely closed. One new defect found, introduced by round 3 itself: the exact-deployed-package correction falsely claimed Ubuntu's patched `3.12.3-1ubuntu0.17` was architecture-specific (amd64/i386 only) -- checked directly against Launchpad's publishing API and found false (published across all seven listed architectures via the Security/Updates pockets; the real distinction is pocket, not architecture). Same failure class as the row-count claim already walked back in round 3 -- an unverified precision claim from tool output, caught before recurring uncaught a second time. Fablefy's adversarial pass across all 10 sections found nothing else.
+
+### Round 4 applied (`baf6602`)
+
+The false claim withdrawn (not re-asserted with different wording) in both its original location and §10's summary, per Fablefy's explicit recommendation. Document now has 11 sections. No implementation authorized, proposed, or performed at any point across all four rounds.
+
+### Current locked decisions
+
+- F-040's G0 document has been through four correction rounds. The core discrepancy finding has never been disputed by any reviewer. Disposition remains `OPEN`.
+
+### Next Authorized Work
+
+Resubmit to Council for a fresh G0-gate ruling attempt.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. F-040 implementation remains NOT authorized under any circumstance.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
