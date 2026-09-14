@@ -11024,3 +11024,51 @@ Once Council is available again: resubmit the F-040 disposition request (preserv
 3. Do not treat this blocker as license to self-authorize F-040's disposition -- Council's ruling is still required per its own explicit item 5 instruction and this campaign's standing discipline (Council rules, Director does not self-certify).
 4. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability (this section is itself evidence of why that check matters).
 5. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
+
+## SS108 -- Council unblocked: bounded remediation commit authorized and applied; F-040 returned for correction
+
+**Written:** 2026-09-14, new session. Council/Codex credits were confirmed available again. Two rulings obtained in one submission: (1) whether the September 12 review-remediation fix set (working-tree since SS107, tracked by `REVIEW_REMEDIATION_2026-09-12.md`) could be committed independent of F-040's blocked status; (2) an attempt at F-040's disposition itself, since credits might now permit it.
+
+### Ruling 1: bounded remediation commit -- APPROVED, applied
+
+Council found the SS107 blocker was scoped specifically to F-040 ("no further autonomous progress **on F-040**"), not repo-wide, and confirmed by direct diff inspection that the remediation changes (HTTP timeout/socket handling in `capabilities/research.py`, etc.) do not touch `_is_blocked_ip()` or otherwise select an F-040 remedy option -- the two workstreams are independent. Council also corrected the Director's submission on two points: the eleven findings include a distinct "approval strings becoming consent" item separate from approval-content binding (both already covered in `REVIEW_REMEDIATION_2026-09-12.md` and `tests/test_review_regressions.py`), and the report/regression-test file themselves were untracked and needed to be included in the bounded commit scope, not just the 22 already-modified files.
+
+**Conditions, applied this session:**
+- Commit scope limited to exactly the 22 modified tracked files plus `REVIEW_REMEDIATION_2026-09-12.md` and `tests/test_review_regressions.py` (24 files total) -- all other untracked scratch/log artifacts excluded. Committed as `2dc7cdf`.
+- Director independently re-ran the exact validation command from the report before committing: `.venv/Scripts/python.exe -m pytest -q tests capabilities/tests -W error::pytest.PytestUnhandledThreadExceptionWarning --tb=short` -> **1339 passed, 2 skipped, 21 deselected, 0 failed**. (Report's own figure at write-time was 1331 passed, 8 skipped -- Council noted the different totals don't establish a contradiction, but declined to certify consistency without independent reproduction; this session's independent rerun is that reproduction.)
+- **This commit is an implementation checkpoint, not independent acceptance or findings closure.** Per Council: an independent Fablefy review of the actual committed diff (`2dc7cdf`) is still required before these eleven findings can be claimed closed. Not yet performed as of this section.
+- The report's required caller updates (approval-digest computation before presenting to a human, `reserve_recovery()` adoption by any new recovery caller, `JARVIS_SYNC_TOKEN` configuration, protected transport for cross-device sync) are carried forward unchanged -- this ruling grants no deployment or activation authority.
+
+### Ruling 2: F-040 disposition -- NOT granted; G0 returned for bounded correction
+
+Council read the G0 doc (`campaigns/T2-remediation/G0-design-F040.md`) and its own original five-part authorization (SS106) directly and found the G0 submission does not actually satisfy two of the five required prerequisites, despite SS107 reporting it complete:
+- **Registry completeness unestablished**: Council required "more-specific entries and exceptions" and field definitions; G0 supplies only the parent `/24` table, no enumeration of more-specific entries or their absence.
+- **Exception-address behavior unestablished**: Council required exception-address testing; G0's reproduction covers five interior + two exterior addresses with none identified as an exception, which doesn't support the doc's broader "scoped exactly to the block" claim.
+
+Council also flagged an internal inconsistency: G0 calls `is_global`/`is_private` a "binary partition" while separately describing CGNAT as neither private nor global, and its bounded "no exposure pathway found" finding doesn't support the doc's more categorical exposure-safety language elsewhere.
+
+**F-040 remains OPEN, blocked on missing prerequisite evidence -- not on credits, and not on any Option A/B/C selection.** Option A (the doc's own recommendation) remains plausible but not yet authorized; Council's original ruling made remedy proposals contingent on the four substantive prerequisites being established first, which they are not yet.
+
+### Current locked decisions
+
+- The eleven `REVIEW_REMEDIATION_2026-09-12.md` findings: code committed (`2dc7cdf`), **not yet independently closed** -- Fablefy review of the committed diff is the next required step.
+- F-040: still `G0 INCOMPLETE` per Council's correction of SS107's "complete" claim -- registry enumeration and exception-address evidence must be added before resubmission.
+- F-C2-3 / F-C9-6 (`run_python` risk_tier), A5 taxonomy authorship, M8/full-A5 activation: unchanged, still reserved to the Human Principal, not touched this session.
+
+### Open Questions
+
+- Whether the Human Principal wants F-040's G0 correction pursued now or deferred.
+
+### Next Authorized Work
+
+1. Commission Fablefy to independently review the actual committed diff at `2dc7cdf` against `REVIEW_REMEDIATION_2026-09-12.md`'s claims before treating any of the eleven findings as closed.
+2. Separately (not blocking item 1): correct `campaigns/T2-remediation/G0-design-F040.md` to add authoritative more-specific-entry/exception registry evidence and exception-address reproduction, resolve the "binary partition" vs. CGNAT inconsistency, narrow exposure-safety language to what was actually demonstrated, then resubmit for a fresh Fablefy review and a new Council disposition ruling.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Do not treat the eleven review-remediation findings as closed until a Fablefy review of the actual committed diff (`2dc7cdf`) exists -- the commit itself is Council-authorized but explicitly not equivalent to closure.
+3. Do not treat F-040's G0 as complete -- SS107's "complete, Fablefy PASS" language is superseded by this section; the correction requirements above are Council's own, not a new Director-invented gate.
+4. Do not assume standing Council/Reviewer delegation carries into a new session -- obtain fresh ones, verify credit availability.
+5. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or v1/v2/v3 above in place.
+
