@@ -114,7 +114,7 @@ review): a previous round's fix to this claim was itself only half-correct.** Gi
 bits: `/128` (0 host bits, single address) is narrowest; `/48` (80 host bits, 2^80 addresses) is
 narrower than `/32` (96 host bits, 2^96 addresses); `/28` (100 host bits, 2^100 addresses) is
 wider than `/32`. So of these six exceptions, two (`/128`) are narrower than `/32`, one
-(`/4:112::/48`) is also narrower than `/32`, one is exactly `/32`, and two (`/28`) are wider —
+(`2001:4:112::/48`) is also narrower than `/32`, one is exactly `/32`, and two (`/28`) are wider —
 not "both `/28` and `/48` are wider," which was arithmetically wrong for `/48`. Second, and
 separately, `is_global` (IPv4) is computed
 as membership-excluded-from-a-public-network-check combined with `not is_private` — the CGNAT
@@ -599,3 +599,7 @@ Council read the round-4 document (`baf6602`) in full plus HANDOVER.md's SS106/S
 4. **Registry/exposure qualifications not propagated consistently**: §3's Option B rationale still attributed an explicit non-global declaration to the whole `/24` (only `.2/32` has one); §4 still asserted, categorically, that this block presents "not a new or distinct SSRF pathway" despite the paragraph immediately above acknowledging no deployment-routing evidence was gathered. Both narrowed to the actually-supported claims.
 
 No implementation authorized, proposed, or performed. This document's status remains investigation/design only. Ready for a fresh Council G0-gate submission — round 5.
+
+## 13. Fablefy review round 4 (2026-09-14): PASS
+
+Fablefy independently re-ran the actual commands rather than trusting this document's transcript: confirmed the WSL2 "Ubuntu-24.04" distribution genuinely exists (`wsl -l -v`), independently ran the reproduction script inside it and got an identical result, and independently `grep`-confirmed `192.88.99.0/24`'s absence from the installed `_private_networks` table. Independently re-derived the IPv6 prefix-length arithmetic from first principles (128 total bits; `/48` -> 80 host bits -> 2^80; `/32` -> 96 host bits -> 2^96; `/28` -> 100 host bits -> 2^100) and confirmed it matches the corrected document. Confirmed no live duplicate of the stale "exceptions in both directions" phrase remains, and confirmed §3/§4's narrowed claims are live (the withdrawn categorical claims exist only inside correction notes, not as active text). One trivial, non-blocking cosmetic typo found (a truncated address label, `` `/4:112::/48` `` missing its `2001:` prefix, in §1) — fixed directly rather than treated as a new round. **Recommendation: satisfy the G0 gate.** Ready for a fresh Council G0-gate submission.
