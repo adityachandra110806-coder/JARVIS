@@ -1,3 +1,4 @@
+$ .venv/Scripts/python.exe -m pytest -q tests capabilities/tests -W error::pytest.PytestUnhandledThreadExceptionWarning --tb=short
 ..................................................................randomized temp-name polling race wins: 25/25
 ...... [  5%]
 ........................................................................ [ 10%]

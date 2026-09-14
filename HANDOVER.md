@@ -11827,3 +11827,40 @@ Resubmit to Council, pointing directly at the newly-committed evidence files, fo
 2. Going forward in this campaign, commit raw reviewer/evidence output as durable files at the time it's obtained, not only as HANDOVER.md summaries -- this round-trip was avoidable.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS138 -- Council's second ruling: SS137's evidence-recording itself was defective (incomplete packets; two wrong subject-commit citations)
+
+**Written:** 2026-09-14, same session as SS137. Resubmitted to Council pointing directly at the SS137 evidence files (`e070bc5`, `2a21f8b`), asking it to independently read them and rule on whether the SS135/SS136 evidence hold was resolved. Council's ruling: **`NOT AUTHORIZED on the evidence verified in this review`** -- again not a rejection of the underlying mechanism (Council reconfirmed the technically accepted scope: the additive `peek_eligibility()` helper, unconditional per-iteration eligibility checking including the first, and the three specified docstring corrections), and it confirmed the suite-log figure (`1355 passed, 2 skipped, 0 failed, exit code 0`) as valid fresh baseline evidence. But it found two concrete defects in the evidence-recording SS137 had just committed:
+
+1. **Packets not fully recorded.** Round 1's file labeled its packet section "Exact prompt sent" but stated the actual content was "omitted here only for length" -- Council could not verify SS131's requirement that each invocation received the complete, firewalled packet without preferred-verdict framing. Rounds 2-4's files contained response text and metadata but no submitted-prompt text at all.
+2. **Two subject-commit citations were demonstrably wrong.** Both round 1 and round 3's files cited subject commit `598e890`. Council independently traced git history: round 1's own response text identifies HEAD `541b957` (design-content-equivalent to commit `97ae2bf`, round 4) -- not `598e890`. Round 3's own response text identifies HEAD `e40a611` (design-content-equivalent to commit `31a4a96`, round 6) -- not `598e890` either. `598e890` was, in fact, round 2's real invocation HEAD, apparently reused by copy-paste error in both sibling files.
+
+Council's stated remediation path: "preserve the actual invocation/packet evidence and reconcile the incorrect subject revisions. If original records are unavailable, a fresh qualifying review with its complete packet and invocation evidence recorded can establish closure."
+
+### Remediation applied
+
+Original records *were* available -- the exact, complete prompts sent to all four Independent Reviewer invocations exist verbatim in this session's own conversation transcript (each was a literal `prompt` parameter passed to the `Agent` tool). Rather than trust memory/reconstruction for a governance-evidence artifact, the actual transcript JSONL was read programmatically (`node`, parsing each line as JSON, matching `tool_use` blocks named `Agent` whose `prompt` field contains "Independent Reviewer") to extract the four prompts byte-for-byte from their source, at transcript lines 2978 (round 1, HEAD `541b957`), 3217 (round 2, HEAD `598e890`), 3412 (round 3, HEAD `e40a611`), and 3706 (round 4, HEAD `55c5a18`) -- confirming independently that the real invocation HEADs match exactly what Council had already traced from the response text.
+
+- `independent-reviewer-round-1.md`: replaced the truncated placeholder with the verbatim prompt (line 2978); corrected the citation to HEAD `541b957` / content-equivalent `97ae2bf`, with the prior wrong `598e890` citation and the reason for the error disclosed inline.
+- `independent-reviewer-round-3.md`: added the verbatim prompt (line 3412); corrected the citation to HEAD `e40a611` / content-equivalent `31a4a96`, with the same disclosure convention.
+- `independent-reviewer-round-2.md`: added the verbatim prompt (line 3217). Its existing `24f7ff3` citation was not wrong (Council did not flag it) but only named the content-equivalent commit, not the actual invocation HEAD `598e890` -- both are now recorded, with an explicit note that this file's citation was not part of Council's finding.
+- `independent-reviewer-round-4.md`: added the verbatim prompt (line 3706). Its existing `55c5a18` citation was already correct; only the missing-packet gap applied here.
+- `baseline_suite_run_20260914.log`: added the exact pytest command as a literal first line inside the log file itself (previously present only in the commit message) -- the minor residual gap Council named as not blocking, addressed anyway while touching this evidence set.
+
+No response-body text was altered in any file -- Council's ruling explicitly confirmed the response substance was already well-supported by the raw text; only the packet/citation metadata was defective.
+
+### Current locked decisions
+
+- The two defects named in Council's SS138 ruling are both corrected, sourced from the actual transcript rather than reconstructed from memory.
+- The technically accepted proposed scope for F-041 is unchanged from SS135/SS137: additive `peek_eligibility()` helper, per-iteration (including first) eligibility checking in `_consume_active_handoff()`, and the three named docstring corrections in `core/continuous_cycle.py`.
+- Implementation remains NOT YET AUTHORIZED. When authorized, it must route through Worker (Codex), never Director self-implementation.
+
+### Next Authorized Work
+
+Commit these five corrected evidence files, then resubmit to Council once more for the F-041 implementation-authorization ruling, quoting Council's own SS138 ruling text directly in the resubmission (as has been done for every prior round-trip in this campaign).
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. If Council finds any further evidence-recording defect, keep sourcing corrections from the actual transcript (`node` + JSON-line parsing of the session's own `.jsonl` file, matching on tool name and prompt content) rather than from memory -- this is what made the SS138 fix verifiable rather than a second reconstruction.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+

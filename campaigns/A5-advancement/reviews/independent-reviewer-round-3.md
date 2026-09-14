@@ -2,9 +2,81 @@
 
 **Invocation mechanism:** `codex exec` (via the `codex:codex-rescue` runtime), `--model gpt-6-astra`.
 **Role:** "Independent Reviewer" -- fresh session, no prior context.
-**Subject reviewed:** `campaigns/A5-advancement/G0-design-F041.md` at commit `598e890` (round 6
-of the design document -- the corrections applied in response to round 2's review).
+**Subject reviewed:** repository HEAD `e40a611` at time of invocation, as stated in the prompt
+below and confirmed by the reviewer's own response text ("Reviewed HEAD
+`e40a611f50cd793e8658f4994d56b8482da5fc7c`"). The design document's blob content at that HEAD
+matches commit `31a4a96` (round 6 of the design document -- the corrections applied in response
+to round 2's review). **Correction (this file previously cited commit `598e890` here, which is
+wrong -- `598e890` was actually round 2's invocation HEAD, reused here by copy-paste error. Fixed
+after Council's independent git-history verification caught the discrepancy; both values below
+are taken directly from the reviewer's own response text and the actual prompt sent, not
+re-derived.)**
 **Job ID:** `task-mu1ige96-ac56ib`.
+
+## Exact prompt sent (the complete, unabridged review packet)
+
+*Extracted verbatim from this session's own Agent tool-call record (transcript line 3412).*
+
+You are acting in the role of "Independent Reviewer" for the JARVIS repo's A5 Advancement
+Campaign (repository: C:\Users\DELL\Downloads\jarvis-h0, HEAD = e40a611). This role is distinct
+from both "Council" and "Worker". You are a fresh session with no prior context beyond this
+prompt. READ-ONLY -- do not write, edit, or modify any files.
+
+Your task: independently, adversarially review `campaigns/A5-advancement/G0-design-F041.md`,
+now at its 6th correction round (§9 documents what changed in round 6 -- verify each claim there
+independently, don't trust the self-report). Two prior Independent Reviewer passes (rounds 1 and
+2) each found real defects, corrected in rounds 5 and 6 respectively. Verify round 6's
+corrections actually hold, and separately look fresh for anything else wrong -- including
+anything the first two passes might have missed.
+
+Evidence packet -- read directly:
+1. `campaigns/A5-advancement/G0-design-F041.md` -- current final state (§9 documents round 6).
+2. `A5_CONTRACT.md` -- §5, §11 (lines ~337-547), §15, §22, §23, §26, §28.
+3. `core/continuous_cycle.py` -- full file if feasible, at minimum
+   `_consume_active_handoff()`, `run_one_continuous_cycle()`, `run_continuous_cycle()`, and the
+   docstrings for `CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK` and `CycleResult.step_results` (the
+   design's round-6 correction #6 claims these need updating -- verify the current docstring
+   text actually says what the design claims, and that the design's proposed correction is
+   accurate).
+4. `core/coordinator.py` -- `run_coordinator_cycle()`.
+5. `core/a5_gate.py` -- `evaluate_cycle()`, `_resolve_eligibility()`.
+6. `core/eligibility_streak.py`, `core/campaign_state.py` (`CampaignStateStore`, the
+   `generation` field).
+7. `core/mission_runner.py` -- `ResumeAction.SKIP`, `StepOutcome`, and the actual
+   dispatch-then-record-outcome sequencing (the design's round-6 correction #4 claims there's a
+   real process-death window between dispatch and audit recording -- verify this against the
+   actual code sequence).
+8. `core/idempotency.py` -- `IdempotencyLedger`, `COMPLETED`/`FAILED`/`IN_FLIGHT`/
+   `side_effect_free` handling (design's Test 6b now requires `side_effect_free=False` -- verify
+   this precondition is actually necessary and sufficient for the test to exercise what it
+   claims).
+9. `FINDINGS.md` -- F-041, F-045.
+
+Specifically verify round 6's six claimed corrections:
+1. The "twice per outer cycle" baseline is now stated conditionally everywhere, including the
+   loop's inline code comment (which the design says is now scoped as "locally true for a cycle
+   that reached the loop" rather than a general claim) -- read that comment and the surrounding
+   code fresh; does the scoping actually make sense given what's genuinely knowable at that
+   point in the code?
+2. Test 6b's added `side_effect_free=False` precondition -- verify this is actually required
+   (i.e., that a side-effect-free non-COMPLETED entry really can return RUN, making the
+   precondition necessary) by reading `core/idempotency.py` directly.
+3. The new boundary-timing test for Test 4 (a fake dispatcher changes eligibility during a
+   step's synchronous call, observed at the next boundary) -- is this actually constructible
+   against the real `run_one_step()`/`MissionRunner` call shape, or does the design's
+   description not actually match how a test could realistically inject this?
+4. The narrowed AuditLog-durability claim (a process-death window exists between dispatch and
+   outcome-recording) -- verify this window is real by reading `MissionRunner`'s actual
+   dispatch-then-record sequence.
+5. §7 item 5 vs §8 consistency -- confirm no remaining contradiction.
+6. The two docstring corrections identified as newly in-scope -- read the actual current
+   docstrings verbatim and confirm the design's characterization of what's inaccurate is
+   correct.
+
+Produce a report with: (1) verdict -- PASS, FAIL, or NEEDS-CORRECTION; (2) confirmation or
+rebuttal of each of the six round-6 corrections with file:line citations; (3) any new defects
+found fresh; (4) closing statement on readiness for Council's implementation-authorization
+ruling.
 
 ## Full raw response (verbatim, as returned by the codex exec -m gpt-6-astra session)
 
