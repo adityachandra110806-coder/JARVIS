@@ -109,8 +109,14 @@ specific addresses back out as globally reachable within an otherwise non-global
 fix's IPv6 side added `64:ff9b:1::/48` and `2002::/16` to `_private_networks` and added six
 exceptions to `_private_networks_exceptions` — `2001:1::1/128`, `2001:1::2/128`, `2001:3::/32`,
 `2001:4:112::/48`, `2001:20::/28`, `2001:30::/28` — a mix of prefix lengths, not uniformly `/32`
-or narrower as an earlier draft of this correction stated; `/28` and `/48` each cover a *wider*
-address range than `/32`, not narrower.) Second, and separately, `is_global` (IPv4) is computed
+or narrower as an earlier draft of this correction stated. **Correction (round 5, Council
+review): a previous round's fix to this claim was itself only half-correct.** Given IPv6's 128
+bits: `/128` (0 host bits, single address) is narrowest; `/48` (80 host bits, 2^80 addresses) is
+narrower than `/32` (96 host bits, 2^96 addresses); `/28` (100 host bits, 2^100 addresses) is
+wider than `/32`. So of these six exceptions, two (`/128`) are narrower than `/32`, one
+(`/4:112::/48`) is also narrower than `/32`, one is exactly `/32`, and two (`/28`) are wider —
+not "both `/28` and `/48` are wider," which was arithmetically wrong for `/48`. Second, and
+separately, `is_global` (IPv4) is computed
 as membership-excluded-from-a-public-network-check combined with `not is_private` — the CGNAT
 `100.64.0.0/10` special-case (per this campaign's own F-039 finding) is a distinct, separate
 non-complement carve-out in `is_global`'s own logic, not an entry in `is_private`'s exceptions
@@ -152,18 +158,42 @@ and is uniform across it, not selectively different for the one address IANA its
 differently for allocation purposes. The two control addresses immediately outside the block
 behave identically and correctly, ruling out a broader boundary-arithmetic bug.
 
-**Exact-runtime caveat (Council's SS108 requirement to reproduce on the explicitly established
-supported/deployed set):** the table above was executed directly on Python 3.12.10 (this dev
-machine), not on Ubuntu 24.04's actually-shipped package. See the "exact deployed-package
-precision" correction below this section for the precise package revision and why the
-distinction does not change this document's conclusion.
+**Exact-runtime caveat, SUPERSEDED (round 5, Council review): the deployed runtime has now
+actually been executed, not merely inferred.** Rounds 1-4 relied on reading the CPython fix's
+diff plus Ubuntu's package-revision metadata to argue the finding was robust across versions,
+without executing anything on a deployed-matching interpreter. Council correctly rejected that
+as insufficient ("one upstream diff leaving this block untouched cannot establish that every
+subsequent package revision leaves it untouched... [s]upply the required reproduction on the
+identified deployed/supported Ubuntu runtime"). Done: this session has a local WSL2
+"Ubuntu-24.04" distribution available, a real Ubuntu 24.04 installation, not a simulation. Ran
+directly:
+```
+$ wsl -d Ubuntu-24.04 -- bash -c "dpkg -s python3.12 | grep -i version"
+Version: 3.12.3-1ubuntu0.15
+$ wsl -d Ubuntu-24.04 -- python3 campaigns/T2-remediation/repro_f040_6to4_classification.py
+Python: 3.12.3 (main, Jun 19 2026, 12:46:00) [GCC 13.3.0]
+ipaddress module: /usr/lib/python3.12/ipaddress.py
+[... full table, all seven in-block addresses including 192.88.99.2 ...]
+CONFIRMED: 7/7 addresses inside 192.88.99.0/24 report is_global=True on this Python version...
+```
+Identical result to the dev-machine run (Python 3.12.10). Also directly confirmed at the
+source level on this exact installed package (`grep -n "192.88.99\|192.0.0" /usr/lib/python3.12/
+ipaddress.py`): `192.88.99.0/24` is absent from `_private_networks`; only `192.0.0.0/24` and its
+two `/32` exceptions appear, matching the GH-113171 diff exactly. This is now real, executed
+evidence on an actually-deployed Ubuntu 24.04 Python package (`3.12.3-1ubuntu0.15`, a revision
+after the `ubuntu0.1` CVE-2024-4032 backport, confirming that backport is present and, as
+predicted, does not affect this block), not an inference from a diff read plus package
+metadata.
 
-**Root cause, confirmed by direct source read**
-(`C:\Users\DELL\AppData\Local\Programs\Python\Python312\Lib\ipaddress.py:1580-1600`): CPython's
-`_IPv4Constants._private_networks` list — the table `is_private` (and therefore `is_global`,
-computed as `not is_private` with explicit exceptions in both directions, per §1's correction) is
-derived from — does not include `192.88.99.0/24` at all. This is a straightforward, confirmed
-omission, not a documented or version-conditional behavior.
+**Root cause, confirmed by direct source read on two separate interpreters (this dev machine's
+3.12.10, and the WSL Ubuntu 24.04 environment's 3.12.3-1ubuntu0.15)**: CPython's
+`_IPv4Constants._private_networks` list — the table `is_private` is derived from — does not
+include `192.88.99.0/24` at all, on either interpreter. **Correction (round 5, Council review):
+§2 previously repeated an already-superseded phrase, "explicit exceptions in both directions,"
+after §1 replaced that characterization with the two-distinct-mechanisms description** (a
+maintained `_private_networks`/`_private_networks_exceptions` table for `is_private`, and a
+separate CGNAT non-complement special-case specific to `is_global` — see §1). This is a
+straightforward, confirmed omission, not a documented or version-conditional behavior.
 
 **Strengthened version-history check (2026-09-14, replacing the original document's weaker
 "closest matching issue" framing with a direct read of the actual shipped fix):** CPython issue
@@ -176,20 +206,25 @@ two new `_private_networks_exceptions` entries (`192.0.0.9/32`, `192.0.0.10/32`)
 side it added `64:ff9b:1::/48` and `2002::/16` to `_private_networks` (removing
 `2001:2::/48`/`2001:10::/28`) and added six IPv6 exceptions of mixed prefix lengths —
 `2001:1::1/128`, `2001:1::2/128`, `2001:3::/32`, `2001:4:112::/48`, `2001:20::/28`,
-`2001:30::/28` (**correction, round 3, Council review: not uniformly "/32 or narrower" as this
-document previously stated — `/28` and `/48` each cover a wider address range than `/32`, not
-narrower**). This fix does not touch `100.64.0.0/10` (that CGNAT carve-out is a separate,
+`2001:30::/28` (see §1's correction above for the exact narrower/wider breakdown of this
+mixed set — corrected there, round 5, after an earlier round's own attempted fix was itself
+only half-right). This fix does not touch `100.64.0.0/10` (that CGNAT carve-out is a separate,
 distinct mechanism in `is_global`'s own logic per §1's correction, not part of this diff).
 **`192.88.99.0/24` is not added, removed, or referenced anywhere in this diff.** This is a
 directly-verified negative result, not an inference from a non-matching issue title.
 
-**Correction (2026-09-14, round 3, Council review) — exact deployed-package precision:**
-upstream Python 3.12.3 itself released 2024-04-09, *before* PR #118177's 3.12 backport merged
-(2024-04-24) — so a hypothetical vanilla-upstream 3.12.3 build would not carry that backport.
-Ubuntu 24.04 LTS does not ship vanilla upstream 3.12.3, however: its actual package is
-`python3.12` version `3.12.3-1ubuntu0.17`, and Canonical's own security tracking (CVE-2024-4032)
-records this exact GH-113171 fix landing in Ubuntu's package at revision `3.12.3-1ubuntu0.1`,
-carried forward into the current `ubuntu0.17`. **Correction (round 4, Fablefy review):** an
+**Superseded (round 5): the reasoning below inferred cross-version robustness from package
+metadata alone.** It is retained for its still-accurate factual content (exact package
+revisions, CVE record), but the live WSL Ubuntu 24.04 reproduction above is now the operative
+evidence, not this inference chain. Upstream Python 3.12.3 itself released 2024-04-09, *before*
+PR #118177's 3.12 backport merged (2024-04-24) — so a hypothetical vanilla-upstream 3.12.3 build
+would not carry that backport. Ubuntu 24.04 LTS does not ship vanilla upstream 3.12.3, however:
+Launchpad's current published package is `python3.12` version `3.12.3-1ubuntu0.17` (this
+session's actual installed WSL environment reported the very-similar `3.12.3-1ubuntu0.15`, a
+slightly earlier revision within the same patched series), and Canonical's own security
+tracking (CVE-2024-4032) records this exact GH-113171 fix landing in Ubuntu's package at
+revision `3.12.3-1ubuntu0.1`, carried forward into later revisions including both `.15` and
+`.17`. **Correction (round 4, Fablefy review):** an
 earlier draft of this correction claimed `3.12.3-1ubuntu0.17` was specific to amd64/i386 with
 other listed architectures shipping an unpatched `3.12.3-1`. That was checked directly against
 Launchpad's publishing records (`ws.op=getPublishedBinaries`) and found false: `3.12.3-1ubuntu0.17`
@@ -254,11 +289,16 @@ between them — that decision belongs to Council per its explicit instruction:
   this blocklist exists to stop.
 - **Option B — add `192.88.99.0/24` to the blocklist as a one-off, defense-in-depth/
   registry-conformance measure.** Rationale: even though it isn't private address space, IANA
-  explicitly says it should not be treated as globally reachable, and a security-focused
+  explicitly declares `192.88.99.2/32` — the one address in this block with a directly-declared
+  registry value — as not globally reachable. **Correction (round 5, Council review):** this
+  rationale previously said "IANA explicitly says [the whole /24] should not be treated as
+  globally reachable" — inaccurate per §1's correction; the parent block's own field is blank,
+  not explicitly declared. Only `.2/32` carries an explicit registry value. A security-focused
   blocklist arguably should track the authoritative registry's "Globally Reachable" column
-  directly rather than relying on Python's own approximation of it — closing this specific,
-  now-confirmed gap removes one instance of "the tool's own model of the internet disagrees
-  with the authoritative source."
+  directly, where declared, rather than relying on Python's own approximation of it — closing
+  this specific, now-confirmed gap removes one instance of "the tool's own model of the internet
+  disagrees with the authoritative source," for the one address in this block where that source
+  actually makes an explicit declaration.
 - **Option C — a systematic fix: maintain a local table mirroring IANA's full "Globally
   Reachable" registry column, rather than a one-off hardcoded range.** Rationale: §2 found
   this gap via a targeted, single-block investigation; there is no reason to believe
@@ -302,11 +342,15 @@ what §4's exposure-pathway conclusion below actually rests on. The block being 
 unreachable in practice: **RFC 7526 §2 explicitly states that deprecation carries no specific
 normative meaning and that deprecated functionality may continue to be used for an extended
 period** — so this document does not claim the space is actually dormant, only that IANA has
-formally deprecated its originally-intended use, and that whatever currently holds routing for
-it (deprecated or not) is, from this deployment's own network perspective, just another
-untrusted, unknown-operator public IP address — the same category of exposure `web_fetch`
-already accepts by design for the entire rest of the public internet, not a new or distinct
-SSRF pathway into JARVIS's own infrastructure.
+formally deprecated its originally-intended use. **Correction (round 5, Council review):** this
+paragraph's closing sentence previously asserted, categorically, that reaching this block is
+"not a new or distinct SSRF pathway into JARVIS's own infrastructure" — an inference beyond
+what deployment-routing evidence (none was gathered) can support, the same overreach pattern as
+the withdrawn "identically" claim above. Withdrawn. The supported conclusion is narrower, and is
+what §4's own boxed finding below actually states: no distinct *internal* exposure pathway was
+found, because this block is absent from every private/internal/loopback/link-local/CGNAT check
+this deployment's own routing decisions rely on — not a categorical claim about what class of
+SSRF exposure reaching this specific block does or does not constitute in general.
 
 **No JARVIS-internal exposure pathway was found, within the bounds of what this investigation
 actually checked.** Unlike F-009 (DNS rebinding into `127.0.0.1`/private ranges) or F-039
@@ -544,3 +588,14 @@ different wording**, in both §2's original correction and §10's summary of it,
 explicit recommendation ("strike... the simpler, safer fix, since the document's conclusion
 doesn't depend on it"). No implementation authorized, proposed, or performed. Ready for a fresh
 Council G0-gate submission.
+
+## 12. Council review round 4 (2026-09-14): G0-GATE still NOT SATISFIED; four items corrected (round 5)
+
+Council read the round-4 document (`baf6602`) in full plus HANDOVER.md's SS106/SS108/SS116/SS117/SS118, independently re-ran the reproduction script itself on Python 3.12.10, and independently re-checked the IANA registry. **Ruling: G0-GATE STILL NOT SATISFIED.** Council explicitly confirmed the core discrepancy again and did not dispute it. Four further items, all corrected in this round (round 5):
+
+1. **Deployed-runtime reproduction still missing** — Council correctly rejected diff-reading-plus-package-metadata as a substitute for actual execution: "one upstream diff leaving this block untouched cannot establish that every subsequent package revision leaves it untouched... [s]upply the required reproduction on the identified deployed/supported Ubuntu runtime." **Addressed with real evidence, not another inference chain**: this session has a local WSL2 "Ubuntu-24.04" distribution — an actual Ubuntu 24.04 installation. Ran the real reproduction script on it directly (`python3.12` `3.12.3-1ubuntu0.15`, confirmed via `dpkg -s`): identical result to the dev machine (all seven in-block addresses `is_global=True`), and confirmed at the source level (`grep` on the installed `/usr/lib/python3.12/ipaddress.py`) that `192.88.99.0/24` is genuinely absent from `_private_networks` on this exact deployed-matching package. §2 updated accordingly; the prior inference-based reasoning is retained but marked superseded rather than deleted.
+2. **Arithmetic error in a prior round's own fix**: round 3 had corrected "`/32`-or-narrower" to "`/28` and `/48` are both wider than `/32`" — Council correctly caught that this is only half right: within IPv6's 128 bits, `/48` (2^80 addresses) is narrower than `/32` (2^96), while `/28` (2^100) is wider. Fixed with the exact bit-math shown, both places this claim appeared (§1 and §2).
+3. **Stale leftover phrase**: §2 still said `is_global` is "`not is_private` with explicit exceptions in both directions" after §1 had already replaced that characterization with the two-distinct-mechanisms description. Fixed to reference §1's corrected description instead of repeating the superseded phrasing.
+4. **Registry/exposure qualifications not propagated consistently**: §3's Option B rationale still attributed an explicit non-global declaration to the whole `/24` (only `.2/32` has one); §4 still asserted, categorically, that this block presents "not a new or distinct SSRF pathway" despite the paragraph immediately above acknowledging no deployment-routing evidence was gathered. Both narrowed to the actually-supported claims.
+
+No implementation authorized, proposed, or performed. This document's status remains investigation/design only. Ready for a fresh Council G0-gate submission — round 5.
