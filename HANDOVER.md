@@ -11130,3 +11130,39 @@ Commission Fablefy for a bounded re-verification of commit `59590f3` only (findi
 2. Do not claim Fablefy has reviewed a commit it has not actually reviewed -- SS109's error above is the concrete cautionary example.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section, SS109, or earlier sections in place.
 
+## SS111 -- Bounded Fablefy re-verification of 59590f3: finding 3 PASS, finding 4 FAIL (new bypass class found); Council severity ruling requested
+
+**Written:** 2026-09-14, same session as SS108-SS110. Per SS110's authorized next step, commissioned a Fablefy re-verification scoped to `59590f3` only (not the full eleven findings).
+
+### Finding 3: PASS
+
+Fablefy mutation-tested the corrected regression test itself (disposable git worktree, byte-budget check commented out in `core/executor.py`): the `sandbox_slot_a`-targeted test now genuinely fails against unfixed code (`SUCCEEDED`, payload written) and passes against fixed code. Also independently reconfirmed the original defect shape: re-running the old `"output.txt"` target against the same mutated code still spuriously `REJECTED` for an unrelated reason, proving the old test could never have caught this bug regardless of the byte-budget check's presence.
+
+### Finding 4: FAIL -- fix closes the reported bug but not the general property it claims
+
+The loop-based `_norm()` correctly normalizes arbitrary-depth, any-case, cleanly-repeated `.service` chains (the exact shape of the original finding) -- those all correctly resolve `FORBIDDEN`, budget uncharged. But Fablefy found separator/whitespace-perturbation variants that still bypass `PERMANENT_DENY` and DO charge the budget (`recoveries_in_window` goes to 1, not 0): a leading space before a suffix (`"vault .service.service"`), a space after a dot (`"vault. service.service"`), an NBSP between suffixes, a doubled dot (`"vault..service.service"`), and a trailing dot after the last suffix (`"vault.service.service."` -- the loop's `endswith(".service")` check never even triggers). Root cause: the loop strips only an *exact* contiguous `".service"` token and does nothing to collapse non-canonical separators first.
+
+**Important caveat, not a dismissal:** these inputs must already be present verbatim in `pre_authorized` (operator-set configuration, ScopeGuard-protected) to matter -- not attacker-controlled at runtime, unlike the original bare-name bypass. Fablefy explicitly declined to unilaterally judge whether this warrants a third correction round or is acceptable residual risk, and deferred that severity call to Council. No broader regression found; the other nine `2dc7cdf` PASS verdicts were not re-reviewed (out of this bounded scope, per SS110/Council's own instruction).
+
+Fablefy's suggested hardening if a third round is authorized (not applied -- Fablefy's scope was read-only): collapse whitespace/repeated dots before the strip loop, or gate `PERMANENT_DENY` membership on `name.split(".", 1)[0].split("@", 1)[0]` instead of relying on full suffix removal.
+
+### Current locked decisions
+
+- Finding 3: now independently accepted (Fablefy PASS on the corrected regression).
+- Finding 4: still open -- original reported bug fixed, but Fablefy found the fix doesn't generalize to separator/whitespace perturbations of operator-set config strings. Severity/next-step ruling requested from Council, not self-resolved.
+- The other nine `2dc7cdf` findings: unchanged, still standing on their original Fablefy PASS from the `2dc7cdf` review.
+
+### Open Questions
+
+- Council ruling requested: does finding 4's residual whitespace/dot-perturbation gap require a third bounded correction round before the eleven findings can close, or is it acceptable residual risk given the operator-config-only exploitability caveat?
+
+### Next Authorized Work
+
+Submit this section to Council for the severity/next-step ruling above. If Council authorizes a third correction round, route to Worker with Fablefy's suggested hardening; if Council accepts it as residual risk, record that disposition explicitly (with the caveat preserved) before closing the eleven findings, per this campaign's discipline that accepted limitations must be honestly disclosed, not silently dropped.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Do not treat the eleven findings as closeable until Council's ruling on finding 4's residual gap is obtained and recorded.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
