@@ -73,9 +73,11 @@ adds **zero** additional streak-recording calls beyond today's existing baseline
 mission length — it does not depend on resolving the interpretive question above to be safe,
 though the question should still be answered for its own sake.
 
-**Proposed resolution: separate the durable streak-affecting eligibility determination (once per
-outer cycle, unchanged) from the stop-decision-only eligibility check (once per step, does not
-touch the streak).**
+**Proposed resolution (corrected, round 4, Council review): separate the durable
+streak-affecting eligibility determination — already happening twice per outer cycle today, by
+existing design, unchanged by this proposal — from a new stop-decision-only eligibility check
+added on every step-loop iteration, which never touches the streak regardless of mission
+length.**
 
 ## 4. Proposed design
 
@@ -123,54 +125,55 @@ additionally does its existing claim-check and streak-recording. No duplication 
 
 ### 4.2 `_consume_active_handoff()` change
 
-Inside the `while index is not None:` loop, before dispatching any step **after the first**
-(the first step's eligibility was just confirmed, with full streak accounting, by the existing
-pre-loop `evaluate_cycle()` call at line 338 — zero time has elapsed, re-checking it again
-inside the loop would be redundant, not incorrect, but adds no information).
+Inside the `while index is not None:` loop, before dispatching **every** step, including the
+first.
 
-**Correction (Fablefy review round 1): the "skip on the first step" logic below relies on an
-implicit invariant that must be stated, not assumed.** `index != 0` only correctly identifies
-"not yet checked this iteration" because (a) the loop always seeds `index = 0` and (b)
-`validate_plan_graph()` (called just above, line 357) already proves the step DAG acyclic before
-the loop begins, so node `0` structurally cannot recur later in the same walk. This dependency on
-a different function's guarantee is made explicit here rather than left as an unstated
-coincidence a future reader could break by changing either function independently.
+**Correction (round 4, Council review): the original design skipped this check for the first
+step (`index == 0`), justified as "zero time has elapsed" since the pre-loop `evaluate_cycle()`
+call at line 338 had just run. Council found this false** — `steps_list = [dict(step) for step
+in snapshot.steps]` (copying) and `validate_plan_graph()` (real validation work, line 357) both
+execute between the pre-loop check and the loop's first iteration; non-zero, unbounded-in-the-
+general-case time can elapse there. **The design is corrected to call `peek_eligibility()`
+unconditionally on every iteration, with no `index == 0` special case.** This also removes the
+prior draft's implicit, unstated dependency on `validate_plan_graph()`'s DAG-acyclic guarantee
+(Fablefy's round-1 finding) — there is no longer a "skip the first iteration" branch whose
+correctness depended on it.
 
 ```python
     step_results = []
     total_steps = len(steps_list)
     index: Optional[int] = 0
     while index is not None:
-        if index != 0:  # see the DAG-acyclic dependency noted above
-            peek = peek_eligibility(objective_id, objectives_path)
-            if peek != ELIGIBLE:
-                if peek == INELIGIBLE:
-                    return CycleResult(
-                        CycleOutcome.STOPPED, objective_id, snapshot.mission_id,
-                        reason=(
-                            f"eligibility revoked before step {index}; "
-                            f"{len(step_results)} step(s) already dispatched preserved"
-                        ),
-                        coordinator_result=coordinator_result,
-                        step_results=tuple(step_results),
-                    )
-                # UNKNOWN: withhold further dispatch this cycle, without
-                # asserting revocation and without touching the durable
-                # streak (that stays exclusively evaluate_cycle()'s job --
-                # already called twice per outer cycle today, by existing
-                # design; this peek adds zero further streak touches on
-                # top of that baseline, for any mission length -- see
-                # Sec3 above).
+        # Unconditional, every iteration including index 0 -- see correction
+        # above. Never touches the durable streak (that stays exclusively
+        # evaluate_cycle()'s job -- already called twice per outer cycle
+        # today, by existing design; this peek adds zero further streak
+        # touches on top of that baseline, for any mission length -- Sec3).
+        peek = peek_eligibility(objective_id, objectives_path)
+        if peek != ELIGIBLE:
+            if peek == INELIGIBLE:
                 return CycleResult(
-                    CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK, objective_id, snapshot.mission_id,
+                    CycleOutcome.STOPPED, objective_id, snapshot.mission_id,
                     reason=(
-                        f"eligibility could not be reliably determined before step {index}; "
-                        f"{len(step_results)} step(s) already dispatched preserved; "
-                        f"occupancy left untouched"
+                        f"eligibility revoked before step {index}; "
+                        f"{len(step_results)} step(s) already dispatched this cycle "
+                        f"(in-process only -- see Sec4.3's preservation correction)"
                     ),
                     coordinator_result=coordinator_result,
                     step_results=tuple(step_results),
                 )
+            # UNKNOWN: withhold further dispatch this cycle, without
+            # asserting revocation.
+            return CycleResult(
+                CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK, objective_id, snapshot.mission_id,
+                reason=(
+                    f"eligibility could not be reliably determined before step {index}; "
+                    f"{len(step_results)} step(s) already dispatched this cycle "
+                    f"(in-process only); occupancy left untouched"
+                ),
+                coordinator_result=coordinator_result,
+                step_results=tuple(step_results),
+            )
         step = steps_list[index]
         # ... unchanged: build payload, run_one_step(), append, check dispatched, advance index
 ```
@@ -185,24 +188,34 @@ coincidence a future reader could break by changing either function independentl
   interruption"** — the check only happens *before* the next `run_one_step()` call, never during
   one; `run_one_step()` is synchronous and is never interrupted mid-call by this design.
 - **"Preserve completed-step results, mission identity, audit history, idempotency state"** —
-  `snapshot.mission_id` is unchanged; nothing here touches `MissionRunner`'s own audit/
-  idempotency machinery, which already recorded every dispatched step's outcome independently,
-  per step, as it happened — that durable record is the actual preservation mechanism, not this
-  function's in-memory `step_results` list. **Correction (Fablefy review round 1): this
-  document's first draft overstated what the in-memory `step_results` return value itself
-  preserves.** `WITHHELD_AT_EXECUTE_RECHECK` is non-terminal (`continuous_cycle.py`'s
-  `_TERMINAL_OUTCOMES`), so `run_continuous_cycle()` (the repeating outer driver) will call
-  `run_one_continuous_cycle()` again immediately, which re-reads the *same still-active* handoff
-  (occupancy is deliberately left untouched by design) and restarts `_consume_active_handoff()`'s
-  step walk from `index = 0` — there is no durable resume cursor anywhere in this module. This
-  means the already-dispatched steps from the withheld attempt WILL be resubmitted to
-  `run_one_step()` a second time on the next outer-loop pass; the in-memory `step_results` list
-  from the withheld attempt does not survive and is rebuilt from scratch. Real duplicate-dispatch
-  *safety* (not evidence continuity) rests entirely on `core/idempotency.py`'s `IdempotencyLedger`
-  correctly recognizing the repeat `(mission_id, step_id, payload_hash)` and short-circuiting it —
-  which is the pre-existing, already-governed mechanism this exact scenario is supposed to rely
-  on, not something this design adds. This must be verified by an explicit test (§6, test 6,
-  added below) rather than assumed.
+  `snapshot.mission_id` is unchanged. **Correction (round 4, Council review, sharpening
+  round-1's correction further): "preservation" here must be split into three genuinely
+  different claims, not treated as one.**
+  1. **In-process `step_results`/`cycles` accumulation is ephemeral, full stop** — both this
+     function's own `step_results` list and `run_continuous_cycle()`'s outer `cycles` list
+     (`continuous_cycle.py:439`) are plain Python objects, gone on process exit, and (per
+     round-1's finding, retained) also don't survive even a same-process outer-loop retry, since
+     `WITHHELD_AT_EXECUTE_RECHECK` is non-terminal and the next `run_one_continuous_cycle()` call
+     restarts the walk from `index = 0` with no durable resume cursor anywhere in this module.
+     Do not describe this as "preserved" in any documentation this design produces.
+  2. **`MissionRunner`'s idempotency ledger prevents duplicate *side effects* on retry, but
+     does not preserve or return the *original result*.** Confirmed directly
+     (`core/mission_runner.py:1208-1219`): a `ResumeAction.SKIP` returns `StepStatus.SKIPPED`
+     with only a `result_hash`, and the code's own comment states this plainly: *"`IdempotencyLedger`
+     persists a result HASH, never the result... the original result is unavailable."* So a
+     resubmitted step is not re-executed (real safety), but a caller cannot recover what the
+     original attempt actually produced — only that it happened and hashed to a known value.
+  3. **`AuditLog`'s per-step audit rows are the one genuinely durable record of what happened**,
+     written independently by `MissionRunner` as each step dispatches, unaffected by anything in
+     this design or by an outer-loop retry — this is the real "audit history" preservation the
+     ruling refers to, not the in-process lists in (1).
+
+  Practical consequence for the retry scenario: the already-dispatched steps from a withheld
+  attempt WILL be resubmitted to `run_one_step()` on the next outer-loop pass; duplicate-dispatch
+  *safety* (not result-content continuity) rests entirely on `IdempotencyLedger` recognizing the
+  repeat `(mission_id, step_id, payload_hash)` per (2) above — this must be verified by an
+  explicit test (§6, test 6) rather than assumed, and this document's own claims about what is
+  and isn't preserved must match (1)-(3) above precisely, not a blended "preserved" claim.
 - **"UNKNOWN withholds further action without asserting revocation"** — mapped to the existing
   `WITHHELD_AT_EXECUTE_RECHECK` outcome, the same vocabulary the pre-loop check already uses for
   this exact case — no new outcome type invented.
@@ -242,14 +255,24 @@ coincidence a future reader could break by changing either function independentl
 2. Same shape, but the eligibility source becomes unreadable (`UNKNOWN`) between steps instead
    of `False` — assert `CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK`, not `STOPPED`.
 3. **Streak-isolation test (the one Council explicitly required be resolved).** **Corrected
-   (Fablefy review round 1) — the baseline this test must assert against is not "increases by
-   at most 1," since `evaluate_cycle()` is already, deliberately, called twice per outer cycle
-   on the `PUBLISHED`/`OCCUPIED` path (see §3's correction above).** The corrected assertion:
-   run a multi-step mission where every per-step `peek_eligibility()` call would return
-   `UNKNOWN` if it touched the streak — assert `current_streak()` for the objective increases by
-   *exactly the same amount observed on an equivalent single-step mission* (i.e., today's
-   existing two-call baseline, whatever Council confirms that means per §7 below), never scaling
-   with the number of steps in the mission.
+   (round 4, Council review): an integration-level test alone cannot establish arbitrary-length
+   isolation, because the step-walk loop terminates at the FIRST `UNKNOWN` peek by construction
+   (§4.2) — it can never observe what happens across many consecutive peeks within one walk.**
+   Two-part corrected test plan:
+   - **3a (direct/helper-level, not integration):** call `peek_eligibility()` directly, N times
+     in a row (N >= 5) against a fixture objective whose eligibility source is unreadable, with
+     no other A5 machinery involved — assert `current_streak()` for that objective does not
+     change at all across any of the N calls (it only ever changes via
+     `record_eligibility_result()`, which `peek_eligibility()` never calls). This is the test
+     that actually exercises "arbitrarily many peeks, zero streak touches," which the walk's
+     first-`UNKNOWN`-terminates behavior cannot.
+   - **3b (integration-level):** run a multi-step mission where the FIRST per-step
+     `peek_eligibility()` call returns `UNKNOWN` (necessarily terminating the walk at that
+     point, per §4.2) — assert `current_streak()` changes by exactly the same amount observed on
+     an equivalent single-step mission under the same condition (i.e., matching today's existing
+     baseline from `evaluate_cycle()`'s own two calls, whatever Council confirms "baseline"
+     means per §7's cycle-granularity question), never more, confirming the one new peek call in
+     this specific scenario contributed nothing extra.
 4. Confirm a step already in-flight (i.e., the call to `run_one_step()` that's already
    returned) is never retried/rolled back by this change — a straightforward negative test that
    `run_one_step()` is called exactly once per index visited, same as today.
@@ -270,31 +293,39 @@ coincidence a future reader could break by changing either function independentl
    explicitly for Council's sign-off before Worker implements it — an alternative (e.g., a
    private helper duplicated instead of factored out, or a different function name/location)
    may be preferred, and this document does not presume its own proposal is final.
-2. **"Cycle" granularity for the Persists rule (new, found during Fablefy review round 1).**
-   `A5_CONTRACT.md` §11's "Persists" determination is defined in terms of "that cycle's own call
-   to `record_eligibility_result()`" — compatible with reading "cycle" as either one outer
-   `run_one_continuous_cycle()` invocation, or one `evaluate_cycle()` call itself. Today,
-   `evaluate_cycle()` is already called twice per outer cycle on the common path
-   (`coordinator.py`'s AUTHORITY-time call, `continuous_cycle.py`'s dispatch-time call) — under
-   the first reading this may be an unintended acceleration of the three-consecutive-UNKNOWN
-   threshold (reaching "persists" in fewer outer cycles than the contract's prose suggests);
-   under the second reading it is simply two "cycles" in the contract's own terms, not a
-   discrepancy. This design does not need this resolved to be safe (§4.3), but the question
-   itself is real and is surfaced here rather than silently assumed either way — possibly
-   warranting its own finding ID independent of F-041.
+2. **"Cycle" granularity for the Persists rule — RULED by Council (2026-09-14).** "Cycle" means
+   the logical continuous-operation iteration (one `run_one_continuous_cycle()` invocation), not
+   each individual `evaluate_cycle()` call, per `A5_CONTRACT.md` lines 417-442 and 531-544.
+   Council further clarified this is **not** "accelerated UNKNOWN stopping": the sequential
+   driver's second (`continuous_cycle.py:338`) evaluation is only ever reached after the first
+   (`coordinator.py:280`) already resolved `Eligible` — and an `Eligible` result resets the
+   streak per `a5_gate.py`'s own logic — so within a single outer cycle, the two calls cannot
+   both independently accumulate toward the same "consecutive UNKNOWN" count; at most the second
+   call contributes the sole real observation for that outer cycle. Recorded as its own finding,
+   **F-045** (`FINDINGS.md`), disposition `N/A` — Council's ruling resolves the question; no code
+   change needed, this design's own isolation property (§4.3, corrected above) holds under this
+   ruling without modification.
 3. **Evidentiary/process note, already partly addressed.** This document originally cited a
    Council ruling recorded at "`HANDOVER.md` SS127-next" before that section had actually been
    committed — Fablefy's review caught this; the ruling text is now backfilled at `HANDOVER.md`
    SS128 (commit `a60ffcf`). Noted here for the record, not because it remains open.
-4. **Role independence of this design's own G0 review (Campaign Order §23).** The Fablefy
-   instance that reviewed this design self-assessed `ROLE_SEPARATION = SIMULATED /
-   NON-INDEPENDENT` for this specific review, reasoning that it and the Director both run on
-   Anthropic Claude-family models inside the same harness, distinct from Council's actual
-   cross-provider routing through `codex exec -m gpt-6-astra`. This differs from this
-   repository's own established precedent (`REVIEW_INDEX.md`, all T1/T2 rows labeled
-   `ROLE_SEPARATION = INDEPENDENT` for the identical Fable-reviews-Claude/Codex relationship).
-   Surfaced for Council's ruling: does the established precedent stand for A5 Advancement work
-   too, or does this specific campaign's heightened independence language (§23) require a
-   different arrangement (e.g., `WAITING_FOR_INDEPENDENT_REVIEW` pending a genuinely
-   cross-provider reviewer) before a Fablefy PASS/FAIL on any A5 G0 design can gate Council's own
-   ruling the way it has throughout T1/T2?
+4. **Role independence of this design's own G0 review — RULED by Council (2026-09-14).**
+   Campaign Order §23 governs A5 Advancement and **requires `WAITING_FOR_INDEPENDENT_REVIEW`**
+   given the disclosed shared model/harness between Fablefy and the Director in this
+   environment — the T1/T2 `REVIEW_INDEX.md` precedent (`ROLE_SEPARATION = INDEPENDENT` for the
+   identical relationship) does **not** override this campaign's stricter, explicitly-written
+   gate. **Fablefy's defect findings themselves remain valid evidence** (the false baseline
+   claim, the retry-scenario gap, the invented enum, the DAG-acyclic dependency — all real, all
+   independently re-confirmed by Council's own direct source reads) — but a Fablefy PASS/FAIL
+   cannot, by itself, discharge this campaign's independence gate. **This design's status is
+   `WAITING_FOR_INDEPENDENT_REVIEW`, not closeable on Fablefy review alone.**
+5. **What satisfies the independent-review gate, concretely — not yet resolved, requesting
+   Council's guidance.** Given Council's own ruling above, what constitutes an acceptable
+   "separately invoked, firewalled reviewer" for A5 G0 designs specifically? Candidates this
+   document does not presume to choose between: (a) a fresh, separately-invoked
+   `codex exec -m gpt-6-astra` session, explicitly framed as an independent reviewer role
+   distinct from both Council and Worker, given a firewalled review packet per Campaign Order
+   §20 — noting this would share a provider (OpenAI) with both Council and Worker, even though
+   distinct in role and prompt-context from each; (b) some other mechanism not yet identified.
+   No implementation or further G0 closure should proceed for F-041 (or F-042/F-044) until this
+   is answered, since the same gate applies to all A5 Advancement G0 designs, not just this one.
