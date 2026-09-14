@@ -11444,3 +11444,32 @@ Resubmit to Council for a fourth G0-gate ruling attempt.
 2. F-040 implementation remains NOT authorized under any circumstance.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS122 -- COUNCIL RULING: F-040 G0-GATE SATISFIED (at `f81bc2b`, round 6)
+
+**Written:** 2026-09-14, same session as SS106-SS121. Council's fourth ruling attempt.
+
+### Council ruling: G0-GATE SATISFIED
+
+All five SS106 criteria scored satisfied: (1) registry ground truth -- parent-row blanks distinguished from `192.88.99.2/32`'s explicit declared value, sources/dates/field-meaning documented; (2) Python behavior -- satisfied on the submitted execution record (dev machine + real WSL Ubuntu 24.04 run); (3) explicit application policy -- §3's corrected introduction now attributes the registry declaration specifically to `.2/32`, three options presented, no option chosen; (4) genuine operational relevance -- real consumer/control/predicate-level consequence traced, exposure language now explicitly scoped to classification/code evidence, not deployment topology; (5) disposition before remedy -- a recommendation is recorded without adopting a final decision. **Both round-5 blockers explicitly confirmed resolved.**
+
+**This is the first SATISFIED ruling after six correction rounds (Fablefy x3, Council x3 NOT-SATISFIED before this) across this and the prior session.** F-040's disposition remains `OPEN`. **This ruling selects no remedy option and authorizes no implementation** -- per the Human Principal's standing instruction this session, G0 satisfaction is not implementation authorization; a remedy-option ruling (A/B/C) and any subsequent implementation authorization are separate, not-yet-requested decisions.
+
+### Current locked decisions
+
+- F-040's G0 investigation gate: **SATISFIED**, Council ruling, this section.
+- F-040's disposition: still `OPEN`. No remedy option selected. No implementation authorized, proposed, or performed at any point across this entire G0 correction effort (six rounds, four Council rulings, three Fablefy reviews).
+
+### Open Questions
+
+- Whether to request Council's remedy-option ruling (A/B/C, per §3) next, or hold here -- reserved for the Human Principal's decision, not self-initiated.
+
+### Next Authorized Work
+
+None mandatory -- the task the Human Principal authorized this session ("Begin F-040 G0 correction only... do not implement until Council has reviewed and approved the G0 package") is complete. Any further step (remedy-option request, implementation authorization) requires a fresh, explicit instruction.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. G0 satisfaction is not remedy selection and not implementation authorization -- do not conflate them in any future session.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
