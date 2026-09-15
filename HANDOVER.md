@@ -12102,3 +12102,30 @@ All six questions are now evidenced, not speculative -- five confirm gaps the pr
 3. The systemctl/sudo mismatch (item 2) should be raised as a new, distinct finding (not folded into G-1 or any existing tracked item) the next time findings are triaged with the Human Principal or Council.
 4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS147 -- F-041 CLOSED. Third Council closure attempt succeeded after confirming Codex credits were refilled; Council also corrected an overstated test-evidence claim in the resubmission prompt
+
+**Written:** 2026-09-15, same session as SS140-SS146. Checked Codex/`gpt-6-astra` workspace credits with a trivial throwaway call first (per the SS140/SS141/SS145 precedent, not assumed from elapsed time) -- confirmed usable. Resubmitted to Council a third time for F-041 final closure, explicitly noting that `HEAD` had moved since the SS145 attempt (now `c344972`, after the unrelated SS146 CLAUDE.md audit entry) and asking Council to verify the move was inconsequential to F-041 itself.
+
+**Council's ruling: `CLOSED`.** Verified `HEAD` and ran `git diff b3e0334..HEAD --stat` itself, confirming only `HANDOVER.md` changed (53 insertions) since the F-041 implementation commit -- all three implementation/test files untouched. Reconfirmed the mechanism, D1/D2, the fresh Independent Reviewer's PASS (job `task-mu2b3xsb-d6ilb3`), and the accepted process-lapse disposition all still stand.
+
+**Council also corrected the Director's own framing in the resubmission prompt**, which had claimed "two clean test sessions" as evidence: *"'Two clean sessions' overstates the evidence. The saved full-suite log reports 1,363 passed; prior Council execution reports 21 focused passes, then 1,362 passed / 1 failed in the full suite, with the socket-failing test passing in isolation. Council explicitly disclosed this and named only reviewer confirmation as outstanding."* This is accurate -- SS144/SS145 already recorded the 1 transient, unrelated failure and Council's own prior disclosure of it; the Director's shorthand in this round's prompt lost that nuance. Noted here rather than silently smoothed over, consistent with this campaign's disclosure convention -- Council catching the Director's own imprecision is a repeated, healthy pattern across this whole campaign (see SS110/SS115-equivalent precedent in the T1/T2 campaign).
+
+### Final disposition
+
+**F-041 is fully closed.** `FINDINGS.md`'s F-041 row updated from `WAITING_FOR_COUNCIL` to `FIXED`, citing the design doc, implementation commit `b3e0334`, and this closure ruling. No further action needed on F-041 specifically.
+
+### Current campaign state
+
+- F-041: **CLOSED**.
+- F-045: `N/A` (resolved by ruling alone, no code change -- see existing `FINDINGS.md` row).
+- Untouched, human-only reserves, unchanged throughout: A5 event-class taxonomy content authorship; M8/full-A5 activation; `run_python`'s risk_tier dispute (F-C2-3/F-C9-6).
+- The Layer 6 gap (no genuine end-to-end happy-path A5 mission test) remains disclosed, pre-existing, and separate from F-041 -- not a blocker to this closure.
+- Separately, `HANDOVER.md` SS146 recorded an unrelated read-only audit of `CLAUDE.md` with six evidenced findings, none yet actioned (correctly -- they require Human Principal/Council review before any fix, per that section's own disposition).
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. F-041 needs no further work. If resuming this campaign, check whether a new work item has been opened (M8 activation, taxonomy authorship, or something else) rather than assuming F-041 is still open.
+3. When quoting test/evidence results to Council or anyone else, quote them precisely (pass/fail counts, any disclosed exceptions) rather than compressing to a qualitative summary like "clean" -- SS147 shows even a well-intentioned compression can lose real, previously-disclosed nuance.
+4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
