@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import json
 import threading
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -46,6 +48,12 @@ from core.idempotency import IdempotencyLedger
 from core.mission_runner import ledger_path, step_payload
 from core.planner import AuthorityEnvelope
 from core.safety import SystemHalted
+
+import core.a5_gate as a5_gate
+import core.continuous_cycle as continuous_cycle
+import core.eligibility_streak as eligibility_streak
+from core.eligibility_streak import ELIGIBLE, INELIGIBLE, UNKNOWN
+from core.idempotency import IntentState, ResumeAction, payload_hash
 
 # --------------------------------------------------------------- fixtures
 
@@ -525,3 +533,289 @@ def test_crash_mid_claim_never_produces_a_second_run(rt, env, tmp_path):
     )
     assert result.outcome is CycleOutcome.CONSUMED
     assert result.step_results[0]["status"] == "escalated"
+
+
+# ------------------------------------------------------- F-041 step boundaries
+
+
+@pytest.fixture
+def f041_mission(rt, env, tmp_path):
+    """Three dispatchable steps, real gates and durable stores, temporary source."""
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    ledger = DecisionLedger(_decision_ledger_path(env))
+    cs = CampaignStateStore(_campaign_state_path(env))
+    _claim(ledger, "O1")
+    path = _objectives_file(tmp_path, [{"objective_id": "O1", "eligible": True}])
+    mission_id = new_id(EntityType.MISSION)
+    steps = [
+        {"step_id": f"s{i + 1}", "action": "hello", "risk_tier": 0,
+         "side_effect_free": False}
+        for i in range(3)
+    ]
+    key = resource_key_for("O1")
+    generation = cs.create(key, AVAILABLE, {})
+    assert cs.transition(key, generation, AVAILABLE, ACTIVE, {
+        "mission_id": mission_id, "plan_id": "plan:f041", "steps": steps,
+    }) is not None
+    intents = IdempotencyLedger(ledger_path(rt))
+
+    def run():
+        return run_one_continuous_cycle(
+            rt, ledger, cs, "O1", path, _envelope("O1"), {"hostA": True},
+        )
+
+    yield SimpleNamespace(
+        run=run, cs=cs, path=path, mission_id=mission_id, steps=steps, intents=intents,
+    )
+    intents.close()
+    ledger.close()
+    cs.close()
+
+
+def _f041_source(path, resolution):
+    source = Path(path)
+    if resolution == UNKNOWN:
+        source.unlink()  # load_objectives genuinely cannot read the source
+    else:
+        source.write_text(json.dumps({"objectives": [
+            {"objective_id": "O1", "eligible": resolution == ELIGIBLE},
+        ]}), encoding="utf-8")
+
+
+def _f041_dispatcher(monkeypatch, dispatcher):
+    monkeypatch.setattr("core.route_entrypoint.build_dispatcher", lambda rt, config: dispatcher)
+
+
+def _f041_audit_rows(rt, correlation_id):
+    return rt.audit.conn.execute(
+        "SELECT * FROM audit_log WHERE correlation_id = ? ORDER BY seq",
+        (correlation_id,),
+    ).fetchall()
+
+
+@pytest.mark.parametrize("resolution,expected", [
+    (INELIGIBLE, CycleOutcome.STOPPED),
+    (UNKNOWN, CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK),
+])
+def test_f041_mid_dispatch_change_observed_at_next_boundary(
+    f041_mission, rt, monkeypatch, resolution, expected,
+):
+    """Scenarios 1/2/4: synchronous N finishes; N+1 never dispatches."""
+    m = f041_mission
+    events = []
+    real_step = continuous_cycle.run_one_step
+    real_peek = continuous_cycle.peek_eligibility
+    returned = []
+
+    def peek(path, objective_id):
+        value = real_peek(path, objective_id)
+        events.append(("peek", value))
+        return value
+
+    def dispatch(step):
+        events.append(("dispatch", step["step_id"]))
+        if step["step_id"] == "s2":
+            _f041_source(m.path, resolution)
+        events.append(("finished", step["step_id"]))
+        return {"completed": step["step_id"]}
+
+    def run_step(payload, runtime):
+        result = real_step(payload, runtime)
+        returned.append(result)
+        return result
+
+    step_spy = Mock(side_effect=run_step)
+    monkeypatch.setattr(continuous_cycle, "run_one_step", step_spy)
+    monkeypatch.setattr(continuous_cycle, "peek_eligibility", peek)
+    _f041_dispatcher(monkeypatch, dispatch)
+    occupancy = m.cs.read(resource_key_for("O1"))
+    result = m.run()
+    assert result.outcome is expected
+    assert result.mission_id == m.mission_id
+    assert result.coordinator_result.outcome is CoordinatorOutcome.OCCUPIED
+    assert len(result.step_results) == 2
+    assert all(actual is original for actual, original in zip(result.step_results, returned))
+    assert [r["status"] for r in result.step_results] == ["dispatched", "dispatched"]
+    assert [r["result"] for r in result.step_results] == [
+        {"completed": "s1"}, {"completed": "s2"},
+    ]
+    assert [c.args[0]["index"] for c in step_spy.call_args_list] == [0, 1]
+    assert events == [
+        ("peek", ELIGIBLE), ("dispatch", "s1"), ("finished", "s1"),
+        ("peek", ELIGIBLE), ("dispatch", "s2"), ("finished", "s2"),
+        ("peek", resolution),
+    ]
+    for step, step_result in zip(m.steps, result.step_results):
+        record = m.intents.lookup(m.mission_id, step["step_id"], step_payload(step, step["step_id"]))
+        assert record.state is IntentState.COMPLETED
+        assert rt.audit.reconstruct(step_result["correlation_id"]).status.value == "succeeded"
+    assert m.cs.read(resource_key_for("O1")) == occupancy
+    assert (result.outcome in continuous_cycle._TERMINAL_OUTCOMES) == (resolution == INELIGIBLE)
+
+
+@pytest.mark.parametrize("resolution,expected", [
+    (INELIGIBLE, CycleOutcome.STOPPED),
+    (UNKNOWN, CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK),
+])
+def test_f041_first_boundary_after_validation_and_exact_streak_baseline(
+    f041_mission, monkeypatch, resolution, expected,
+):
+    """First-step coverage and 3b: OCCUPIED means exactly two ELIGIBLE records."""
+    m = f041_mission
+    real_validate = continuous_cycle.validate_plan_graph
+    record_spy = Mock(wraps=a5_gate.record_eligibility_result)
+    monkeypatch.setattr(a5_gate, "record_eligibility_result", record_spy)
+    dispatch_spy = Mock()
+    step_spy = Mock(wraps=continuous_cycle.run_one_step)
+    peek_spy = Mock(wraps=continuous_cycle.peek_eligibility)
+    _f041_dispatcher(monkeypatch, dispatch_spy)
+    monkeypatch.setattr(continuous_cycle, "run_one_step", step_spy)
+    monkeypatch.setattr(continuous_cycle, "peek_eligibility", peek_spy)
+
+    def validate(*args, **kwargs):
+        result = real_validate(*args, **kwargs)
+        _f041_source(m.path, resolution)
+        return result
+
+    monkeypatch.setattr(continuous_cycle, "validate_plan_graph", validate)
+    result = m.run()
+    assert result.outcome is expected
+    assert result.mission_id == m.mission_id
+    assert result.coordinator_result.outcome is CoordinatorOutcome.OCCUPIED
+    assert result.step_results == ()
+    step_spy.assert_not_called()
+    dispatch_spy.assert_not_called()
+    peek_spy.assert_called_once_with(m.path, "O1")
+    assert record_spy.call_args_list == [call(m.cs, "O1", ELIGIBLE), call(m.cs, "O1", ELIGIBLE)]
+
+
+def test_f041_peek_never_records_or_checks_claim_and_preserves_generation(tmp_path, monkeypatch):
+    """3a: six real reads, all resolutions, nonzero streak, zero durable writes."""
+    cs = CampaignStateStore(str(tmp_path / "streak.db"))
+    try:
+        assert eligibility_streak.record_eligibility_result(cs, "O1", UNKNOWN) == 1
+        assert eligibility_streak.record_eligibility_result(cs, "O1", UNKNOWN) == 2
+        record_spy = Mock(wraps=eligibility_streak.record_eligibility_result)
+        monkeypatch.setattr(a5_gate, "record_eligibility_result", record_spy)
+        monkeypatch.setattr(eligibility_streak, "record_eligibility_result", record_spy)
+        claim_spy = Mock(side_effect=AssertionError("peek must not recheck claim"))
+        monkeypatch.setattr(a5_gate, "is_objective_claimed", claim_spy)
+        key = eligibility_streak.resource_key_for("O1")
+        before = cs.read(key)
+
+        def generation_bytes():
+            return cs.conn.execute(
+                "SELECT CAST(generation AS BLOB) FROM resource_state WHERE resource_key = ?",
+                (key,),
+            ).fetchone()[0]
+
+        generation = generation_bytes()
+        assert isinstance(generation, bytes)
+        path = str(tmp_path / "peek.json")
+        for resolution in (ELIGIBLE, INELIGIBLE, UNKNOWN, ELIGIBLE, UNKNOWN, INELIGIBLE):
+            _f041_source(path, resolution)
+            assert a5_gate.peek_eligibility(path, "O1") == resolution
+            record_spy.assert_not_called()
+            claim_spy.assert_not_called()
+            assert generation_bytes() == generation
+            assert cs.read(key) == before
+            assert eligibility_streak.current_streak(cs, "O1") == 2
+    finally:
+        cs.close()
+
+
+def test_f041_outer_retry_skips_completed_and_preserves_original_audit(f041_mission, rt, monkeypatch):
+    """6a: real COMPLETED rows, identical identity on revisit, no duplicate effects."""
+    m = f041_mission
+    dispatched = []
+    identities = []
+    real_step = continuous_cycle.run_one_step
+
+    def run_step(payload, runtime):
+        step = payload["step"]
+        identities.append((payload["mission_id"], step["step_id"],
+                           payload_hash(step_payload(step, step["step_id"]))))
+        return real_step(payload, runtime)
+
+    def dispatch(step):
+        dispatched.append(step["step_id"])
+        if step["step_id"] == "s2":
+            _f041_source(m.path, UNKNOWN)
+        return {"completed": step["step_id"]}
+
+    monkeypatch.setattr(continuous_cycle, "run_one_step", run_step)
+    _f041_dispatcher(monkeypatch, dispatch)
+    first = m.run()
+    assert first.outcome is CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK
+    assert [r["status"] for r in first.step_results] == ["dispatched", "dispatched"]
+    originals = []
+    for step in m.steps[:2]:
+        row = m.intents.lookup(m.mission_id, step["step_id"], step_payload(step, step["step_id"]))
+        assert row.state is IntentState.COMPLETED
+        originals.append(row)
+    audit_before = rt.audit.conn.execute("SELECT * FROM audit_log ORDER BY seq").fetchall()
+    by_correlation = [_f041_audit_rows(rt, r["correlation_id"]) for r in first.step_results]
+    assert all(by_correlation)
+    _f041_source(m.path, ELIGIBLE)
+    second = m.run()
+    assert second.outcome is CycleOutcome.CONSUMED
+    assert second.mission_id == first.mission_id == m.mission_id
+    assert [r["step_id"] for r in second.step_results] == ["s1", "s2", "s3"]
+    assert [r["status"] for r in second.step_results] == ["skipped", "skipped", "dispatched"]
+    assert all(r["result"] is None for r in second.step_results[:2])
+    assert identities[:2] == identities[2:4]
+    assert dispatched == ["s1", "s2", "s3"]
+    for i, step in enumerate(m.steps[:2]):
+        assert m.intents.lookup(m.mission_id, step["step_id"], step_payload(step, step["step_id"])) == originals[i]
+        assert _f041_audit_rows(rt, first.step_results[i]["correlation_id"]) == by_correlation[i]
+    assert rt.audit.conn.execute("SELECT * FROM audit_log ORDER BY seq").fetchall() == (
+        audit_before + _f041_audit_rows(rt, second.step_results[2]["correlation_id"])
+    )
+    last = m.steps[2]
+    assert m.intents.lookup(m.mission_id, "s3", step_payload(last, "s3")).state is IntentState.COMPLETED
+
+
+@pytest.mark.parametrize("verifier", [None, "verify-s2"])
+def test_f041_outer_retry_failed_side_effecting_step_requires_review(
+    f041_mission, monkeypatch, verifier,
+):
+    """6b: FAILED with persisted side_effect_free=False cannot silently skip/re-run."""
+    m = f041_mission
+    # A failure branch keeps the original walk alive to reach the next peek.
+    m.steps[1]["on_failure"] = 2
+    m.steps[1]["side_effect_free"] = False
+    if verifier is not None:
+        m.steps[1]["verifier"] = verifier
+    key = resource_key_for("O1")
+    row = m.cs.read(key)
+    payload = dict(row.payload, steps=m.steps)
+    assert m.cs.transition(key, row.generation, ACTIVE, ACTIVE, payload) is not None
+    dispatched = []
+
+    def dispatch(step):
+        dispatched.append(step["step_id"])
+        if step["step_id"] == "s2":
+            _f041_source(m.path, UNKNOWN)
+            raise RuntimeError("fixture dispatch failure")
+        return {"completed": step["step_id"]}
+
+    _f041_dispatcher(monkeypatch, dispatch)
+    first = m.run()
+    assert first.outcome is CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK
+    assert [r["status"] for r in first.step_results] == ["dispatched", "failed"]
+    failed = m.intents.lookup(m.mission_id, "s2", step_payload(m.steps[1], "s2"))
+    assert failed.state is IntentState.FAILED
+    assert failed.side_effect_free is False
+    assert m.intents.resume_action(
+        m.mission_id, "s2", step_payload(m.steps[1], "s2"),
+        side_effect_free=False, has_verifier=verifier is not None,
+    ) is (ResumeAction.VERIFY_FIRST if verifier else ResumeAction.ESCALATE)
+    _f041_source(m.path, ELIGIBLE)
+    second = m.run()
+    assert second.mission_id == first.mission_id
+    assert [r["status"] for r in second.step_results] == ["skipped", "escalated"]
+    assert ("verifier first" if verifier else "no verifier") in second.step_results[1]["reason"]
+    assert dispatched == ["s1", "s2"]
+    assert m.intents.lookup(m.mission_id, "s2", step_payload(m.steps[1], "s2")) == failed
+    assert m.intents.lookup(m.mission_id, "s3", step_payload(m.steps[2], "s3")) is None

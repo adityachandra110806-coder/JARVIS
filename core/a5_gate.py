@@ -187,6 +187,35 @@ def _resolve_eligibility(objectives_path: str, objective_id: str) -> str:
     return INELIGIBLE
 
 
+def peek_eligibility(objectives_path: str, objective_id: str) -> str:
+    """Resolve CURRENT eligibility for objective_id from objectives_path, without
+    recording into the durable UNKNOWN-streak and without re-checking claim status.
+
+    Read-only. Calls the exact same load_objectives()-based resolution
+    evaluate_cycle() uses internally via its existing private helper,
+    _resolve_eligibility() (no reimplementation, no duplicated logic --
+    the two functions share this one call), but does NOT call
+    record_eligibility_result() and does NOT re-verify the A1 claim (claim
+    status is permanent once established, per A5_CONTRACT.md Sec15 -- only
+    the FIRST eligibility check in a given outer cycle needs to reconfirm
+    it, which evaluate_cycle() already does).
+
+    Returns exactly one of the existing plain string constants already
+    defined in core/eligibility_streak.py: ELIGIBLE, INELIGIBLE, UNKNOWN.
+    **Correction (Fablefy review round 1):** the first draft of this
+    design invented a fictional EligibilityResult enum type that does not
+    exist anywhere in this codebase. _resolve_eligibility() already
+    returns one of these three plain strings directly; peek_eligibility()
+    returns that value unchanged -- no new type is introduced.
+
+    Never returns STOPPED, WITHHELD, or PROCEED -- those are
+    evaluate_cycle()'s own outer-cycle vocabulary (A5GateVerdict),
+    deliberately not reused here so a caller cannot confuse a per-step
+    peek's result with an outer-cycle verdict.
+    """
+    return _resolve_eligibility(objectives_path, objective_id)
+
+
 def evaluate_cycle(
     ledger: DecisionLedger,
     cs: CampaignStateStore,

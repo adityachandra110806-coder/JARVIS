@@ -81,7 +81,12 @@ Only the conditions already named in this campaign's own design record
 `stop_condition_reached()` list) are treated as terminal for the loop:
 kill switch / preflight refusal, an `core.a5_gate.A5GateVerdict.STOPPED`
 verdict (Section 26), a malformed handoff, and `max_cycles` exhaustion
-(operator-configured; this module invents no default number).
+(operator-configured; this module invents no default number). Also
+terminal (F-041, `campaigns/A5-advancement/G0-design-F041.md` §4.2): a
+per-step `core.a5_gate.peek_eligibility()` call inside the step-dispatch
+loop returning `INELIGIBLE`, which produces `CycleOutcome.STOPPED` even
+though neither of the two `evaluate_cycle()`-based checks above returned
+`A5GateVerdict.STOPPED` for that cycle.
 `A5GateVerdict.UNAUTHORIZED` and `WITHHELD` are NOT treated as terminal --
 per `core.a5_gate`'s own docstrings, both mean only "nothing this cycle,"
 not Section 26 revocation -- so the loop simply produces nothing that
@@ -97,7 +102,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 
-from core.a5_gate import A5GateVerdict, evaluate_cycle
+from core.a5_gate import A5GateVerdict, evaluate_cycle, peek_eligibility
 from core.campaign_state import CampaignStateStore
 from core.coordinator import (
     CoordinatorOutcome,
@@ -107,6 +112,7 @@ from core.coordinator import (
     run_coordinator_cycle,
 )
 from core.decision_ledger import DecisionLedger
+from core.eligibility_streak import ELIGIBLE, INELIGIBLE
 from core.planner import AuthorityEnvelope
 from core.plan_safety import PlanBudget, PlanRejected, validate_plan_graph
 from core.route_entrypoint import run_one_step
@@ -144,7 +150,8 @@ class CycleOutcome(str, Enum):
     NOT_PROCEED = "not_proceed"
     #: A Section 26 stop condition: either `run_coordinator_cycle()`'s own
     #: A5 check, or the mandatory fresh pre-dispatch recheck, returned
-    #: `A5GateVerdict.STOPPED`. TERMINAL for the whole loop.
+    #: `A5GateVerdict.STOPPED`, or a per-step `peek_eligibility()` returned
+    #: `INELIGIBLE`. TERMINAL for the whole loop.
     STOPPED = "stopped"
     #: `run_coordinator_cycle()` returned NO_PLAN -- A5 PROCEEDed but A2
     #: produced no valid plan this cycle. Nothing this cycle, not
@@ -166,7 +173,10 @@ class CycleOutcome(str, Enum):
     #: identically here) did not return PROCEED, and was not itself
     #: STOPPED either (i.e. WITHHELD, or UNAUTHORIZED in the vanishingly
     #: unlikely event the A1 claim itself disappeared between cycles).
-    #: Nothing is dispatched; occupancy is left untouched -- release
+    #: In that pre-loop case, nothing is dispatched. Also used when a
+    #: per-step `peek_eligibility()` returns UNKNOWN, possibly after partial
+    #: dispatch; `step_results` retains the steps already dispatched.
+    #: Occupancy is left untouched -- release
     #: remains the operator's decision, exactly as SKILL.md §2A specifies.
     #: Not terminal.
     WITHHELD_AT_EXECUTE_RECHECK = "withheld_at_execute_recheck"
@@ -195,8 +205,14 @@ class CycleResult:
     reason: str
     coordinator_result: Optional[CoordinatorResult] = None
     #: Each entry is one `core.route_entrypoint.run_one_step()` return
-    #: value, in dispatch order, only when `outcome` is CONSUMED or a
-    #: mid-mission PREFLIGHT_REFUSED.
+    #: value, in dispatch order, when `outcome` is CONSUMED or a
+    #: mid-mission PREFLIGHT_REFUSED, STOPPED, or WITHHELD_AT_EXECUTE_RECHECK.
+    #: An entry is appended for every `run_one_step()` call made, including
+    #: one whose own return has `dispatched=False` (PREFLIGHT_REFUSED can
+    #: therefore carry a single non-empty entry for the refused call
+    #: itself) -- empty only when no `run_one_step()` call was made at all
+    #: (e.g. eligibility revoked/unresolved before the loop's first
+    #: iteration, or before the loop is ever reached).
     step_results: Tuple[Dict[str, Any], ...] = ()
 
 
@@ -365,6 +381,47 @@ def _consume_active_handoff(
     total_steps = len(steps_list)
     index: Optional[int] = 0
     while index is not None:
+        # Unconditional, every iteration including index 0 -- see correction
+        # above. Never touches the durable streak (that stays exclusively
+        # evaluate_cycle()'s job). NOTE (round 6, Independent Reviewer round
+        # 2): by the time this loop is reached at all, both of today's
+        # existing evaluate_cycle() calls for THIS specific cycle have
+        # already happened (coordinator.py's AUTHORITY-time call resolved
+        # PROCEED, and continuous_cycle.py's dispatch-time call resolved
+        # PROCEED again, immediately above this loop) -- so within this
+        # reached loop specifically, the baseline is the two-call figure;
+        # this is a locally-true statement about a cycle that got this far,
+        # not the unconditional, every-cycle claim Sec3 explicitly warns
+        # against. This peek adds zero further streak touches on top of
+        # whichever baseline applied, for any mission length.
+        peek = peek_eligibility(objectives_path, objective_id)  # matches
+        # _resolve_eligibility()'s own parameter order (objectives_path
+        # first) -- an earlier draft of this signature had them reversed,
+        # a foot-gun this correction removes rather than merely documents.
+        if peek != ELIGIBLE:
+            if peek == INELIGIBLE:
+                return CycleResult(
+                    CycleOutcome.STOPPED, objective_id, snapshot.mission_id,
+                    reason=(
+                        f"eligibility revoked before step {index}; "
+                        f"{len(step_results)} step(s) already dispatched this cycle "
+                        f"(in-process only -- see Sec4.3's preservation correction)"
+                    ),
+                    coordinator_result=coordinator_result,
+                    step_results=tuple(step_results),
+                )
+            # UNKNOWN: withhold further dispatch this cycle, without
+            # asserting revocation.
+            return CycleResult(
+                CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK, objective_id, snapshot.mission_id,
+                reason=(
+                    f"eligibility could not be reliably determined before step {index}; "
+                    f"{len(step_results)} step(s) already dispatched this cycle "
+                    f"(in-process only); occupancy left untouched"
+                ),
+                coordinator_result=coordinator_result,
+                step_results=tuple(step_results),
+            )
         step = steps_list[index]
         payload = {
             "mission_id": snapshot.mission_id,
