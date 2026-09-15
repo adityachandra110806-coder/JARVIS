@@ -34,24 +34,24 @@ Produce a short report: PASS (round 3's finding is fully and correctly resolved,
 
 ## Full raw response (verbatim, as returned by the codex exec -m gpt-6-astra session)
 
+*Extracted programmatically from this session's own transcript (line 3723, a queue-operation
+notification whose embedded `<result>` tag carries the reviewer's response) via a Node script,
+and spliced in directly -- no manual retyping. A prior version of this section (now superseded)
+had silently dropped the absolute repository-path prefix (`C:\Users\DELL\Downloads\jarvis-h0\`)
+from all three "Relevant paths" entries, leaving only the relative paths, and appended a
+trailing period that is not in the source -- Council's SS141 independent byte-level comparison
+against the transcript caught this. The text below is spliced in unedited from the extracted
+transcript content.*
+
 PASS
 
-(a) Yes — Section 5 accurately quotes the existing two-check causal claim for `STOPPED`;
-source also says "TERMINAL for the whole loop," which the design preserves.
-(`core/continuous_cycle.py:145-147`; design §5, lines 307-316.)
+(a) Yes — Section 5 accurately quotes the existing two-check causal claim for `STOPPED`; source also says "TERMINAL for the whole loop," which the design preserves. (`core/continuous_cycle.py:145-147`; design §5, lines 307-316.)
 
-(b) Yes — Section 4.2 calls `peek_eligibility()` before every step and directly returns
-`CycleOutcome.STOPPED` on `INELIGIBLE`, retaining accumulated `step_results`, supporting the
-added per-step-peek cause including mid-walk. (Design §4.2, lines 158-186.)
+(b) Yes — Section 4.2 calls `peek_eligibility()` before every step and directly returns `CycleOutcome.STOPPED` on `INELIGIBLE`, retaining accumulated `step_results`, supporting the added per-step-peek cause including mid-walk. (Design §4.2, lines 158-186.)
 
-(c) No remaining issue on this narrow point — Section 5 requires all three docstring updates
-during implementation and its descriptions of the other two match current source; Section 10
-consistently records the STOPPED finding and its round-7 fix.
-(`core/continuous_cycle.py:164-171,197-199`; design §5, lines 296-316; §10, lines 551-557.)
+(c) No remaining issue on this narrow point — Section 5 requires all three docstring updates during implementation and its descriptions of the other two match current source; Section 10 consistently records the STOPPED finding and its round-7 fix. (`core/continuous_cycle.py:164-171,197-199`; design §5, lines 296-316; §10, lines 551-557.)
 
-Relevant paths: `campaigns/A5-advancement/G0-design-F041.md`, `core/continuous_cycle.py`,
-`FINDINGS.md`.
-
+Relevant paths: `C:\Users\DELL\Downloads\jarvis-h0\campaigns\A5-advancement\G0-design-F041.md`, `C:\Users\DELL\Downloads\jarvis-h0\core\continuous_cycle.py`, `C:\Users\DELL\Downloads\jarvis-h0\FINDINGS.md`
 ---
 
 *This file preserves the review verbatim, as returned by the session, for independent

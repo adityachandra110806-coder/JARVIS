@@ -11923,3 +11923,40 @@ Once the Codex/`gpt-6-astra` workspace's credits are refilled (an operator/billi
 2. Before commissioning any further Codex/gpt-6-astra work in this campaign, if a job fails, check its job log (`C:\Users\DELL\.claude\plugins\data\codex-openai-codex\state\jarvis-h0-f131dea54693a8b2\jobs\<job-id>.log`) for the actual failure cause before assuming it produced a ruling or drawing any governance conclusion from a partial/failed run.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS141 -- Fourth Council round-trip resumed (credits confirmed refilled) and completed: NOT AUTHORIZED again, catching a real, precisely-pinned defect in the four evidence files' response sections; fixed by the same splice+verify method, resubmitting a sixth time
+
+**Written:** 2026-09-15. Before resuming, confirmed Codex/`gpt-6-astra` workspace credits were actually usable again with a trivial throwaway health-check call (succeeded, returned "OK", no credits error) -- per SS140's own instruction not to assume a ruling without checking. Then resubmitted to Council a fifth time, pointing at commit `4f7e87f` and asking it to independently re-derive the byte-level comparison itself (not trust the prior `mdContent.includes(...)` self-report), exactly as SS140 specified.
+
+**Council's ruling: `NOT AUTHORIZED`.** This is the fourth real defect found across four evidence-verification round-trips (SS137, SS138, SS139, now SS141), and like the others it is a fidelity defect in the evidence files, not a mechanism defect -- Council explicitly reconfirmed: *"The prompt-fidelity repair passes completely. Implementation authorization remains withheld solely because the requested response-source check fails. No mechanism defect is asserted."*
+
+Council independently re-parsed the transcript (`d0ebb28e-924d-4f63-9113-ddc245ae9dc5.jsonl`) and confirmed all four "Exact prompt sent" sections (the subject of the SS137-SS139 fixes) now match byte-for-byte -- that remediation holds. But it found that the separate "Full raw response (verbatim...)" sections in all four files had never been checked for fidelity before, and all four had been silently altered from the actual transcript source:
+
+- **Round 1:** curly quotation marks (`"`/`"`, UTF-8 `E2 80 9C`/`E2 80 9D`) replaced with straight ASCII quotes (`"`) in the phrase `"zero durable touches."`.
+- **Round 2:** same curly-to-straight quote substitution in the phrase `"every write"`.
+- **Round 3:** the source's em-dash (`—`, `E2 80 94`) in `"exception—it escalates regardless"` replaced with a plain ` -- ` (space-hyphen-hyphen-space).
+- **Round 4:** the absolute repository-path prefix `C:\Users\DELL\Downloads\jarvis-h0\` silently deleted from all three "Relevant paths" entries (leaving only relative paths), and a trailing period appended after the closing backtick that is not present in the source.
+
+Council also independently re-confirmed the HEAD citations and the three design-commit correspondences (`541b957`↔`97ae2bf`, `598e890`↔`24f7ff3`, `e40a611`↔`31a4a96`) as accurate -- no new defect there. It named these as **pre-existing** defects (present since before `4f7e87f`, which only touched the prompt sections), not something the SS139 fix introduced.
+
+### Remediation applied
+
+Same disciplined method as SS139 (never hand-retype evidentiary text): a Node script parsed the session's own transcript JSONL directly, locating each round's actual response text at the transcript locations Council cited (round 1: line 3118, a `tool_result` block; round 2: line 3290; round 3: line 3510; round 4: line 3723 -- notably a `queue-operation` notification whose `content` field embeds the response inside a `<result>...</result>` tag, a different JSON shape than rounds 1-3, handled by a small targeted regex extraction) and wrote each raw response verbatim to its own file. A second script spliced each raw file directly into its markdown file's "Full raw response (verbatim...)" section via string search/replace between the section header and the file's trailing `---` separator -- no manual retyping at any point. Each file's response section now also carries an italic disclosure note (matching the existing convention already used for the prompt-section fixes) naming the specific defect found and its exact nature.
+
+**Independent verification before committing:** re-ran the exact-substring check (`mdContent.includes(rawResponseText)`) for all four files after both the splice and the subsequent disclosure-note edits -- confirmed `true` for all four.
+
+### Current locked decisions
+
+- The technically accepted proposed scope for F-041 remains unchanged from SS135 onward: additive `peek_eligibility()` helper, per-iteration (including first) eligibility checking in `_consume_active_handoff()`, and the three named docstring corrections in `core/continuous_cycle.py`. Four consecutive completed Council round-trips now (SS135, SS137, SS138, SS139, SS141) have found zero defects in the underlying mechanism itself -- every finding across this entire evidence-remediation loop has been an evidence-recording-fidelity defect, never substantive.
+- Implementation remains NOT YET AUTHORIZED. When authorized, it must route through Worker (Codex), never Director self-implementation.
+
+### Next Authorized Work
+
+Commit these four corrected evidence files, then resubmit to Council a sixth time for the F-041 implementation-authorization ruling. This time ask it to check **both** the prompt sections and the response sections for byte-level fidelity against the transcript (not just whichever half was the subject of the immediately preceding fix) -- SS141's defect went undetected for four prior rounds specifically because each round's verification scope was narrowed to only the section the previous ruling had flagged.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. **Never hand-retype extracted evidence text into a markdown file**, and when re-verifying a previously-flagged evidence file, **check the whole file's fidelity, not just the specific section the last ruling named** -- SS141 shows a narrow re-check can leave an adjacent, equally real defect undetected for multiple rounds.
+3. Before commissioning any further Codex/gpt-6-astra work in this campaign, confirm workspace credits are actually usable with a trivial throwaway call first (not just assumed refilled) -- this is what let SS141 proceed without wasting a real submission on a repeat of SS140's null result.
+4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
