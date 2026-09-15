@@ -12049,3 +12049,27 @@ Submit to Council for the final F-041 closure ruling, disclosing plainly: the In
 2. Even a trivial, mechanical, doc-only fix suggested word-for-word by an Independent Reviewer should route through Worker in this campaign, not get self-implemented by the Director -- if tempted to shortcut this again, don't; disclose the temptation and ask Council or the human principal instead.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS145 -- First closure attempt (NOT CLOSED, one gate: fresh Independent Reviewer confirmation of D1/D2); that confirmation obtained (PASS); second closure attempt hit Codex credits exhaustion mid-check -- null result, campaign paused here, one step from done
+
+**Written:** 2026-09-15, same session as SS144. First Council closure submission returned **`NOT CLOSED`**: mechanism, D1, and D2 all independently re-verified correct; the Director's disclosed process lapse (self-fixing D1/D2 instead of routing through Worker) was **explicitly accepted as a case-specific exception, no Worker redo required**; Council's own test run caught one transient, unrelated full-suite failure (`test_sync_requires_authentication_for_reads_and_writes`, a Windows socket `ConnectionAbortedError`, confirmed passing in isolation -- not an F-041 regression). The single remaining gate named: Campaign Order §22 requires a fresh, firewalled Independent Reviewer confirmation of D1/D2 specifically; Council's own source check doesn't substitute for that role.
+
+Commissioned that narrow, targeted Independent Reviewer pass. **Result: `PASS`** -- both D1 and D2 confirmed accurately and consistently documented against the actual code, with one caveat: that reviewer's own sandbox hit the same "no usable temporary directory" environment issue and could not itself re-run `pytest`. Not treated as a live gap: the 21/21 (`test_continuous_cycle.py`) and full-suite results were already independently confirmed twice before this pass -- once by the Director, once by Council's own prior-ruling test execution.
+
+Resubmitted to Council a second time for final closure, explicitly addressing the test-execution non-gap above. **This second attempt did not return a ruling** -- the Codex/`gpt-6-astra` job failed immediately on resume with the same class of error as SS140: `"Your workspace is out of credits. Ask your workspace owner to refill in order to continue."` **This is a null result, not a ruling of any kind** -- not CLOSED, not NOT CLOSED. Not retried immediately, per the standing rule against retrying a known-dead path in a sleep loop.
+
+### Current state
+
+- F-041's mechanism, tests, and both documentation defects are independently confirmed correct by multiple separate checks (Director x2, Council x1, a narrow Independent Reviewer x1).
+- The process-lapse question is **resolved** (Council accepted it, case-specific, no standing precedent).
+- The **only** open item is obtaining one more completed Council ruling that says CLOSED -- everything substantive it would be ruling on has already passed every check applied to it so far.
+
+### Next Authorized Work
+
+Once Codex/`gpt-6-astra` workspace credits are confirmed refilled (check with a trivial throwaway call first, per the SS140/SS141 precedent -- do not assume from elapsed time alone), resubmit to Council exactly what this second attempt asked: confirm HEAD `b3e0334` is unchanged, note the fresh Independent Reviewer's PASS on D1/D2, and ask for the final CLOSED/NOT CLOSED word. If it returns CLOSED, F-041 is done -- update `FINDINGS.md`'s F-041 row and this section's own memory-equivalent record; no further round-tripping.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. Do not re-litigate mechanism, D1/D2, or the process-lapse question again -- all three are already independently settled; the only open action is obtaining a completed Council ruling.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
