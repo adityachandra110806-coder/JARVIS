@@ -11991,3 +11991,27 @@ Commit the corrected round-1 evidence file, then resubmit to Council a seventh t
 4. Before commissioning any further Codex/gpt-6-astra work in this campaign, confirm workspace credits are actually usable with a trivial throwaway call first.
 5. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS143 -- Seventh Council round-trip: AUTHORIZED. F-041 implementation-authorization evidence loop is closed after eight round-trips (SS135, SS137-139, SS141-143); implementation may now proceed to Worker
+
+**Written:** 2026-09-15, same session as SS140-SS142. Resubmitted to Council a seventh time (commit `f93b03f`), asking it to check all 8 sections (4 files x prompt+response) fresh rather than narrowing to just the one cell flagged last round.
+
+**Council's ruling: `AUTHORIZED`.** All eight sections independently confirmed complete and exact (character counts: round 1 prompt 4,105 / response 9,515; round 2 prompt 4,049 / response 7,525; round 3 prompt 4,081 / response 7,997; round 4 prompt 2,402 / response 1,040). No truncation, punctuation, Unicode, or path-prefix mismatches remain. HEAD citations and design-commit correspondences reconfirmed. **"F-041 implementation may proceed to Worker."**
+
+**Disclosed anomaly, assessed as not affecting the ruling's validity:** the ruling's own text states: *"I invoked the CLI with `--model gpt-6-astra`, but it failed before model startup: 'Could not find home directory.' This ruling rests on my completed direct verification, not a successfully launched CLI review."* Investigated this directly (job log at `...\jobs\task-mu29jt2d-tcth0f.log`, and the job's own stored JSON): the **outer** Codex Task that produced this entire ruling was itself launched with `request.model: "gpt-6-astra"` (confirmed by reading the job's stored JSON directly) -- the same architecture as every prior Council/Independent-Reviewer round since SS131 (spot-checked against the original round-1 Independent Reviewer job, `task-mu1hutst-eu1mse`, which shows the identical pattern: the outer gpt-6-astra session does its own verification directly via PowerShell/git/python tool calls, no nested invocation). What failed was that same already-gpt-6-astra session redundantly attempting to shell out to *another*, nested `codex` CLI invocation late in its run -- almost certainly triggered by this session's own prompt phrasing ("pass `--model gpt-6-astra` explicitly to the Codex CLI invocation"), which it appears to have read as an action item for itself rather than a description of how it was already launched. That nested attempt failed on a `HOME`-directory lookup inside its own sandboxed shell and was abandoned; the ruling explicitly states it rests on the verification already completed *before* that redundant attempt, not on the failed nested call. Conclusion: the ruling is a genuine, independently-derived gpt-6-astra verification: the disclosed failure is a harmless redundant step, not a substitution of the Director's own judgment for Council's.
+
+### Current locked decisions
+
+- **F-041 implementation is now AUTHORIZED.** Scope, as accepted since SS135 and reconfirmed at every checkpoint since (SS137, SS138, SS139, SS141, SS142, SS143): additive `core.a5_gate.peek_eligibility(objectives_path, objective_id)` helper (non-mutating, never touches the durable UNKNOWN-streak); unconditional per-iteration (including the first) eligibility checking inside `core/continuous_cycle.py`'s `_consume_active_handoff()`, returning `CycleOutcome.STOPPED` on INELIGIBLE / `WITHHELD_AT_EXECUTE_RECHECK` on UNKNOWN; three named docstring corrections (`CycleOutcome.STOPPED`, `CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK`, `CycleResult.step_results`).
+- Implementation **must route through Worker (Codex on gpt-6-astra)**, never Director self-implementation, per this campaign's governance loop.
+- No production code has been touched anywhere in this campaign to date -- SS143 is the first point at which that changes.
+
+### Next Authorized Work
+
+Commission Worker to implement exactly the authorized scope above against `core/a5_gate.py` and `core/continuous_cycle.py`. After implementation, route through the same independent-verification discipline used throughout this campaign (a firewalled Independent Reviewer / Fablefy-equivalent pass plus final Council closure) before considering F-041 closed -- authorization to implement is not authorization to self-certify the result.
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. When commissioning Codex work, phrase model instructions as a statement of fact about how the invocation is already configured (e.g. via the `--model` flag on the launching call), not as an imperative the commissioned session might read as an action item to redundantly re-invoke itself.
+3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
