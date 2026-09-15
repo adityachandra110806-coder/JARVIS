@@ -52,13 +52,22 @@ Produce a report with a clear verdict: PASS (no defects found that block moving 
 
 ## Full raw response (verbatim, as returned by the codex exec -m gpt-6-astra session)
 
-*Extracted programmatically from this session's own transcript (line 3118, the `tool_result`
-carrying the reviewer's response) via a Node script, and spliced in directly -- no manual
-retyping. A prior version of this section (now superseded) had been hand-reflowed: line wraps
-were collapsed, curly quotation marks (`"`/`"`) were replaced with straight ASCII quotes, and
-en-dashes (`–`) in citation ranges were replaced with plain hyphens -- Council's SS141
-independent byte-level comparison against the transcript caught this. The text below is
-spliced in unedited from the extracted transcript content.*
+*Extracted programmatically from this session's own transcript, and spliced in directly -- no
+manual retyping. Two distinct fidelity defects were found and fixed here across two rounds:
+(1) Council's SS141 ruling found this section had been hand-reflowed -- line wraps collapsed,
+curly quotation marks (`"`/`"`) replaced with straight ASCII quotes, and en-dashes (`–`) in
+citation ranges replaced with plain hyphens -- fixed by splicing in text extracted from
+transcript line 3118 (a `tool_result` block). (2) Council's next ruling (SS142) then found
+that transcript line 3118 itself was a truncated preview -- the extraction script had picked
+up a `.slice(0, 4200)` debug fragment (transcript line 3117 shows the slicing call) rather than
+the complete 9,515-character response, silently cutting off mid-citation
+(`` `core/a5_gate.py:2` ``) and dropping the remainder of findings 4-5, all six explicit
+answers, and the closing statement. Fixed by locating the original job's stored result file
+(`task-mu1hutst-eu1mse.json`, the actual Codex/Astra job behind this round, still present on
+disk in the Codex CLI's own job-state directory) and extracting the complete, authoritative
+`rawOutput` field directly from it -- confirmed to be exactly 9,515 characters / 9,657 UTF-8
+bytes, matching Council's independently-derived count. The text below is spliced in unedited
+from that complete source.*
 
 **Verdict: NEEDS-CORRECTION.**
 
@@ -113,7 +122,56 @@ The proposed helper and loop placement are technically sound in principle. Howev
    Evidence: `campaigns/A5-advancement/G0-design-F041.md:57–74,227–236,296–307`; `FINDINGS.md:165`.
 
    The source supports the recorded ruling’s sequential-control-flow explanation: coordinator evaluation must return `PROCEED` before consumption is reached; `PROCEED` requires `ELIGIBLE`, which resets the streak.  
-   Evidence: `core/coordinator.py:280–286`; `core/continuous_cycle.py:274–297`; `core/a5_gate.py:2
+   Evidence: `core/coordinator.py:280–286`; `core/continuous_cycle.py:274–297`; `core/a5_gate.py:219–227`; `core/eligibility_streak.py:85–91`.
+
+   Also, “twice per outer cycle” needs qualification. Preflight refusal produces zero evaluations; coordinator refusal or no plan prevents the second; missing/malformed handoffs also return before it.  
+   Evidence: `core/continuous_cycle.py:263–297,312–338`.
+
+   **Required correction:** State the resolved interpretation consistently and describe the two-call baseline as conditional.
+
+5. **Retry-test success criteria are underspecified and can confuse consumption with successful completion.**
+
+   Test 6 requires `CONSUMED` and the “correct total step count,” without specifying successful initial outcomes or asserting which remaining effects actually occur.  
+   Evidence: `campaigns/A5-advancement/G0-design-F041.md:280–286`.
+
+   `CONSUMED` means the walk ended; it does not guarantee every step succeeded. The route wrapper returns `dispatched: True` after `run_step()` even for refused/escalated outcomes, and branch traversal terminates on `DENIED`, `BLOCKED`, or `ESCALATED`. The continuous driver then returns `CONSUMED`.  
+   Evidence: `core/route_entrypoint.py:501–517`; `core/mission_runner.py:803–818`; `core/continuous_cycle.py:381–399`.
+
+   Moreover, only completed ledger entries receive `SKIP`; side-effecting failed/in-flight entries require verification or escalation. Therefore the blanket expectation that every previously dispatched step can be skipped and the mission completed is too broad.  
+   Evidence: `core/idempotency.py:383–424`.
+
+   **Required correction:** Define the happy-path fixture as successfully completed initial steps; assert identical mission/payload identities, `SKIPPED` outcomes, unchanged original ledger/audit evidence, and exactly-once effects for the remaining steps. Separately cover failed/uncertain prior attempts without requiring successful continuation.
+
+**Explicit answers to the six scrutiny questions**
+
+1. **Does `peek_eligibility()` achieve non-mutating eligibility resolution?**  
+   **Yes, as proposed—not yet verified as implementation.** A wrapper returning `_resolve_eligibility(objectives_path, objective_id)` has no streak-store operation. That helper calls `load_objectives()`, whose implementation reads and parses the file without writes. Repeating that call does not introduce streak mutations. Note the helper’s argument order differs from the proposed public signature.  
+   Evidence: `core/a5_gate.py:168–187`; `core/objective_selector.py:45–54`; `campaigns/A5-advancement/G0-design-F041.md:91–124`.
+
+2. **Is its account of `evaluate_cycle()` accurate?**  
+   **Partly.** Claim-check → eligibility resolution → durable recording is accurate, including the unauthorized early return. The conditional two-call architecture is accurate. Unqualified repetition of “twice per outer cycle” and continued treatment of F-045 as unresolved are not.  
+   Evidence: `core/a5_gate.py:211–253`; `core/coordinator.py:24–30,280–286`; defect 4 above.
+
+3. **Is its account of SKIP accurate?**  
+   **Substantively yes, with a wording correction.** The ledger stores a result hash, and completed entries are skipped. However, `StepOutcome` has no `result_hash` field: SKIP embeds the hash in its **reason text**, leaving `result=None`. “Returns … with only a result_hash” should state this precisely.  
+   Evidence: `core/idempotency.py:271–275,383–384`; `core/mission_runner.py:597–606,1208–1221`.
+
+4. **Are Section 6’s tests sufficient?**  
+   **No.** Defects 1, 2, and 5 identify concrete gaps. Test 4 also calls an already-returned invocation “in-flight”; its call-count assertion cannot establish behavior during an executing step.  
+   Evidence: `campaigns/A5-advancement/G0-design-F041.md:276–278`.
+
+5. **Does the design redefine or weaken the contract?**  
+   **I found no necessary contradiction in the narrow proposed mechanism.** It preserves the existing eligibility resolver, permanent claim semantics, execution boundary, and streak interface. Those choices align with Sections 5, 11, 15, and 23.  
+   Evidence: `A5_CONTRACT.md:119–130,371–415,646–661,984–1004`.
+
+   However, preservation of existing step audit rows must not be presented as durable evidence of the new eligibility stop decision. The proposed return carries that reason only in memory. The contract expressly discloses eligibility-observation auditability as a separate unimplemented concern; that limitation should remain explicit.  
+   Evidence: `campaigns/A5-advancement/G0-design-F041.md:155–175,208–211`; `A5_CONTRACT.md:1048–1050,1147–1159`.
+
+6. **Anything else wrong, missing, or underspecified?**  
+   **Yes:** the same-process preservation error, retry-completion ambiguity, and hash-return wording above. Also, the proposed check is a step-boundary observation, not an atomic eligibility-and-dispatch guarantee: payload construction and the route’s own processing still follow it. This is consistent with a boundary-check design, but stronger guarantees would be unsupported.  
+   Evidence: `campaigns/A5-advancement/G0-design-F041.md:152–178`; `core/route_entrypoint.py:455–501`.
+
+**The document is not ready for implementation authorization.** Correct the current prose and strengthen the required tests first. The core helper-and-loop approach can remain; these findings do not establish that it needs replacement.
 ---
 
 *This file preserves the review verbatim, as returned by the session, for independent

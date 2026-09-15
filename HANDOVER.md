@@ -11960,3 +11960,34 @@ Commit these four corrected evidence files, then resubmit to Council a sixth tim
 3. Before commissioning any further Codex/gpt-6-astra work in this campaign, confirm workspace credits are actually usable with a trivial throwaway call first (not just assumed refilled) -- this is what let SS141 proceed without wasting a real submission on a repeat of SS140's null result.
 4. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
+## SS142 -- Sixth Council round-trip, scoped to check both prompt and response sections of all four files: NOT AUTHORIZED again, catching the Director's own extraction bug (round 1's response was a silently truncated 4,200-char preview, not the full 9,515-character text); fixed from the original job's stored result file, resubmitting a seventh time
+
+**Written:** 2026-09-15, same session as SS141. Resubmitted to Council a sixth time, this time explicitly asking it to independently check BOTH the "Exact prompt sent" AND "Full raw response" sections of all four evidence files (not just whichever section the immediately preceding ruling had flagged) -- directly responding to the pattern that let SS141's defect go unnoticed for four rounds.
+
+**Council's ruling: `NOT AUTHORIZED`.** It explicitly confirmed checking both sections of all four files and reported a clean table -- 7 of 8 cells exact -- except one: **round 1's "Full raw response" section is truncated.** Quoting the ruling: the file's response section "ends mid-citation" at `` `core/a5_gate.py:2` ``, where the real transcript continues `` `core/a5_gate.py:219–227`; `core/eligibility_streak.py:85–91`. `` Council traced the root cause precisely: the SS141 fix's extraction script had picked up transcript line 3118, which is itself a preview fragment -- a nearby transcript line (3117) shows the session, in the *original* 2026-09-14 work that produced this evidence file, explicitly running `data.storedJob.result.rawOutput.slice(0, 4200)` to print just a preview of the response while debugging, and the SS141 extraction mistakenly treated that 4,200-character preview as the complete response. Council measured the real response at 9,515 characters / 9,657 UTF-8 bytes -- the committed file was missing the last 5,315 characters (the remainder of findings 4-5, all six explicit answers, and the closing statement).
+
+**This is a defect in this session's own SS141 remediation, not a new independent finding about the original evidence** -- worth stating plainly rather than glossing over, per this campaign's disclosure convention.
+
+### Remediation applied
+
+Rather than trying to reconstruct the full response by concatenating fragmentary transcript excerpts (several exist at different truncation points across the transcript -- lines 3076, 3097, 3105, 3114, 3118 -- each a partial read/preview from the original debugging session), the session located the actual authoritative source: `task-mu1hutst-eu1mse.json`, the stored job-result file for the original Codex/Astra job behind Independent Reviewer round 1, still present in the Codex CLI's own job-state directory (`C:\Users\DELL\.claude\plugins\data\codex-openai-codex\state\jarvis-h0-f131dea54693a8b2\jobs\`). Its `result.rawOutput` field is the complete, original 9,515-character response, independent of any transcript-preview truncation. Verified this matches Council's independently-cited character/byte count exactly, then spliced it into the markdown file, replacing the truncated text (confirmed via string search that the old 4,200-character text is an exact prefix of the recovered full text, ruling out any other divergence between them). Updated the file's disclosure note to describe both fidelity defects found in this section across SS141 and SS142.
+
+**Independent verification before committing:** re-ran the exact-substring check on all four files -- confirmed `true` for all four, including round 1's now-complete 9,515-character response.
+
+### Current locked decisions
+
+- The technically accepted proposed scope for F-041 remains unchanged from SS135 onward. Five consecutive completed Council round-trips now (SS135, SS137, SS138, SS139, SS141, SS142) have found zero defects in the underlying mechanism itself -- every finding across this entire evidence-remediation loop has been an evidence-recording-fidelity defect, never substantive.
+- Implementation remains NOT YET AUTHORIZED.
+
+### Next Authorized Work
+
+Commit the corrected round-1 evidence file, then resubmit to Council a seventh time, again asking it to check both sections of all four files (not narrowing scope just because round 1 was the only file with an open defect this round -- the same over-narrowing pattern that caused SS141 to go undetected for four rounds could just as easily hide a defect in a file that looked clean this round).
+
+### Continuity Instructions
+
+1. Re-verify against actual repository state before acting on anything here.
+2. **When extracting evidence text from a session transcript, watch for debug/preview fragments** (e.g. an explicit `.slice(0, N)` call visible in a nearby transcript line) that can look like a complete tool result but are actually a truncated preview -- prefer the original job's own stored result file (in the Codex CLI's job-state directory, named by job id) as the authoritative source when one still exists on disk, over reconstructing from transcript fragments.
+3. Never hand-retype extracted evidence text into a markdown file, and check a previously-flagged file's *whole* fidelity, not just the specific defect the last ruling named.
+4. Before commissioning any further Codex/gpt-6-astra work in this campaign, confirm workspace credits are actually usable with a trivial throwaway call first.
+5. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
+
