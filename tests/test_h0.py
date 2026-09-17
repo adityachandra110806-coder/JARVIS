@@ -3,8 +3,11 @@ import multiprocessing
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
+from pathlib import Path
 
 import pytest
 
@@ -69,6 +72,65 @@ def test_trip_persists_and_halts(tmp):
     assert ks.status().halted
     fresh = KillSwitch(db, os.path.join(tmp, "HALT"))
     assert fresh.status().halted, "trip must survive a process restart"
+
+
+# F-047 (P6/P7 remediation, HANDOVER.md SS151/SS152): the test above proves
+# only that a trip() round-trips through the DB/file within one OS process --
+# `fresh = KillSwitch(db, halt)` is constructed in the SAME process
+# immediately after tripping the original instance. Every other A0-A5
+# durable-state layer this repository's P6 pass checked (campaign_state,
+# decision_ledger, idempotency, recovery_guard, eligibility_streak, a5_gate)
+# has at least one genuine os._exit-based subprocess-kill test using this
+# repo's own established tests/_<name>_worker.py pattern (see
+# tests/test_a5_gate.py's test_resume_after_real_subprocess_kill_reconstructs_streak
+# and tests/_a5_gate_restart_worker.py) -- KillSwitch, arguably the single
+# most safety-critical durable-state claim in the entire repo, did not.
+# Council's authorized remediation scope (HANDOVER.md SS152, verbatim):
+# "preserve the existing test; add genuine subprocess death and
+# fresh-process reconstruction evidence. State the exact crash boundary
+# proven." The test above is left untouched, per that instruction.
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+KILLSWITCH_WORKER = REPO_ROOT / "tests" / "_killswitch_restart_worker.py"
+
+
+def test_trip_persists_across_real_subprocess_kill(tmp):
+    """F-047: real subprocess hard-kill, not same-process object recreation --
+    mirrors tests/test_a5_gate.py's
+    test_resume_after_real_subprocess_kill_reconstructs_streak methodology
+    exactly (tests/_a5_gate_restart_worker.py's own real-restart precedent).
+
+    Exact crash boundary proven: a trip() call that has already returned
+    (confirmed in-worker via its own status().halted check, printed before
+    the crash) survives a real process death -- os._exit(137) in a
+    subprocess, not a caught exception, not a graceful shutdown, not a
+    same-process object recreation. This does NOT prove that a trip() call
+    interrupted mid-write survives (KillSwitch.trip()'s own docstring
+    already discloses persistence there as best-effort: "the in-process
+    latch already halts us; persistence is best-effort" -- a distinct,
+    narrower claim this test does not attempt to extend).
+    """
+    db = os.path.join(tmp, "s.db")
+    halt = os.path.join(tmp, "HALT")
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    argv = [sys.executable, str(KILLSWITCH_WORKER), db, halt, "operator halted (subprocess)"]
+    proc = subprocess.run(
+        argv, cwd=str(REPO_ROOT), env=env,
+        capture_output=True, text=True, timeout=30,
+    )
+    assert proc.returncode == 137, (proc.stdout, proc.stderr)  # real hard kill, not 0
+    assert "TRIPPED halted=True" in proc.stdout, (proc.stdout, proc.stderr)
+
+    # Genuinely fresh instance in THIS process, opened only after the worker
+    # process has actually terminated -- no simulation, no shared object.
+    fresh = KillSwitch(db, halt)
+    st = fresh.status()
+    assert st.halted, "trip must survive a real process restart, not just object recreation"
+    assert HaltSource.DATABASE in st.sources
+    with pytest.raises(SystemHalted):
+        fresh.assert_running("post-subprocess-kill restart check")
 
 
 def test_latch_is_one_way_within_the_process(tmp):

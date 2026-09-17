@@ -21,7 +21,11 @@ tests/test_idempotency.py, not here.
 from __future__ import annotations
 
 import json
+import os
+import sys
+import textwrap
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -52,8 +56,11 @@ from core.safety import SystemHalted
 import core.a5_gate as a5_gate
 import core.continuous_cycle as continuous_cycle
 import core.eligibility_streak as eligibility_streak
+import core.route_entrypoint as route_entrypoint_module
 from core.eligibility_streak import ELIGIBLE, INELIGIBLE, UNKNOWN
 from core.idempotency import IntentState, ResumeAction, payload_hash
+from infrastructure.guards import ProbeOutcome
+from infrastructure.persistent_guards import RECOVERY_CLAIM_STATE_FILENAME, write_heartbeat
 
 # --------------------------------------------------------------- fixtures
 
@@ -819,3 +826,234 @@ def test_f041_outer_retry_failed_side_effecting_step_requires_review(
     assert dispatched == ["s1", "s2"]
     assert m.intents.lookup(m.mission_id, "s2", step_payload(m.steps[1], "s2")) == failed
     assert m.intents.lookup(m.mission_id, "s3", step_payload(m.steps[2], "s3")) is None
+
+
+# ------------------------------------------------------------- F-048: a real
+# service-bearing (recovery) step through the actual A5 step-walk
+#
+# `core.coordinator.translate_plan_to_steps()` never sets `service` (see
+# core/continuous_cycle.py's own module docstring: "coordinator-originated
+# steps never reach RecoveryExecutor (verified, not assumed)") -- so, exactly
+# like `_seed_low_tier_handoff()` already does for `risk_tier` above, these
+# two tests seed the occupancy handoff directly with a service-bearing step,
+# then drive it through the REAL, unmodified
+# `run_one_continuous_cycle() -> core.route_entrypoint.run_one_step() ->
+# RecoveryAwareDispatcher` chain -- never re-enacting or reimplementing any
+# gate. This is the seam F-048 named as untested: the integration between
+# A5's per-cycle step-walk and the recovery dispatch chain F-046 covers in
+# isolation. Per Council's ruling (HANDOVER.md SS152): "exercise a
+# service-bearing step through the actual A5 step-walk and recovery dispatch
+# chain, covering permitted dispatch and denied admission. The documented
+# fake-systemctl boundary is acceptable if disclosed."
+
+_FAKE_SYSTEMCTL_SRC = textwrap.dedent(
+    """
+    import sys
+    argv = sys.argv[1:]
+    if not argv:
+        sys.exit(1)
+    verb = argv[0]
+    service = argv[-1]
+    if verb == "is-active":
+        sys.stdout.write("active\\n")
+        sys.exit(0)
+    sys.stdout.write(f"{verb} {service}: done\\n")
+    sys.exit(0)
+    """
+)
+
+
+@pytest.fixture
+def fake_systemctl_bin(tmp_path):
+    """Identical shim to tests/test_route_entrypoint.py's fixture of the
+    same name -- a real, executable stand-in for `systemctl`, never the
+    genuine system binary. Disclosed boundary, per Council's ruling above."""
+    script = tmp_path / "fake_systemctl.py"
+    script.write_text(_FAKE_SYSTEMCTL_SRC, encoding="utf-8")
+    if os.name == "nt":
+        shim = tmp_path / "fake_systemctl.cmd"
+        shim.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    else:
+        shim = tmp_path / "fake_systemctl.sh"
+        shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+        os.chmod(shim, 0o755)
+    return str(shim)
+
+
+def _seed_recovery_handoff(
+    cs: CampaignStateStore, objective_id: str, mission_id: str, service: str,
+    action: str = "restart", risk_tier: int = 2, dependencies_healthy: bool = True,
+    step_id: str = "s1",
+):
+    """`_seed_low_tier_handoff()`'s sibling: same directly-seeded-occupancy
+    technique, extended with a `service` field `translate_plan_to_steps()`
+    itself can never produce (see this section's own header comment). Does
+    not modify, bypass, or reinterpret any real gate -- the seeded step
+    still goes through the identical real gate chain
+    `core.route_entrypoint.run_one_step()` enforces for any other step."""
+    resource_key = resource_key_for(objective_id)
+    payload = {
+        "mission_id": mission_id,
+        "plan_id": "plan:seeded-recovery",
+        "steps": [{
+            "step_id": step_id, "action": action, "risk_tier": risk_tier,
+            "service": service, "dependencies_healthy": dependencies_healthy,
+            "side_effect_free": False,
+        }],
+    }
+    generation = cs.create(resource_key, AVAILABLE, {})
+    won = cs.transition(resource_key, generation, AVAILABLE, ACTIVE, payload)
+    assert won is not None
+    return payload
+
+
+def _authorized_rt_for(env, monkeypatch, service):
+    """Identical technique to tests/test_route_entrypoint.py's helper of the
+    same name: a fresh Runtime with `service` pre-authorized, built AFTER
+    setting the env var (the `env` fixture already constructed the ambient
+    environment with an empty JARVIS_AUTORECOVER_SERVICES, read once at
+    Runtime() construction -- overriding the env var without a fresh
+    Runtime would be too late)."""
+    monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", service)
+    return Runtime()
+
+
+def _write_fresh_reconciliation_heartbeat(rt) -> None:
+    """Identical technique to tests/test_route_entrypoint.py's helper of the
+    same name: a recovery step uses PersistentRecoveryGuard
+    (core/route_entrypoint.py's build_guard_provider()), whose
+    begin_attempt() hard-gates on a reconciliation-sweep heartbeat
+    (infrastructure/persistent_guards.py). Simulates a live sweep having
+    already run, matching real production topology."""
+    cs_path = os.path.join(rt.data, RECOVERY_CLAIM_STATE_FILENAME)
+    write_heartbeat(CampaignStateStore(cs_path), time.time())
+
+
+def test_service_bearing_step_denied_when_not_pre_authorized(rt, env, tmp_path):
+    """F-048, 'denied admission' half. 'some-service' is not pre-authorized
+    (env fixture sets JARVIS_AUTORECOVER_SERVICES=""), so
+    RecoveryAuthorizer.authorize() returns REQUIRES_APPROVAL (effective
+    tier 3). continuous_cycle.py's own driver always passes approval=None
+    ("No human is available to this background driver -- never pre-guessed,
+    never fabricated", core/continuous_cycle.py) -- so this step must be
+    denied at GATE 4, before RecoveryGuard/RecoveryExecutor is ever reached.
+    Mirrors tests/test_route_entrypoint.py's
+    test_unauthorized_recovery_service_is_denied_without_an_approver, but
+    exercised through the real continuous-cycle step-walk rather than a
+    directly-constructed run_one_step() payload."""
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    ledger = DecisionLedger(_decision_ledger_path(env))
+    cs = CampaignStateStore(_campaign_state_path(env))
+    _claim(ledger, "O1")
+    objectives_path = _objectives_file(tmp_path, [{"objective_id": "O1", "eligible": True}])
+    mission_id = new_id(EntityType.MISSION)
+    _seed_recovery_handoff(cs, "O1", mission_id, service="some-service", risk_tier=1)
+
+    result = run_one_continuous_cycle(
+        rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
+    )
+
+    assert result.outcome is CycleOutcome.CONSUMED
+    assert result.coordinator_result.outcome is CoordinatorOutcome.OCCUPIED
+    assert len(result.step_results) == 1
+    step_result = result.step_results[0]
+    assert step_result["dispatched"] is True
+    assert step_result["status"] in ("denied", "blocked"), step_result
+    assert not step_result.get("result"), (
+        "RecoveryExecutor must never be invoked for an unauthorized service"
+    )
+
+
+def test_service_bearing_step_dispatches_through_real_gate_chain_when_permitted(
+    env, monkeypatch, tmp_path, fake_systemctl_bin
+):
+    """F-048, 'permitted dispatch' half: a genuinely PERMITTED
+    service-bearing step, dispatched all the way to the real
+    RecoveryExecutor (via the fake_systemctl_bin shim) through the real
+    continuous-cycle step-walk -- not merely denied.
+
+    Two real preconditions must independently hold for MissionRunner's
+    GATE 5 to admit a Tier-2 pre-authorized service WITHOUT a human
+    approver (continuous_cycle.py's driver always passes approval=None):
+
+      1. A fresh reconciliation-sweep heartbeat must exist
+         (PersistentRecoveryGuard.begin_attempt()'s own hard gate) --
+         written via the same write_heartbeat() helper
+         tests/test_route_entrypoint.py already uses for this purpose.
+      2. RecoveryGuard.may_recover()'s debounce
+         (consecutive_unhealthy >= 3) must be satisfied. Nothing in
+         production code ever calls guard.observe() (a disclosed,
+         pre-existing gap -- see tests/test_route_entrypoint.py's
+         test_pre_authorized_recovery_is_still_denied_by_unsatisfiable_debounce_without_an_approver),
+         and core.route_entrypoint.run_one_step() builds a brand-new
+         MissionRunner -- and therefore a brand-new PersistentRecoveryGuard
+         -- on every call, so there is no already-constructed guard object
+         this test can reach directly the way
+         tests/test_a4_recovery_integration.py's own prime_debounce()
+         helper does with its own hand-built MissionRunner. This test
+         instead wraps the REAL, unmodified
+         core.route_entrypoint.build_guard_provider so the real
+         PersistentRecoveryGuard it returns is observed UNHEALTHY 3 times
+         immediately after construction -- simulating a live reconciliation
+         loop that already made those observations -- before
+         MissionRunner.run_step() ever calls may_recover() on it. This
+         changes an input (prior probe history) that production code has no
+         mechanism to supply yet, never the guard's own decision method,
+         which runs for real and unmodified.
+
+    With both preconditions met, and 'widget-svc' pre-authorized (Tier 2,
+    may act unattended), GATE 5 finds decision.allowed=True and
+    authorization.may_act_unattended=True, so no approval is asked for at
+    all -- matching test_a4_recovery_integration.py's own finding that a
+    real dispatch needs no approver once debounce is genuinely satisfied.
+    """
+    rt = _authorized_rt_for(env, monkeypatch, "widget-svc")
+    assert rt.recovery.authorize("widget-svc").risk_tier == 2, "fixture assumption"
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    _write_fresh_reconciliation_heartbeat(rt)
+
+    real_build_guard_provider = route_entrypoint_module.build_guard_provider
+
+    def primed_build_guard_provider(rt_arg):
+        provider = real_build_guard_provider(rt_arg)
+
+        def _primed(service):
+            guard = provider(service)
+            for _ in range(3):
+                guard.observe(ProbeOutcome.UNHEALTHY)
+            return guard
+
+        return _primed
+
+    monkeypatch.setattr(route_entrypoint_module, "build_guard_provider", primed_build_guard_provider)
+
+    ledger = DecisionLedger(_decision_ledger_path(env))
+    cs = CampaignStateStore(_campaign_state_path(env))
+    _claim(ledger, "O1")
+    objectives_path = _objectives_file(tmp_path, [{"objective_id": "O1", "eligible": True}])
+    mission_id = new_id(EntityType.MISSION)
+    _seed_recovery_handoff(cs, "O1", mission_id, service="widget-svc", risk_tier=2)
+
+    result = run_one_continuous_cycle(
+        rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
+        recovery_config={
+            "systemctl_bin": fake_systemctl_bin, "timeout_seconds": 10.0,
+            "health_check_timeout_seconds": 10.0,
+        },
+    )
+
+    assert result.outcome is CycleOutcome.CONSUMED
+    assert result.coordinator_result.outcome is CoordinatorOutcome.OCCUPIED
+    assert len(result.step_results) == 1
+    step_result = result.step_results[0]
+    assert step_result["dispatched"] is True
+    assert step_result["status"] == "dispatched", (step_result["reason"], step_result["error"])
+    # CodexCliDispatcher's own result shape has no "action"/"service" keys --
+    # their presence, with RecoveryExecutor's exact values, is itself proof
+    # this result came from RecoveryExecutor via RecoveryAwareDispatcher, not
+    # CodexCliDispatcher (never given anything real to run).
+    assert step_result["result"]["action"] == "restart"
+    assert step_result["result"]["service"] == "widget-svc"
+    assert step_result["result"]["returncode"] == 0

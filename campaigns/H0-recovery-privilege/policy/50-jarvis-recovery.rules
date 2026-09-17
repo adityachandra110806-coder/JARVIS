@@ -1,0 +1,16 @@
+// F-046: independent OS service ceiling; never populated from application config.
+function jarvisRecoveryDecision(user, actionId, unit, verb) {
+    if (user !== "jarvis" || actionId !== "org.freedesktop.systemd1.manage-units") {
+        return undefined;
+    }
+    if (unit === "jarvis-recovery-demo.service" &&
+        (verb === "start" || verb === "stop" || verb === "restart" || verb === "is-active")) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NO;
+}
+
+polkit.addRule(function(action, subject) {
+    return jarvisRecoveryDecision(subject.user, action.id,
+        action.lookup("unit"), action.lookup("verb"));
+});

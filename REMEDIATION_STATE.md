@@ -2,7 +2,190 @@
 
 Continuity/resume artifact for the JARVIS Remediation Campaign.
 
-## CURRENT CHECKPOINT — 2026-09-14, A5-02 (state-map correction), Council scoping ruling obtained (supersedes everything below)
+## CURRENT CHECKPOINT — 2026-09-16, JARVIS A5 FINALIZATION CAMPAIGN ORDER, P1 confirmed CLOSED / P2 WAITING_FOR_COUNCIL (credits) / P3 in progress (supersedes everything below)
+
+**Current campaign:** JARVIS A5 FINALIZATION CAMPAIGN ORDER (issued 2026-09-16 by the operator).
+Priority sequence P1(F-041)→P2(F-042)→P3(F-046 remedy decision)→P4(F-046 implementation)→
+P5(F-046 adversarial review/closure)→P6(A5 integrated acceptance)→P7(full adversarial campaign)→
+P8(Council final A5 review). Authority model restated even more strictly than the prior
+A5-advancement Campaign Order: Council is asserted sole governance authority, no operational agent
+may route a decision to a Human Principal for any of a named list of decision categories (scope,
+authorization, architecture selection, residual-risk acceptance, etc.). **Conflict recorded, not
+resolved**, per established precedent: this directly conflicts with `campaigns/B2-tool-registry/
+HUMAN-PRINCIPAL-DEC-1.md`'s standing establishment of the Human Principal as root authority. The
+Director continues reporting status to the operator directly (not itself a "decision routing") while
+routing every actual governance decision through Council only.
+
+**Adversarial-reviewer role note:** this order names "Fablefy" as the required independent
+adversarial reviewer, distinct from Codex-as-Worker. This repo's actual available mechanism for a
+genuinely different-model reviewer is spawning an `Agent` with `model: "fable"` (Anthropic's Fable
+model, distinct from both Claude/Sonrisa-Director and Codex/Astra-Worker) — this is likely what
+"Fablefy" refers to operationally in this repo's own history (see `/route` skill's own description:
+"closes with Codex review plus a Fable adversarial review"). **Known precedent, must not be
+forgotten:** under this same broader A5-advancement effort, Council previously ruled a
+Fablefy/Fable-model review **NON-INDEPENDENT from the Director** when commissioned without proper
+firewalling (SS131) — a firewalled, freshly-invoked Codex/`gpt-6-astra` "Independent Reviewer" was
+substituted and accepted instead for F-041/F-042/F-044/F-046 review rounds so far this session. Per
+this new order's own §2 instruction ("If genuine independent Fablefy infrastructure is unavailable:
+`ROLE_SEPARATION = SIMULATED / NON-INDEPENDENT`. Do not represent simulated separation as genuine
+independent review"), the Director must disclose which mechanism is actually used for each review
+going forward and not silently call a Codex-based Independent Reviewer "Fablefy" — they are
+different models/mechanisms and the distinction matters for the independence claim's honesty.
+
+**P1 (F-041) — CONFIRMED CLOSED, re-verified this checkpoint, not re-litigated.** `HANDOVER.md`
+SS147, commit `a1328aa` ("HANDOVER.md/FINDINGS.md: SS147 -- F-041 CLOSED"), current `HEAD`. Council's
+final ruling verified `git diff b3e0334..HEAD --stat` showed only `HANDOVER.md` changed since the
+F-041 implementation commit — all three implementation/test files untouched since. `FINDINGS.md`'s
+F-041 row reads `FIXED`. No further action per this order's own §4 instruction not to re-open a
+closed finding.
+
+**P2 (F-042) — WAITING_FOR_COUNCIL, blocked on Codex/Astra credits exhaustion (infrastructure
+block, not a ruling).** Design `campaigns/A5-advancement/G0-design-F042.md` has been through four
+correction rounds (mechanical defects rounds 1-2; a dynamic-import detection mechanism defeated by
+two successive counterexamples across rounds 3-4, resolved by explicitly bounding the guarantee
+rather than continuing to chase an unachievable "universal" static-analysis claim — matching this
+new order's own §5 instruction not to reopen that search). A Council submission asking for a ruling
+on the bounded-guarantee framing failed 2026-09-15 with `[codex] Codex error: Your workspace is out
+of credits.` — recorded as `INFRASTRUCTURE BLOCK`, not reinterpreted as any kind of ruling, per this
+order's own §10 instruction. **Next action: check credits with a trivial throwaway call, then
+resubmit the same round-4 ruling request unchanged if credits are available.**
+
+**P3 (F-046 remedy decision) — WAITING_FOR_COUNCIL, decision package not yet prepared to this
+order's §6 standard.** G0 investigation is Council-ACCEPTED (`campaigns/H0-recovery-privilege/
+G0-systemctl-privilege-F046.md`, three independent-review rounds); remedy NOT selected. Four
+nonbinding options on record (A: documentation-only; B1: sudo-based grant requiring
+`NoNewPrivileges` relaxation for the recovery path; C: polkit-based grant, no code change needed;
+D: retarget Stage 10's demo to a real systemd unit). This order's §6 requires comparing remedies
+against ten named dimensions (least privilege, attack surface, privilege escalation risk,
+operational reliability, failure behavior, auditability, `NoNewPrivileges` compatibility, recovery
+functionality, deployment complexity, containment-if-compromised) before requesting Council's
+ruling — **not yet done as a dedicated comparison document; next action after P2 is resolved.**
+
+**Completed/closed this session (2026-09-15/16, prior to this campaign order):**
+- F-043: `FINDINGS.md` row corrected `WAITING_FOR_COUNCIL`→`N/A` (Council's SS128(d) ruling had
+  already answered it; ledger was simply never updated). Council-confirmed, applied. **Uncommitted**
+  in the working tree (`git status`: `M FINDINGS.md`).
+- F-044: real-subprocess-kill restart test implemented (`tests/_a5_gate_restart_worker.py` new,
+  `tests/test_a5_gate.py` additive `test_resume_after_real_subprocess_kill_reconstructs_streak`).
+  One exception-safety defect found by Independent Review and fixed (nested `try`/`finally` per
+  resource). Director independently ran tests directly, twice, 15 passed/0 failed each time.
+  Council closed it. **Uncommitted** in the working tree (`git status`: `M tests/test_a5_gate.py`,
+  `?? tests/_a5_gate_restart_worker.py`).
+- F-046: see P3 above — G0 accepted, not closed.
+
+**Test baseline, last independently confirmed by the Director (2026-09-15):** `tests/test_a5_gate.py`
+alone: 15 passed. Worker's full-suite run (post F-044 implementation, pre cleanup-fix):
+1364 passed, 2 skipped, 21 deselected. Full suite has not been rerun by the Director since the
+cleanup fix landed — do that before P6 (integrated acceptance), not assumed unchanged.
+
+**Nothing has been committed this session** — `HEAD` remains `a1328aa`. `FINDINGS.md` and
+`tests/test_a5_gate.py` carry real, tested, Council-authorized changes (F-043 ledger correction,
+F-044 implementation) as uncommitted working-tree state; `tests/_a5_gate_restart_worker.py` is a new
+untracked file. Whether/when to commit is not addressed by this checkpoint — ask if unclear before
+committing, since no session this far back committed either and there may be a reason.
+
+**Update (2026-09-16, same checkpoint continued): Council ruled on both P2 and P3.**
+
+**P2 (F-042): bounded design ACCEPTED, with two prose narrowings required** — (a) the accepted
+guarantee is exactly the enumerated detection boundary (importlib/builtins/`__import__`/
+`__builtins__` names + the `"__import__"` string literal), not a broader "every ordinary and
+moderately-indirect technique" claim; (b) the claim that defeating the check "requires deliberate
+obfuscation" is withdrawn — a static check cannot establish developer intent. **Implementation is
+NOT yet authorized**: Council found the round-4 revision (the bounded-guarantee reframing itself)
+never went through its own dedicated Independent Review pass — the Director went straight from
+self-correcting round 3's finding to submitting to Council, skipping the review step every other
+correction round in this campaign had. Council cited `HANDOVER.md` SS130/SS131 (the role-separation
+gate established for F-042 specifically) as requiring actual invocation/result evidence, not inline
+correction annotations. **Next action: commission a fresh, properly-documented Independent Review of
+round 4 specifically (the two narrowed prose claims + the extended predicate set), then resubmit for
+final implementation authorization.**
+
+**P3 (F-046): remedy SELECTED — C + D** (polkit-based grant + retarget Stage 10's demo to a real
+systemd unit). Reasoning: preserves `NoNewPrivileges=true` confinement entirely while enabling real
+recovery functionality; B1 was rejected as adding an unauthorized second privilege-capable component
+with no established necessity; D alone can't supply permission. **Implementation partially
+authorized, repository artifacts only:** (1) a polkit policy/template restricted to the `jarvis`
+identity, `org.freedesktop.systemd1.manage-units`, exact canonical service names (no wildcards),
+only `{start,stop,restart}` verbs; (2) a designated dummy service `jarvis-recovery-demo.service` +
+rewritten Stage 10 instructions that actually exercise `RecoveryExecutor`/`SystemctlHealthCheck`;
+(3) replace Stage 10's Docker-specific grant/demo text; (4) offline policy tests + a reviewable
+live-validation *procedure* (not live validation itself). **Explicitly NOT authorized:**
+`RecoveryExecutor` code changes, any sudo/pkexec wrapper, a separate privileged helper, production
+activation, actual host policy installation, or live service commands. **OS authorization boundary
+Council specified:** the polkit grant's own scope must be a separately-approved "service ceiling,"
+distinct from `JARVIS_AUTORECOVER_SERVICES` — a service inside the OS ceiling may still need
+JARVIS-level human approval (existing rules unchanged); a service outside the OS ceiling needs a
+separate OS-grant update first; application config must never auto-expand OS permissions. Only the
+dummy-service artifact is authorized now — no production service name supplied or inferred. Live
+validation, host deployment, and F-046 closure all remain separately gated after this repository-only
+implementation round.
+
+**Exact next action (two independent tracks, can proceed in either order):**
+1. Commission a fresh Independent Review of F-042's round-4 design specifically → resubmit to
+   Council for final implementation authorization → Worker implements → re-review → Council closes.
+2. Commission Worker to implement F-046's now-authorized repository-only scope (polkit
+   template/tests, dummy service + Stage 10 rewrite) → Independent Review → Council rules on
+   accepting the repository artifacts (separate from any future live-validation authorization).
+
+**Update (2026-09-16, same checkpoint, track 1 completed through implementation, closure pending
+reconciliation): F-042 fully implemented and reviewed. `core/executor.py` +17 additive lines
+(`FORBIDDEN_PRODUCTION_IMPORTERS`); new `tests/test_a3_isolation_boundary.py` (247 lines,
+25 tests). Independent Review of the round-4 design PASSED; Council AUTHORIZED implementation;
+Worker implemented it; a second Independent Review confirmed the implementation by inspection plus
+three of its own adversarial probes (all caught), blocked only by a known sandbox temp-directory
+limitation from executing pytest; the Director independently ran the tests directly (25 passed;
+full suite 1,389 passed/2 skipped/21 deselected/0 failed, exact match to Worker's figures). **A
+first closure request was not accepted unconditionally** — Council correctly could not verify the
+prior rulings' existence in `HANDOVER.md` (they had only been recorded in this file and the design
+doc). **`HANDOVER.md` SS148 now contains the full chronology with every ruling quoted verbatim** —
+resubmit F-042's closure citing that section directly, not a paraphrase.**
+
+**Update (2026-09-16, same checkpoint, both tracks now complete): F-042 CLOSED (`HANDOVER.md` SS149).
+F-046's repository-only implementation delivered, reviewed, and Council-accepted (`HANDOVER.md`
+SS150) — two design questions ruled on (identity-scoping abstain-vs-deny confirmed intended; `is-active`
+verb ratified as defense-in-depth, rationale corrected). F-046 itself remains `OPEN`: live
+validation requires a real deployed JARVIS host, which does not exist anywhere accessible to this
+repository/session (`CLAUDE.md`'s own "not-yet-built" daemon framing) — an environmental limitation,
+not a stalled authorization. Do not attempt to force live validation on this dev machine.**
+
+**Campaign state: P1-P4 done (P4 repository-only). P5 partially done (repository-artifact review
+complete; live-host closure blocked on environment). P6 (integrated acceptance) will likely hit the
+same live-host limitation for anything needing real runtime behavior — plan for honestly-bounded
+verification, not a forced workaround, when resuming.**
+
+**Update (2026-09-16, FINAL checkpoint this session — full P6/P7 arc): P6 ran to completion
+(`P6_INTEGRATED_ACCEPTANCE_REPORT.md`, Council-accepted "P6 COMPLETE" per `HANDOVER.md` SS152 after
+one adversarial-review correction round). Two new findings surfaced during P6 (F-047 KillSwitch
+restart-test gap; F-048 A5-cycle↔recovery-dispatch integration-test gap) plus a compositional
+authority risk found by the adversarial reviewer (F-049, combining F-048 with the pre-existing F-020
+unauthenticated-operator-flag gap). Council authorized and this session completed P7's initial
+phase:**
+- **F-047: CLOSED** (`HANDOVER.md` SS156) — real subprocess-kill restart test for `KillSwitch`.
+- **F-048: CLOSED** (`HANDOVER.md` SS156) — real service-bearing step threaded through the actual A5
+  step-walk to `RecoveryExecutor`, both denied and permitted cases.
+- **F-020/F-049: architecture SELECTED** (`HANDOVER.md` SS157) — Option G (isolated trusted
+  controller service) + Option B (polkit, relocated inside the controller) for dial-raises; Option G
+  alone for handoff-producer trust. Scoped against the strictest threat model (arbitrary in-process
+  code execution included). **A bounded G0 *implementation*-design document (six named deliverables,
+  full list in SS157) is authorized but not yet started — this is the single largest piece of
+  well-defined, ready-to-start work remaining.**
+
+**A real process lapse was caught and disclosed this session** (a resumed Worker subagent silently
+degraded from genuine Codex/Astra to a Claude-model `general-purpose` agent; the code it produced was
+independently verified correct and Council accepted it without a redo, but the normal Independent
+Review gate was still required and separately satisfied). Corrective practice adopted and used
+successfully for the remainder of the session: verify agent type via `ListAgents` immediately after
+every dispatch or resume, before trusting any output.
+
+**Exact next resumable action:** start the G0 implementation-design document for the Option G+B
+controller-service architecture, per `HANDOVER.md` SS157's six-part authorized scope (trust
+boundary/ownership; raise protocol; state separation/migration off the shared autonomy/safety DB
+file; publication protocol covering both `CampaignStateStore.create()` and `.transition()`;
+integration/residual-claims; a verification/adversarial test matrix separating repository-testable
+claims from live-host-only ones). This is a substantial design task in its own right — treat it as a
+fresh starting point, not a rushed continuation.
+
+---
 
 > Council reviewed the Phase 1 checkpoint immediately below this one and required three record
 > corrections plus flagged that Phase 1's investigation missed `A5_CONTRACT.md` (1307 lines, the

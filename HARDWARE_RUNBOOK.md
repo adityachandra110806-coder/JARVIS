@@ -441,40 +441,211 @@ nothing to schedule for it today.
 
 ---
 
-## STAGE 10 — DOCKER, FOR THE PRACTICE TARGETS ONLY
+## STAGE 10 — SYSTEMD PRACTICE TARGET AND POLKIT RECOVERY POLICY
+
+**Deployment procedure only.** F-046's current authorization covers repository
+artifacts and offline tests. Host installation, live validation, production
+activation, and finding closure require separate authorization. The commands
+below are for that later authorized validation; none were run to create this policy.
+
+### Dummy service
+
+Create `/etc/systemd/system/jarvis-recovery-demo.service`:
+
+```ini
+[Unit]
+Description=Harmless JARVIS recovery practice target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+DynamicUser=true
+ExecStart=/usr/bin/sleep infinity
+Restart=no
+TimeoutStopSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+CapabilityBoundingSet=
+```
+
+This placeholder has no network listener or application data. It is not enabled
+at boot and has no application-service dependencies. Keep its definition and any
+drop-ins root-owned and unwritable by `jarvis`; do not add aliases or privileged
+commands. The dynamic identity is distinct from the JARVIS caller.
 
 ```bash
-sudo apt install -y docker.io
-sudo systemctl enable --now docker
+sudo chown root:root /etc/systemd/system/jarvis-recovery-demo.service
+sudo chmod 644 /etc/systemd/system/jarvis-recovery-demo.service
+sudo systemd-analyze verify /etc/systemd/system/jarvis-recovery-demo.service
+sudo systemctl daemon-reload
 ```
 
-A fake service for JARVIS to break and recover:
+### Exact OS authorization policy
+
+Create `/etc/polkit-1/rules.d/50-jarvis-recovery.rules` with this content:
+
+<!-- F046-POLKIT-BEGIN -->
+```javascript
+// F-046: independent OS service ceiling; never populated from application config.
+function jarvisRecoveryDecision(user, actionId, unit, verb) {
+    if (user !== "jarvis" || actionId !== "org.freedesktop.systemd1.manage-units") {
+        return undefined;
+    }
+    if (unit === "jarvis-recovery-demo.service" &&
+        (verb === "start" || verb === "stop" || verb === "restart" || verb === "is-active")) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NO;
+}
+
+polkit.addRule(function(action, subject) {
+    return jarvisRecoveryDecision(subject.user, action.id,
+        action.lookup("unit"), action.lookup("verb"));
+});
+```
+<!-- F046-POLKIT-END -->
+
+The embedded rule and
+`campaigns/H0-recovery-privilege/policy/50-jarvis-recovery.rules` are
+character-identical after LF normalization. The offline test enforces that equality
+and evaluates both the standalone decision function and the registered callback.
+From the repository root, run:
 
 ```bash
-sudo docker run -d --name demo-http --restart=no -p 8080:80 nginx:alpine
-curl -s -o /dev/null -w "%{http_code}\n" localhost:8080     # expect 200
+node --test campaigns/H0-recovery-privilege/policy/policy.test.cjs
 ```
 
-Give JARVIS permission to restart **that one container and nothing else** —
-without the docker group. Create `/etc/sudoers.d/jarvis-recovery`:
-
-```
-jarvis ALL=(root) NOPASSWD: /usr/bin/docker restart demo-http
-jarvis ALL=(root) NOPASSWD: /usr/bin/docker inspect demo-http
-```
+For an authorized deployment, the standalone copy can be installed directly:
 
 ```bash
-sudo visudo -c -f /etc/sudoers.d/jarvis-recovery     # must say "parsed OK"
-sudo chmod 440 /etc/sudoers.d/jarvis-recovery
+sudo install -o root -g root -m 0644 campaigns/H0-recovery-privilege/policy/50-jarvis-recovery.rules /etc/polkit-1/rules.d/50-jarvis-recovery.rules
 ```
 
-**Verify the boundary holds:**
+Polkit reloads changed rules automatically. Inspect polkitd's journal for parsing
+or loading errors before verification. Node tests check JavaScript decisions, not
+polkitd loading, D-Bus integration, or effective host permissions. Review existing
+rules in both `/etc/polkit-1/rules.d/` and `/usr/share/polkit-1/rules.d/`: an earlier
+rule can decide a request before this one runs. This rule returns explicit `NO`
+for other units/verbs for `jarvis` under `manage-units`, and leaves other identities
+and action IDs to the host's existing policy. It grants no unit-file management.
+See the [polkit rule-order documentation](https://polkit.pages.freedesktop.org/polkit/polkit.8.html).
+
+**Resolved by Council (2026-09-16, ruling on G1 Independent Review finding #1):** "leaves other
+identities... to the host's existing policy" means the rule returns `undefined` (abstain), not
+`polkit.Result.NO`, for any request where `subject.user !== "jarvis"` — independently confirmed by
+an Independent Reviewer (an `intruder` user requesting the exact authorized unit+verb gets
+`undefined`, not `NO`). **Council's ruling: retain `undefined` — this is the intended design.**
+*"Deferring to host policy is the intended design. This rule governs the recovery permissions of
+`jarvis`; it should not impose a host-wide denial on other identities using `manage-units`... `undefined`
+means no decision, not denial. Preserve explicit `NO` for out-of-scope units or verbs requested by
+`jarvis` under this action. Also, adding broader `NO` responses would not make the rule
+self-contained: an earlier rule can decide authorization before it runs."* Do not "fix" this by
+making the rule return `NO` for non-`jarvis` identities — that would exceed this rule's intended,
+Council-confirmed scope.
+
+The rule checks systemd's canonical unit name and requested verb with exact string
+equality. There are no wildcard matches. Systemd supplies those details for
+[`manage-units` authorization](https://github.com/systemd/systemd/blob/v255/src/core/dbus-util.c).
+The only authorized unit is `jarvis-recovery-demo.service`; the decision predicate
+accepts only `start`, `stop`, `restart`, and `is-active`.
+
+**Correction (2026-09-16, G1 Independent Review finding #2, Council-ruled):** the line below
+originally claimed `is-active`'s inclusion in the predicate was "required by this remedy," implying
+Council's own SS148 §6 verb list specified it. It didn't — SS148 §6 lists `{start, stop, restart}`;
+including `is-active` was the Director's own addition, motivated by the underlying G0
+investigation's finding #6 about a shared-binary health-check gap. **Council has since explicitly
+ratified including `is-active`**, with a precision correction to the original rationale: *"G0's
+shared-binary concern applies to a wrapper/sudoers design. With the selected bare-systemctl/polkit
+design, upstream `is-active` reads state without requesting `manage-units` authorization. Its
+inclusion is permissible but normally unnecessary."* In other words: the original F-046 finding #6
+concern (a shared binary silently unauthorized) was real for the sudo-wrapper option (B1) that was
+*not* selected — under the actual selected design (C: plain `systemctl`, polkit-mediated), the
+`is-active` health check typically doesn't need this authorization at all, since it's normally an
+unprivileged state read. Including it in the grant anyway is harmless defense-in-depth, not a
+functional necessity for this specific design — corrected here rather than left overstated.
+
+**Health-check distinction:** `SystemctlHealthCheck` must successfully run
+`systemctl is-active -- jarvis-recovery-demo.service` after recovery. The predicate includes
+`is-active` as Council-ratified defense-in-depth (see correction above), not a strict functional
+requirement under the selected polkit design. However, upstream
+[systemd v255's is-active implementation](https://github.com/systemd/systemd/blob/v255/src/systemctl/systemctl-is-active.c)
+reads unit state rather than requesting `manage-units` authorization. Its offline
+`is-active` case is a synthetic policy-input test; successful live health checks
+normally rely on unprivileged state reads, not this grant. This policy does not
+restrict visibility of other units' state. A failed probe still needs investigation,
+even after a successful restart.
+
+**Confinement is preserved:** `NoNewPrivileges=true` on `jarvis.service` remains
+unchanged, as do its other Stage 9 restrictions. Bare `systemctl` communicates
+with the already-privileged systemd manager; the JARVIS process gains no privilege
+through a sudo/pkexec wrapper.
+
+**Separate OS authorization boundary:** this grant's service list is an independent
+OS-level service ceiling. It does not automatically follow
+`JARVIS_AUTORECOVER_SERVICES`. A service outside this grant requires a separately
+approved OS-level policy update before recovery can succeed, even if application
+configuration lists it or a human approves a JARVIS recovery step. A service inside
+the grant still has to pass all JARVIS gates and any required human approval.
+This stage does not change application configuration or authorize any production target.
+
+### Verify the boundary holds (later authorized host validation)
+
+The administrator's outer `sudo -u jarvis` only selects the test identity. The
+commands executed as `jarvis` are bare, unelevated `systemctl`, with the same `--`
+argument separator used by `RecoveryExecutor` and `SystemctlHealthCheck`.
 
 ```bash
-sudo -u jarvis sudo docker restart demo-http     # allowed
-sudo -u jarvis sudo docker restart some-other    # must be denied
-sudo -u jarvis docker ps                         # must be denied (no group)
+sudo -u jarvis systemctl start -- jarvis-recovery-demo.service
+sudo -u jarvis systemctl is-active -- jarvis-recovery-demo.service  # active, exit 0
+sudo -u jarvis systemctl stop -- jarvis-recovery-demo.service
+sudo -u jarvis systemctl is-active -- jarvis-recovery-demo.service  # inactive, nonzero expected
+sudo -u jarvis systemctl restart -- jarvis-recovery-demo.service
+sudo -u jarvis systemctl is-active -- jarvis-recovery-demo.service  # active, exit 0
+sudo -u jarvis systemctl kill -- jarvis-recovery-demo.service      # authorization denied
+sudo -u jarvis systemctl is-active -- jarvis-recovery-demo.service  # still active
 ```
+
+Also test an unauthorized unit with the following command shape:
+
+```bash
+sudo -u jarvis systemctl restart -- some-other-service.service    # authorization denied
+```
+
+`some-other-service.service` is a placeholder, not a unit supplied or authorized by
+this stage. Before executing that negative test, a separately authorized validation
+plan must identify an existing, safe test unit outside the grant that can tolerate
+an unexpected restart. Do not substitute a production service. Record explicit
+authorization-refusal diagnostics: a nonexistent-unit error, bus failure, unsupported
+operation, or merely a nonzero exit is not proof of denial. Do not authenticate
+an interactive challenge; needing authentication fails the intended no-prompt path.
+
+These commands exercise the real argv shapes, but do not prove the Python recovery
+pipeline or Stage 9 confinement. In the separately authorized integration pass,
+submit a restart step for `jarvis-recovery-demo.service` through the existing
+`/route`/`MissionRunner` path under the real Stage 9 identity and confinement,
+after its normal prerequisites and approvals are satisfied. Verify that the
+unmodified `RecoveryExecutor` runs and that the subsequent `SystemctlHealthCheck`
+returns true; retain the action outcome, health result, and audit evidence.
+Do not bypass gates by calling the executor directly, remove HALT at this stage,
+or treat a successful manual restart as end-to-end acceptance. Live results remain
+unverified by this repository-only implementation.
+
+### Removal (later authorized host maintenance)
+
+Remove the grant first, then stop and remove only the dummy unit:
+
+```bash
+sudo rm -- /etc/polkit-1/rules.d/50-jarvis-recovery.rules
+sudo systemctl stop -- jarvis-recovery-demo.service
+sudo rm -- /etc/systemd/system/jarvis-recovery-demo.service
+sudo systemctl daemon-reload
+```
+
+Confirm polkitd reloaded without errors and repeat the approved authorization
+checks as appropriate; other host policies can still affect the result. No JARVIS
+service confinement change is needed for installation or removal.
 
 ---
 

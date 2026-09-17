@@ -48,6 +48,23 @@ from core.planner import (
 )
 
 
+#: F-042 (Council ruling, HANDOVER.md SS128(c), 2026-09-14): this module is
+#: an isolated A2->A3 boundary demonstrator and MUST remain structurally
+#: unreachable -- directly or transitively -- from every production
+#: dispatch entrypoint. Enforced by tests/test_a3_isolation_boundary.py,
+#: not by any runtime check in this module (a runtime check here would
+#: itself be the "H0 retrofit"/"runtime bypass" the ruling declined to
+#: authorize). A violation of this invariant is a governance event
+#: requiring a fresh Council ruling before it can be relaxed -- it is not
+#: an ordinary test failure to be silenced or adjusted away.
+FORBIDDEN_PRODUCTION_IMPORTERS = (
+    "core.coordinator",
+    "core.continuous_cycle",
+    "core.mission_runner",
+    "core.route_entrypoint",
+)
+
+
 SANDBOX_WRITE_MEANS = "write_sandbox_file"
 SANDBOX_RESOURCE_NAME = "bytes_written"
 _SCOPE_TARGET_TO_FILENAME = {"sandbox_slot_a": "payload.bin"}

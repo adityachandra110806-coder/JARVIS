@@ -15,6 +15,9 @@ continuous-cycle orchestration -- see core/a5_gate.py's module docstring.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -31,6 +34,9 @@ from core.campaign_state import CampaignStateStore
 from core.decision_ledger import DecisionLedger
 from core.eligibility_streak import resource_key_for
 from core.objective_selector import run_cycle
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+WORKER = REPO_ROOT / "tests" / "_a5_gate_restart_worker.py"
 
 
 def _write_objectives(path: Path, entries) -> None:
@@ -272,6 +278,47 @@ def test_resume_after_restart_reconstructs_streak_from_fresh_instances(tmp_path)
     r = evaluate_cycle(fresh_ledger, fresh_cs, "O1", missing_path)
     assert r.verdict is A5GateVerdict.STOPPED  # 2 inherited + this cycle = 3
     assert r.streak == 3
+
+
+def test_resume_after_real_subprocess_kill_reconstructs_streak(tmp_path):
+    """F-044: real subprocess hard-kill, not same-process object recreation --
+    mirrors tests/test_eligibility_streak.py's real-restart methodology."""
+    decisions_db = str(tmp_path / "decisions.db")
+    cs_db = str(tmp_path / "cs.db")
+    objectives_path = tmp_path / "objectives.json"
+    _write_objectives(objectives_path, [{"objective_id": "O1", "eligible": True}])
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    argv = [
+        sys.executable, str(WORKER),
+        decisions_db, cs_db, str(objectives_path), "O1",
+        "2", "1",  # 2 cycles total, hard-exit right after index 1 (the 2nd)
+    ]
+    proc = subprocess.run(
+        argv, cwd=str(REPO_ROOT), env=env,
+        capture_output=True, text=True, timeout=30,
+    )
+    assert proc.returncode == 137, (proc.stdout, proc.stderr)  # real hard kill, not 0
+
+    # Genuinely fresh instances in THIS process, opened only after the
+    # worker process has actually terminated -- no simulation.
+    fresh_ledger = DecisionLedger(decisions_db)
+    try:
+        fresh_cs = CampaignStateStore(cs_db)
+        try:
+            inherited = resume_after_restart(fresh_cs, "O1")
+            assert inherited == 2
+            assert is_objective_claimed(fresh_ledger, "O1") is True
+
+            missing_path = str(objectives_path) + ".does-not-exist"
+            r = evaluate_cycle(fresh_ledger, fresh_cs, "O1", missing_path)
+            assert r.verdict is A5GateVerdict.STOPPED
+            assert r.streak == 3
+        finally:
+            fresh_cs.close()
+    finally:
+        fresh_ledger.close()
 
 
 # ----------------------------------------------------------- concurrency
