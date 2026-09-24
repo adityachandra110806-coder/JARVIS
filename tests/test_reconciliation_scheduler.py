@@ -342,6 +342,59 @@ def test_run_one_sweep_persistent_failure_marker(tmp_path, monkeypatch):
             assert result["persistent_failures"] == ["always-broken"]
 
 
+def test_run_one_sweep_closes_its_connection_on_success_and_on_escaping_exception(
+    tmp_path, monkeypatch,
+):
+    """F-051 (Council ruling, HANDOVER.md SS193 item 6): run_one_sweep() never
+    closed the CampaignStateStore connection it opens, on any path -- unlike
+    core/coordinator.py's own correctly try/finally-wrapped _main() for the
+    identical object type. Verified here by proving the actual connection is
+    genuinely unusable afterward -- both after a normal successful sweep and
+    after an exception escapes the function entirely (the refined scope
+    Council specified: protect the connection through any subsequent
+    initialization/heartbeat failure, not just the loop body) -- not merely
+    that nothing raised."""
+    import sqlite3
+
+    import core.reconciliation_sweep as rs
+
+    rt = _fake_rt(tmp_path)
+    monkeypatch.setattr(rt, "preflight", lambda: {"go": True})
+
+    captured: list = []
+    real_open = rs._open_campaign_state_with_retry
+
+    def spying_open(path):
+        cs = real_open(path)
+        captured.append(cs)
+        return cs
+
+    monkeypatch.setattr(rs, "_open_campaign_state_with_retry", spying_open)
+
+    # Success path: a normal sweep with nothing to reconcile.
+    result = run_one_sweep(rt)
+    assert result["swept"] is True
+    assert len(captured) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        captured[0].conn.execute("SELECT 1")
+
+    # Escaping-exception path: force a failure OUTSIDE the per-service
+    # try/except (which deliberately swallows individual reconcile_service
+    # failures) -- write_heartbeat() runs after the loop, still inside the
+    # function's own try/finally.
+    captured.clear()
+
+    def exploding_write_heartbeat(cs_, now_):
+        raise RuntimeError("synthetic heartbeat failure")
+
+    monkeypatch.setattr(rs, "write_heartbeat", exploding_write_heartbeat)
+    with pytest.raises(RuntimeError, match="synthetic heartbeat failure"):
+        run_one_sweep(rt)
+    assert len(captured) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        captured[0].conn.execute("SELECT 1")
+
+
 # ------------------- the critical test: hard gate vs. real approval flow
 #
 # G1-review-reconciliation-scheduler.md's disqualifying finding against

@@ -78,6 +78,13 @@ class LeaseOutcome(str, Enum):
     STALE_LEASE_IGNORED = "stale_lease_ignored"
 
 
+class LeaseOwnedByClaimError(Exception):
+    """Raised by begin() when the target intent_key already carries a
+    non-NULL lease_token from a prior claim() call (F-053, HANDOVER.md
+    SS193 item 6, option (b)) -- see begin()'s own docstring for why this
+    fails closed rather than silently proceeding or clearing the lease."""
+
+
 def new_lease_token() -> str:
     return secrets.token_hex(16)
 
@@ -223,32 +230,79 @@ class IdempotencyLedger:
         side_effect_free: bool = False,
         correlation_id: str = "",
     ) -> IntentRecord:
-        """Write intent and commit it BEFORE the tool call."""
+        """Write intent and commit it BEFORE the tool call.
+
+        F-053 guard (Council ruling, HANDOVER.md SS193 item 6, option (b) --
+        enforce and test namespace separation, not reset-on-conflict):
+        refuses, rather than silently proceeding, if the row for this exact
+        intent_key currently carries a non-NULL lease_token -- i.e. it is
+        (or was) owned by a claim()-based caller. `claim()` and `begin()`
+        derive the identical `intent_key(mission_id, step_id, payload_hash)`
+        (core/idempotency.py's own single shared key space), so nothing
+        structurally prevents both APIs from being pointed at the same key
+        by different callers over time. Before this guard, a `begin()` call
+        on such a row would silently leave `lease_token` unchanged while
+        resetting state/attempt/started_at -- a later legacy
+        `complete(key, result)` call (which always passes `lease_token=None`)
+        would then silently return `STALE_LEASE_IGNORED` forever, with no
+        exception and no visible symptom. The rejected alternative --
+        unconditionally clearing `lease_token` on conflict -- would be
+        worse: it could revoke an existing legitimate claimant's still-active
+        lease ownership if `begin()` is ever called on a key currently owned
+        mid-attempt via `claim()`. Failing closed here is the only choice
+        that neither silently corrupts state nor silently revokes a real
+        claim; `claim()`'s own behavior and every existing `begin()`-only
+        caller (never touching a `claim()`-owned key) are both unaffected.
+        """
         p_hash = payload_hash(payload)
         key = intent_key(mission_id, step_id, p_hash)
         now = time.time()
         # The single UPSERT is the admission boundary: SQLite serializes writers
         # and derives each attempt from persisted state, so contenders cannot
-        # both receive attempt 1.
-
-        cursor = self.conn.execute(
-            """INSERT INTO execution_intent
-               (intent_key, mission_id, step_id, payload_hash, side_effect_free,
-                state, attempt, started_at, correlation_id)
-               VALUES (?,?,?,?,?,?,?,?,?)
-               ON CONFLICT(intent_key) DO UPDATE SET
-                 side_effect_free=excluded.side_effect_free,
-                 state=excluded.state, attempt=execution_intent.attempt + 1,
-                 started_at=excluded.started_at, finished_at=NULL, result_hash=NULL
-               RETURNING attempt""",
-            (
-                key, mission_id, step_id, p_hash, int(side_effect_free),
-                IntentState.IN_FLIGHT.value, 1, now, correlation_id,
-            ),
-        )
-        attempt = cursor.fetchone()[0]
-        cursor.close()
-        return IntentRecord(key, IntentState.IN_FLIGHT, attempt, side_effect_free)
+        # both receive attempt 1. The lease_token guard read below shares
+        # that same transaction, via BEGIN IMMEDIATE, so a concurrent claim()
+        # racing this exact begin() call cannot slip a lease_token in between
+        # the guard's read and the UPSERT's write.
+        conn = self.conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = conn.execute(
+                "SELECT lease_token FROM execution_intent WHERE intent_key = ?",
+                (key,),
+            ).fetchone()
+            if existing is not None and existing[0] is not None:
+                raise LeaseOwnedByClaimError(
+                    f"begin() refused: intent_key={key!r} already carries a "
+                    f"non-NULL lease_token from a prior claim() call -- "
+                    f"re-deriving it via begin() would silently strand that "
+                    f"lease. This key must continue to be handled via "
+                    f"claim()/complete()/fail(), not begin()."
+                )
+            cursor = conn.execute(
+                """INSERT INTO execution_intent
+                   (intent_key, mission_id, step_id, payload_hash, side_effect_free,
+                    state, attempt, started_at, correlation_id)
+                   VALUES (?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(intent_key) DO UPDATE SET
+                     side_effect_free=excluded.side_effect_free,
+                     state=excluded.state, attempt=execution_intent.attempt + 1,
+                     started_at=excluded.started_at, finished_at=NULL, result_hash=NULL
+                   RETURNING attempt""",
+                (
+                    key, mission_id, step_id, p_hash, int(side_effect_free),
+                    IntentState.IN_FLIGHT.value, 1, now, correlation_id,
+                ),
+            )
+            attempt = cursor.fetchone()[0]
+            cursor.close()
+            conn.execute("COMMIT")
+            return IntentRecord(key, IntentState.IN_FLIGHT, attempt, side_effect_free)
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                pass
+            raise
 
     def complete(
         self, key: str, result: Any = None, lease_token: Optional[str] = None,

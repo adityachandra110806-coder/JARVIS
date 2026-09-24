@@ -25,6 +25,24 @@ an IN_FLIGHT intent plus partial or absent evidence proves neither success nor
 failure, so A3 never silently retries it or invents a conclusion.  FAILED is
 reserved for an OSError observed from the write in this same process.
 
+KNOWN, DISCLOSED LIMITATION (F-052, Council ruling HANDOVER.md SS193 item 6,
+option (a): documentation only -- no reconciliation write, lease bypass, or
+broader change is authorized): a crash between the write's atomic
+``os.replace()`` and ``ledger.complete()`` leaves the ledger row permanently
+IN_FLIGHT even though the execution genuinely and durably succeeded.  A resume
+correctly returns SUCCEEDED via independent sandbox-content verification (see
+``_verify_sandbox_write()`` below), but that verification is NOT recorded back
+into the ledger -- the row stays IN_FLIGHT, and EVERY subsequent resume of the
+same intent key repeats the identical verification from scratch rather than
+short-circuiting on a prior success.  Anything that reports on IN_FLIGHT rows
+directly (e.g. a hypothetical future monitor flagging intents IN_FLIGHT longer
+than the expected lease window) would misreport this specific, genuinely
+completed execution as stuck indefinitely.  This is an accepted trade-off, not
+an oversight: closing it would require either a reconciliation write path this
+module does not have, or accepting a lease-token bypass on ``complete()`` that
+this repo's own idempotency-ledger design deliberately refuses (see
+``core/idempotency.py``'s ``complete()`` docstring).
+
 The ``after_chunk`` hook is test-only observability for deterministic hard-
 death tests.  It is never wired to plan, means, scope, or any user content.
 This module has zero imports of subprocess, socket, urllib, or http, and uses
@@ -264,7 +282,12 @@ def execute_plan(
             # The original non-NULL lease token is unavailable on recovery;
             # complete(..., lease_token=None) would be ignored by the frozen
             # ledger.  Verified sandbox evidence independently proves success,
-            # though the intent row may therefore remain IN_FLIGHT.
+            # though the intent row may therefore remain IN_FLIGHT PERMANENTLY
+            # -- see this module's own docstring (F-052, disclosed, accepted
+            # limitation): every future resume of this exact intent key
+            # re-verifies from scratch rather than short-circuiting on this
+            # already-proven success, and anything reading IN_FLIGHT rows
+            # directly would misreport this execution as stuck.
             return ExecutionResult(ExecutionOutcome.SUCCEEDED, "verified full sandbox payload after prior execution")
         return ExecutionResult(
             ExecutionOutcome.UNKNOWN,

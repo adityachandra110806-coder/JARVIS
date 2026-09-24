@@ -131,43 +131,53 @@ def run_one_sweep(rt: Any) -> Dict[str, Any]:
     if not preflight["go"]:
         return {"preflight": preflight, "swept": False}
 
+    # cs's connection lifetime is protected from immediately after a
+    # successful acquisition through every exit path below -- including a
+    # subsequent initialization failure (e.g. RecoveryReservationStore's own
+    # constructor raising) -- not just the loop-and-heartbeat body. Mirrors
+    # core/coordinator.py's own _main() try/finally: cs.close() pattern for
+    # the identical object type (Council ruling, HANDOVER.md SS193 item 6,
+    # F-051: the original gap left this connection open on every path).
     cs = _open_campaign_state_with_retry(claim_state_path(rt))
-    reservation_store = RecoveryReservationStore(reservation_path(rt))
-    now = time.time()
+    try:
+        reservation_store = RecoveryReservationStore(reservation_path(rt))
+        now = time.time()
 
-    services = sorted(_scan_all_pending_claim_services(claim_state_path(rt)))
-    results: Dict[str, str] = {}
-    failure_counts = _load_failure_counts(cs)
-    persistent_failures = []
+        services = sorted(_scan_all_pending_claim_services(claim_state_path(rt)))
+        results: Dict[str, str] = {}
+        failure_counts = _load_failure_counts(cs)
+        persistent_failures = []
 
-    for service in services:
-        try:
-            reconcile_service(
-                cs, reservation_store,
-                claim_state_path(rt), reservation_path(rt),
-                service, now, RECONCILIATION_GRACE_SECONDS,
-            )
-            results[service] = "ok"
-            failure_counts[service] = 0
-        except Exception as exc:  # noqa: BLE001 -- one service's failure
-            # must not abort the pass for every other service.
-            results[service] = f"error: {exc}"
-            failure_counts[service] = failure_counts.get(service, 0) + 1
-            if failure_counts[service] >= PERSISTENT_FAILURE_THRESHOLD:
-                persistent_failures.append(service)
+        for service in services:
+            try:
+                reconcile_service(
+                    cs, reservation_store,
+                    claim_state_path(rt), reservation_path(rt),
+                    service, now, RECONCILIATION_GRACE_SECONDS,
+                )
+                results[service] = "ok"
+                failure_counts[service] = 0
+            except Exception as exc:  # noqa: BLE001 -- one service's failure
+                # must not abort the pass for every other service.
+                results[service] = f"error: {exc}"
+                failure_counts[service] = failure_counts.get(service, 0) + 1
+                if failure_counts[service] >= PERSISTENT_FAILURE_THRESHOLD:
+                    persistent_failures.append(service)
 
-    _save_failure_counts(cs, failure_counts)
-    # Heartbeat updates on completion of a full pass, regardless of
-    # individual per-service outcomes above -- see write_heartbeat()'s
-    # own docstring for why this is deliberate.
-    write_heartbeat(cs, now)
+        _save_failure_counts(cs, failure_counts)
+        # Heartbeat updates on completion of a full pass, regardless of
+        # individual per-service outcomes above -- see write_heartbeat()'s
+        # own docstring for why this is deliberate.
+        write_heartbeat(cs, now)
 
-    return {
-        "preflight": preflight,
-        "swept": True,
-        "results": results,
-        "persistent_failures": persistent_failures,
-    }
+        return {
+            "preflight": preflight,
+            "swept": True,
+            "results": results,
+            "persistent_failures": persistent_failures,
+        }
+    finally:
+        cs.close()
 
 
 def main(argv=None) -> int:
