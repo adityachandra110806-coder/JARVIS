@@ -152,6 +152,57 @@ def test_parameterized_sql_is_not_flagged(tmp):
     assert not [f for f in findings if f.sink == "execute"]
 
 
+def test_detects_tainted_unparameterized_executemany(tmp):
+    """executemany was listed in RECEIVER_CONSTRAINED but never in SINKS
+    itself, so _match_sink()'s loop (which only iterates SINKS) could never
+    even reach the receiver check for it -- a batch, unparameterized,
+    tainted SQL call went completely unflagged regardless of taint."""
+    p = _write(tmp, "batch.py", """
+        def insert_rows(conn, payload):
+            rows = payload["rows"]
+            conn.executemany(f"INSERT INTO t VALUES ({rows})", rows)
+    """)
+    findings, _ = scan_file(p)
+    assert any(f.sink == "executemany" for f in findings), (
+        "a tainted, unparameterized executemany() call must be flagged"
+    )
+
+
+def test_detects_execute_on_underscore_conn_receiver(tmp):
+    """DB_RECEIVERS was an exact-match-only set; a receiver name it doesn't
+    literally contain (e.g. `self._conn()`, the exact pattern this repo's
+    own core/audit_log.py already uses) silently bypassed SQL-injection
+    detection entirely, regardless of taint."""
+    p = _write(tmp, "underscore_conn.py", """
+        class Store:
+            def _conn(self):
+                ...
+            def insert(self, payload):
+                value = payload["value"]
+                self._conn().execute(f"INSERT INTO t VALUES ({value})")
+    """)
+    findings, _ = scan_file(p)
+    assert any(f.sink == "execute" for f in findings), (
+        "a tainted, unparameterized execute() on a self._conn() receiver "
+        "must be flagged, not silently dropped for an unrecognized "
+        "receiver name"
+    )
+
+
+def test_execute_on_an_unrelated_receiver_is_still_not_flagged(tmp):
+    """RECEIVER_CONSTRAINED's whole purpose (a template renderer's
+    execute() should not be reported as SQL execution) must still hold
+    after broadening DB_RECEIVERS matching to substrings -- a receiver
+    name with no DB-ish keyword in it at all is still not a match."""
+    p = _write(tmp, "template.py", """
+        def render(renderer, payload):
+            template = payload["template"]
+            renderer.execute(template)
+    """)
+    findings, _ = scan_file(p)
+    assert not [f for f in findings if f.sink == "execute"]
+
+
 def test_typed_constrained_executor_is_clean(tmp):
     """The architecture the document asks for should produce no findings."""
     p = _write(tmp, "good.py", """

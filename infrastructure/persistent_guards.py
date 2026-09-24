@@ -261,6 +261,20 @@ class PersistentRecoveryGuard(RecoveryGuard):
         self.campaign_state_db_path = db_path
         self._cs = _open_campaign_state_with_retry(db_path)
 
+    def close(self) -> None:
+        """Close the durable campaign-state connection opened by
+        `__post_init__()`/`use_campaign_state()`, if any. `MissionRunner`
+        caches one guard per service for its own lifetime
+        (`_guard_for()`) and never closes it itself, previously relying
+        on garbage collection to reclaim this connection once the
+        runner (and therefore the guard) became unreachable -- a real
+        cost in a long-lived process that constructs many `MissionRunner`
+        instances (`core/continuous_cycle.py`'s driver loop, via
+        `core/route_entrypoint.py`'s `run_one_step()`). Idempotent."""
+        if self._cs is not None:
+            self._cs.close()
+            self._cs = None
+
     # ------------------------------------------------------------- attempting
 
     def begin_attempt(self) -> None:

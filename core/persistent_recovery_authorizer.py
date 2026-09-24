@@ -134,6 +134,19 @@ class PersistentRecoveryAuthorizer(RecoveryAuthorizer):
         self._cs = cs
         self._resource_key = resource_key
 
+    def close(self) -> None:
+        """Close the durable `CampaignStateStore` connection this instance
+        was constructed with. `core/route_entrypoint.py`'s `run_one_step()`
+        replaces `rt.recovery` with a fresh instance on every service-
+        bearing step; when the same `rt` is reused across many steps in one
+        long-lived process (`core/continuous_cycle.py`'s driver loop), the
+        just-replaced instance's connection was previously left open,
+        relying on garbage collection to reclaim it. Not idempotent --
+        closing an already-closed sqlite3 connection raises, matching this
+        leg's documented one-instance-per-process design intent; do not
+        call this more than once per instance."""
+        self._cs.close()
+
     def _refresh(self) -> int:
         """Load the durable event list before every decision -- the
         pattern this leg established from its first design and has

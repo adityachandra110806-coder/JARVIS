@@ -444,3 +444,29 @@ def test_ordinary_refusal_never_orphans_a_marker(paths):
     winner_row = cs.read(winner._claim_resource_key)
     assert winner_row.state == "admitted", "genuine holder must be untouched by reconciliation"
     winner.end_attempt(recovered=True)  # must still succeed normally
+
+
+def test_close_actually_closes_the_underlying_connection(paths):
+    """`close()` must genuinely close the durable connection, not just be a
+    no-op that happens not to raise -- verified by proving the connection
+    is unusable afterward (a real sqlite3.ProgrammingError on the closed
+    connection object itself), not merely that close() itself didn't
+    error."""
+    g = make_guard(paths)
+    cs = g._cs
+    assert cs is not None
+    g.close()
+    assert g._cs is None
+    with pytest.raises(Exception):
+        cs.read("svc")  # the connection object itself is now closed
+
+
+def test_close_with_no_campaign_state_attached_is_a_harmless_no_op():
+    g = PersistentRecoveryGuard(service="svc")  # no campaign_state_db_path
+    g.close()  # must not raise
+
+
+def test_close_is_safe_to_call_twice(paths):
+    g = make_guard(paths)
+    g.close()
+    g.close()  # must not raise a second time

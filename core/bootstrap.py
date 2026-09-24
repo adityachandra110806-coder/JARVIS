@@ -146,7 +146,22 @@ class Runtime:
 def main(argv=None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
     cmd = argv[0] if argv else "preflight"
-    rt = Runtime()
+
+    try:
+        rt = Runtime()
+    except Exception as exc:
+        # Fail closed at the outermost boundary too: a missing data
+        # directory, an unwritable path, or any other error constructing the
+        # runtime must report a clear go=False/halted verdict, never
+        # propagate as an unhandled traceback -- the same "any read error,
+        # missing file, or permission failure causes the gate to report
+        # HALT/DENIED, never to continue" invariant every other H0 gate here
+        # already holds.
+        print(f"halted:   True  (runtime construction failed: {exc})")
+        print("\nBLOCKERS:")
+        print(f"  - could not construct Runtime: {type(exc).__name__}: {exc}")
+        print("\nDo not start the daemon until this is resolved.")
+        return 1
 
     if cmd == "status":
         st = rt.kill_switch.status()

@@ -150,7 +150,12 @@ class RecoveryAuthorizer:
         if re.fullmatch(r"[A-Za-z0-9_:@-]+(?:\.[A-Za-z0-9_:@-]+)*", service.strip()) is None:
             return Authorization(RecoveryVerdict.FORBIDDEN, 3, "malformed service name", service)
 
-        if name.split("@", 1)[0] in PERMANENT_DENY:
+        # Strip a systemd @instance suffix AND a :qualifier suffix (e.g.
+        # "database:replica", "audit@copy") before comparing to the deny
+        # list -- checking only "@" let a colon-qualified name (still
+        # accepted by the malformed-name regex above) fall through to the
+        # ordinary REQUIRES_APPROVAL path instead of being FORBIDDEN.
+        if re.split(r"[@:]", name, maxsplit=1)[0] in PERMANENT_DENY:
             return Authorization(
                 RecoveryVerdict.FORBIDDEN, 3,
                 f"{name} is on the permanent deny list: auto-recovery would destroy "

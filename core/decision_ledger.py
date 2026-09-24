@@ -213,6 +213,69 @@ class DecisionLedger:
         )
         return cur.rowcount == 1
 
+    # ------------------------------------------------ commit + attribution
+
+    def commit_and_own(self, decision_key_: str, owner_decision_id: str) -> bool:
+        """Atomically finalize a PENDING decision AND durably record a
+        caller-attribution row, as one real SQL transaction -- so a crash
+        between "the decision became COMMITTED" and "ownership was
+        recorded" is impossible. Either both land durably, or neither does
+        and the decision is exactly as it was before the call (a retry
+        starts clean), the same guarantee `commit()` alone gives a single
+        row, extended here to cover attribution too.
+
+        `owner_decision_id` must be a name only the winning caller would
+        ever construct (e.g. embedding both the contested resource and the
+        caller's own identity) and that this method is the only writer of.
+        A losing caller never reaches the write below, so there is no race
+        on `owner_decision_id`'s own creation to guard against -- exactly
+        one transaction can ever flip the underlying row from PENDING to
+        COMMITTED (the same guarantee `commit()` already provides), and
+        only that transaction ever inserts the attribution row.
+
+        Returns True iff this call itself is the one that won (mirrors
+        `commit()`'s own return contract); False if the underlying decision
+        was already COMMITTED -- whether by a previous call from this same
+        caller (recover ownership by querying for `owner_decision_id`
+        separately) or by a different caller entirely.
+        """
+        conn = self.conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT state FROM decision WHERE decision_key = ?",
+                (decision_key_,),
+            ).fetchone()
+            if row is None or row[0] != DecisionState.PENDING.value:
+                conn.execute("ROLLBACK")
+                return False
+            now = time.time()
+            conn.execute(
+                """UPDATE decision SET state=?, committed_at=?
+                   WHERE decision_key=? AND state=?""",
+                (DecisionState.COMMITTED.value, now, decision_key_,
+                 DecisionState.PENDING.value),
+            )
+            owner_payload = {}
+            owner_key = decision_key(owner_decision_id, payload_hash(owner_payload))
+            conn.execute(
+                """INSERT INTO decision
+                   (decision_key, decision_id, payload_hash, payload_json, state,
+                    proposed_at, committed_at)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (owner_key, owner_decision_id, payload_hash(owner_payload),
+                 json.dumps(owner_payload, sort_keys=True),
+                 DecisionState.COMMITTED.value, now, now),
+            )
+            conn.execute("COMMIT")
+            return True
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                pass
+            raise
+
     # --------------------------------------------------------------- read
 
     def lookup(self, decision_id: str, payload: Any) -> Optional[DecisionRecord]:

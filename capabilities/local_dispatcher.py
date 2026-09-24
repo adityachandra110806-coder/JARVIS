@@ -425,6 +425,39 @@ class LocalDispatcher:
             )
         return real
 
+    def _reject_multiply_linked(self, target: str, path: str, action: str) -> None:
+        """Fail-closed hardlink-containment precondition for actions that
+        hand `target` to a library (PIL/cv2) which opens the path itself,
+        the same class of gap read_file/write_file already guard against:
+        `_confine()`'s realpath/prefix containment cannot see a
+        pre-existing hardlink inside workdir that aliases a file outside
+        it. st_nlink != 1 is a signal, not a precise external-vs-internal
+        classifier (same disclosed trade-off as write_file's own
+        precondition) — two files hardlinked to each other entirely inside
+        workdir are also refused, not only a genuine escape.
+
+        Unlike read_file's fd-bound os.fstat() check, this is a pathname
+        stat: describe_image()/analyze_video() open `target` themselves, so
+        there is no fd of ours to bind the check to, leaving a narrow
+        TOCTOU window between this check and their own open() call — the
+        same pathname-based trade-off write_file's own destination check
+        already accepts and discloses.
+        """
+        try:
+            st = os.stat(target)
+        except OSError as exc:
+            raise LocalDispatchError(
+                f"LocalDispatcher: {action} failed for {path!r}: {exc}"
+            ) from exc
+        if st.st_nlink != 1:
+            raise LocalDispatchError(
+                f"LocalDispatcher: {action} target {path!r} is a "
+                f"multiply-linked file (st_nlink={st.st_nlink}) — refusing "
+                f"(fail-closed). A pre-existing hardlink inside workdir may "
+                f"alias a file outside workdir; pathname/realpath "
+                f"containment alone cannot detect this."
+            )
+
     def __call__(self, step: Step, /) -> Dict[str, Any]:
         action = step.get("action")
         if action not in _ALLOWED_ACTIONS:
@@ -682,6 +715,7 @@ class LocalDispatcher:
                     "(non-empty str)"
                 )
             target = self._confine(path)
+            self._reject_multiply_linked(target, path, action)
             try:
                 description = describe_image(target)
             except ImageUnderstandingError as exc:
@@ -703,6 +737,7 @@ class LocalDispatcher:
                     "(non-empty str)"
                 )
             target = self._confine(path)
+            self._reject_multiply_linked(target, path, action)
             try:
                 analysis = analyze_video(target)
             except VideoUnderstandingError as exc:

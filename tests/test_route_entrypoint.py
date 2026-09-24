@@ -751,6 +751,133 @@ def test_recovery_step_gets_persistent_authorizer_non_recovery_step_does_not(
     )
 
 
+def test_replaced_recovery_authorizer_connection_is_actually_closed(
+    env, monkeypatch, fake_codex_bin, fake_systemctl_bin
+):
+    """core/continuous_cycle.py's driver loop passes the identical `rt` to
+    many run_one_step() calls, and every service-bearing step replaces
+    rt.recovery with a fresh PersistentRecoveryAuthorizer -- previously the
+    just-replaced instance's own CampaignStateStore connection was left
+    open, relying on garbage collection to reclaim it. Verified here by
+    proving the OLD instance's connection is genuinely unusable afterward,
+    not merely that nothing raised."""
+    rt = _authorized_rt_for(env, monkeypatch, "widget-svc")
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    _write_fresh_reconciliation_heartbeat(rt)
+    payload = base_payload(
+        fake_codex_bin,
+        step={"step_id": "s1", "action": "restart", "risk_tier": 2,
+              "service": "widget-svc", "dependencies_healthy": True,
+              "side_effect_free": False},
+        approval={"approved": True, "note": "operator said yes", "step_id": "s1"},
+    )
+    payload["recovery"] = {"systemctl_bin": fake_systemctl_bin, "timeout_seconds": 10.0,
+                            "health_check_timeout_seconds": 10.0}
+
+    run_one_step(payload, rt=rt)
+    first_recovery = rt.recovery
+    assert isinstance(first_recovery, PersistentRecoveryAuthorizer)
+
+    payload2 = dict(payload)
+    payload2["step"] = dict(payload["step"], step_id="s2")
+    payload2["approval"] = dict(payload["approval"], step_id="s2")
+    run_one_step(payload2, rt=rt)
+    second_recovery = rt.recovery
+    assert second_recovery is not first_recovery
+
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        first_recovery._cs.read("recovery_authorizer:blast_radius")
+
+
+def test_ledger_close_still_runs_when_runner_close_raises(rt, env, fake_codex_bin, monkeypatch):
+    """run_one_step()'s own finally block must close the IdempotencyLedger
+    even when MissionRunner.close() raises (e.g. one cached guard's own
+    close() failing) -- previously a flat `runner.close(); ledger.close()`
+    sequence meant a raising runner.close() skipped ledger.close() entirely,
+    leaking its connection. Verified by proving the ledger's own connection
+    is genuinely unusable afterward (closed), not merely that nothing
+    raised, and that runner.close()'s own exception still propagates rather
+    than being silently swallowed."""
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+
+    from core.mission_runner import MissionRunner as MissionRunnerClass
+
+    captured = {}
+    original_init = MissionRunnerClass.__init__
+
+    def spying_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        captured["ledger"] = kwargs["ledger"]
+
+    def exploding_close(self):
+        raise RuntimeError("synthetic guard close failure")
+
+    monkeypatch.setattr(MissionRunnerClass, "__init__", spying_init)
+    monkeypatch.setattr(MissionRunnerClass, "close", exploding_close)
+
+    with pytest.raises(RuntimeError, match="synthetic guard close failure"):
+        run_one_step(base_payload(fake_codex_bin), rt=rt)
+
+    # Independent adversarial review round 2, 2026-09-24: this assertion
+    # was found MISSING here -- the test above only proved the exception
+    # propagated, never that ledger.close() actually ran on the success
+    # path (the else-branch's own nested try/finally, distinct from
+    # _close_step_resources_after_failure() which the primary-exception
+    # test below exercises). A mutation removing the success path's
+    # ledger.close() call still passed this test without this assertion.
+    ledger = captured["ledger"]
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        ledger.conn.execute("SELECT 1")
+
+
+def test_primary_exception_survives_a_cleanup_failure_during_it(
+    rt, env, fake_codex_bin, monkeypatch,
+):
+    """Independent adversarial review, 2026-09-24: if run_step() raises a
+    real safety-relevant exception (SystemHalted, ClaimReconciled) AND
+    runner.close() ALSO raises during cleanup, the cleanup exception must
+    never replace the original -- main()'s own handlers dispatch on the
+    SPECIFIC exception type (SystemHalted -> exit 4, etc.), so a masked
+    SystemHalted would route a real halt signal into no handler at all.
+    Both cleanup steps must still be attempted despite the primary
+    exception already propagating."""
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+
+    from core.mission_runner import MissionRunner as MissionRunnerClass
+    from core.safety import SystemHalted
+
+    captured = {}
+    original_init = MissionRunnerClass.__init__
+
+    def spying_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        captured["ledger"] = kwargs["ledger"]
+
+    def exploding_run_step(self, step, index):
+        raise SystemHalted("synthetic halt during dispatch")
+
+    close_calls = []
+
+    def exploding_close(self):
+        close_calls.append(True)
+        raise RuntimeError("synthetic guard close failure during a halt")
+
+    monkeypatch.setattr(MissionRunnerClass, "__init__", spying_init)
+    monkeypatch.setattr(MissionRunnerClass, "run_step", exploding_run_step)
+    monkeypatch.setattr(MissionRunnerClass, "close", exploding_close)
+
+    with pytest.raises(SystemHalted, match="synthetic halt during dispatch"):
+        run_one_step(base_payload(fake_codex_bin), rt=rt)
+
+    assert close_calls == [True], "runner.close() must still have been attempted"
+    ledger = captured["ledger"]
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        ledger.conn.execute("SELECT 1")
+
+
 def test_blast_radius_state_persists_across_separate_run_one_step_calls(
     env, monkeypatch, fake_codex_bin, fake_systemctl_bin
 ):

@@ -950,6 +950,56 @@ def test_analyze_video_wraps_underlying_error(dispatcher):
         dispatcher({"action": "analyze_video", "args": {"path": "does_not_exist.avi"}})
 
 
+def test_describe_image_hardlink_to_external_file_is_blocked(dispatcher, tmp_path):
+    """describe_image had the same _confine()-is-blind-to-hardlinks gap as
+    read_file/write_file, but as a DISCLOSURE bug rather than a corruption
+    one: without this check, a hardlink inside workdir aliasing a real
+    image outside workdir would have its actual pixel content described
+    back to the caller."""
+    from capabilities.image_understanding import synthesize_test_image
+
+    external = tmp_path / "app" / "external_secret.png"
+    synthesize_test_image(str(external))
+
+    link_path = os.path.join(str(dispatcher.workdir), "innocuous_looking_image.png")
+    os.link(str(external), link_path)
+
+    with pytest.raises(LocalDispatchError, match="multiply-linked"):
+        dispatcher({"action": "describe_image", "args": {"path": "innocuous_looking_image.png"}})
+
+
+def test_describe_image_ordinary_single_link_file_still_succeeds(dispatcher):
+    from capabilities.image_understanding import synthesize_test_image
+
+    img_path = os.path.join(str(dispatcher.workdir), "ordinary_probe.png")
+    synthesize_test_image(img_path)
+    result = dispatcher({"action": "describe_image", "args": {"path": "ordinary_probe.png"}})
+    assert "non-background region" in result["description"]
+
+
+def test_analyze_video_hardlink_to_external_file_is_blocked(dispatcher, tmp_path):
+    """Same disclosure-bug class as describe_image immediately above."""
+    from capabilities.video_understanding import synthesize_test_video
+
+    external = tmp_path / "app" / "external_secret.avi"
+    synthesize_test_video(str(external), n_frames=5)
+
+    link_path = os.path.join(str(dispatcher.workdir), "innocuous_looking_video.avi")
+    os.link(str(external), link_path)
+
+    with pytest.raises(LocalDispatchError, match="multiply-linked"):
+        dispatcher({"action": "analyze_video", "args": {"path": "innocuous_looking_video.avi"}})
+
+
+def test_analyze_video_ordinary_single_link_file_still_succeeds(dispatcher):
+    from capabilities.video_understanding import synthesize_test_video
+
+    video_path = os.path.join(str(dispatcher.workdir), "ordinary_probe.avi")
+    synthesize_test_video(video_path, n_frames=7)
+    result = dispatcher({"action": "analyze_video", "args": {"path": "ordinary_probe.avi"}})
+    assert result["frame_count"] == 7
+
+
 @pytest.mark.live
 def test_web_fetch_real_fetch_dispatches_successfully(dispatcher):
     result = dispatcher({"action": "web_fetch", "args": {"url": "https://example.com"}})

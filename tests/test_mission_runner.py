@@ -2348,3 +2348,107 @@ def test_registry_conflict_never_reaches_dispatch(rt, ledger, mission_id, entryp
         else:
             runner.run_step(step)
     assert dispatcher.calls == []
+
+
+class _CloseableGuard(RecoveryGuard):
+    """A stand-in for PersistentRecoveryGuard that counts close() calls,
+    without touching any real database."""
+
+    def __init__(self, service):
+        super().__init__(service=service)
+        self.close_calls = 0
+
+    def close(self):
+        self.close_calls += 1
+
+    @property
+    def closed(self) -> bool:
+        return self.close_calls > 0
+
+
+class _ExplodingCloseGuard(RecoveryGuard):
+    """A stand-in whose close() always raises, to prove MissionRunner.close()
+    still attempts every OTHER cached guard's close() rather than stopping
+    at the first failure."""
+
+    def __init__(self, service, message):
+        super().__init__(service=service)
+        self._message = message
+        self.close_calls = 0
+
+    def close(self):
+        self.close_calls += 1
+        raise RuntimeError(self._message)
+
+
+def test_close_closes_every_cached_guard_exactly_once(rt, ledger, mission_id):
+    """MissionRunner.close() must close every guard _guard_for() cached --
+    previously nothing closed a PersistentRecoveryGuard's own durable
+    connection, relying on garbage collection once the runner itself
+    became unreachable. Asserts an actual call COUNT, not just a boolean
+    flag, so a guard closed twice (double-close) would be caught too."""
+    made = {}
+
+    def provider(service):
+        guard = _CloseableGuard(service)
+        made[service] = guard
+        return guard
+
+    runner = MissionRunner(rt, mission_id, CountingDispatcher(), ledger=ledger, guard_provider=provider)
+    first = runner._guard_for("svc-a")
+    second = runner._guard_for("svc-b")
+    again = runner._guard_for("svc-a")  # cached -- must be the same instance
+    assert again is first
+    assert len(made) == 2
+
+    runner.close()
+
+    assert made["svc-a"].close_calls == 1
+    assert made["svc-b"].close_calls == 1
+
+
+def test_close_attempts_every_guard_even_when_one_raises(rt, ledger, mission_id):
+    """A failing guard's close() must not prevent every OTHER cached
+    guard's own close() from being attempted -- mirrors
+    _close_recovery()'s existing "every owned resource still gets cleaned
+    up" discipline in this same module. The first exception encountered
+    must still propagate to the caller (route_entrypoint.py's own finally
+    block depends on this to know cleanup was incomplete)."""
+    made = {}
+
+    def provider(service):
+        guard = _ExplodingCloseGuard(service, f"{service} close failed")
+        made[service] = guard
+        return guard
+
+    runner = MissionRunner(rt, mission_id, CountingDispatcher(), ledger=ledger, guard_provider=provider)
+    runner._guard_for("svc-a")
+    runner._guard_for("svc-b")
+    runner._guard_for("svc-c")
+
+    # Every guard raises a distinctly-messaged exception specifically so
+    # the propagated one can be checked for EXACT first-failure identity
+    # (independent adversarial review, 2026-09-24: a shared "close failed"
+    # substring match would also pass an implementation that propagated
+    # the LAST guard's exception instead of the first).
+    with pytest.raises(RuntimeError, match="svc-a close failed") as excinfo:
+        runner.close()
+    assert str(excinfo.value) == "svc-a close failed", (
+        "the propagated exception must be the FIRST cached guard's own "
+        "(insertion order svc-a, svc-b, svc-c), not merely 'a' RuntimeError"
+    )
+
+    assert made["svc-a"].close_calls == 1
+    assert made["svc-b"].close_calls == 1
+    assert made["svc-c"].close_calls == 1
+
+
+def test_close_leaves_guards_without_their_own_close_untouched(rt, ledger, mission_id):
+    """The base RecoveryGuard (no persistence attached) has no close() of
+    its own -- MissionRunner.close() must not fail or invent behavior for
+    it, matching build_guard_provider()'s own optional-persistence
+    convention."""
+    runner = MissionRunner(rt, mission_id, CountingDispatcher(), ledger=ledger)
+    guard = runner._guard_for("svc")
+    assert not hasattr(guard, "close")
+    runner.close()  # must not raise

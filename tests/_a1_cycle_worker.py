@@ -16,6 +16,7 @@ import time
 from core.decision_ledger import DecisionLedger
 from core.objective_selector import (
     SelectionOutcome,
+    _encode_component,
     load_objectives,
     run_cycle,
     select_candidate,
@@ -23,11 +24,12 @@ from core.objective_selector import (
 
 
 def _cycle_decision_id(cycle_id: str, outcome: SelectionOutcome, objective_id: str | None) -> str:
+    marker = f"a1-cycle2:{_encode_component(cycle_id)}:"
     if outcome is SelectionOutcome.SELECT:
-        return f"a1-cycle:{cycle_id}:select:{objective_id}"
+        return f"{marker}select:{objective_id}"
     if outcome is SelectionOutcome.PARK:
-        return f"a1-cycle:{cycle_id}:park"
-    return f"a1-cycle:{cycle_id}:no_decision"
+        return f"{marker}park"
+    return f"{marker}no_decision"
 
 
 def main() -> int:
@@ -37,8 +39,8 @@ def main() -> int:
 
     if mode == "crash_after_first_commit":
         class HardExitAfterFirstCommitLedger(DecisionLedger):
-            def commit(self, decision_key: str) -> bool:
-                won = super().commit(decision_key)
+            def commit_and_own(self, decision_key: str, owner_decision_id: str) -> bool:
+                won = super().commit_and_own(decision_key, owner_decision_id)
                 if won:
                     print(f"COMMITTED {decision_key}", flush=True)
                     os._exit(137)

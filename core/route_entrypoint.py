@@ -444,6 +444,48 @@ def build_health_check(config: Optional[Dict[str, Any]]) -> SystemctlHealthCheck
     )
 
 
+def _close_step_resources_after_failure(
+    runner: Any, ledger: IdempotencyLedger, primary: BaseException,
+) -> None:
+    """Best-effort cleanup of both `runner` and `ledger` while a real
+    exception (`primary`) is already propagating -- MUST NOT raise, and
+    MUST NOT let a secondary close() failure replace `primary`. Every
+    resource still gets its own close attempt regardless of whether an
+    earlier one failed, mirroring `core/mission_runner.py`'s own
+    `_close_recovery()`/`MissionRunner.close()` "attempt everything, log
+    secondary failures" discipline."""
+    runner_exc: Optional[BaseException] = None
+    if runner is not None:
+        try:
+            runner.close()
+        except BaseException as exc:  # noqa: BLE001 - logged, never re-raised here
+            runner_exc = exc
+    ledger_exc: Optional[BaseException] = None
+    try:
+        ledger.close()
+    except BaseException as exc:  # noqa: BLE001 - logged, never re-raised here
+        ledger_exc = exc
+    if runner_exc is None and ledger_exc is None:
+        return
+    try:
+        if runner_exc is not None:
+            print(
+                f"run_one_step: runner.close() raised "
+                f"{type(runner_exc).__name__}: {runner_exc} -- pre-empted by "
+                f"already-propagating {type(primary).__name__}: {primary}",
+                file=sys.stderr,
+            )
+        if ledger_exc is not None:
+            print(
+                f"run_one_step: ledger.close() raised "
+                f"{type(ledger_exc).__name__}: {ledger_exc} -- pre-empted by "
+                f"already-propagating {type(primary).__name__}: {primary}",
+                file=sys.stderr,
+            )
+    except BaseException:  # noqa: BLE001 - logging must never mask `primary`
+        pass
+
+
 def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str, Any]:
     """The testable core. `rt` is normally `None` in production — a fresh
     `Runtime()` is built from the environment; tests inject a pre-built `rt`
@@ -472,7 +514,18 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
         # Lazy, service-gated — see build_recovery_authorizer()'s own
         # docstring. A non-recovery step never touches this and rt.recovery
         # stays the base RecoveryAuthorizer Runtime.__init__ already built.
+        previous_recovery = rt.recovery
         rt.recovery = build_recovery_authorizer(rt)
+        # Close the just-replaced authorizer's own durable connection
+        # rather than relying on garbage collection: rt (and therefore
+        # rt.recovery) can outlive a single call here when a long-lived
+        # driver reuses the same Runtime across many steps
+        # (core/continuous_cycle.py's loop passes the identical `rt` to
+        # every run_one_step() call). The base RecoveryAuthorizer
+        # Runtime.__init__() built has no close() of its own, so this is a
+        # no-op on the very first service-bearing step.
+        if hasattr(previous_recovery, "close"):
+            previous_recovery.close()
 
     approval = payload.get("approval")
     approver = (
@@ -486,6 +539,7 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
 
     recovery_config = payload.get("recovery")
     ledger = IdempotencyLedger(ledger_path(rt))
+    runner = None
     try:
         dispatcher = RecoveryAwareDispatcher(
             code=build_dispatcher(rt, payload.get("dispatcher")),
@@ -499,8 +553,28 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
             actor="route",
         )
         outcome: StepOutcome = runner.run_step(step, index)
-    finally:
-        ledger.close()
+    except BaseException as primary:
+        # A cleanup failure here must never REPLACE a real exception
+        # already propagating from run_step() (SystemHalted,
+        # ClaimReconciled, etc.) -- main()'s own handlers dispatch on the
+        # specific exception type, so masking one behind an unrelated
+        # guard-close/ledger-close failure would route a real halt/
+        # reconciliation signal into the wrong (or no) handler. Attempt
+        # every cleanup step regardless, but always re-raise `primary`.
+        # Mirrors core/mission_runner.py's own `_close_recovery()`
+        # "preserve the primary failure, log secondary failures" discipline
+        # (independent adversarial review, 2026-09-24, flagged the earlier
+        # plain nested try/finally here for not preserving that priority).
+        _close_step_resources_after_failure(runner, ledger, primary)
+        raise
+    else:
+        # No primary failure to protect -- a close() exception here is the
+        # only failure and should propagate normally, same as before.
+        try:
+            if runner is not None:
+                runner.close()
+        finally:
+            ledger.close()
 
     nxt = next_index(step, index, outcome, total_steps)
     return {

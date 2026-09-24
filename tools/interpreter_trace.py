@@ -89,11 +89,28 @@ DB_RECEIVERS: Set[str] = {
     "conn", "connection", "cursor", "cur", "db", "database", "session",
     "engine", "tx", "txn", "sqlite", "sqlite3", "c", "handle",
 }
+# A receiver name only has to CONTAIN one of these to plausibly denote a DB
+# object -- DB_RECEIVERS' own exact-match set missed real, already-in-use
+# naming variants (e.g. this repo's own `self._conn()` in core/audit_log.py)
+# entirely. Deliberately excludes short/generic fragments ("c", "db" alone)
+# that would defeat RECEIVER_CONSTRAINED's whole purpose if used as a
+# substring instead of an exact name; those stay exact-match-only, via
+# DB_RECEIVERS itself.
+_DB_RECEIVER_KEYWORDS: Tuple[str, ...] = (
+    "conn", "cursor", "database", "session", "engine", "sqlite", "handle",
+)
 RECEIVER_CONSTRAINED: Dict[str, Set[str]] = {
     "execute": DB_RECEIVERS,
     "executescript": DB_RECEIVERS,
     "executemany": DB_RECEIVERS,
 }
+
+
+def _looks_like_db_receiver(receiver: str, exact_names: Set[str]) -> bool:
+    name = receiver.lower()
+    if name in exact_names:
+        return True
+    return any(keyword in name for keyword in _DB_RECEIVER_KEYWORDS)
 
 # (dotted callee, severity, note). Matched on the tail of the attribute chain.
 SINKS: Sequence[Tuple[str, Severity, str]] = (
@@ -127,6 +144,7 @@ SINKS: Sequence[Tuple[str, Severity, str]] = (
     ("write_text",             Severity.HIGH,     "arbitrary write"),
     ("write_bytes",            Severity.HIGH,     "arbitrary write"),
     ("execute",                Severity.HIGH,     "SQL execution (HIGH if not parameterized)"),
+    ("executemany",            Severity.HIGH,     "batch SQL execution (HIGH if not parameterized)"),
     ("executescript",          Severity.CRITICAL, "multi-statement SQL"),
     ("requests.get",           Severity.MEDIUM,   "outbound request (SSRF)"),
     ("requests.post",          Severity.MEDIUM,   "outbound request (SSRF)"),
@@ -189,7 +207,7 @@ def _match_sink(dotted: str) -> Optional[Tuple[str, Severity, str]]:
         else:
             matched = dotted == pattern or last == pattern
             if matched and pattern in RECEIVER_CONSTRAINED:
-                if receiver and receiver.lower() not in RECEIVER_CONSTRAINED[pattern]:
+                if receiver and not _looks_like_db_receiver(receiver, RECEIVER_CONSTRAINED[pattern]):
                     matched = False
         if matched:
             return (pattern, sev, note)

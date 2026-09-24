@@ -371,3 +371,43 @@ def test_status_cli_reports_halt_and_autonomy(env, capsys):
     assert "halted:   True" in out
     assert "autonomy: OBSERVE" in out
     assert "'intact': True" in out
+
+
+def test_preflight_fails_closed_when_runtime_cannot_be_constructed(
+    tmp_path, monkeypatch, capsys
+):
+    """A missing data directory (or any other Runtime-construction error --
+    e.g. an unwritable database path, a permission failure) previously
+    propagated as an unhandled sqlite3.OperationalError traceback out of
+    `python -m core.bootstrap preflight`, instead of reporting the same
+    go=False/halted verdict every other H0 gate reports on a read/permission
+    failure. Reproduces the real failure mode: JARVIS_HOME points at a
+    directory tree that was never created."""
+    missing_home = tmp_path / "never-created"
+    monkeypatch.setenv("JARVIS_HOME", str(missing_home))
+    monkeypatch.setenv("JARVIS_APP", str(missing_home / "app"))
+    monkeypatch.setenv("JARVIS_WORKSPACE", str(missing_home / "app" / "workspace"))
+    monkeypatch.setenv("JARVIS_DATA", str(missing_home / "data"))
+    monkeypatch.setenv("JARVIS_HALT_FILE", str(missing_home / "halt" / "HALT"))
+    monkeypatch.setenv("JARVIS_SAFETY_DB", str(missing_home / "data" / "jarvis_safety.db"))
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(missing_home / "data" / "jarvis_safety.db"))
+    monkeypatch.setenv("JARVIS_AUDIT_DB", str(missing_home / "data" / "jarvis_audit.db"))
+    monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
+
+    assert main(["preflight"]) == 1
+    out = capsys.readouterr().out
+    assert "halted:   True" in out
+    assert "could not construct Runtime" in out
+    assert "Do not start the daemon" in out
+
+
+def test_status_fails_closed_when_runtime_cannot_be_constructed(monkeypatch, capsys):
+    def _raise():
+        raise RuntimeError("simulated construction failure")
+
+    monkeypatch.setattr("core.bootstrap.Runtime", _raise)
+
+    assert main(["status"]) == 1
+    out = capsys.readouterr().out
+    assert "halted:   True" in out
+    assert "could not construct Runtime: RuntimeError: simulated construction failure" in out

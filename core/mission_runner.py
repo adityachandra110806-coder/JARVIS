@@ -1598,6 +1598,46 @@ class MissionRunner:
             self._guards[service] = guard
         return self._guards[service]
 
+    def close(self) -> None:
+        """Close every guard `_guard_for()` constructed and cached for this
+        runner's lifetime (e.g. a `PersistentRecoveryGuard`'s durable
+        campaign-state connection). A caller that constructs a fresh
+        `MissionRunner` per step-dispatch (`core/route_entrypoint.py`'s
+        `run_one_step()`) must call this once the runner is done being
+        used, the same way it already closes its `IdempotencyLedger` --
+        otherwise this connection is only reclaimed by garbage collection.
+        Guards with no `close()` of their own (the base `RecoveryGuard`)
+        are left alone. Idempotent for guards whose own `close()` is.
+
+        Every cached guard gets its own close() attempt regardless of
+        whether an earlier guard's close() raised -- mirrors
+        `_close_recovery()`'s own "every owned resource gets cleaned up,
+        not just the first" discipline just above. If more than one
+        guard's close() raises, the first exception is what propagates
+        (callers already handle a single exception from this method);
+        any later one is logged, best-effort, not silently dropped."""
+        first_exc: Optional[BaseException] = None
+        for guard in self._guards.values():
+            if not hasattr(guard, "close"):
+                continue
+            try:
+                guard.close()
+            except BaseException as exc:  # noqa: BLE001 - every guard must still get its own close attempt
+                if first_exc is None:
+                    first_exc = exc
+                else:
+                    try:
+                        print(
+                            f"MissionRunner.close(): a guard's close() raised "
+                            f"{type(exc).__name__}: {exc} -- pre-empted by an "
+                            f"earlier guard's {type(first_exc).__name__}: {first_exc}",
+                            file=sys.stderr,
+                        )
+                    except BaseException:  # noqa: BLE001 - logging must never mask the real failure
+                        pass
+        if first_exc is not None:
+            raise first_exc
+
     def _ask_approval(
         self, step: Step, correlation_id: str, reasons: List[str], risk_tier: int
     ) -> Tuple[bool, str, str, str]:

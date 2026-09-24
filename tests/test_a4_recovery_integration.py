@@ -244,6 +244,35 @@ def test_forbidden_service_cannot_be_recovered_even_at_full_autonomy(
     assert calls == [], "RecoveryExecutor must never be invoked for a forbidden service"
 
 
+def test_forbidden_service_cannot_be_recovered_via_colon_qualifier(
+    rt, ledger, mission_id, fake_systemctl_bin
+):
+    """A colon-qualified name (e.g. "database:replica") must not fall through
+    PERMANENT_DENY to REQUIRES_APPROVAL -- ":" is accepted by the malformed-name
+    regex, so the deny-list check must strip it the same way it strips an
+    "@instance" suffix, not just check the raw split-on-"@" prefix."""
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    calls = []
+
+    def spying_executor(action, service):
+        calls.append((action, service))
+        return executor(action, service)
+
+    runner = MissionRunner(
+        rt, mission_id, lambda step: spying_executor(step.get("action"), step["service"]),
+        ledger=ledger, health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin),
+        approver=lambda step, reasons: (
+            True, "operator says yes to everything", "integration-test-approver"
+        ),
+    )
+    outcome = runner.run_step(recovery_step("restart", "database:replica", risk_tier=1))
+
+    assert outcome.status is StepStatus.DENIED
+    assert "forbidden" in outcome.reason.lower()
+    assert calls == [], "RecoveryExecutor must never be invoked for a forbidden service"
+
+
 # ------------------------------------------------------------------ 3. closed vocabulary enforced end-to-end
 
 def test_unknown_verb_fails_and_never_reaches_the_code_dispatcher(
