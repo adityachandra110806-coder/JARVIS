@@ -218,6 +218,38 @@ def test_delete_of_nonexistent_task_does_not_raise():
     assert task_exists(name) is False
 
 
+@pytest.mark.parametrize("channel", ["stderr", "stdout"])
+@pytest.mark.parametrize("diagnostic", ["Access is denied", "Scheduler service unavailable"])
+def test_task_exists_genuine_failure_raises_schedulingerror(monkeypatch, channel, diagnostic):
+    import subprocess as sp
+    import capabilities.scheduling as sched_module
+
+    def _fake_run(argv, **kwargs):
+        assert argv == ["schtasks", "/query", "/tn", "irrelevant-name"]
+        return sp.CompletedProcess(argv, 1, **{
+            "stdout": diagnostic if channel == "stdout" else "",
+            "stderr": diagnostic if channel == "stderr" else "",
+        })
+
+    monkeypatch.setattr(sched_module.subprocess, "run", _fake_run)
+    with pytest.raises(SchedulingError, match=rf"schtasks /query failed \(rc=1\): {diagnostic}"):
+        task_exists("irrelevant-name")
+
+
+@pytest.mark.parametrize("channel", ["stderr", "stdout"])
+def test_task_exists_missing_task_returns_false(monkeypatch, channel):
+    import subprocess as sp
+    import capabilities.scheduling as sched_module
+
+    message = "ERROR: The system cannot find the file specified."
+    monkeypatch.setattr(sched_module.subprocess, "run", lambda *a, **k:
+                        sp.CompletedProcess(a[0], 1, **{
+                            "stdout": message if channel == "stdout" else "",
+                            "stderr": message if channel == "stderr" else "",
+                        }))
+    assert task_exists("missing-name") is False
+
+
 def test_delete_task_genuine_failure_raises_schedulingerror(monkeypatch):
     # Landed from COUNCIL_REVIEW_2026-08-22.md: delete_task previously
     # never checked the subprocess return code at all, so ANY real failure

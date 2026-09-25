@@ -143,6 +143,41 @@ def test_yaml_safe_loader_is_not_flagged(tmp):
     assert not [f for f in findings if f.sink == "yaml.load"]
 
 
+def test_default_open_read_has_same_severity_as_explicit_read(tmp):
+    p = _write(tmp, "reads.py", """
+        def read(payload):
+            path = payload["path"]
+            open(path).read()
+            open(path, "r").read()
+            open(path, "w").write("text")
+            open(path, mode="w").write("text")
+    """)
+    findings, _ = scan_file(p)
+    reads = [f for f in findings if f.sink == "open"]
+    assert [f.severity for f in reads] == [
+        Severity.MEDIUM.value, Severity.MEDIUM.value,
+        Severity.HIGH.value, Severity.HIGH.value,
+    ]
+    assert reads[0].tainted_by == reads[1].tainted_by
+
+
+@pytest.mark.parametrize("scope", ["def inner():", "async def inner():", "class Inner:"])
+def test_nested_scope_taint_does_not_leak_to_enclosing_scope(tmp, scope):
+    p = _write(tmp, "scopes.py", f"""
+        def outer(payload):
+            retained = payload["command"]
+            {scope}
+                local_only = retained
+                eval(local_only)
+            eval(local_only)
+            eval(retained)
+    """)
+    findings, _ = scan_file(p)
+    outer = [f for f in findings if f.function == "outer" and f.sink == "eval"]
+    assert [f.line for f in outer] == [6, 8]
+    assert all("command" in f.tainted_by for f in outer)
+
+
 def test_parameterized_sql_is_not_flagged(tmp):
     p = _write(tmp, "ok.py", """
         def q(conn, query):

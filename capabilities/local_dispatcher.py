@@ -999,6 +999,23 @@ class LocalDispatcher:
         src_target = self._confine(src)
         dst_target = self._confine(dst)
         try:
+            # Same conservative pathname precondition as write_file: this
+            # rejects internal hardlinks too and retains a stat/replace race.
+            for role, path, target in (("source", src, src_target),
+                                       ("destination", dst, dst_target)):
+                try:
+                    nlink = os.stat(target).st_nlink
+                except FileNotFoundError:
+                    if role == "destination":
+                        continue
+                    raise
+                if nlink != 1:
+                    raise LocalDispatchError(
+                        f"LocalDispatcher: move_file {role} {path!r} is a "
+                        f"multiply-linked file (st_nlink={nlink}) — refusing "
+                        f"(fail-closed). A hardlink may alias a file outside "
+                        f"workdir that pathname/realpath containment cannot detect."
+                    )
             os.makedirs(os.path.dirname(dst_target), exist_ok=True)
             os.replace(src_target, dst_target)
         except OSError as exc:

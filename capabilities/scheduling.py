@@ -139,7 +139,14 @@ def task_exists(task_name: str) -> bool:
         ["schtasks", "/query", "/tn", task_name],
         capture_output=True, text=True, shell=False, timeout=30,
     )
-    return proc.returncode == 0
+    if proc.returncode != 0:
+        message = proc.stderr or proc.stdout
+        if "cannot find the file specified" in message.lower():
+            return False
+        raise SchedulingError(
+            f"schtasks /query failed (rc={proc.returncode}): {message}"
+        )
+    return True
 
 
 def delete_task(task_name: str) -> None:

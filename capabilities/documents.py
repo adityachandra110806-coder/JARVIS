@@ -26,6 +26,12 @@ def _pdf_escape(text: str) -> str:
 
 
 def generate_pdf(title: str, lines: List[str]) -> bytes:
+    """Generate a PDF with Latin-1 text only.
+
+    Characters outside Latin-1 in the title or lines are replaced with question
+    marks (?), without an error or warning returned to the caller. Unicode text
+    outside this character set is not preserved.
+    """
     objects: List[bytes] = []
 
     def add(obj: bytes) -> int:

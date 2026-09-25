@@ -207,6 +207,39 @@ def test_read_file_hardlink_to_external_file_is_blocked(dispatcher, tmp_path):
     assert external.read_text() == "TOP SECRET - outside workdir, aliased via hardlink"
 
 
+@pytest.mark.parametrize("role", ["source", "destination"])
+def test_move_file_hardlink_is_rejected_without_changes(dispatcher, tmp_path, role):
+    external = tmp_path / "app" / "external.dat"
+    external.write_text("EXTERNAL")
+    src = os.path.join(dispatcher.workdir, "src.dat")
+    dst = os.path.join(dispatcher.workdir, "dst.dat")
+    linked, ordinary = (src, dst) if role == "source" else (dst, src)
+    os.link(str(external), linked)
+    with open(ordinary, "w") as f:
+        f.write("ORDINARY")
+    identities = [os.stat(path).st_ino for path in (src, dst, external)]
+
+    with pytest.raises(LocalDispatchError, match=f"move_file {role} .*multiply-linked"):
+        dispatcher({"action": "move_file", "args": {"src": "src.dat", "dst": "dst.dat"}})
+
+    assert [os.stat(path).st_ino for path in (src, dst, external)] == identities
+    assert os.path.samefile(external, linked)
+    assert external.read_text() == "EXTERNAL"
+    with open(ordinary) as f:
+        assert f.read() == "ORDINARY"
+
+
+def test_generate_pdf_discloses_character_replacement():
+    assert "Latin-1" in generate_pdf.__doc__
+    assert "replaced with question" in generate_pdf.__doc__
+    assert "without an error or warning" in generate_pdf.__doc__
+    data = generate_pdf("Title \u2603", ["Line \u2603", "caf\u00e9"])
+    assert b"(Title ?) Tj" in data
+    assert b"(Line ?) Tj" in data
+    assert b"(caf\xe9) Tj" in data
+    assert validate_pdf(data)[1] == 1
+
+
 def test_read_file_ordinary_single_link_file_still_succeeds(dispatcher):
     dispatcher({"action": "write_file", "args": {"path": "plain.txt", "content": "hello"}})
     result = dispatcher({"action": "read_file", "args": {"path": "plain.txt"}})

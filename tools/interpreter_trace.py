@@ -372,12 +372,12 @@ class FunctionTracer(ast.NodeVisitor):
             self.visit(stmt)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        # Preserve legacy ordinary-taint traversal, but never share file facts
-        # with nested function bodies (scan_file also traces those separately).
-        saved = self.file_handles, self.path_values, self.file_content
+        # Nested scopes inherit ordinary taint, but their new facts stay local.
+        saved = self.file_handles, self.path_values, self.file_content, self.tainted
         self.file_handles, self.path_values, self.file_content = {}, {}, {}
+        self.tainted = self.tainted.copy()
         self.generic_visit(node)
-        self.file_handles, self.path_values, self.file_content = saved
+        self.file_handles, self.path_values, self.file_content, self.tainted = saved
 
     visit_AsyncFunctionDef = visit_FunctionDef
     visit_Lambda = visit_FunctionDef
@@ -449,17 +449,22 @@ class FunctionTracer(ast.NodeVisitor):
             ):
                 sink = None
             # open() in read mode is far less interesting than write mode.
-            elif pattern == "open" and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
-                if "w" not in str(node.args[1].value) and "a" not in str(node.args[1].value):
+            elif pattern == "open":
+                default_mode = (len(node.args) < 2
+                                and not any(isinstance(arg, ast.Starred) for arg in node.args)
+                                and not any(kw.arg in ("mode", None) for kw in node.keywords))
+                if default_mode or (
+                    len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+                    and "w" not in str(node.args[1].value)
+                    and "a" not in str(node.args[1].value)
+                ):
                     sev = Severity.MEDIUM
                     note = "file read with model-influenced path"
             # SQL built from a constant is fine; f-string or concat is not.
             if sink and pattern in ("execute", "executescript"):
                 if node.args and isinstance(node.args[0], ast.Constant):
-                    if len(node.args) > 1:
-                        sink = None  # parameterized query with a constant template
-                    else:
-                        sink = None
+                    # Collapsed identical branches: constant SQL is safe at either arity.
+                    sink = None
 
             if sink and shell_true:
                 sev = Severity.CRITICAL

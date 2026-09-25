@@ -118,6 +118,8 @@ class ServiceHealthObserver:
 def _resource_event(percent, threshold, kind, name, source, observed_at, correlation_id):
     if not isinstance(threshold, (int, float)) or isinstance(threshold, bool):
         return None
+    if not 0 <= threshold <= 100:
+        return None
     if not 0 <= percent <= 100 or not percent >= threshold:
         return None
     return _raw_event(

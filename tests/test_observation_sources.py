@@ -220,6 +220,22 @@ def test_real_disk_integration(real_disk_event, taxonomy):
     assert sources.observe_disk_space(ROOT, 100.1, resource_name="disk", **META) is None
 
 
+@pytest.mark.parametrize("threshold", [-1, -0.1, 100.1])
+@pytest.mark.parametrize("kind", ["disk", "memory"])
+def test_resource_rejects_out_of_range_threshold(monkeypatch, threshold, kind):
+    monkeypatch.setattr(sources.shutil, "disk_usage",
+                        lambda path: SimpleNamespace(used=50, total=100))
+    monkeypatch.setattr(sources, "_memory_percent", lambda: 50.0)
+    if kind == "disk":
+        observe = lambda value: sources.observe_disk_space(
+            ROOT, value, resource_name="disk", **META)
+    else:
+        observe = lambda value: sources.observe_memory_usage(
+            value, resource_name="ram", **META)
+    assert observe(50)["observed_inputs"]["current_value"] == 50.0
+    assert observe(threshold) is None
+
+
 def test_disk_nonexistent_path(tmp_path):
     assert sources.observe_disk_space(
         tmp_path / "missing", 0.0, resource_name="disk", **META
