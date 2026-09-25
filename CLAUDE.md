@@ -93,11 +93,17 @@ JARVIS_AUTORECOVER_SERVICES, JARVIS_BLAST_WIDTH, JARVIS_BLAST_TOTAL
 JARVIS_PLANNER_PROVIDER
 ```
 
+`JARVIS_PLANNER_PROVIDER` is documented here but not yet read anywhere in the codebase (confirmed
+by repo-wide grep, F-050-F-087 bug-hunt finding F-057) — listed for forward compatibility, not
+live configuration today.
+
 Databases are SQLite3 at `/srv/jarvis/data/jarvis_*.db`. Target OS is Ubuntu 24.04 LTS; daemon runs as an unprivileged systemd service.
 
 ## Testing
 
-- `tests/test_h0.py` — unit tests for all five safety gates
+- `tests/test_h0.py` — unit tests for `KillSwitch`/`AutonomyDial`/`ScopeGuard`/`AuditLog`; the
+  fifth gate (`RecoveryAuthorizer`/`BlastRadius`) is tested elsewhere (`tests/test_a4_recovery_integration.py`,
+  `tests/test_mission_runner.py`, `tests/test_persistent_recovery_authorizer.py`, and others)
 - `tests/test_patch.py` — integration tests
 - Tests marked `@pytest.mark.live` require network/external services and are excluded from the default run
 - The hermetic baseline **must** pass before the daemon starts (`python -m core.bootstrap preflight`)
@@ -110,4 +116,7 @@ These modules are delivered but **not yet integrated** into the Phase 4 build. `
 - **Revised, not fully resolved**: five/six memory types missing (capabilities/product_memory.py adds one additional, product-layer memory type distinct from H0's own state — still short of all six); no evaluation harness (capabilities/reflection.py implements an adjacent self-improvement loop, not a multi-provider scoring harness); no Event Bus (superseded by a different Dispatcher/Coordinator/DecisionLedger design, not literally built); Tool/Agent Registry exists (`core/tool_registry.py`: shared, frozen action-to-risk-tier lookup, with undeclared tiers left explicit; `core/mission_runner.py`'s `validate_step()` rejects conflicts with recorded tiers).
 - **Still unverified** (not reconciled against current state as of this note): the remaining ~20 items, including the SQLite-vs-PostgreSQL deviation, Volume I specifications, local inference (Ollama/GGUF) operability. The "disagree loudly" dissent-recording mechanism exists (`core/objection.py`: independent, hash-chained, checkpoint-witnessed objection log, implemented and reviewed but not yet wired into the production `Runtime` or activated).
 
-See `HARDWARE_RUNBOOK.md` for the 15-stage deployment sequence and `NOT_DONE_YET.md` for the original 30-item audit finding list (treat its individual verdicts as superseded wherever this section says otherwise).
+See `HARDWARE_RUNBOOK.md` for the deployment sequence (Stage 0 through Stage 15, plus an inserted
+Stage 9b — Reconciliation Sweep Timer, 17 sections total) and `NOT_DONE_YET.md` for the original
+30-item audit finding list (treat its individual verdicts as superseded wherever this section says
+otherwise).

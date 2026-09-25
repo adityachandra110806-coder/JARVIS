@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from core.event_ingress import IngressResult, ingest_event
-from core.recovery_executor import SystemctlHealthCheck, _is_valid_service_name
+from core.recovery_executor import SystemctlHealthCheck, _is_valid_service_name  # noqa: F401 -- SystemctlHealthCheck is a deliberate re-export (see tests/test_observation_sources.py::test_existing_systemctl_probe_and_validator_reused, which asserts sources.SystemctlHealthCheck is SystemctlHealthCheck), not dead code
 
 
 def _raw_event(class_id, observed_inputs, source, observed_at, correlation_id):

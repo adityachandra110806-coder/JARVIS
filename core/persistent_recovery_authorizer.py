@@ -82,7 +82,6 @@ from __future__ import annotations
 import random
 import time
 from collections import deque
-from typing import Optional
 
 from core.campaign_state import CampaignStateStore
 from core.recovery_authorization import Authorization, RecoveryAuthorizer, RecoveryVerdict

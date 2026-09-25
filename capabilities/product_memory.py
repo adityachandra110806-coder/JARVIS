@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from typing import Any, Dict, Optional
+from typing import Dict, Optional
 
 
 class ProductMemory:

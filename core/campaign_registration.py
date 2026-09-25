@@ -10,10 +10,19 @@ Non-negotiable invariant (do not weaken)
 campaign's registration/authorization actually occurred.
 `resource_state`'s own `registering`/`registered` values, and the
 `intent`/`confirmed` phase markers inside its payload, are RECOVERY
-BOOKKEEPING ONLY -- never an independent authorization claim.
-`CONFIRMED` (`phase == "confirmed"`) is written ONLY after directly,
-freshly re-reading `DecisionLedger` and confirming `COMMITTED` --
-never inferred, never assumed from a prior write's return value alone.
+BOOKKEEPING ONLY at write time -- never an independent authorization
+claim used to DECIDE that a campaign is authorized. `CONFIRMED`
+(`phase == "confirmed"`) is written ONLY after directly, freshly
+re-reading `DecisionLedger` and confirming `COMMITTED` -- never
+inferred, never assumed from a prior write's return value alone.
+`is_authorized()` below, once that marker exists, reads it directly
+rather than re-touching `DecisionLedger` on every call -- this is sound
+specifically because `DecisionLedger` COMMITTED rows are permanent and
+immutable (see `core/decision_ledger.py`), so a marker written only
+after a genuine COMMITTED confirmation can never go stale. F-062
+(`campaigns/defect-remediation-2026-09-20/RECONCILIATION.md`, 2026-09-25)
+flagged the original phrasing here as reading more absolute than that in
+isolation -- this paragraph makes the read-path reliance explicit.
 
 This module does not modify `core/decision_ledger.py`. It only calls
 its existing public `propose()`/`commit()`/`lookup()`/`lookup_by_key()`

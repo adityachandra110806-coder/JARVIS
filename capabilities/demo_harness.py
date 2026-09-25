@@ -32,7 +32,6 @@ import os
 import shutil
 import sys
 import tempfile
-from types import SimpleNamespace
 from typing import Any, Dict, List
 
 from core.autonomy import AutonomyLevel

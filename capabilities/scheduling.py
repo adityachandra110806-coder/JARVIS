@@ -48,7 +48,6 @@ from __future__ import annotations
 
 import datetime
 import subprocess
-from typing import Optional
 
 _MAX_TASK_NAME_CHARS = 260  # Windows MAX_PATH-adjacent; schtasks itself has no documented cap
 _MAX_COMMAND_CHARS = 8000  # Windows CreateProcess command-line limit is ~32767; bounded well under it
