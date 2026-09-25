@@ -850,8 +850,9 @@ def test_f041_outer_retry_failed_side_effecting_step_requires_review(
 # two tests seed the occupancy handoff directly with a service-bearing step,
 # then drive it through the REAL, unmodified
 # `run_one_continuous_cycle() -> core.route_entrypoint.run_one_step() ->
-# RecoveryAwareDispatcher` chain -- never re-enacting or reimplementing any
-# gate. This is the seam F-048 named as untested: the integration between
+# MissionRunner._dispatch() -> recovery_dispatcher(action, service)` chain,
+# which unconditionally routes service-bearing steps to recovery -- never
+# re-enacting or reimplementing any gate. This is the seam F-048 named as untested: the integration between
 # A5's per-cycle step-walk and the recovery dispatch chain F-046 covers in
 # isolation. Per Council's ruling (HANDOVER.md SS152): "exercise a
 # service-bearing step through the actual A5 step-walk and recovery dispatch
@@ -1066,8 +1067,9 @@ def test_service_bearing_step_dispatches_through_real_gate_chain_when_permitted(
     assert step_result["status"] == "dispatched", (step_result["reason"], step_result["error"])
     # CodexCliDispatcher's own result shape has no "action"/"service" keys --
     # their presence, with RecoveryExecutor's exact values, is itself proof
-    # this result came from RecoveryExecutor via RecoveryAwareDispatcher, not
-    # CodexCliDispatcher (never given anything real to run).
+    # this result came from RecoveryExecutor: MissionRunner._dispatch()
+    # unconditionally routes service-bearing steps to `recovery_dispatcher`,
+    # not CodexCliDispatcher (never given anything real to run).
     assert step_result["result"]["action"] == "restart"
     assert step_result["result"]["service"] == "widget-svc"
     assert step_result["result"]["returncode"] == 0

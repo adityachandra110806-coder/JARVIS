@@ -94,8 +94,9 @@ def operator_sets(rt, level):
 
 
 class CountingDispatcher:
-    """Stands in for `code` (CodexCliDispatcher) in `RecoveryAwareDispatcher`
-    composition tests, so we can assert it was never reached."""
+    """Stands in for MissionRunner's `dispatcher` (CodexCliDispatcher), so we
+    can assert it is never reached: MissionRunner._dispatch() unconditionally
+    routes service-bearing steps to `recovery_dispatcher(action, service)`."""
 
     def __init__(self):
         self.calls = []

@@ -349,8 +349,10 @@ def test_tier3_approval_binds_to_index_derived_step_id_when_absent(rt, env, fake
 
 def test_unauthorized_recovery_service_is_denied_without_an_approver(rt, env, fake_codex_bin):
     """Superseded by A4 (2026-08-26): `health_check` is no longer always
-    `None` here — see `RecoveryAwareDispatcher`/`build_health_check()`. This
-    step is still correctly refused, but for a different, independent
+    `None` here — see `build_health_check()`. MissionRunner._dispatch() now
+    unconditionally routes service-bearing steps to
+    `recovery_dispatcher(action, service)`. This step is still correctly
+    refused, but for a different, independent
     reason: 'some-service' is not pre-authorized (env fixture sets
     `JARVIS_AUTORECOVER_SERVICES=""`), so `RecoveryAuthorizer.authorize()`
     returns `REQUIRES_APPROVAL` and the effective tier is 3; this payload
