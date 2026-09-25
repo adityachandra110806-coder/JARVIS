@@ -21,9 +21,11 @@ Semantics
   of a comparison could carry it and the other not; the UNC form
   `\\\\?\\UNC\\server\\share` becomes `\\\\server\\share`), then
   `os.path.normcase()` is applied. On POSIX -- the deployment target --
-  normcase is the identity, so comparisons there are exactly byte-for-byte
-  as before. On Windows it makes comparisons case- and separator-insensitive,
-  matching the filesystem.
+  normcase is the identity (no case folding). The only POSIX behaviour change
+  versus the old per-site checks is that `is_within()` now correctly accepts
+  descendants of the filesystem root `/`, which the old `root + os.sep`
+  prefix test falsely rejected. On Windows it makes comparisons case- and
+  separator-insensitive, matching the filesystem.
 * `is_within()` compares whole path components, never a raw string prefix:
   `/a/bc` is not within `/a/b`, and a child directory literally named
   `..name` is within its parent (the F-089 failure mode).

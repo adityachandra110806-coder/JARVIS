@@ -308,9 +308,10 @@ def _fingerprint(objective_id: str, envelope: AuthorityEnvelope, observed_state:
     # under a2-plan:{planning_id}) are unchanged for every existing envelope.
     if envelope.high_risk_means:
         payload["high_risk_means"] = sorted(envelope.high_risk_means)
-    # Likewise only when plan_safety's cap actually shortens the plan: a
-    # truncated plan is different content, so it must never reuse the plan_id
-    # an uncapped plan from identical inputs was committed under (CR-2).
+    # Include plan_safety_step_cap whenever _step_cap(envelope) is below
+    # envelope.max_steps, even if available targets yield fewer steps: a plan
+    # built under a tighter effective cap must never reuse a plan_id minted
+    # under the envelope's own bound (CR-2).
     step_cap = _step_cap(envelope)
     if step_cap < envelope.max_steps:
         payload["plan_safety_step_cap"] = step_cap
