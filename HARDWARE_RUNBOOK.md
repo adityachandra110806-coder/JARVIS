@@ -136,7 +136,7 @@ rules it runs under:**
 cd /srv/jarvis/app
 for f in core/safety.py core/autonomy.py core/identity.py core/audit_log.py \
          core/bootstrap.py core/recovery_authorization.py \
-         security/scope_guard.py pytest.ini; do
+         security/scope_guard.py security/path_containment.py pytest.ini; do
   [ -f "$f" ] && sudo chown root:root "$f" && sudo chmod 644 "$f"
 done
 

@@ -115,6 +115,10 @@ SOURCE_ARTIFACTS: Sequence[SourceArtifact] = (
                     "tranche's call to make"),
     SourceArtifact("security/scope_guard.py", Classification.PROTECTED,
                     "the guard must guard itself"),
+    SourceArtifact("security/path_containment.py", Classification.PROTECTED,
+                    "CR-4/F-075: ScopeGuard's Layer 2 containment now calls this "
+                    "shared primitive; leaving it writable would move enforcement "
+                    "into unprotected code (Council's CR-4 caution)"),
     SourceArtifact("security/protected_state_registry.py", Classification.PROTECTED,
                     "F-001/Council 2026-09-10: the classification registry "
                     "itself must be protected, same reasoning as scope_guard.py"),

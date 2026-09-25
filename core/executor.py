@@ -10,7 +10,8 @@ recognized, producing one fixed deterministic payload in one allow-listed
 sandbox slot; plan-supplied strings can never select functions or tools.
 Containment has independent pathname and object checks: Layer 1 maps the sole
 authorized scope name to a fixed filename, while Layer 2 uses realpath and
-commonpath to reject symlink and traversal-style pathname redirection.  Layer
+component-aware containment (security/path_containment.py, CR-4) to reject
+symlink and traversal-style pathname redirection.  Layer
 2 remains load-bearing if Layer 1 is defective.  Before any write begins, the
 writer rejects a pre-existing final pathname whose inode has multiple links as
 an anomaly-detection precondition.  It then exclusively opens a
@@ -57,6 +58,7 @@ from enum import Enum
 from typing import Optional
 
 from core.idempotency import IdempotencyLedger, ResumeAction
+from security import path_containment
 from core.planner import (
     AuthorityEnvelope,
     Plan,
@@ -122,12 +124,9 @@ def _resolve_sandbox_target(
         if filename is None:
             return None
 
-    root_real = os.path.realpath(sandbox_root)
-    candidate = os.path.realpath(os.path.join(root_real, filename))
-    try:
-        if os.path.commonpath([root_real, candidate]) != root_real:
-            return None
-    except ValueError:
+    root_real = path_containment.resolve(sandbox_root)
+    candidate = path_containment.resolve(filename, root_real)
+    if not path_containment.is_within(candidate, root_real):
         return None
     return candidate
 

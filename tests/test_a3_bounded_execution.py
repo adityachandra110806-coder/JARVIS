@@ -458,7 +458,9 @@ def test_layer_two_mutation_is_load_bearing_and_automatically_reverted(tmp_path,
     envelope, state, plan = _custom_case(scope_target)
 
     with monkeypatch.context() as mutation:
-        mutation.setattr(executor.os.path, "commonpath", lambda paths: paths[0])
+        # CR-4/F-075: Layer 2's containment now lives in the shared
+        # security.path_containment primitive; disable it there.
+        mutation.setattr(executor.path_containment, "is_within", lambda *a, **k: True)
         mutated_ledger = _ledger(tmp_path, "mutated.db")
         try:
             escaped = execute_plan(

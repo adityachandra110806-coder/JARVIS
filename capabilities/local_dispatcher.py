@@ -98,6 +98,7 @@ import threading
 from typing import Any, Dict, Mapping
 
 from core.mission_runner import Step
+from security import path_containment
 
 from capabilities.documents import generate_pdf, validate_pdf
 from capabilities.product_memory import ProductMemory
@@ -254,12 +255,8 @@ def _reject_reserved_windows_device_name(path: str) -> None:
 
 
 def _is_ancestor(candidate: str, other: str) -> bool:
-    if candidate == other:
-        return False
-    try:
-        return os.path.commonpath([candidate, other]) == candidate
-    except ValueError:
-        return False
+    # Shared component-aware primitive (CR-4/F-075).
+    return path_containment.is_within(other, candidate, strict=True)
 
 
 _DEFAULT_MAX_FILE_BYTES = 50_000_000  # 50 MB
@@ -287,7 +284,10 @@ class LocalDispatcher:
             )
         workdir_real = os.path.realpath(self.workdir)
         app_root_real = os.path.realpath(self.app_root)
-        if workdir_real == app_root_real or _is_ancestor(workdir_real, app_root_real):
+        # same_path(), not ==: a raw comparison missed an identical location
+        # spelled once with and once without the \?\ prefix (SS208).
+        if (path_containment.same_path(workdir_real, app_root_real)
+                or _is_ancestor(workdir_real, app_root_real)):
             raise ValueError(
                 f"LocalDispatcher: workdir ({self.workdir!r} -> {workdir_real!r}) "
                 f"must not be, or contain, app_root ({self.app_root!r} -> "
@@ -403,8 +403,8 @@ class LocalDispatcher:
     def _confine(self, path: str) -> str:
         _reject_reserved_windows_device_name(path)
         candidate = path if os.path.isabs(path) else os.path.join(self.workdir, path)
-        real = os.path.realpath(candidate)
-        root = os.path.realpath(self.workdir)
+        real = path_containment.resolve(candidate)
+        root = path_containment.resolve(self.workdir)
         # Landed from FABLE_REVIEW_SESSION_2026-08-22.md Area 6: realpath()
         # preserves a leading Windows extended-length "\\?\" prefix when the
         # input already has one, but self.workdir (set at construction,
@@ -415,10 +415,9 @@ class LocalDispatcher:
         # Compared. Failed closed (safe), but a real correctness bug for a
         # legitimate long-path caller. Stripped only for THIS comparison;
         # the returned `real` keeps whatever form it resolved to.
-        _EXT_PREFIX = "\\\\?\\"
-        real_cmp = real[len(_EXT_PREFIX):] if real.startswith(_EXT_PREFIX) else real
-        root_cmp = root[len(_EXT_PREFIX):] if root.startswith(_EXT_PREFIX) else root
-        if real_cmp != root_cmp and not real_cmp.startswith(root_cmp + os.sep):
+        # That stripping now lives in security/path_containment.comparable()
+        # (CR-4/F-075), shared with every other containment site.
+        if not path_containment.is_within(real, root):
             raise LocalDispatchError(
                 f"LocalDispatcher: path {path!r} resolves to {real!r}, "
                 f"outside workdir {root!r} — refusing (fail-closed)."

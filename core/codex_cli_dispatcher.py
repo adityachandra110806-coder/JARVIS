@@ -101,6 +101,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from core.mission_runner import Step
+from security import path_containment
 
 #: Sandbox modes `codex exec -s` accepts. Deliberately does NOT include
 #: "danger-full-access" — that mode is not offered by this dispatcher at all,
@@ -196,7 +197,10 @@ class CodexCliDispatcher:
             )
         workdir_real = os.path.realpath(self.workdir)
         app_root_real = os.path.realpath(self.app_root)
-        if workdir_real == app_root_real or _is_ancestor(workdir_real, app_root_real):
+        # same_path(), not ==: a raw comparison missed an identical location
+        # spelled once with and once without the \?\ prefix (SS208).
+        if (path_containment.same_path(workdir_real, app_root_real)
+                or _is_ancestor(workdir_real, app_root_real)):
             raise ValueError(
                 f"CodexCliDispatcher: workdir ({self.workdir!r} -> "
                 f"{workdir_real!r}) must not be, or contain, app_root "
@@ -277,15 +281,9 @@ def _is_ancestor(maybe_ancestor: str, maybe_descendant: str) -> bool:
     the constructor's workdir/app_root safety check; not a claim about
     runtime filesystem enforcement.
     """
-    try:
-        rel = os.path.relpath(maybe_descendant, maybe_ancestor)
-    except ValueError:
-        return False  # different drives on Windows — never an ancestor
-    # Compare whole path components, not a raw string prefix: a child
-    # directory literally named e.g. "..secrets" yields rel "..secrets/x",
-    # which is a descendant, not an escape (F-089).
-    first = rel.split(os.sep, 1)[0]
-    return rel != os.curdir and first != os.pardir
+    # Shared component-aware primitive (CR-4/F-075); see F-089 for why a raw
+    # string-prefix test on relpath() output was wrong here.
+    return path_containment.is_within(maybe_descendant, maybe_ancestor, strict=True)
 
 
 def _build_prompt(action: str, args: Any) -> str:

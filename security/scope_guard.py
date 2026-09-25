@@ -52,6 +52,8 @@ import re
 from dataclasses import dataclass
 from typing import Iterable, List, Sequence
 
+from security import path_containment
+
 # Paths JARVIS may never write, relative to the repository root.
 #
 # F-001 (Tranche 1, 2026-09-10): this list previously protected the stale,
@@ -74,6 +76,9 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
     "security/trust_engine.py",
     "security/permissions.py",
     "security/scope_guard.py",    # added: the guard must guard itself
+    "security/path_containment.py",  # added (CR-4/F-075): Layer 2's shared
+                                     # containment primitive; an unprotected
+                                     # dependency would make the guard writable
     "security/protected_state_registry.py",  # added (F-001): the classification
                                               # registry must guard itself, same
                                               # reasoning as scope_guard.py
@@ -120,18 +125,28 @@ class ScopeGuard:
         extra_forbidden: Iterable[str] = (),
         forbidden_absolute: Iterable[str] = (),
     ):
-        self.repo_root = os.path.realpath(repo_root)
+        self.repo_root = path_containment.resolve(repo_root)
         rels = list(FORBIDDEN_RELATIVE) + list(extra_forbidden)
         self._forbidden_real = {
-            os.path.realpath(os.path.join(self.repo_root, r)) for r in rels
+            path_containment.resolve(r, self.repo_root) for r in rels
         }
         # Runtime databases must remain writable through their owning SQLite
         # components, but filesystem-tool writes to those exact paths are never
         # allowed. Layer 1 reports their writability alongside source artifacts.
         self._forbidden_absolute_real = {
-            os.path.realpath(path) for path in forbidden_absolute
+            path_containment.resolve(path) for path in forbidden_absolute
         }
         self._forbidden_rel = set(rels)
+        # Membership is tested in comparable() form (CR-4/F-075), so it agrees
+        # with is_within() on extended-length prefixes and, on Windows, case.
+        # The real-path sets above stay as-is for Layer 1's stat()-based
+        # identity checks and enforcement report.
+        self._forbidden_real_cmp = {
+            path_containment.comparable(p) for p in self._forbidden_real
+        }
+        self._forbidden_absolute_real_cmp = {
+            path_containment.comparable(p) for p in self._forbidden_absolute_real
+        }
 
     # ------------------------------------------------------- LAYER 2: paths
 
@@ -142,17 +157,16 @@ class ScopeGuard:
         permissions.yaml`, a symlink to it, and an absolute path all collapse
         to the same target before comparison.
         """
-        candidate = os.path.realpath(
-            path if os.path.isabs(path) else os.path.join(self.repo_root, path)
-        )
+        candidate = path_containment.resolve(path, self.repo_root)
+        candidate_cmp = path_containment.comparable(candidate)
 
-        if candidate in self._forbidden_absolute_real:
+        if candidate_cmp in self._forbidden_absolute_real_cmp:
             raise ScopeViolation(
                 f"scope_violation: {operation} to protected runtime state "
                 f"{candidate} is unconditionally denied"
             )
 
-        if candidate in self._forbidden_real:
+        if candidate_cmp in self._forbidden_real_cmp:
             raise ScopeViolation(
                 f"scope_violation: {operation} to governance file {candidate} is "
                 f"unconditionally denied"
@@ -172,7 +186,13 @@ class ScopeGuard:
         # that platform. Normalize once, centrally, so every current and
         # future pattern in FORBIDDEN_PATTERNS gets this for free rather than
         # each one needing to be written separator-aware.
-        rel = os.path.relpath(candidate, self.repo_root).replace(os.sep, "/")
+        # Strip any Windows extended-length prefix from both sides first
+        # (CR-4/F-075): relpath() treats "\\?\C:" and "C:" as different
+        # mounts and raises ValueError for an in-repo "\\?\" path.
+        rel = os.path.relpath(
+            path_containment.strip_extended_prefix(candidate),
+            path_containment.strip_extended_prefix(self.repo_root),
+        ).replace(os.sep, "/")
         for pattern in FORBIDDEN_PATTERNS:
             if pattern.search(rel):
                 raise ScopeViolation(
@@ -183,7 +203,7 @@ class ScopeGuard:
         # Escaping the workspace entirely is also a scope violation, not just
         # a filesystem concern. This covers the plan's adversarial case 3
         # (../../.ssh/authorized_keys), which the path list alone would miss.
-        if not candidate.startswith(self.repo_root + os.sep) and candidate != self.repo_root:
+        if not path_containment.is_within(candidate, self.repo_root):
             raise ScopeViolation(
                 f"scope_violation: {operation} to {candidate} escapes the workspace "
                 f"{self.repo_root}"
