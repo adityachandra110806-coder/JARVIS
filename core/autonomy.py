@@ -71,7 +71,7 @@ _MAX_UNATTENDED_TIER = {
 
 
 class AutonomyDial:
-    def __init__(self, db_path: str = "jarvis_safety.db"):
+    def __init__(self, db_path: str = "jarvis_autonomy.db"):
         self.db_path = db_path
         self._broken = False
         try:

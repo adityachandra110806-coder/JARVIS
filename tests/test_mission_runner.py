@@ -558,7 +558,7 @@ def test_partial_autonomy_drop_during_gate5_wait_blocks_a_tier_2_recovery(
     # exactly as in test_recovery_step_needs_approval_then_dispatches_and_consumes_blast_radius.
     runner = MissionRunner(authorized_rt, mission_id, dispatcher, ledger=ledger,
                            approver=drops_to_approve_to_act_then_approves,
-                           health_check=lambda service: True)
+                           health_check=lambda service: True, recovery_dispatcher=_recovery_route(dispatcher))
 
     report = runner.run([recovery_step(1)])  # declared tier is irrelevant; authoritative is 2
 
@@ -592,7 +592,7 @@ def test_recovery_authorization_exhausted_during_approval_wait_blocks_dispatch(
     runner = MissionRunner(
         authorized_rt, mission_id, dispatcher, ledger=ledger,
         approver=exhausts_radius_then_approves,
-        health_check=lambda service: True,
+        health_check=lambda service: True, recovery_dispatcher=_recovery_route(dispatcher),
     )
 
     report = runner.run([recovery_step(2)])
@@ -624,7 +624,7 @@ def test_recovery_authorization_still_valid_after_approval_wait_dispatches(
     runner = MissionRunner(
         authorized_rt, mission_id, dispatcher, ledger=ledger,
         approver=observes_unchanged_authorization_then_approves,
-        health_check=lambda service: True,
+        health_check=lambda service: True, recovery_dispatcher=_recovery_route(dispatcher),
     )
 
     report = runner.run([recovery_step(2)])
@@ -697,7 +697,7 @@ def test_forbidden_service_never_reaches_the_approver(rt, ledger, mission_id):
     dispatcher = CountingDispatcher()
     approver = CountingApprover(answer=True)       # would say yes to anything
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger, approver=approver,
-                           health_check=lambda service: True)
+                           health_check=lambda service: True, recovery_dispatcher=_recovery_route(dispatcher))
 
     report = runner.run([make_step(risk_tier=3, action="restart_service",
                                    service="audit", side_effect_free=False)])
@@ -714,7 +714,8 @@ def test_recovery_without_a_health_check_is_refused_before_dispatch(env, monkeyp
     operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
     dispatcher = CountingDispatcher()
     approver = CountingApprover(answer=True)
-    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger, approver=approver)
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger, approver=approver,
+                           recovery_dispatcher=_recovery_route(dispatcher))
 
     report = runner.run([make_step(risk_tier=2, action="restart_service",
                                    service="demo", side_effect_free=False)])
@@ -722,6 +723,101 @@ def test_recovery_without_a_health_check_is_refused_before_dispatch(env, monkeyp
     assert dispatcher.calls == []
     assert report.outcomes[0].status is StepStatus.DENIED
     assert "health check" in report.outcomes[0].reason
+
+
+def test_recovery_without_a_recovery_dispatcher_is_refused_before_dispatch(
+    env, monkeypatch, ledger, mission_id
+):
+    # CR-3/F-074: with a health check present, a service-bearing step must
+    # still never fall back to the ordinary dispatcher.
+    monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "demo")
+    rt = Runtime()
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    approver = CountingApprover(answer=True)
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger, approver=approver,
+                           health_check=lambda service: True)
+
+    report = runner.run([make_step(risk_tier=2, action="restart_service",
+                                   service="demo", side_effect_free=False)])
+
+    assert dispatcher.calls == []
+    assert report.outcomes[0].status is StepStatus.DENIED
+    assert "no recovery dispatcher" in report.outcomes[0].reason
+
+
+def test_service_bearing_step_routes_only_to_recovery_dispatcher(
+    env, monkeypatch, ledger, mission_id
+):
+    # CR-3/F-074: routing is decided by MissionRunner from `service` alone,
+    # whatever the `action` says; ordinary steps never reach recovery.
+    monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "demo")
+    rt = Runtime()
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher(result="code")
+    recovered = []
+
+    def recovery(action, service):
+        recovered.append((action, service))
+        return "recovery"
+
+    approver = CountingApprover(answer=True)
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger, approver=approver,
+                           health_check=lambda service: True, recovery_dispatcher=recovery)
+
+    outcome = runner.run_step(make_step(risk_tier=2, action="not_a_recovery_verb",
+                                        service="demo", side_effect_free=False))
+
+    assert outcome.status is StepStatus.DISPATCHED, outcome.reason
+    assert outcome.result == "recovery"
+    assert recovered == [("not_a_recovery_verb", "demo")]
+    assert dispatcher.calls == []
+
+
+def test_dispatch_refuses_service_step_without_recovery_dispatcher_even_past_gate5(
+    env, ledger, mission_id
+):
+    # The routing invariant must not depend on GATE 5 having refused first.
+    rt = Runtime()
+    dispatcher = CountingDispatcher()
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger)
+    with pytest.raises(RuntimeError, match="no recovery dispatcher"):
+        runner._dispatch({"action": "restart", "service": "demo"}, "demo")
+    assert dispatcher.calls == []
+
+
+def test_step_mutated_after_gating_is_routed_as_it_was_gated(
+    env, monkeypatch, ledger, mission_id
+):
+    # An approver holds a reference to the step; adding `service` to an
+    # ordinary step after the gates ran must not divert it into recovery
+    # dispatch that never passed the recovery gates.
+    operator_sets_rt = Runtime()
+    operator_sets(operator_sets_rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher(result="code")
+    recovered = []
+
+    def mutating_approver(step, reasons):
+        step["service"] = "demo"
+        return True, "ok", "test-approver"
+
+    runner = MissionRunner(
+        operator_sets_rt, mission_id, dispatcher, ledger=ledger,
+        approver=mutating_approver, health_check=lambda service: True,
+        recovery_dispatcher=lambda action, service: recovered.append((action, service)),
+    )
+    outcome = runner.run_step(make_step(risk_tier=3, action="not_a_recovery_verb",
+                                        side_effect_free=False))
+
+    # The approval-content binding refuses the mutated step outright.
+    assert recovered == [], outcome
+    assert dispatcher.calls == []
+    assert outcome.status is not StepStatus.DISPATCHED, outcome
+
+    # Independently of that binding, _dispatch() routes on the gated value.
+    runner._dispatch({"action": "x", "service": "demo"}, None)
+    assert recovered == []
+    assert len(dispatcher.calls) == 1
 
 
 def test_recovery_step_needs_approval_then_dispatches_and_consumes_blast_radius(
@@ -733,7 +829,7 @@ def test_recovery_step_needs_approval_then_dispatches_and_consumes_blast_radius(
     dispatcher = CountingDispatcher(result="restarted")
     approver = CountingApprover(answer=True)
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger, approver=approver,
-                           health_check=lambda service: True)
+                           health_check=lambda service: True, recovery_dispatcher=_recovery_route(dispatcher))
 
     report = runner.run([make_step(risk_tier=2, action="restart_service",
                                    service="demo", side_effect_free=False)])
@@ -760,7 +856,7 @@ def test_shared_recovery_reservation_loser_is_blocked_before_gate7(
         new_id(EntityType.MISSION),
         CountingDispatcher(),
         ledger=ledger,
-        health_check=lambda service: True,
+        health_check=lambda service: True, recovery_dispatcher=_recovery_route(CountingDispatcher()),
     )
     holder_guard = holder._guard_for("demo")
     for _ in range(holder_guard.policy.consecutive_unhealthy_required):
@@ -776,7 +872,7 @@ def test_shared_recovery_reservation_loser_is_blocked_before_gate7(
         ledger=ledger,
         approver=CountingApprover(answer=True),
         health_check=lambda service: True,
-        guard_provider=primed_guard_provider(loser_guards),
+        guard_provider=primed_guard_provider(loser_guards), recovery_dispatcher=_recovery_route(dispatcher),
     )
     step = recovery_step(2, service="demo")
     try:
@@ -823,7 +919,7 @@ def test_raising_health_check_still_closes_blast_radius_accounting(
     dispatcher = CountingDispatcher(result="restarted")
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
                            approver=CountingApprover(answer=True),
-                           health_check=broken_probe, guard_provider=provider)
+                           health_check=broken_probe, guard_provider=provider, recovery_dispatcher=_recovery_route(dispatcher))
 
     report = runner.run([make_step(risk_tier=2, action="restart_service",
                                    service="demo", side_effect_free=False)])
@@ -869,7 +965,7 @@ def test_health_probe_requires_an_actual_boolean(
         mission_id,
         CountingDispatcher(),
         ledger=ledger,
-        health_check=lambda service: probe_result,
+        health_check=lambda service: probe_result, recovery_dispatcher=_recovery_route(CountingDispatcher()),
     )
 
     assert runner._probe_recovered("demo") is expected
@@ -909,7 +1005,7 @@ def test_half_open_breaker_only_closes_for_boolean_true(
         ledger=ledger,
         approver=CountingApprover(answer=True),
         health_check=lambda service: probe_result,
-        guard_provider=provider,
+        guard_provider=provider, recovery_dispatcher=_recovery_route(dispatcher),
     )
 
     report = runner.run([recovery_step(2)])
@@ -949,7 +1045,7 @@ def test_failing_post_dispatch_write_still_closes_blast_radius_accounting(
     dispatcher = CountingDispatcher(result="restarted")
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
                            approver=CountingApprover(answer=True),
-                           health_check=lambda service: True, guard_provider=provider)
+                           health_check=lambda service: True, guard_provider=provider, recovery_dispatcher=_recovery_route(dispatcher))
 
     with pytest.raises(RuntimeError):
         runner.run([make_step(risk_tier=2, action="restart_service",
@@ -1023,7 +1119,7 @@ def test_under_declared_recovery_tier_cannot_dispatch(authorized_rt, ledger, mis
     approver = CountingApprover(answer=True)          # would approve anything
     runner = MissionRunner(authorized_rt, mission_id, dispatcher, ledger=ledger,
                            approver=approver, health_check=lambda service: True,
-                           guard_provider=primed_guard_provider())
+                           guard_provider=primed_guard_provider(), recovery_dispatcher=_recovery_route(dispatcher))
 
     report = runner.run([recovery_step(declared_tier)])
 
@@ -1041,7 +1137,7 @@ def test_audit_records_the_authoritative_tier_not_the_declared_one(authorized_rt
     operator_sets(authorized_rt, AutonomyLevel.APPROVE_TO_ACT)
     runner = MissionRunner(authorized_rt, mission_id, CountingDispatcher(), ledger=ledger,
                            health_check=lambda service: True,
-                           guard_provider=primed_guard_provider())
+                           guard_provider=primed_guard_provider(), recovery_dispatcher=_recovery_route(CountingDispatcher()))
 
     report = runner.run([recovery_step(1)])
 
@@ -1072,7 +1168,7 @@ def test_over_declared_tier_3_is_not_downgraded_to_the_authoritative_tier_2(
     approver = CountingApprover(answer=approved)
     runner = MissionRunner(authorized_rt, mission_id, dispatcher, ledger=ledger,
                            approver=approver, health_check=lambda service: True,
-                           guard_provider=primed_guard_provider())
+                           guard_provider=primed_guard_provider(), recovery_dispatcher=_recovery_route(dispatcher))
 
     report = runner.run([recovery_step(3)])
 
@@ -1091,7 +1187,7 @@ def test_pre_authorized_recovery_still_runs_unattended_at_full_autonomy(
     approver = CountingApprover(answer=True)
     runner = MissionRunner(authorized_rt, mission_id, dispatcher, ledger=ledger,
                            approver=approver, health_check=lambda service: True,
-                           guard_provider=primed_guard_provider())
+                           guard_provider=primed_guard_provider(), recovery_dispatcher=_recovery_route(dispatcher))
 
     report = runner.run([recovery_step(1)])
 
@@ -1122,7 +1218,7 @@ def test_omitted_dependencies_healthy_is_fail_closed_not_fail_open(
     approver = CountingApprover(answer=True)
     runner = MissionRunner(authorized_rt, mission_id, dispatcher, ledger=ledger,
                            approver=approver, health_check=lambda service: True,
-                           guard_provider=primed_guard_provider())
+                           guard_provider=primed_guard_provider(), recovery_dispatcher=_recovery_route(dispatcher))
 
     step = recovery_step(1, dependencies_healthy=None)
     assert "dependencies_healthy" not in step, "fixture assumption: field is omitted"
@@ -1173,7 +1269,7 @@ def test_dependencies_healthy_mutated_during_approval_cannot_claim_guard_reserva
         authorized_rt, mission_id, dispatcher, ledger=ledger,
         approver=flips_dependency_then_approves,
         health_check=lambda service: True,
-        guard_provider=primed_guard_provider(record_into=guards),
+        guard_provider=primed_guard_provider(record_into=guards), recovery_dispatcher=_recovery_route(dispatcher),
     )
 
     step = recovery_step(3, dependencies_healthy=False)
@@ -1219,7 +1315,7 @@ def test_unauthorized_service_is_raised_to_tier_3_and_asks_once(env, monkeypatch
     approver = CountingApprover(answer=True)
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger, approver=approver,
                            health_check=lambda service: True,
-                           guard_provider=primed_guard_provider())
+                           guard_provider=primed_guard_provider(), recovery_dispatcher=_recovery_route(dispatcher))
 
     report = runner.run([recovery_step(1, service="unlisted")])
 
@@ -1880,7 +1976,7 @@ def test_system_halted_from_the_probe_propagates_after_accounting_closes(
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
                            approver=CountingApprover(answer=True),
                            health_check=halting_probe,
-                           guard_provider=primed_guard_provider(guards))
+                           guard_provider=primed_guard_provider(guards), recovery_dispatcher=_recovery_route(dispatcher))
 
     with pytest.raises(SystemHalted):
         runner.run([recovery_step(2)])
@@ -1906,7 +2002,7 @@ def test_base_exception_from_the_probe_still_closes_accounting(
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
                            approver=CountingApprover(answer=True),
                            health_check=interrupted_probe,
-                           guard_provider=primed_guard_provider(guards))
+                           guard_provider=primed_guard_provider(guards), recovery_dispatcher=_recovery_route(dispatcher))
 
     with pytest.raises(KeyboardInterrupt):
         runner.run([recovery_step(2)])
@@ -1945,7 +2041,7 @@ def test_a_raising_end_attempt_still_records_the_blast_radius(
     dispatcher = CountingDispatcher(result="restarted")
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
                            approver=CountingApprover(answer=True),
-                           health_check=lambda service: True, guard_provider=provider)
+                           health_check=lambda service: True, guard_provider=provider, recovery_dispatcher=_recovery_route(dispatcher))
 
     with pytest.raises(RuntimeError):
         runner.run([recovery_step(2)])
@@ -1972,7 +2068,7 @@ def test_budget_accounting_failure_blocks_before_dispatch(env, ledger, mission_i
     dispatcher = CountingDispatcher()
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
                            health_check=lambda service: True,
-                           guard_provider=primed_guard_provider(guards))
+                           guard_provider=primed_guard_provider(guards), recovery_dispatcher=_recovery_route(dispatcher))
     outcome = runner.run_step(recovery_step(2))
     assert outcome.status is StepStatus.BLOCKED
     assert "RecordRecoveryRetryExhausted" in outcome.error
@@ -1996,7 +2092,7 @@ def test_failure_after_reservation_preserves_error_and_single_charge(
         monkeypatch.setattr(ledger, "claim", fail)
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
                            health_check=fail if failure_at == "probe" else lambda service: True,
-                           guard_provider=primed_guard_provider(guards))
+                           guard_provider=primed_guard_provider(guards), recovery_dispatcher=_recovery_route(dispatcher))
     with pytest.raises(SystemHalted, match="original failure"):
         runner.run_step(recovery_step(2))
     assert len(dispatcher.calls) == (0 if failure_at == "claim" else 1)
@@ -2013,7 +2109,7 @@ def test_completed_recovery_does_not_charge_budget_twice(env, ledger, mission_id
         return "ok"
     runner = MissionRunner(rt, mission_id, dispatch, ledger=ledger,
                            health_check=lambda service: True,
-                           guard_provider=primed_guard_provider())
+                           guard_provider=primed_guard_provider(), recovery_dispatcher=_recovery_route(dispatch))
     assert runner.run_step(recovery_step(2)).status is StepStatus.DISPATCHED
     assert rt.recovery.state()["recoveries_in_window"] == 1
 
@@ -2041,7 +2137,7 @@ def test_distinct_recoveries_racing_for_global_budget_dispatch_only_one(env, tmp
             ledger = IdempotencyLedger(ledger_path(rt))
             runner = MissionRunner(rt, new_id(EntityType.MISSION), lambda step: dispatches.append(service),
                                    ledger=ledger, health_check=lambda service: True,
-                                   guard_provider=primed_guard_provider())
+                                   guard_provider=primed_guard_provider(), recovery_dispatcher=_recovery_route(lambda step: dispatches.append(service)))
         # Force both calls through the preliminary authorization checks before
         # either can reserve. This exercises the actual runner dispatch gate.
         original = rt.recovery.reserve_recovery
@@ -2084,7 +2180,7 @@ def test_cleanup_failure_cannot_mask_primary_halt(env, ledger, mission_id, monke
             pass
     dispatcher = CountingDispatcher(raises=SystemHalted("original halt"))
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
-                           health_check=lambda service: True, guard_provider=provider)
+                           health_check=lambda service: True, guard_provider=provider, recovery_dispatcher=_recovery_route(dispatcher))
     if broken_stderr:
         monkeypatch.setattr(sys, "stderr", BrokenStream())
     with pytest.raises(SystemHalted, match="original halt"):
@@ -2123,7 +2219,7 @@ def test_ledger_complete_failure_and_probe_failure_compound_scenario(
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger,
                            approver=CountingApprover(answer=True),
                            health_check=halting_probe,
-                           guard_provider=primed_guard_provider(guards))
+                           guard_provider=primed_guard_provider(guards), recovery_dispatcher=_recovery_route(dispatcher))
 
     with pytest.raises(SystemHalted, match="probe observed a halt"):
         runner.run([recovery_step(2)])
@@ -2173,7 +2269,7 @@ def test_approval_prompt_always_carries_the_authorization_reason(
     dispatcher = CountingDispatcher(result="restarted")
     runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger, approver=approver,
                            health_check=lambda service: True,
-                           guard_provider=primed_guard_provider())
+                           guard_provider=primed_guard_provider(), recovery_dispatcher=_recovery_route(dispatcher))
 
     report = runner.run([recovery_step(3, service="unlisted")])
 
@@ -2458,3 +2554,13 @@ def test_close_leaves_guards_without_their_own_close_untouched(rt, ledger, missi
     guard = runner._guard_for("svc")
     assert not hasattr(guard, "close")
     runner.close()  # must not raise
+
+
+def _recovery_route(dispatcher):
+    """CR-3/F-074: `MissionRunner` now routes every `service`-bearing step to
+    its injected `recovery_dispatcher(action, service)`, never to
+    `dispatcher`. These harnesses predate that and inspect a single
+    step-shaped dispatcher, so adapt it to the recovery signature."""
+    def recovery(action, service):
+        return dispatcher({"action": action, "service": service})
+    return recovery

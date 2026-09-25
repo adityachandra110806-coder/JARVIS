@@ -182,6 +182,31 @@ def test_is_ancestor_false_for_sibling(tmp_path):
     assert _is_ancestor(str(a), str(b)) is False
 
 
+def test_is_ancestor_true_through_child_named_with_dotdot_prefix(tmp_path):
+    # F-089: relpath yields "..secrets/app", a descendant -- a raw
+    # startswith("..") check wrongly treated it as outside the ancestor.
+    child = tmp_path / "..secrets" / "app"
+    child.mkdir(parents=True)
+    assert _is_ancestor(str(tmp_path), os.path.realpath(str(child))) is True
+
+
+def test_is_ancestor_false_for_parent_and_uncle(tmp_path):
+    a = tmp_path / "a"
+    a.mkdir()
+    assert _is_ancestor(str(a), str(tmp_path)) is False
+    assert _is_ancestor(str(a / "x"), str(tmp_path / "b")) is False
+
+
+def test_rejects_workdir_containing_app_root_under_dotdot_named_dir(tmp_path):
+    # F-089: the constructor guard must not be defeated by a "..name" directory.
+    app_root = tmp_path / "..secrets" / "app_root"
+    app_root.mkdir(parents=True)
+    with pytest.raises(ValueError, match="app_root"):
+        CodexCliDispatcher(
+            workdir=str(tmp_path), app_root=str(app_root), timeout_seconds=5.0
+        )
+
+
 # ------------------------------------------------------------------ _build_prompt
 
 def test_build_prompt_uses_only_action_when_no_args():

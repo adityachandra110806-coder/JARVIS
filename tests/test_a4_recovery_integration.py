@@ -182,7 +182,7 @@ def test_pre_authorized_restart_dispatches_through_real_gate_chain(
 
     runner = MissionRunner(
         authorized_rt, mission_id, dispatcher,
-        ledger=authorized_ledger, health_check=health_check,
+        ledger=authorized_ledger, health_check=health_check, recovery_dispatcher=_recovery_route(dispatcher),
     )
     prime_debounce(runner._guard_for("widget-svc"))
     outcome = runner.run_step(recovery_step("restart", "widget-svc"))
@@ -203,7 +203,7 @@ def test_successful_health_check_closes_guard_as_recovered(
     runner = MissionRunner(
         authorized_rt, mission_id,
         lambda step: executor(step.get("action"), step["service"]),
-        ledger=authorized_ledger, health_check=health_check,
+        ledger=authorized_ledger, health_check=health_check, recovery_dispatcher=_recovery_route(lambda step: executor(step.get("action"), step["service"])),
     )
     guard = runner._guard_for("widget-svc")
     guard.consecutive_failed_recoveries = 2  # simulate prior trouble
@@ -235,7 +235,7 @@ def test_forbidden_service_cannot_be_recovered_even_at_full_autonomy(
         ledger=ledger, health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin),
         approver=lambda step, reasons: (
             True, "operator says yes to everything", "integration-test-approver"
-        ),
+        ), recovery_dispatcher=_recovery_route(lambda step: spying_executor(step.get("action"), step["service"])),
     )
     outcome = runner.run_step(recovery_step("restart", "database", risk_tier=1))
 
@@ -264,7 +264,7 @@ def test_forbidden_service_cannot_be_recovered_via_colon_qualifier(
         ledger=ledger, health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin),
         approver=lambda step, reasons: (
             True, "operator says yes to everything", "integration-test-approver"
-        ),
+        ), recovery_dispatcher=_recovery_route(lambda step: spying_executor(step.get("action"), step["service"])),
     )
     outcome = runner.run_step(recovery_step("restart", "database:replica", risk_tier=1))
 
@@ -288,7 +288,7 @@ def test_unknown_verb_fails_and_never_reaches_the_code_dispatcher(
 
     runner = MissionRunner(
         authorized_rt, mission_id, dispatcher, ledger=authorized_ledger,
-        health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin),
+        health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin), recovery_dispatcher=_recovery_route(dispatcher),
     )
     prime_debounce(runner._guard_for("widget-svc"))
     outcome = runner.run_step(recovery_step("delete_everything", "widget-svc"))
@@ -314,7 +314,7 @@ def test_halted_kill_switch_blocks_recovery_before_any_dispatch(
     operator_sets(authorized_rt, AutonomyLevel.ACT_AND_REPORT)
     runner = MissionRunner(
         authorized_rt, mission_id, dispatcher, ledger=authorized_ledger,
-        health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin),
+        health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin), recovery_dispatcher=_recovery_route(dispatcher),
     )
     with pytest.raises(SystemHalted):
         runner.run_step(recovery_step("restart", "widget-svc"))
@@ -334,7 +334,7 @@ def test_observe_autonomy_blocks_recovery_before_any_dispatch(
 
     runner = MissionRunner(
         authorized_rt, mission_id, dispatcher, ledger=authorized_ledger,
-        health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin),
+        health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin), recovery_dispatcher=_recovery_route(dispatcher),
     )
     outcome = runner.run_step(recovery_step("restart", "widget-svc"))
 
@@ -364,7 +364,7 @@ def test_failed_health_check_records_not_recovered_and_tightens_guard(
     runner = MissionRunner(
         authorized_rt, mission_id,
         lambda step: executor(step.get("action"), step["service"]),
-        ledger=authorized_ledger, health_check=health_check,
+        ledger=authorized_ledger, health_check=health_check, recovery_dispatcher=_recovery_route(lambda step: executor(step.get("action"), step["service"])),
     )
     guard = runner._guard_for("UNHEALTHY-widget-svc")
     assert guard.consecutive_failed_recoveries == 0
@@ -392,7 +392,7 @@ def test_action_failure_produces_failed_outcome_and_still_closes_accounting(
         authorized_rt, mission_id,
         lambda step: executor(step.get("action"), step["service"]),
         ledger=authorized_ledger,
-        health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin),
+        health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin), recovery_dispatcher=_recovery_route(lambda step: executor(step.get("action"), step["service"])),
     )
     prime_debounce(runner._guard_for("FAIL-widget-svc"))
     before = authorized_rt.recovery.state()["recoveries_in_window"]
@@ -418,7 +418,7 @@ def test_unknown_verb_exception_still_closes_recovery_accounting(
         authorized_rt, mission_id,
         lambda step: executor(step.get("action"), step["service"]),
         ledger=authorized_ledger,
-        health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin),
+        health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin), recovery_dispatcher=_recovery_route(lambda step: executor(step.get("action"), step["service"])),
     )
     prime_debounce(runner._guard_for("widget-svc"))
     before = authorized_rt.recovery.state()["recoveries_in_window"]
@@ -443,7 +443,7 @@ def test_breaker_opens_after_repeated_action_failures(
         authorized_rt, mission_id,
         lambda step: executor(step.get("action"), step["service"]),
         ledger=authorized_ledger,
-        health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin),
+        health_check=SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin), recovery_dispatcher=_recovery_route(lambda step: executor(step.get("action"), step["service"])),
     )
     guard = runner._guard_for("FAIL-widget-svc")
     guard.policy.cooldown_seconds = 0  # isolate the breaker property from the unrelated cooldown gate
@@ -458,3 +458,13 @@ def test_breaker_opens_after_repeated_action_failures(
 
     assert last_outcome.status is StepStatus.FAILED
     assert guard.breaker is BreakerState.OPEN
+
+
+def _recovery_route(dispatcher):
+    """CR-3/F-074: `MissionRunner` now routes every `service`-bearing step to
+    its injected `recovery_dispatcher(action, service)`, never to
+    `dispatcher`. These harnesses predate that and inspect a single
+    step-shaped dispatcher, so adapt it to the recovery signature."""
+    def recovery(action, service):
+        return dispatcher({"action": action, "service": service})
+    return recovery

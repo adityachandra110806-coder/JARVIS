@@ -39,7 +39,8 @@ policy has one obvious place to be reflected here.
 
 Planning (Fable), human approval interaction, and implementation dispatch
 (Sol) stay outside the repository, in the skill. They reach this module as
-injected callables: `dispatcher`, `approver`, `health_check`. See
+injected callables: `dispatcher`, `recovery_dispatcher`, `approver`,
+`health_check`. See
 ORCHESTRATION_BOUNDARY.md.
 
 Exception discipline
@@ -213,6 +214,20 @@ class Dispatcher(Protocol):
     """
 
     def __call__(self, step: Step, /) -> Any: ...
+
+
+class RecoveryDispatcher(Protocol):
+    """The recovery-step dispatch boundary. Matches `_dispatch()`'s only
+    service-branch call site: `self.recovery_dispatcher(action, service)` —
+    two positional arguments, any return (e.g. `RecoveryExecutor`).
+
+    Routing between this and `Dispatcher` is decided by `MissionRunner`
+    itself, unconditionally, from the step's `service` field (CR-3/F-074):
+    a `service`-bearing step can never reach `dispatcher`, whatever the
+    caller wired in.
+    """
+
+    def __call__(self, action: Any, service: str, /) -> Any: ...
 
 
 class Approver(Protocol):
@@ -633,7 +648,13 @@ class MissionRunner:
     for why the boundary falls here):
 
       dispatcher(step) -> result
-          The single dispatch boundary, called only from `_dispatch()`.
+          The dispatch boundary for ordinary (`service`-absent) steps, called
+          only from `_dispatch()`. Never receives a `service`-bearing step.
+      recovery_dispatcher(action, service) -> result
+          The dispatch boundary for recovery (`service`-bearing) steps, called
+          only from `_dispatch()`. The routing split is enforced here, not by
+          the caller (CR-3/F-074). Absent, every recovery step is refused
+          before dispatch.
       approver(step, reasons) -> (approved: bool, note: str)
           A real human decision, obtained by the caller. `None` means no
           approver is configured and every step needing approval is DENIED.
@@ -660,6 +681,7 @@ class MissionRunner:
         ledger: Optional[IdempotencyLedger] = None,
         approver: Optional[Approver] = None,
         health_check: Optional[HealthCheck] = None,
+        recovery_dispatcher: Optional[RecoveryDispatcher] = None,
         guard_provider: Optional[Callable[[str], RecoveryGuard]] = None,
         plan_budget: Optional[PlanBudget] = None,
         actor: str = "mission_runner",
@@ -674,6 +696,7 @@ class MissionRunner:
         self.ledger = ledger if ledger is not None else IdempotencyLedger(ledger_path(rt))
         self.approver = approver
         self.health_check = health_check
+        self.recovery_dispatcher = recovery_dispatcher
         self.actor = actor
         self._guard_provider = guard_provider
         self._guards: Dict[str, RecoveryGuard] = {}
@@ -1084,6 +1107,19 @@ class MissionRunner:
                     )
                 approval_bindings.append((principal, approval_binding))
 
+            if self.recovery_dispatcher is None:
+                # CR-3/F-074: a recovery step may only ever reach the closed
+                # recovery vocabulary, never the ordinary `dispatcher`. With no
+                # recovery dispatcher injected there is nowhere safe to route
+                # it, so refuse before dispatch rather than fall back.
+                return self._refuse(
+                    index, step_id, correlation_id, StepStatus.DENIED,
+                    "no recovery dispatcher injected: a service-bearing step is "
+                    "never routed to the ordinary dispatcher, so the recovery "
+                    "is refused",
+                    risk_tier=risk_tier,
+                )
+
             if self.health_check is None:
                 # `end_attempt()` must be given the post-action health check.
                 # With no probe injected there is no honest value to pass, and
@@ -1359,7 +1395,7 @@ class MissionRunner:
         try:
             # ------------------------ THE DISPATCH BOUNDARY ------------------------
             try:
-                result = self._dispatch(step)
+                result = self._dispatch(step, service)
                 dispatch_returned = True
             except SystemHalted:
                 # A halt raised BY the dispatcher is a halt, not a tool failure.
@@ -1450,8 +1486,26 @@ class MissionRunner:
             "dispatched", risk_tier=risk_tier, result=result,
         )
 
-    def _dispatch(self, step: Step) -> Any:
-        """The one and only place this module calls the injected dispatcher."""
+    def _dispatch(self, step: Step, service: Optional[str]) -> Any:
+        """The one and only place this module calls an injected dispatcher.
+
+        Routing is unconditional on `service` presence (CR-3/F-074): a
+        `service`-bearing step goes to `recovery_dispatcher` regardless of its
+        `action`, and never to `dispatcher`. `service` is the value the gate
+        chain read and enforced, not a fresh read of `step`, so a step mutated
+        after gating (e.g. by an approver holding a reference to it) cannot be
+        routed differently from how it was gated. GATE 5 has already refused
+        the step if no recovery dispatcher is injected; the check is repeated
+        here so this invariant does not depend on that earlier gate.
+        """
+        if service is not None:
+            if self.recovery_dispatcher is None:
+                raise RuntimeError(
+                    "MissionRunner: service-bearing step reached _dispatch() "
+                    "with no recovery dispatcher; refusing to route it to the "
+                    "ordinary dispatcher"
+                )
+            return self.recovery_dispatcher(step.get("action"), service)
         return self.dispatcher(step)
 
     # ------------------------------------------------------------- helpers

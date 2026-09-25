@@ -54,10 +54,12 @@ behavior when `health_check=None` — this script unconditionally passed
 `ORCHESTRATION_BOUNDARY.md` and `HANDOVER.md`'s A4 sections): this script
 now always passes a real `SystemctlHealthCheck`, and routes any
 `service`-bearing step to `RecoveryExecutor` instead of
-`CodexCliDispatcher`, via `RecoveryAwareDispatcher`. The routing is total
-and unconditional on `service` alone (never on the step's `action` value),
-so a recovery-type step can never reach `CodexCliDispatcher` — see
-`RecoveryAwareDispatcher`'s own docstring. `RecoveryExecutor` itself is the
+`CodexCliDispatcher`. Since CR-3/F-074 that routing is enforced by
+`MissionRunner._dispatch()` itself (this script passes `CodexCliDispatcher`
+as `dispatcher` and `RecoveryExecutor` as `recovery_dispatcher`), formerly by
+a `RecoveryAwareDispatcher` wrapper local to this script. The routing is
+total and unconditional on `service` alone (never on the step's `action`
+value), so a recovery-type step can never reach `CodexCliDispatcher`. `RecoveryExecutor` itself is the
 sole enforcer of the closed `{start, stop, restart}` action vocabulary
 (`core/recovery_executor.py`); every other safety-relevant decision for a
 recovery step — authorization, blast radius, approval, concurrency,
@@ -175,7 +177,6 @@ import json
 import os
 import sqlite3
 import sys
-from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional
 
 from core.bootstrap import Runtime
@@ -313,42 +314,6 @@ def build_dispatcher(rt: Any, config: Optional[Dict[str, Any]]) -> CodexCliDispa
         model=config.get("model"),
         timeout_seconds=float(config.get("timeout_seconds", 600.0)),
     )
-
-
-@dataclass(frozen=True)
-class RecoveryAwareDispatcher:
-    """Routes each step to exactly one of two dispatchers, based only on
-    whether the step declares a `service` — never based on anything the
-    step's `action` value says. A `service`-bearing step ALWAYS routes to
-    `recovery` (`RecoveryExecutor`), regardless of its `action`; `recovery`
-    itself is the sole enforcer of the closed `{start, stop, restart}`
-    vocabulary (`core.recovery_executor.ALLOWED_ACTIONS`). This total,
-    unconditional split guarantees a recovery-type step can never reach
-    `code` (`CodexCliDispatcher`) — which has no bounded action vocabulary
-    and was never reviewed for recovery semantics — regardless of what its
-    `action` field contains.
-
-    A `service`-absent step routes to `code` exactly as it always has;
-    `RecoveryExecutor` is never consulted for an ordinary step, so existing
-    dispatch behavior for non-recovery steps is unchanged by A4.
-
-    Matches `core.mission_runner.Dispatcher` exactly (`step -> Any`, one
-    positional argument) — this is composition AT the single existing
-    dispatch boundary (`MissionRunner._dispatch()` calls
-    `self.dispatcher(step)`, and only that), not a second entry point.
-    Constructed only in `run_one_step()`, below; never imported or
-    constructed by the planner or `/route` layer directly, and never
-    reachable except through `MissionRunner.run_step()`'s full gate chain.
-    """
-
-    code: CodexCliDispatcher
-    recovery: RecoveryExecutor
-
-    def __call__(self, step: Step, /) -> Any:
-        service = step.get("service")
-        if service:
-            return self.recovery(step.get("action"), service)
-        return self.code(step)
 
 
 def build_recovery_executor(config: Optional[Dict[str, Any]]) -> RecoveryExecutor:
@@ -541,14 +506,11 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
     ledger = IdempotencyLedger(ledger_path(rt))
     runner = None
     try:
-        dispatcher = RecoveryAwareDispatcher(
-            code=build_dispatcher(rt, payload.get("dispatcher")),
-            recovery=build_recovery_executor(recovery_config),
-        )
         runner = MissionRunner(
-            rt, mission_id, dispatcher,
+            rt, mission_id, build_dispatcher(rt, payload.get("dispatcher")),
             ledger=ledger, approver=approver,
             health_check=build_health_check(recovery_config),
+            recovery_dispatcher=build_recovery_executor(recovery_config),
             guard_provider=build_guard_provider(rt),
             actor="route",
         )

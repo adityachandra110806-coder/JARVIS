@@ -1,9 +1,9 @@
 """
 core/recovery_executor.py — A4: the bounded recovery-action executor.
 
-Reached only through `core.route_entrypoint`'s dispatcher composition
-(`RecoveryAwareDispatcher`), in turn reached only through
-`MissionRunner._dispatch()` — never called directly, never a second entry
+Reached only as `MissionRunner`'s injected `recovery_dispatcher` (wired by
+`core.route_entrypoint`), called only from `MissionRunner._dispatch()`'s
+unconditional `service`-presence routing (CR-3/F-074) — never called directly, never a second entry
 point. By the time `RecoveryExecutor.__call__` runs, `MissionRunner.run_step()`
 has already run the full gate chain for this step: KillSwitch ->
 `RecoveryAuthorizer.authorize()` (GATE 1b) -> Autonomy -> ScopeGuard ->

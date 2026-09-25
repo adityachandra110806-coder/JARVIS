@@ -213,6 +213,34 @@ class DecisionLedger:
         )
         return cur.rowcount == 1
 
+    def commit_exclusive(self, decision_key_: str) -> bool:
+        """Like `commit()`, but finalize only if no OTHER row under the same
+        `decision_id` is already COMMITTED. Returns True iff this call made
+        the row COMMITTED; False if it was already COMMITTED, does not exist,
+        or a different decision under its `decision_id` already won.
+
+        One UPDATE with the exclusivity test in its own WHERE clause, so the
+        check and the commit are a single atomic, durable statement: SQLite
+        serializes writers, so two callers racing different payloads under
+        one `decision_id` can never both succeed. A check followed by a
+        separate `commit()` could not guarantee that (HANDOVER.md SS208).
+        Added for A2's one-authoritative-plan-per-planning_id rule; `commit()`
+        itself is unchanged.
+        """
+        cur = self.conn.execute(
+            """UPDATE decision SET state=?, committed_at=?
+               WHERE decision_key=? AND state=?
+                 AND NOT EXISTS (
+                     SELECT 1 FROM decision AS other
+                     WHERE other.decision_id = decision.decision_id
+                       AND other.state = ?
+                       AND other.decision_key != decision.decision_key
+                 )""",
+            (DecisionState.COMMITTED.value, time.time(), decision_key_,
+             DecisionState.PENDING.value, DecisionState.COMMITTED.value),
+        )
+        return cur.rowcount == 1
+
     # ------------------------------------------------ commit + attribution
 
     def commit_and_own(self, decision_key_: str, owner_decision_id: str) -> bool:

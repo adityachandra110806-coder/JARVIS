@@ -480,7 +480,7 @@ def test_hard_gate_blocks_dispatch_even_with_human_approval(tmp_path, service, r
         rt, new_id(EntityType.MISSION), dispatcher,
         ledger=led, approver=_AlwaysApprove(),
         guard_provider=_persistent_guard_provider(cs_path, res_path),
-        health_check=lambda service: True,
+        health_check=lambda service: True, recovery_dispatcher=_recovery_route(dispatcher),
     )
     for _ in range(3):
         runner._guard_for(service).observe(ProbeOutcome.UNHEALTHY)
@@ -509,7 +509,7 @@ def test_hard_gate_allows_dispatch_with_fresh_heartbeat(tmp_path, service, risk_
         rt, new_id(EntityType.MISSION), dispatcher,
         ledger=led, approver=_AlwaysApprove(),
         guard_provider=_persistent_guard_provider(cs_path, res_path),
-        health_check=lambda service: True,
+        health_check=lambda service: True, recovery_dispatcher=_recovery_route(dispatcher),
     )
     for _ in range(3):
         runner._guard_for(service).observe(ProbeOutcome.UNHEALTHY)
@@ -543,7 +543,7 @@ def test_negative_control_v1_shaped_guard_is_bypassed_by_approval(tmp_path):
         rt, new_id(EntityType.MISSION), dispatcher,
         ledger=led, approver=_AlwaysApprove(),
         guard_provider=lambda service: V1ShapedGuard(service=service),
-        health_check=lambda service: True,
+        health_check=lambda service: True, recovery_dispatcher=_recovery_route(dispatcher),
     )
     for _ in range(3):
         runner._guard_for("tier3-approved-svc").observe(ProbeOutcome.UNHEALTHY)
@@ -556,3 +556,13 @@ def test_negative_control_v1_shaped_guard_is_bypassed_by_approval(tmp_path):
         "actually distinguish the fixed (v2) and broken (v1) cases"
     )
     led.close()
+
+
+def _recovery_route(dispatcher):
+    """CR-3/F-074: `MissionRunner` now routes every `service`-bearing step to
+    its injected `recovery_dispatcher(action, service)`, never to
+    `dispatcher`. These harnesses predate that and inspect a single
+    step-shaped dispatcher, so adapt it to the recovery signature."""
+    def recovery(action, service):
+        return dispatcher({"action": action, "service": service})
+    return recovery

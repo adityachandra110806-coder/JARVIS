@@ -59,6 +59,8 @@ from enum import Enum
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 from core.decision_ledger import DecisionLedger, DecisionState
+from core.plan_safety import PlanBudget, PlanRejected, validate_plan_graph
+from core.tool_registry import TOOL_REGISTRY
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,10 @@ class AuthorityEnvelope:
     allowed_scope: FrozenSet[str]
     resource_limits: Tuple[Tuple[str, float], ...] = ()
     max_steps: int = 10
+    # Operator-declared additions to A2_HIGH_RISK_MEANS. Can only widen the
+    # high-risk set that plan_safety's max_high_risk_steps counts, never
+    # narrow it (CR-2/F-069).
+    high_risk_means: FrozenSet[str] = frozenset()
 
     def resource_limit(self, resource: str) -> Optional[float]:
         for name, limit in self.resource_limits:
@@ -116,6 +122,50 @@ class PlanningCycleResult:
     newly_committed: bool
 
 
+# ------------------------------------------------------ plan_safety policy
+#
+# CR-2/F-069: every A2 plan must satisfy core.plan_safety's global caps
+# before it can be committed or reach a downstream consumer, through ONE
+# shared check used by propose_plan(), validate_plan() and (via both)
+# run_planning_cycle(). Council's ruling required the high-risk set to be an
+# authoritative policy rather than plan_safety's empty default, so it is
+# derived here from independently recorded tiers only -- no tier is invented.
+# Tier 3 is the only tier this repository treats as never-unattended.
+A2_PLAN_BUDGET = PlanBudget()
+A2_HIGH_RISK_TIER = 3
+A2_HIGH_RISK_MEANS: FrozenSet[str] = frozenset(
+    action for action, entry in TOOL_REGISTRY.items()
+    if entry.risk_tier is not None and entry.risk_tier >= A2_HIGH_RISK_TIER
+)
+
+
+def _step_cap(envelope: AuthorityEnvelope) -> int:
+    """The envelope's step bound, further capped by plan_safety's global
+    step and depth caps (a linear plan of n steps has depth n)."""
+    return min(envelope.max_steps, A2_PLAN_BUDGET.max_steps, A2_PLAN_BUDGET.max_depth)
+
+
+def plan_safety_steps(plan: Plan) -> List[Dict[str, Any]]:
+    """The graph shape plan_safety checks: each step's `means` as its
+    `action`, in plan order, no branch keys -- the same means-as-action,
+    linear representation core.coordinator dispatches."""
+    return [{"step_id": s.step_id, "action": s.means} for s in plan.steps]
+
+
+def plan_safety_violation(plan: Plan, envelope: AuthorityEnvelope) -> Optional[str]:
+    """None if `plan` satisfies plan_safety's caps under A2's policy, else
+    the rejection reason."""
+    try:
+        validate_plan_graph(
+            plan_safety_steps(plan),
+            A2_PLAN_BUDGET,
+            A2_HIGH_RISK_MEANS | envelope.high_risk_means,
+        )
+    except PlanRejected as exc:
+        return str(exc)
+    return None
+
+
 def _is_finite_non_negative_resource_amount(amount: float) -> bool:
     return amount == amount and amount not in (float("inf"), float("-inf")) and amount >= 0.0
 
@@ -141,6 +191,10 @@ def propose_plan(
     authority and observed state -- e.g. the envelope grants no means, or
     grants means but none of their scope targets are observed present. This
     is a deliberate dead end, not a prompt to try a different means.
+
+    The step count is also capped by plan_safety's global step and depth
+    caps, and a plan that would still violate plan_safety (e.g. too many
+    high-risk means) yields None rather than a plan (CR-2/F-069).
     """
     if envelope.objective_id != objective_id:
         return None
@@ -150,22 +204,26 @@ def propose_plan(
     )
     ordered_means = sorted(envelope.allowed_means)
 
+    step_cap = _step_cap(envelope)
     steps: List[PlanStep] = []
     for means in ordered_means:
         for target in available_scope:
-            if len(steps) >= envelope.max_steps:
+            if len(steps) >= step_cap:
                 break
             steps.append(
                 PlanStep(step_id=f"step-{len(steps)}", means=means, scope_target=target)
             )
-        if len(steps) >= envelope.max_steps:
+        if len(steps) >= step_cap:
             break
 
     if not steps:
         return None
 
     fingerprint = _fingerprint(objective_id, envelope, observed_state)
-    return Plan(plan_id=f"plan:{objective_id}:{fingerprint}", objective_id=objective_id, steps=tuple(steps))
+    plan = Plan(plan_id=f"plan:{objective_id}:{fingerprint}", objective_id=objective_id, steps=tuple(steps))
+    if plan_safety_violation(plan, envelope) is not None:
+        return None
+    return plan
 
 
 def validate_plan(
@@ -188,6 +246,10 @@ def validate_plan(
             ValidationOutcome.REJECT,
             f"plan has {len(plan.steps)} steps, envelope allows {envelope.max_steps}",
         )
+
+    violation = plan_safety_violation(plan, envelope)
+    if violation is not None:
+        return ValidationResult(ValidationOutcome.REJECT, f"plan_safety: {violation}")
 
     for step in plan.steps:
         if step.means not in envelope.allowed_means:
@@ -242,6 +304,16 @@ def _fingerprint(objective_id: str, envelope: AuthorityEnvelope, observed_state:
         "max_steps": envelope.max_steps,
         "observed_state": {k: observed_state[k] for k in sorted(observed_state)},
     }
+    # Only when declared, so fingerprints (and so plan_ids already committed
+    # under a2-plan:{planning_id}) are unchanged for every existing envelope.
+    if envelope.high_risk_means:
+        payload["high_risk_means"] = sorted(envelope.high_risk_means)
+    # Likewise only when plan_safety's cap actually shortens the plan: a
+    # truncated plan is different content, so it must never reuse the plan_id
+    # an uncapped plan from identical inputs was committed under (CR-2).
+    step_cap = _step_cap(envelope)
+    if step_cap < envelope.max_steps:
+        payload["plan_safety_step_cap"] = step_cap
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
 
 
@@ -337,6 +409,34 @@ def run_planning_cycle(
         return _audit(result)
 
     plan_decision_id = f"a2-plan:{planning_id}"
-    record = ledger.propose(plan_decision_id, plan_to_payload(candidate))
-    won = ledger.commit(record.decision_key)
+    candidate_payload = plan_to_payload(candidate)
+    # At most one authoritative plan per planning_id. Identical inputs yield a
+    # byte-identical payload, so a replay re-finds its own row; but a plan
+    # committed under different rules (e.g. before CR-2's plan_safety caps),
+    # or by a concurrent caller with different inputs, can differ. Never commit
+    # a competing second plan -- escalate instead.
+    #
+    # commit_exclusive() makes the conflict check and the commit one atomic,
+    # durable statement (set-1 independent review, SS208): a separate check
+    # then commit let two concurrent callers both commit. propose() and the
+    # commit each stay individually durable, as the A2 crash tests require.
+    record = ledger.propose(plan_decision_id, candidate_payload)
+    won = ledger.commit_exclusive(record.decision_key)
+    if not won:
+        current = ledger.lookup_by_key(record.decision_key)
+        if current is None or current.state is not DecisionState.COMMITTED:
+            winner = next(
+                (r.decision_key for r in ledger.reconstruct()
+                 if r.decision_id == plan_decision_id
+                 and r.state is DecisionState.COMMITTED),
+                "unknown",
+            )
+            return _audit(
+                ValidationResult(
+                    ValidationOutcome.ESCALATE,
+                    f"a different plan is already committed under {plan_decision_id!r} "
+                    f"({winner}); refusing to commit a second "
+                    f"authoritative plan -- operator must resolve",
+                )
+            )
     return PlanningCycleResult(candidate, result, won)

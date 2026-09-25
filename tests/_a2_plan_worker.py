@@ -61,6 +61,15 @@ def main() -> int:
                     os._exit(137)
                 return won
 
+            # The planner commits plans via commit_exclusive() since SS208;
+            # the crash point ("after the plan commit returned") is unchanged.
+            def commit_exclusive(self, decision_key: str) -> bool:
+                won = super().commit_exclusive(decision_key)
+                if won and decision_key.startswith("a2-plan:"):
+                    print(f"COMMITTED {decision_key}", flush=True)
+                    os._exit(137)
+                return won
+
         ledger.close()
         crash_ledger = HardExitAfterCommitLedger(db_path)
         run_planning_cycle(crash_ledger, planning_id, FIXED_OBJECTIVE_ID, FIXED_ENVELOPE, FIXED_STATE)

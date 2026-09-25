@@ -10,6 +10,7 @@ accepted as the sole judge of persisted state.
 from __future__ import annotations
 
 import ast
+import hashlib
 import dataclasses
 import json
 import os
@@ -596,3 +597,230 @@ def test_finite_resource_amounts_with_non_finite_aggregate_are_rejected():
     result = validate_plan(envelope, state, plan)
     assert result.outcome is not ValidationOutcome.VALID
     assert "aggregate" in result.reason
+
+
+# ------------------------------------------------------------ CR-2 / F-069
+
+
+def _envelope(means, scope, **kw):
+    return AuthorityEnvelope(
+        objective_id="obj-cr2",
+        allowed_means=frozenset(means),
+        allowed_scope=frozenset(scope),
+        **kw,
+    )
+
+
+def test_cr2_high_risk_policy_comes_from_recorded_tier_3_actions_only():
+    from core.planner import A2_HIGH_RISK_MEANS
+    from core.tool_registry import TOOL_REGISTRY
+
+    assert A2_HIGH_RISK_MEANS == frozenset(
+        a for a, e in TOOL_REGISTRY.items() if e.risk_tier is not None and e.risk_tier >= 3
+    )
+    assert "run_python" in A2_HIGH_RISK_MEANS
+
+
+def test_cr2_propose_plan_caps_steps_at_plan_safety_limits_not_just_envelope():
+    scope = {f"t{i:02d}" for i in range(40)}
+    envelope = _envelope({"inspect"}, scope, max_steps=100)
+    plan = propose_plan("obj-cr2", envelope, {t: True for t in scope})
+    assert plan is not None
+    assert len(plan.steps) == 15  # plan_safety max_depth for a linear plan
+    assert validate_plan(envelope, {}, plan).outcome is ValidationOutcome.VALID
+
+
+def test_cr2_validate_plan_rejects_plan_over_plan_safety_caps():
+    envelope = _envelope({"inspect"}, {"t"}, max_steps=100)
+    plan = Plan("p", "obj-cr2", tuple(PlanStep(f"s{i}", "inspect", "t") for i in range(26)))
+    result = validate_plan(envelope, {}, plan)
+    assert result.outcome is ValidationOutcome.REJECT
+    assert result.reason.startswith("plan_safety:")
+
+
+def test_cr2_too_many_high_risk_means_is_rejected_and_never_proposed():
+    scope = {"a", "b", "c", "d"}
+    envelope = _envelope({"run_python"}, scope)
+    assert propose_plan("obj-cr2", envelope, {t: True for t in scope}) is None
+    plan = Plan("p", "obj-cr2", tuple(PlanStep(f"s{i}", "run_python", t) for i, t in enumerate(sorted(scope))))
+    result = validate_plan(envelope, {}, plan)
+    assert result.outcome is ValidationOutcome.REJECT
+    assert "high-risk" in result.reason
+
+
+def test_cr2_envelope_can_only_widen_the_high_risk_set():
+    scope = {"a", "b", "c", "d"}
+    state = {t: True for t in scope}
+    assert propose_plan("obj-cr2", _envelope({"inspect"}, scope), state) is not None
+    widened = _envelope({"inspect"}, scope, high_risk_means=frozenset({"inspect"}))
+    assert propose_plan("obj-cr2", widened, state) is None
+
+
+def test_cr2_run_planning_cycle_never_commits_a_plan_safety_violation(tmp_path):
+    scope = {"a", "b", "c", "d"}
+    ledger = DecisionLedger(str(tmp_path / "cr2.db"))
+    result = run_planning_cycle(
+        ledger, "plan-cr2", "obj-cr2", _envelope({"run_python"}, scope), {t: True for t in scope}
+    )
+    assert result.plan is None
+    assert result.newly_committed is False
+    assert result.validation.outcome is ValidationOutcome.PARK
+
+
+def test_cr2_default_envelope_fingerprint_is_unchanged_by_the_new_field():
+    # Plans already committed under a2-plan:{planning_id} must keep their ids:
+    # recompute with the pre-CR-2 formula and require an exact match.
+    import hashlib
+
+    from core.planner import _fingerprint
+
+    envelope = _envelope({"inspect"}, {"a"}, resource_limits=(("cpu", 1.0),))
+    state = {"a": True}
+    legacy = hashlib.sha256(json.dumps({
+        "objective_id": "obj-cr2",
+        "allowed_means": sorted(envelope.allowed_means),
+        "allowed_scope": sorted(envelope.allowed_scope),
+        "resource_limits": sorted(envelope.resource_limits),
+        "max_steps": envelope.max_steps,
+        "observed_state": {k: state[k] for k in sorted(state)},
+    }, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+    assert _fingerprint("obj-cr2", envelope, state) == legacy
+    widened = dataclasses.replace(envelope, high_risk_means=frozenset({"inspect"}))
+    assert _fingerprint("obj-cr2", widened, state) != legacy
+
+
+def test_cr2_replay_after_upgrade_never_commits_a_second_authoritative_plan(tmp_path):
+    # Independent-review defect (set 1): a plan committed before CR-2's caps
+    # (20 steps, max_steps=20) must not gain a competing truncated sibling
+    # under the same a2-plan decision id when the same inputs are replayed.
+    scope = {f"t{i:02d}" for i in range(20)}
+    state = {t: True for t in scope}
+    envelope = _envelope({"inspect"}, scope, max_steps=20)
+    ledger = DecisionLedger(str(tmp_path / "replay.db"))
+    legacy = Plan(
+        "plan:obj-cr2:legacy", "obj-cr2",
+        tuple(PlanStep(f"step-{i}", "inspect", t) for i, t in enumerate(sorted(scope))),
+    )
+    from core.planner import plan_to_payload
+
+    record = ledger.propose("a2-plan:replay", plan_to_payload(legacy))
+    assert ledger.commit(record.decision_key)
+
+    result = run_planning_cycle(ledger, "replay", "obj-cr2", envelope, state)
+
+    assert result.plan is None
+    assert result.newly_committed is False
+    assert result.validation.outcome is ValidationOutcome.ESCALATE
+    committed = [
+        r for r in ledger.reconstruct()
+        if r.decision_id == "a2-plan:replay" and r.state is DecisionState.COMMITTED
+    ]
+    assert [r.decision_key for r in committed] == [record.decision_key]
+
+
+def test_cr2_capped_plan_never_reuses_the_uncapped_plan_id():
+    from core.planner import _fingerprint
+
+    scope = {f"t{i:02d}" for i in range(20)}
+    state = {t: True for t in scope}
+    envelope = _envelope({"inspect"}, scope, max_steps=20)
+    plan = propose_plan("obj-cr2", envelope, state)
+    assert len(plan.steps) == 15
+    legacy_fp = hashlib.sha256(json.dumps({
+        "objective_id": "obj-cr2",
+        "allowed_means": sorted(envelope.allowed_means),
+        "allowed_scope": sorted(envelope.allowed_scope),
+        "resource_limits": sorted(envelope.resource_limits),
+        "max_steps": envelope.max_steps,
+        "observed_state": {k: state[k] for k in sorted(state)},
+    }, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+    assert _fingerprint("obj-cr2", envelope, state) != legacy_fp
+    assert not plan.plan_id.endswith(legacy_fp)
+
+
+def test_cr2_identical_replay_is_still_idempotent(tmp_path):
+    scope = {"a", "b"}
+    state = {t: True for t in scope}
+    envelope = _envelope({"inspect"}, scope)
+    ledger = DecisionLedger(str(tmp_path / "idem.db"))
+    first = run_planning_cycle(ledger, "idem", "obj-cr2", envelope, state)
+    second = run_planning_cycle(ledger, "idem", "obj-cr2", envelope, state)
+    assert first.newly_committed is True
+    assert second.newly_committed is False
+    assert second.plan == first.plan
+    assert second.validation.outcome is ValidationOutcome.VALID
+
+
+def test_cr2_concurrent_different_plans_never_both_commit(tmp_path, monkeypatch):
+    # Set-1 re-review defect (SS208): the conflict check and the commit were
+    # separate steps, so two concurrent callers with the same planning_id and
+    # different inputs could both pass the check and both commit. A barrier
+    # releases both callers together after both have proposed, right before
+    # the commit -- the exact window the defect lived in.
+    import threading
+
+    barrier = threading.Barrier(2, timeout=10)
+    real_commit_exclusive = DecisionLedger.commit_exclusive
+
+    def synchronized_commit_exclusive(self, decision_key_):
+        if decision_key_.startswith("a2-plan:"):
+            barrier.wait()
+        return real_commit_exclusive(self, decision_key_)
+
+    monkeypatch.setattr(DecisionLedger, "commit_exclusive", synchronized_commit_exclusive)
+    db_path = str(tmp_path / "race.db")
+    DecisionLedger(db_path).close()
+    envelope = _envelope({"inspect"}, {"a", "b"})
+    results, errors = {}, []
+
+    def caller(name, state):
+        try:
+            ledger = DecisionLedger(db_path)
+            try:
+                results[name] = run_planning_cycle(ledger, "race", "obj-cr2", envelope, state)
+            finally:
+                ledger.close()
+        except BaseException as exc:  # noqa: BLE001 - surfaced below
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=caller, args=("a", {"a": True})),
+        threading.Thread(target=caller, args=("b", {"b": True})),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert not errors, errors
+    assert sorted(r.newly_committed for r in results.values()) == [False, True]
+    outcomes = sorted(r.validation.outcome.value for r in results.values())
+    assert outcomes == sorted([ValidationOutcome.VALID.value, ValidationOutcome.ESCALATE.value])
+
+    verifier = DecisionLedger(db_path)
+    try:
+        committed = [
+            r for r in verifier.reconstruct()
+            if r.decision_id == "a2-plan:race" and r.state is DecisionState.COMMITTED
+        ]
+    finally:
+        verifier.close()
+    assert len(committed) == 1
+
+
+def test_decision_ledger_commit_exclusive_admits_only_one_payload_per_decision_id(tmp_path):
+    ledger = DecisionLedger(str(tmp_path / "exclusive.db"))
+    try:
+        first = ledger.propose("a2-plan:x", {"v": 1})
+        second = ledger.propose("a2-plan:x", {"v": 2})
+        other_id = ledger.propose("a2-plan:y", {"v": 2})
+
+        assert ledger.commit_exclusive(first.decision_key) is True
+        assert ledger.commit_exclusive(second.decision_key) is False
+        assert ledger.lookup_by_key(second.decision_key).state is DecisionState.PENDING
+        # Idempotent for the winner; other decision ids are unaffected.
+        assert ledger.commit_exclusive(first.decision_key) is False
+        assert ledger.lookup_by_key(first.decision_key).state is DecisionState.COMMITTED
+        assert ledger.commit_exclusive(other_id.decision_key) is True
+        assert ledger.commit_exclusive("a2-plan:missing:0") is False
+    finally:
+        ledger.close()

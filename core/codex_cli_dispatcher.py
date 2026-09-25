@@ -281,7 +281,11 @@ def _is_ancestor(maybe_ancestor: str, maybe_descendant: str) -> bool:
         rel = os.path.relpath(maybe_descendant, maybe_ancestor)
     except ValueError:
         return False  # different drives on Windows — never an ancestor
-    return rel != os.curdir and not rel.startswith(os.pardir)
+    # Compare whole path components, not a raw string prefix: a child
+    # directory literally named e.g. "..secrets" yields rel "..secrets/x",
+    # which is a descendant, not an escape (F-089).
+    first = rel.split(os.sep, 1)[0]
+    return rel != os.curdir and first != os.pardir
 
 
 def _build_prompt(action: str, args: Any) -> str:

@@ -423,3 +423,17 @@ def test_default_safety_and_autonomy_databases_are_distinct(env, monkeypatch):
         assert runtime.kill_switch.db_path != runtime.autonomy.db_path
     finally:
         runtime.audit.conn.close()
+
+
+def test_autonomy_dial_class_default_differs_from_kill_switch_default():
+    # F-088: AutonomyDial's own class-level default must not silently share
+    # KillSwitch's database file for callers that bypass Runtime.
+    import inspect
+
+    from core.autonomy import AutonomyDial
+    from core.safety import KillSwitch
+
+    dial_default = inspect.signature(AutonomyDial.__init__).parameters["db_path"].default
+    ks_default = inspect.signature(KillSwitch.__init__).parameters["db_path"].default
+    assert dial_default == "jarvis_autonomy.db"
+    assert dial_default != ks_default
