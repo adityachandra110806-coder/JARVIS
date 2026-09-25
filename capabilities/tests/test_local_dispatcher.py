@@ -52,6 +52,17 @@ def test_run_python_success(dispatcher):
     assert "hi" in result["stdout"]
 
 
+def test_run_python_success_removes_generated_script(dispatcher):
+    result = dispatcher({"action": "run_python", "args": {"code": "print('hi')"}})
+    assert result["returncode"] == 0
+    assert result["stdout"].strip() == "hi"
+    leftovers = [
+        n for n in os.listdir(dispatcher.workdir)
+        if n.startswith(".step_") and n.endswith(".py")
+    ]
+    assert leftovers == [], f"successful run left a temp script behind: {leftovers}"
+
+
 def test_run_python_failure_raises_with_traceback_excerpt(dispatcher):
     with pytest.raises(LocalDispatchError) as exc:
         dispatcher({"action": "run_python", "args": {"code": "print(1/0)"}})
@@ -779,11 +790,42 @@ def test_web_fetch_rejects_invalid_timeout(dispatcher):
         })
 
 
+@pytest.mark.parametrize("max_excerpt", [-1, 0, True, 1.5, "2000", None])
+def test_web_fetch_rejects_invalid_max_excerpt(dispatcher, max_excerpt):
+    with pytest.raises(LocalDispatchError, match=r"args\.max_excerpt must be a positive int"):
+        dispatcher({
+            "action": "web_fetch",
+            "args": {"url": "http://example.com/", "max_excerpt": max_excerpt},
+        })
+
+
+@pytest.mark.parametrize("max_response_bytes", [-1, 0, True, 1.5, "1000", None])
+def test_web_fetch_rejects_invalid_max_response_bytes(dispatcher, max_response_bytes):
+    with pytest.raises(LocalDispatchError, match=r"args\.max_response_bytes must be a positive int"):
+        dispatcher({
+            "action": "web_fetch",
+            "args": {"url": "http://example.com/", "max_response_bytes": max_response_bytes},
+        })
+
+
+def test_web_fetch_rejects_url_exceeding_length_cap(dispatcher):
+    from capabilities.local_dispatcher import _MAX_FETCH_URL_CHARS
+
+    prefix = "http://example.com/"
+    url = prefix + "x" * (_MAX_FETCH_URL_CHARS + 1 - len(prefix))
+    with pytest.raises(LocalDispatchError, match=rf"args\.url exceeds {_MAX_FETCH_URL_CHARS} characters"):
+        dispatcher({"action": "web_fetch", "args": {"url": url}})
+
+
 # ---------------------------------------------------------------------------
 # F-C9-1 / C9 structural gap RESOLVED: scheduling.py wired into
 # LocalDispatcher as schedule_task/unschedule_task/check_task_exists. Real
-# Windows Task Scheduler calls, no mocking — every task-creating test cleans
-# up in a finally block, matching test_scheduling.py's own discipline.
+# Windows Task Scheduler calls, no mocking (with one deliberate exception --
+# test_schedule_task_refuses_overwrite_owned_by_another_session below mocks
+# task_exists()/create_one_shot_task() specifically to force the "owned by
+# another session" branch without depending on real scheduler state, per
+# F-071) — every task-creating test cleans up in a finally block, matching
+# test_scheduling.py's own discipline.
 # ---------------------------------------------------------------------------
 
 
@@ -861,6 +903,56 @@ def test_schedule_task_requires_command(dispatcher):
                 "start_time_hhmm": _dispatch_future_hhmm(),
             },
         })
+
+
+def test_schedule_task_requires_start_time_hhmm(dispatcher):
+    with pytest.raises(LocalDispatchError, match=r"schedule_task requires args\.start_time_hhmm"):
+        dispatcher({
+            "action": "schedule_task",
+            "args": {
+                "task_name": _unique_dispatch_task_name("missing_start_time"),
+                "command": "cmd.exe /c exit",
+            },
+        })
+
+
+@pytest.mark.parametrize("task_name", ["JarvisDispatchTest_*", "JarvisDispatchTest_?"])
+def test_schedule_task_rejects_wildcard_task_name(dispatcher, task_name):
+    with pytest.raises(LocalDispatchError, match="wildcard task names are forbidden"):
+        dispatcher({
+            "action": "schedule_task",
+            "args": {
+                "task_name": task_name,
+                "command": "cmd.exe /c exit",
+                "start_time_hhmm": _dispatch_future_hhmm(),
+            },
+        })
+
+
+def test_schedule_task_refuses_overwrite_owned_by_another_session(dispatcher, monkeypatch):
+    import capabilities.local_dispatcher as ld_module
+    from unittest.mock import Mock
+
+    name = _unique_dispatch_task_name("other_session")
+    exists = Mock(return_value=True)
+    create = Mock()
+    monkeypatch.setattr(ld_module, "task_exists", exists)
+    monkeypatch.setattr(ld_module, "create_one_shot_task", create)
+    assert name not in dispatcher._owned_tasks
+
+    with pytest.raises(LocalDispatchError, match="refusing to overwrite a task owned by another session"):
+        dispatcher({
+            "action": "schedule_task",
+            "args": {
+                "task_name": name,
+                "command": "cmd.exe /c exit",
+                "start_time_hhmm": _dispatch_future_hhmm(),
+            },
+        })
+
+    exists.assert_called_once_with(name)
+    create.assert_not_called()
+    assert name not in dispatcher._owned_tasks
 
 
 @pytest.mark.live
@@ -1024,10 +1116,15 @@ def test_unsupported_action_refused(dispatcher):
 
 @pytest.mark.parametrize(
     "action",
-    ["write_file", "read_file", "list_dir", "delete_file", "move_file", "run_python"],
+    [
+        "write_file", "read_file", "list_dir", "delete_file", "move_file", "run_python",
+        "describe_image", "analyze_video", "web_fetch", "schedule_task",
+        "unschedule_task", "check_task_exists", "memory_write", "memory_read",
+        "generate_document",
+    ],
 )
 def test_non_mapping_args_raises_localdispatcherror_not_raw_attributeerror(dispatcher, action):
-    with pytest.raises(LocalDispatchError):
+    with pytest.raises(LocalDispatchError, match=f"{action} requires args to be a mapping"):
         dispatcher({"action": action, "args": ["not", "a", "mapping"]})
 
 
