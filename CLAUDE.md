@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 JARVIS H0 (Hardening Phase 0) is a **safety kernel** for an autonomous infrastructure-recovery daemon. It is not a standalone application — it is the remediation layer for a Phase 4 build, delivering OS-enforced safety gates that prevent autonomous systems from causing uncontrolled harm.
 
-This repo uses **Python 3.12** and the **standard library only** (no pip dependencies beyond pytest).
+This repo uses **Python 3.12**. The H0 kernel (`core/`, `security/`, `infrastructure/`) uses the **standard library only** (with pytest for testing); `capabilities/requirements.txt` lists Pillow, opencv-python-headless, numpy, and playwright, scoped to the capabilities layer.
 
 ## Commands
 
@@ -45,7 +45,7 @@ The H0 modules implement five cooperating subsystems. All are **fail-closed**: a
 
 3. **ScopeGuard** (`security/scope_guard.py`) — Three-layer write protection:
    - Layer 1 (real): OS file ownership — governance files owned by root
-   - Layer 2 (strong): `realpath()` validation catches symlink escape and traversal
+   - Layer 2 (strong): `realpath()` validation catches symlink escape and traversal via the shared, protected `security/path_containment.py` primitive (component-aware and extended-length-prefix aware); each call site retains its own containment-vs-exclusion policy.
    - Layer 3 (advisory): command-line pattern scanning
    - `check_path()` has no override parameter — blocks are unconditional.
 
@@ -53,7 +53,7 @@ The H0 modules implement five cooperating subsystems. All are **fail-closed**: a
 
 5. **RecoveryAuthorizer + BlastRadius** (`core/recovery_authorization.py`, `infrastructure/guards.py`) — Services pre-authorized via the `JARVIS_AUTORECOVER_SERVICES` environment variable, read once at bootstrap (root-controlled, since only root sets the daemon's environment). `RecoveryAuthorizer.from_config()` supports loading from a `configs/services.yaml`-style dict but has no production caller today — no such file exists in this repo; do not assume one does. Permanent deny list in code (audit, auth, database, vault, JARVIS itself). Four blast-radius axes: WIDTH, DEPTH, TIME, CLASS. Circuit-breaker transitions: `CLOSED → OPEN → HALF_OPEN`.
 
-`core/mission_runner.py`'s `MissionRunner` is the real production gate-enforcement chokepoint: it calls the five safety gates in sequence for each dispatched step. `core/route_entrypoint.py` is the production subprocess entrypoint used by `/route`; it constructs `MissionRunner` and invokes `run_step()`, enforcing dispatch through the existing gate implementations.
+`core/mission_runner.py`'s `MissionRunner` is the real production gate-enforcement chokepoint: it calls the five safety gates in sequence for each dispatched step. `core/route_entrypoint.py` is the production subprocess entrypoint used by `/route`; it constructs `MissionRunner` and invokes `run_step()`, enforcing dispatch through the existing gate implementations. Every `service`-bearing step is routed unconditionally to an injected `recovery_dispatcher(action, service)`, never to the ordinary `dispatcher`; recovery steps are refused if none is injected (CR-3, commit `4fae60e`).
 
 ### Supporting Modules
 
@@ -68,6 +68,8 @@ The H0 modules implement five cooperating subsystems. All are **fail-closed**: a
 ### A0–A5 Mission-Authorization Pipeline (built and reviewed, not activated)
 
 Beyond the five H0 gates, this repository also contains a separately-governed mission-authorization pipeline (`core/decision_ledger.py` [A0] → `core/objective_selector.py` [A1] → `core/a5_gate.py` [A5 eligibility] → `core/planner.py` [A2] → `core/executor.py` [A3] → `core/coordinator.py` [sequencing]), plus supporting durable-state modules (`core/campaign_state.py`, `core/campaign_registration.py`, `core/reconciliation_sweep.py`, `core/eligibility_streak.py`, `core/persistent_recovery_authorizer.py`). Each was implemented and independently adversarially reviewed under a distinct governance record in `campaigns/` (design docs as `G0-design*.md`, independent reviews as `G1-review*.md`, e.g. `campaigns/A5-continuous-cycle/`).
+
+A2 (`core/planner.py`) enforces `core.plan_safety` caps through one shared check; the high-risk cap counts only policy-classified means (recorded tier >= 3 in `core/tool_registry.py`, a set the envelope may widen but not narrow), and undeclared tiers are not thereby classified safe or authorized. A2 uses `DecisionLedger.commit_exclusive()` for at most one authoritative plan per `planning_id`; exclusivity binds only cooperating `commit_exclusive()` callers, not the ledger's ordinary `commit()`.
 
 **This pipeline exists as reviewed, tested, merged code — it is not an active autonomous system.** `core/continuous_cycle.py`'s own docstring states this explicitly: *"A5 §6 Continuous-Cycle Driver: IMPLEMENTATION AUTHORIZED. A5 overall: PARTIALLY AUTHORIZED — §6 ONLY."* Full A5 activation, AUTHORITY-stage redesign, planner-outcome mapping, and the event-class taxonomy's connection to this pipeline all remain separately, not-yet-authorized decisions — implementation existence is not operational authorization. See `HANDOVER.md` and the relevant `campaigns/*/` subdirectory for the full governance record of any specific module before modifying it.
 
