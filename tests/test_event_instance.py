@@ -310,3 +310,9 @@ def test_closed_vocabularies_are_imported_as_the_authoritative_objects():
         event_instance_module.CLOSED_PLANNER_OUTCOME_VOCABULARY
         is taxonomy_checker.CLOSED_PLANNER_OUTCOME_VOCABULARY
     )
+
+
+@pytest.mark.parametrize("observed_at", [5, True], ids=["int", "bool"])
+def test_event_instance_rejects_non_float_observed_at(observed_at):
+    with pytest.raises(TypeError, match="observed_at must be a float"):
+        EventInstance(**raw_event(observed_at=observed_at))

@@ -43,7 +43,7 @@ class Runtime:
         self.data = env("JARVIS_DATA", os.path.join(self.home, "data"))
         self.halt_file = env("JARVIS_HALT_FILE", "/etc/jarvis/HALT")
         safety_db = env("JARVIS_SAFETY_DB", os.path.join(self.data, "jarvis_safety.db"))
-        autonomy_db = env("JARVIS_AUTONOMY_DB", os.path.join(self.data, "jarvis_safety.db"))
+        autonomy_db = env("JARVIS_AUTONOMY_DB", os.path.join(self.data, "jarvis_autonomy.db"))
         audit_db = env("JARVIS_AUDIT_DB", os.path.join(self.data, "jarvis_audit.db"))
 
         self.kill_switch = KillSwitch(

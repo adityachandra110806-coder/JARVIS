@@ -411,3 +411,15 @@ def test_status_fails_closed_when_runtime_cannot_be_constructed(monkeypatch, cap
     out = capsys.readouterr().out
     assert "halted:   True" in out
     assert "could not construct Runtime: RuntimeError: simulated construction failure" in out
+
+
+def test_default_safety_and_autonomy_databases_are_distinct(env, monkeypatch):
+    monkeypatch.delenv("JARVIS_SAFETY_DB", raising=False)
+    monkeypatch.delenv("JARVIS_AUTONOMY_DB", raising=False)
+    runtime = Runtime()
+    try:
+        assert runtime.kill_switch.db_path == os.path.join(runtime.data, "jarvis_safety.db")
+        assert runtime.autonomy.db_path == os.path.join(runtime.data, "jarvis_autonomy.db")
+        assert runtime.kill_switch.db_path != runtime.autonomy.db_path
+    finally:
+        runtime.audit.conn.close()

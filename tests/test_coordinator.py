@@ -469,3 +469,18 @@ def test_coordinator_never_calls_propose_or_commit_on_an_a1_claim_key(tmp_path):
 
     result = run_coordinator_cycle(ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True})
     assert result.outcome is CoordinatorOutcome.PUBLISHED
+
+
+def test_read_handoff_rejects_non_dict_step(tmp_path):
+    cs = CampaignStateStore(str(tmp_path / "campaign.db"))
+    try:
+        key = resource_key_for("O1")
+        generation = cs.create(key, AVAILABLE, {})
+        cs.transition(key, generation, AVAILABLE, ACTIVE, {
+            "mission_id": "mission:test", "plan_id": "plan:test",
+            "steps": [{"action": "recon"}, "not an object"],
+        })
+        with pytest.raises(MalformedHandoff, match="step 1 is not an object"):
+            read_handoff(cs, "O1")
+    finally:
+        cs.close()

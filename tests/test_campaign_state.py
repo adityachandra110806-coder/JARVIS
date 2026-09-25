@@ -191,3 +191,91 @@ def test_read_is_a_plain_snapshot_not_a_lock(tmp_path):
     after = store.read("ro")
     assert before.generation == after.generation == 0
     store.close()
+
+
+@pytest.mark.parametrize("stage", ["connect", "wal", "schema"])
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED])
+def test_cold_open_retries_whole_sequence_with_fresh_connections(tmp_path, monkeypatch, stage, code):
+    import core.campaign_state as campaign_state
+
+    real_connect = sqlite3.connect
+    connections = []
+    attempts = []
+    sleeps = []
+    error = sqlite3.OperationalError("simulated cold-open contention")
+    error.sqlite_errorcode = code
+
+    class Connection(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if stage == "wal" and len(attempts) <= 2:
+                raise error
+            return super().execute(sql, *args)
+
+        def executescript(self, sql):
+            if stage == "schema" and len(attempts) <= 2:
+                raise error
+            return super().executescript(sql)
+
+    def connect(path, **kwargs):
+        assert kwargs == {"isolation_level": None, "timeout": 30.0}
+        for previous in connections:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                sqlite3.Connection.execute(previous, "SELECT 1")
+        attempts.append(path)
+        if stage == "connect" and len(attempts) <= 2:
+            raise error
+        conn = real_connect(path, factory=Connection, **kwargs)
+        connections.append(conn)
+        return conn
+
+    monkeypatch.setattr(campaign_state.sqlite3, "connect", connect)
+    monkeypatch.setattr(campaign_state.time, "sleep", sleeps.append)
+    store = CampaignStateStore(str(tmp_path / "retry.db"))
+    try:
+        assert len(attempts) == 3
+        assert len(connections) == (1 if stage == "connect" else 3)
+        assert len({id(conn) for conn in connections}) == len(connections)
+        assert store.conn is connections[-1]
+        assert 0.05 <= sleeps[0] <= 0.07
+        assert 0.10 <= sleeps[1] <= 0.12
+        assert store.create("retry", "registering", {"ok": True}) == 0
+        assert store.read("retry").payload == {"ok": True}
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("failure,code,attempt_count", [
+    (sqlite3.OperationalError, sqlite3.SQLITE_BUSY, 6),
+    (sqlite3.OperationalError, sqlite3.SQLITE_LOCKED, 6),
+    (sqlite3.OperationalError, sqlite3.SQLITE_ERROR, 1),
+    (KeyboardInterrupt, None, 1),
+])
+def test_cold_open_failure_closes_every_connection(tmp_path, monkeypatch, failure, code, attempt_count):
+    import core.campaign_state as campaign_state
+
+    real_connect = sqlite3.connect
+    connections = []
+    sleeps = []
+    error = failure("initialization failed")
+    if code is not None:
+        error.sqlite_errorcode = code
+
+    class Connection(sqlite3.Connection):
+        def executescript(self, sql):
+            raise error
+
+    def connect(path, **kwargs):
+        conn = real_connect(path, factory=Connection, **kwargs)
+        connections.append(conn)
+        return conn
+
+    monkeypatch.setattr(campaign_state.sqlite3, "connect", connect)
+    monkeypatch.setattr(campaign_state.time, "sleep", sleeps.append)
+    with pytest.raises(failure) as caught:
+        CampaignStateStore(str(tmp_path / "failure.db"))
+    assert caught.value is error
+    assert len(connections) == attempt_count
+    assert len(sleeps) == attempt_count - 1
+    for conn in connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")

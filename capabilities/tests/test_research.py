@@ -587,3 +587,25 @@ def test_f039_redirect_to_cgnat_refused_before_target_connection(monkeypatch, fa
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("host", [
+    "fe80::1%eth0", "2130706433", "0177.0.0.1", "0x7f000001",
+], ids=["ipv6-zone", "decimal-ipv4", "octal-ipv4", "hex-ipv4"])
+def test_ssrf_matrix_ipv6_zone_and_encoded_ipv4_host_support(host, monkeypatch):
+    # Windows on this development host rejects these at resolution. That
+    # does not prove SSRF filtering on the Ubuntu/glibc production target.
+    try:
+        answers = socket.getaddrinfo(host, 80, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        pytest.skip(
+            f"host resolver rejects {host!r}: {exc}; resolved-address SSRF "
+            "coverage remains unverified here; rerun on Ubuntu/glibc"
+        )
+    assert answers, "resolver returned no addresses"
+    monkeypatch.setattr(socket, "socket", lambda *a, **kw: pytest.fail(
+        "SSRF target must be rejected before creating a socket"
+    ))
+    authority = f"[{host}]" if ":" in host else host
+    with pytest.raises(ResearchError, match="SSRF protection"):
+        fetch_and_extract(f"http://{authority}/")

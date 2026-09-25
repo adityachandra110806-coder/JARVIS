@@ -69,6 +69,7 @@ verbatim.
 from __future__ import annotations
 
 import json
+import random
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -111,21 +112,25 @@ class CampaignStateStore:
 
     def __init__(self, db_path: str = "jarvis_campaign_state.db"):
         self.db_path = db_path
-        self.conn = sqlite3.connect(db_path, isolation_level=None, timeout=30.0)
-        try:
-            for attempt in range(6):
-                try:
-                    self.conn.execute("PRAGMA journal_mode=WAL")
-                    self.conn.executescript(SCHEMA)
-                    break
-                except sqlite3.OperationalError as exc:
-                    if (getattr(exc, "sqlite_errorcode", None) not in
-                            (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or attempt == 5):
-                        raise
-                    time.sleep(0.05 * (attempt + 1))
-        except BaseException:
-            self.conn.close()
-            raise
+        # Retry the whole cold-open sequence with a fresh connection each time.
+        for attempt in range(6):
+            conn = None
+            try:
+                conn = sqlite3.connect(db_path, isolation_level=None, timeout=30.0)
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.executescript(SCHEMA)
+            except BaseException as exc:
+                if conn is not None:
+                    conn.close()
+                if (not isinstance(exc, sqlite3.OperationalError)
+                        or getattr(exc, "sqlite_errorcode", None) not in
+                        (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+                        or attempt == 5):
+                    raise
+                time.sleep(0.05 * (2 ** attempt) + random.uniform(0, 0.02))
+            else:
+                self.conn = conn
+                return
 
     # ------------------------------------------------------------ create
 

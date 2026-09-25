@@ -248,7 +248,7 @@ def run_one_continuous_cycle(
     dispatcher_config: Optional[Dict[str, Any]] = None,
     recovery_config: Optional[Dict[str, Any]] = None,
     plan_budget: Optional[PlanBudget] = None,
-    high_risk_actions: Iterable[str] = (),
+    high_risk_actions: Iterable[str],
 ) -> CycleResult:
     """One bounded continuous-cycle iteration for one objective_id.
 
@@ -469,7 +469,7 @@ def run_continuous_cycle(
     dispatcher_config: Optional[Dict[str, Any]] = None,
     recovery_config: Optional[Dict[str, Any]] = None,
     plan_budget: Optional[PlanBudget] = None,
-    high_risk_actions: Iterable[str] = (),
+    high_risk_actions: Iterable[str],
     max_cycles: Optional[int] = None,
 ) -> ContinuousCycleReport:
     """Repeatedly call `run_one_continuous_cycle()` for one objective_id

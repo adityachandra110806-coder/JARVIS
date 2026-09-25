@@ -1860,6 +1860,9 @@ def test_system_halted_from_the_dispatcher_is_not_downgraded(rt, ledger, mission
 
     assert len(dispatcher.calls) == 1
 
+    correlation_id = derive_correlation_id(mission_id, "step-0")
+    assert rt.audit.reconstruct(correlation_id).status is ActionStatus.UNKNOWN
+
 
 def test_system_halted_from_the_probe_propagates_after_accounting_closes(
     env, monkeypatch, ledger, mission_id
@@ -1911,6 +1914,9 @@ def test_base_exception_from_the_probe_still_closes_accounting(
     assert len(dispatcher.calls) == 1
     assert rt.recovery.state()["recoveries_in_window"] == 1, "blast radius was not consumed"
     assert "already in flight" not in guards["widget"].may_recover().reason, "guard left locked"
+
+    correlation_id = derive_correlation_id(mission_id, "restart")
+    assert rt.audit.reconstruct(correlation_id).status is ActionStatus.UNKNOWN
 
 
 def test_a_raising_end_attempt_still_records_the_blast_radius(

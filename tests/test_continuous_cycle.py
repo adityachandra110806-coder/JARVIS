@@ -232,6 +232,7 @@ def test_preflight_refused_before_authority_real_unmocked(rt, env):
 
     result = run_one_continuous_cycle(
         rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
+        high_risk_actions=(),
     )
     assert result.outcome is CycleOutcome.PREFLIGHT_REFUSED
     assert cs.read(resource_key_for("O1")) is None
@@ -247,6 +248,7 @@ def test_not_proceed_when_no_a1_claim(rt, env):
 
     result = run_one_continuous_cycle(
         rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
+        high_risk_actions=(),
     )
     assert result.outcome is CycleOutcome.NOT_PROCEED
     assert cs.read(resource_key_for("O1")) is None
@@ -261,6 +263,7 @@ def test_stopped_when_a5_ineligible(rt, env, tmp_path):
 
     result = run_one_continuous_cycle(
         rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
+        high_risk_actions=(),
     )
     assert result.outcome is CycleOutcome.STOPPED
     assert cs.read(resource_key_for("O1")) is None
@@ -275,6 +278,7 @@ def test_no_plan_when_no_scope(rt, env, tmp_path):
 
     result = run_one_continuous_cycle(
         rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": False},
+        high_risk_actions=(),
     )
     assert result.outcome is CycleOutcome.NO_PLAN
 
@@ -298,6 +302,7 @@ def test_consumed_denies_tier3_coordinator_step_without_approver(rt, env, tmp_pa
 
     result = run_one_continuous_cycle(
         rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
+        high_risk_actions=(),
     )
     assert result.outcome is CycleOutcome.CONSUMED
     assert result.coordinator_result.outcome is CoordinatorOutcome.PUBLISHED
@@ -323,9 +328,9 @@ def test_repeated_cycles_reconsume_same_still_active_handoff(rt, env, tmp_path):
     _claim(ledger, "O1")
     objectives_path = _objectives_file(tmp_path, [{"objective_id": "O1", "eligible": True}])
 
-    first = run_one_continuous_cycle(rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True})
+    first = run_one_continuous_cycle(rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True}, high_risk_actions=())
     assert first.outcome is CycleOutcome.CONSUMED
-    second = run_one_continuous_cycle(rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True})
+    second = run_one_continuous_cycle(rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True}, high_risk_actions=())
     assert second.outcome is CycleOutcome.CONSUMED
     assert second.mission_id == first.mission_id
     assert cs.read(resource_key_for("O1")).state == ACTIVE
@@ -341,11 +346,11 @@ def test_release_then_next_cycle_produces_new_mission(rt, env, tmp_path):
     _claim(ledger, "O1")
     objectives_path = _objectives_file(tmp_path, [{"objective_id": "O1", "eligible": True}])
 
-    first = run_one_continuous_cycle(rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True})
+    first = run_one_continuous_cycle(rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True}, high_risk_actions=())
     assert first.outcome is CycleOutcome.CONSUMED
     assert release_occupancy(cs, "O1") is True
 
-    second = run_one_continuous_cycle(rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True})
+    second = run_one_continuous_cycle(rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True}, high_risk_actions=())
     assert second.outcome is CycleOutcome.CONSUMED
     assert second.mission_id != first.mission_id
 
@@ -365,6 +370,7 @@ def test_run_continuous_cycle_stops_at_max_cycles(rt, env, tmp_path):
     report = run_continuous_cycle(
         rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
         max_cycles=3,
+        high_risk_actions=(),
     )
     assert len(report.cycles) == 3
     assert all(c.outcome is CycleOutcome.NOT_PROCEED for c in report.cycles)
@@ -382,6 +388,7 @@ def test_run_continuous_cycle_terminal_on_stopped_verdict(rt, env, tmp_path):
     report = run_continuous_cycle(
         rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
         max_cycles=10,
+        high_risk_actions=(),
     )
     assert len(report.cycles) == 1
     assert report.cycles[0].outcome is CycleOutcome.STOPPED
@@ -399,6 +406,7 @@ def test_run_continuous_cycle_unbounded_stops_on_preflight_refusal(rt, env, tmp_
     report = run_continuous_cycle(
         rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
         max_cycles=None,
+        high_risk_actions=(),
     )
     assert len(report.cycles) == 1
     assert report.cycles[0].outcome is CycleOutcome.PREFLIGHT_REFUSED
@@ -432,6 +440,7 @@ def test_system_halted_mid_mission_propagates_uncaught(rt, env, tmp_path):
         run_continuous_cycle(
             rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
             max_cycles=1,
+            high_risk_actions=(),
         )
 
 
@@ -469,6 +478,7 @@ def test_concurrent_identical_mission_execution_collision(rt, env, tmp_path, fak
             rt, thread_ledger, thread_cs, "O1", objectives_path,
             _envelope("O1"), {"hostA": True},
             dispatcher_config={"codex_bin": fake_codex_bin.path, "timeout_seconds": 10.0},
+            high_risk_actions=(),
         )
         with lock:
             results.append(result)
@@ -537,6 +547,7 @@ def test_crash_mid_claim_never_produces_a_second_run(rt, env, tmp_path):
 
     result = run_one_continuous_cycle(
         rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
+        high_risk_actions=(),
     )
     assert result.outcome is CycleOutcome.CONSUMED
     assert result.step_results[0]["status"] == "escalated"
@@ -570,6 +581,7 @@ def f041_mission(rt, env, tmp_path):
     def run():
         return run_one_continuous_cycle(
             rt, ledger, cs, "O1", path, _envelope("O1"), {"hostA": True},
+            high_risk_actions=(),
         )
 
     yield SimpleNamespace(
@@ -952,6 +964,7 @@ def test_service_bearing_step_denied_when_not_pre_authorized(rt, env, tmp_path):
 
     result = run_one_continuous_cycle(
         rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
+        high_risk_actions=(),
     )
 
     assert result.outcome is CycleOutcome.CONSUMED
@@ -1042,6 +1055,7 @@ def test_service_bearing_step_dispatches_through_real_gate_chain_when_permitted(
             "systemctl_bin": fake_systemctl_bin, "timeout_seconds": 10.0,
             "health_check_timeout_seconds": 10.0,
         },
+        high_risk_actions=(),
     )
 
     assert result.outcome is CycleOutcome.CONSUMED
@@ -1057,3 +1071,62 @@ def test_service_bearing_step_dispatches_through_real_gate_chain_when_permitted(
     assert step_result["result"]["action"] == "restart"
     assert step_result["result"]["service"] == "widget-svc"
     assert step_result["result"]["returncode"] == 0
+
+
+def test_malformed_handoff_is_terminal(rt, env, tmp_path):
+    simulate_hardened_preflight(rt)
+    ledger = DecisionLedger(_decision_ledger_path(env))
+    cs = CampaignStateStore(_campaign_state_path(env))
+    try:
+        _claim(ledger, "O1")
+        objectives_path = _objectives_file(tmp_path, [{"objective_id": "O1", "eligible": True}])
+        key = resource_key_for("O1")
+        generation = cs.create(key, AVAILABLE, {})
+        cs.transition(key, generation, AVAILABLE, ACTIVE, {
+            "mission_id": new_id(EntityType.MISSION), "plan_id": "plan:test",
+            "steps": [{"action": "recon"}, "not an object"],
+        })
+        report = run_continuous_cycle(
+            rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
+            high_risk_actions=(), max_cycles=2,
+        )
+        assert report.stopped is True
+        assert len(report.cycles) == 1
+        result = report.cycles[0]
+        assert result.outcome is CycleOutcome.MALFORMED_HANDOFF
+        assert "step 1 is not an object" in result.reason
+        assert result.step_results == ()
+    finally:
+        cs.close()
+        ledger.close()
+
+
+@pytest.mark.parametrize("driver", [run_one_continuous_cycle, run_continuous_cycle])
+def test_high_risk_actions_cannot_be_omitted(driver, rt, env):
+    with pytest.raises(TypeError, match="required keyword-only argument: 'high_risk_actions'"):
+        driver(rt, None, None, "O1", "unused.json", _envelope("O1"), {"hostA": True})
+
+
+def test_explicit_high_risk_actions_enforces_three_step_cap(rt, env, tmp_path):
+    simulate_hardened_preflight(rt)
+    ledger = DecisionLedger(_decision_ledger_path(env))
+    cs = CampaignStateStore(_campaign_state_path(env))
+    try:
+        _claim(ledger, "O1")
+        objectives_path = _objectives_file(tmp_path, [{"objective_id": "O1", "eligible": True}])
+        key = resource_key_for("O1")
+        generation = cs.create(key, AVAILABLE, {})
+        cs.transition(key, generation, AVAILABLE, ACTIVE, {
+            "mission_id": new_id(EntityType.MISSION), "plan_id": "plan:test",
+            "steps": [{"step_id": f"s{i}", "action": "recon"} for i in range(4)],
+        })
+        result = run_one_continuous_cycle(
+            rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
+            high_risk_actions={"recon"},
+        )
+        assert result.outcome is CycleOutcome.PLAN_REJECTED
+        assert "4 high-risk steps, budget is 3" in result.reason
+        assert result.step_results == ()
+    finally:
+        cs.close()
+        ledger.close()

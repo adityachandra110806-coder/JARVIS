@@ -256,7 +256,8 @@ KNOWN_FILENAMES: Set[str] = {
     RECOVERY_GUARD_FILENAME,
     RECOVERY_AUTHORIZER_STATE_FILENAME,
     RECOVERY_CLAIM_STATE_FILENAME,
-    "jarvis_safety.db",           # core/safety.py, core/autonomy.py defaults
+    "jarvis_safety.db",           # core/safety.py default; core/autonomy.py constructor default (bootstrap explicitly passes jarvis_autonomy.db)
+    "jarvis_autonomy.db",         # core/bootstrap.py JARVIS_AUTONOMY_DB default
     "jarvis_audit.db",            # core/audit_log.py default
     "jarvis_audit.db.checkpoint",
     "jarvis_audit.db.checkpoint.lock",
