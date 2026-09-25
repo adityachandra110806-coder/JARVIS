@@ -134,15 +134,18 @@ rules it runs under:**
 
 ```bash
 cd /srv/jarvis/app
+# Keep these lists in sync with security/scope_guard.py FORBIDDEN_RELATIVE.
 for f in core/safety.py core/autonomy.py core/identity.py core/audit_log.py \
-         core/bootstrap.py core/recovery_authorization.py \
-         security/scope_guard.py security/path_containment.py pytest.ini; do
+         core/bootstrap.py core/recovery_authorization.py core/mission_runner.py \
+         security/trust_engine.py security/permissions.py \
+         security/scope_guard.py security/path_containment.py; do
   [ -f "$f" ] && sudo chown root:root "$f" && sudo chmod 644 "$f"
 done
 
 # Config files, if your repo has them
 for f in configs/permissions.yaml configs/risk_tiers.yaml configs/services.yaml \
-         agents/registry.py tools/registry.py; do
+         configs/objectives.json pytest.ini \
+         agents/registry.py core/tool_registry.py security/protected_state_registry.py; do
   [ -f "$f" ] && sudo chown root:root "$f" && sudo chmod 644 "$f"
 done
 
