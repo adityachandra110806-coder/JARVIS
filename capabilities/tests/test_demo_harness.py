@@ -265,6 +265,35 @@ def test_describe_image_and_analyze_video_steps_produce_real_audit_rows():
         ).fetchall()
         phases = [r[0] for r in rows]
         assert "intent" in phases and "authorization" in phases and "outcome" in phases
+
+        video_path = os.path.join(rt.workspace, "audit_probe.mp4")
+        synthesize_test_video(video_path, n_frames=10)
+        video_steps = [{
+            "action": "analyze_video",
+            "risk_tier": 1,
+            "description": "video audit evidence probe",
+            "side_effect_free": True,
+            "args": {"path": "audit_probe.mp4"},
+        }]
+        video_report = run_project(rt, video_steps)
+        video_outcome = video_report.outcomes[0]
+        assert video_outcome.status.value == "dispatched", video_outcome
+        assert video_outcome.correlation_id != outcome.correlation_id
+        video_rows = rt.audit.conn.execute(
+            "SELECT phase, decision, tool FROM audit_log "
+            "WHERE correlation_id = ? ORDER BY seq",
+            (video_outcome.correlation_id,),
+        ).fetchall()
+        # StepOutcome has no action field; its intent row records the tool.
+        assert [r[2] for r in video_rows if r[0] == "intent"] == [
+            "analyze_video"
+        ], video_rows
+        assert [r[1] for r in video_rows if r[0] == "authorization"] == [
+            "allow"
+        ], video_rows
+        assert [r[1] for r in video_rows if r[0] == "outcome"] == [
+            "ok"
+        ], video_rows
     finally:
         try:
             rt.audit.close()
