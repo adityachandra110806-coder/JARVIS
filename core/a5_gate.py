@@ -283,20 +283,25 @@ def evaluate_cycle(
 
 
 def resume_after_restart(cs: CampaignStateStore, objective_id: str) -> int:
-    """The sole exception Section 11 permits to 'never a separately-timed
-    current_streak() call': immediately after process restart, before this
-    process's first new `evaluate_cycle()` call has recorded a result, this
-    reconstructs the streak inherited from the last durably committed
-    cycle. The caller may treat the returned value as carrying the same
-    authority for evaluating the persists condition for that already-
-    recorded cycle as `evaluate_cycle()`'s own return value would have --
-    both read the identical durable fact, before any further write from
-    this process occurs.
+    """Return the recorded streak via `current_streak()` after a restart.
+
+    Implemented but unwired: no production caller currently invokes this
+    function. It performs no state restoration and does not independently
+    authorize any action. `evaluate_cycle()`'s per-cycle fresh
+    re-verification and re-evaluation are the actual, sufficient mechanism
+    after a restart.
+
+    Section 11 permits A5 to reconstruct the prior streak after restart;
+    it does not require it. Immediately after restart, A5 may read
+    `current_streak()` once, before this process's first new cycle records
+    a result, to evaluate the persists condition for the last durably
+    committed cycle.
 
     Deliberately a separate function, never called from inside
-    `evaluate_cycle()`: once this process's own `evaluate_cycle()` has
-    recorded a result, that call's return value -- not a further call to
-    this function -- again becomes the sole authoritative source, exactly
-    as Section 11 requires.
+    `evaluate_cycle()`: once this process's own cycle records a result,
+    that cycle's `record_eligibility_result()` return value is the sole
+    authoritative streak for its persists determination. A separately-timed
+    `current_streak()` read could observe another writer's intervening
+    update and must not be used inside the cycle.
     """
     return current_streak(cs, objective_id)
