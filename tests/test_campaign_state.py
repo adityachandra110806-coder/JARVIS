@@ -6,7 +6,6 @@ methodology (tests/test_a1_objective_selection.py).
 """
 from __future__ import annotations
 
-import json
 import sqlite3
 import threading
 

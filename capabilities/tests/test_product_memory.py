@@ -1,6 +1,5 @@
 import subprocess
 import sys
-import textwrap
 
 from capabilities.product_memory import ProductMemory
 

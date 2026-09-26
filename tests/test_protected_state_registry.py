@@ -15,7 +15,6 @@ design (campaigns/T1-remediation/G0-design.md) was built against:
 
 import os
 
-import pytest
 
 from core.mission_runner import LEDGER_FILENAME, RECOVERY_GUARD_FILENAME
 from core.persistent_recovery_authorizer import RECOVERY_AUTHORIZER_STATE_FILENAME

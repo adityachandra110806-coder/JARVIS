@@ -6,7 +6,6 @@ deliberately not mocked, since the whole point of demo_harness.py is to be
 a real, non-mocked execution path.
 """
 
-import glob
 import os
 import shutil
 import tempfile

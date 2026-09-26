@@ -22,11 +22,10 @@ import time
 import pytest
 
 from core.campaign_state import CampaignStateStore
-from infrastructure.guards import BreakerState, GuardPolicy, ProbeOutcome, RecoveryReservationStore
+from infrastructure.guards import GuardPolicy, ProbeOutcome, RecoveryReservationStore
 from infrastructure.persistent_guards import (
     ClaimReconciled,
     PersistentRecoveryGuard,
-    ReconciliationSweepStale,
     _scan_claim_rows,
     reconcile_service,
     write_heartbeat,

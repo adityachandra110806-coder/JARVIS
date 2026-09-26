@@ -21,7 +21,6 @@ import sys
 import threading
 from pathlib import Path
 
-import pytest
 
 from core.a5_gate import (
     A5GateVerdict,

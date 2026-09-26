@@ -10,7 +10,6 @@ this campaign's own G1-review-v2.md validated for this exact protocol.
 """
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
