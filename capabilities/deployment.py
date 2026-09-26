@@ -47,10 +47,6 @@ HTTPServer(("127.0.0.1", PORT), Health).serve_forever()
 '''
 
 
-class DeploymentError(RuntimeError):
-    pass
-
-
 def build_artifact(artifact_dir: str) -> str:
     """The 'build' step: place a real, standalone deployable script on
     disk. Returns its path."""
