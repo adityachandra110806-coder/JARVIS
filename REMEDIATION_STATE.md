@@ -2,6 +2,13 @@
 
 Continuity/resume artifact for the JARVIS Remediation Campaign.
 
+> **STALE CHECKPOINT NOTICE (added 2026-09-26, Human-Principal-authorized scope):**
+> the checkpoint below (2026-09-16) is **historical** — not the current resume point.
+> Its "Exact next resumable action" (start the Option G+B controller-service G0) is
+> **superseded**: that G0 was written, reviewed, and is **held under HANDOVER.md SS183**
+> pending a bounded external security review. The live continuity record is
+> HANDOVER.md (SS242 onward). Resume from there. Nothing below has been edited.
+
 ## CURRENT CHECKPOINT — 2026-09-16, JARVIS A5 FINALIZATION CAMPAIGN ORDER, P1 confirmed CLOSED / P2 WAITING_FOR_COUNCIL (credits) / P3 in progress (supersedes everything below)
 
 **Current campaign:** JARVIS A5 FINALIZATION CAMPAIGN ORDER (issued 2026-09-16 by the operator).
