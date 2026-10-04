@@ -1,5 +1,8 @@
 # JARVIS — HARDWARE RUNBOOK (Stage 1 validation)
 
+> **DEPLOYMENT BLOCKED — F-093/F-094.** This procedure is unaccepted.
+> It confers no deployment or activation authority.
+
 Follow top to bottom. Do not skip ahead. Each stage has a **STOP** condition —
 if it fails, fix it before the next stage.
 
