@@ -1,0 +1,40 @@
+PROVENANCE NOTE (added per Council ruling SS179): this file is a manually-authored transcription
+of the actual terminal output, not a redirected verbatim capture, and includes explanatory
+annotation not present in the original run's own stdout. Council's SS179 ruling explicitly flagged
+this. The recorded PID, start-time, and the exact polkit error string are not disputed by SS179's
+review -- but per Council ruling SS181, this is not independent authentication of these values or
+proof of exact correspondence to one particular script revision; this log remains a historical,
+annotated artifact, not a verified raw capture. Separately, only the
+file's status as a byte-exact transcript is corrected. Separately, per SS179: this script does not
+record the UID it ran as, so the report's earlier claim that registration "succeeded as an ordinary
+non-root user" is NOT independently supported by this log or the script and has been withdrawn from
+the report accordingly.
+
+Environment: WSL2 Ubuntu 26.04, real installed polkitd 127-2ubuntu1, real system D-Bus.
+             Disposable isolated dev environment, not the JARVIS host. Run 2026-09-17.
+Command: python3 pkg3_polkit_registration_experiment.py
+
+=== Package (Finding 3): polkit agent registration experiment ===
+Subject under test: unix-process pid=3988, start-time=3843336 (this script's own PID)
+Talking to REAL polkitd over the system bus (test-only instance in this isolated WSL2 environment)
+
+--- Attempt 1: register a (fake, unreachable) agent for this Subject ---
+  Registration 1: SUCCEEDED
+
+--- Attempt 2: register a SECOND (different object path) agent for the SAME Subject ---
+  Registration 2 (same Subject, different path): REJECTED -- g-io-error-quark: GDBus.Error:org.freedesktop.PolicyKit1.Error.Failed: An authentication agent already exists for the given subject (36)
+
+=== RESULT ===
+CONFIRMED (real polkitd, not documentation alone): a SECOND registration attempt
+for the SAME Subject is REJECTED while the first remains active. This is the exact,
+load-bearing property the design document's finding-3 correction depends on --
+now experimentally observed against a real, running polkitd, not merely asserted
+from reading source code.
+
+--- Cleanup: unregistering both attempted agents ---
+  (cleanup) UnregisterAuthenticationAgent failed: g-io-error-quark: GDBus.Error:org.freedesktop.PolicyKit1.Error.Failed: No such agent registered (36)
+  (Note: this cleanup failure is for the SECOND, never-successfully-registered agent path,
+   and is expected/harmless -- the first, real registration was successfully unregistered
+   silently, since call_unregister() only prints on failure.)
+
+Exit code: 0

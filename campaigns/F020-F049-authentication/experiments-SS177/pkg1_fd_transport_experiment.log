@@ -1,0 +1,39 @@
+PROVENANCE NOTE (added per Council ruling SS179): this file is a manually-authored transcription
+of the actual terminal output from the run described below, not a redirected/piped verbatim
+capture (e.g. `python3 script.py > this.log 2>&1`). The values, error text, and pass/fail results
+recorded here were copied faithfully from that run, but line-wrapping and minor formatting differ
+from the original terminal output, and this header itself was not part of it. Council's SS179
+ruling flagged this same-class provenance gap across all four experiment logs; disclosed here
+explicitly per its instruction, rather than silently treating this file as a complete transcript.
+The underlying observations (index/fd values, the exact polkit error string, timing figures) are
+not disputed by SS179's review of them -- but per Council ruling SS181: this is not
+independent authentication of these manually-transcribed values, nor proof of their exact
+correspondence to one particular revision of the script. This log is preserved as a historical,
+annotated artifact, not upgraded to the status of a verified raw capture.
+
+Environment: WSL2 Ubuntu 26.04 (Resolute Raccoon), kernel 6.18.33.2-microsoft-standard-WSL2,
+             disposable isolated dev environment, not the JARVIS host. Run 2026-09-17.
+Command: python3 pkg1_fd_transport_experiment.py
+
+Sender's LOCAL file descriptor number for the synthetic pidfd stand-in: 4
+Gio.UnixFDList.append() returned index: 0  (local fd number was 4 -- DIFFERENT)
+
+=== RESULTS ===
+  received_index: 0
+  claimed_local_fd_number: 4
+  recovered_fd_via_correct_index: 17
+  recovered_fd_stat: (73, 121)
+  wrong_lookup_using_raw_local_fd_number: -1
+
+PASS: using Gio.UnixFDList.append()'s RETURNED INDEX as the GVariant handle value,
+      the receiver correctly recovers a working duplicate of the original descriptor
+      (confirmed identical device/inode via fstat) across a REAL D-Bus message transport.
+
+CONFIRMS Council's exact finding: the local fd number and the transported index are
+DIFFERENT numbers. A receiver naively treating the local fd number as the index would
+  incorrectly recover fd=-1 (a different, likely-invalid slot) instead of the correct descriptor.
+      This is exactly the bug the design document's finding-1 correction had NOT specified
+      how to avoid -- now settled: always use the index returned by GUnixFDList.append(),
+      never the sender's own local fd number, as the GVariant handle value.
+
+Exit code: 0 (all assertions passed)

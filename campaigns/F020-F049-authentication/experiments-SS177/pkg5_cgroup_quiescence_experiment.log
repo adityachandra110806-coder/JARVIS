@@ -1,0 +1,59 @@
+PROVENANCE NOTE (updated per Council ruling SS181 -- the prior version of this note, added per
+SS179, claimed to disclose "identified omissions" but did not actually name any; corrected here to
+name them explicitly): this file is a manually-authored transcription of the actual terminal
+output, not a redirected verbatim capture. Specific, disclosed differences from the real run's
+actual stdout: (1) the full cgroup path is abbreviated in some lines below (shown as "...");
+(2) the PID list, which the real `cat cgroup.procs` output one-per-line, is reformatted into a
+single bracketed comma list; (3) Test A's confirmation OMITS the real run's trailing clause "even
+though the parent scope itself still shows its own resident process(es)"; (4) Test C's confirmation
+OMITS the real run's trailing clause "-- correct semantics for migration quiescence (the consumer's
+own process, plus any dispatched descendants, must ALL be gone before populated reads 0)"; (5) the
+final "=== EXPERIMENT COMPLETE ===" summary below is substantially shortened from the real run's own
+closing text ("Settles Council's finding-5 requirement: the migration-quiescence check must read
+PARENT_CGROUP/cgroup.events' 'populated' field (recursive, whole-subtree), never a bare read of
+PARENT_CGROUP/cgroup.procs (single-level, misses nested/pre-existing descendants) -- both facts now
+experimentally observed, not merely cited from docs."). None of these five differences change the
+recorded numeric/boolean values (PIDs, `populated` readings) that the report's corrected claims
+depend on. **More importantly, per SS179: the experiment's own "populated" result below does
+NOT establish recursive population detection, and the report's earlier "Satisfied -- experimentally
+observed" classification for this claim has been WITHDRAWN.** The observing script re-exec'd itself
+into the parent scope via `systemd-run --user --scope`, so it remained a live, resident process in
+the parent cgroup for the entire experiment -- `populated=1` was therefore expected regardless of
+whether the nested child had a live descendant or not (the observer contaminated its own
+measurement). The experiment never observed an empty parent containing only a live nested
+descendant, nor a verified whole-subtree transition to 0. This is a defect in the experiment's own
+design, not evidence that `cgroup.events` has incorrect semantics -- see the corrected report for
+what a genuinely discriminating version of this experiment would require.
+
+Environment: WSL2 Ubuntu 26.04, real cgroup v2 (nsdelegate), real systemd 259 user session.
+             Fully unprivileged -- no sudo/root used anywhere in this experiment, confined
+             to the caller's own delegated user-systemd cgroup slice. Disposable isolated
+             dev environment, not the JARVIS host. Run 2026-09-17.
+Command: bash pkg5_cgroup_quiescence_experiment.sh
+
+Running as unit: g0pkg5-3912.scope; invocation ID: 3c32823f74ac4cad8a7a35ac9fa2ca06
+Created nested child cgroup: /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/g0pkg5-3912.scope/child
+Worker PID 3916 moved into nested child cgroup: .../g0pkg5-3912.scope/child
+
+--- Test A: does the PARENT's own cgroup.procs (non-recursive) show the worker? ---
+PARENT's cgroup.procs currently lists PIDs: [3912, 3919, 3920] (this script's own PID and
+  the systemd-run wrapper; does NOT include worker PID 3916)
+CONFIRMED: worker PID 3916 does NOT appear in the parent's own cgroup.procs.
+CONFIRMS Council's exact finding: checking only the parent's own cgroup.procs
+         does NOT prove the subtree is empty -- a live, nested descendant worker
+         is completely invisible to a check of that one file.
+
+--- Test B: does cgroup.events' 'populated' field correctly, recursively detect it? ---
+PARENT's cgroup.events populated = 1 (expect 1 -- recursive descendant is live)
+CONFIRMS: cgroup.events' populated field DOES correctly report recursive occupancy
+          where a single cgroup.procs check misses it entirely.
+
+--- Test C: after the nested worker exits, but this script (also inside the parent scope)
+    is still running, does populated correctly stay 1 (whole-subtree tracking)? ---
+PARENT's cgroup.events populated with worker dead, this script still running = 1 (expect 1)
+CONFIRMS: populated tracks the ENTIRE subtree, not merely the nested child.
+
+=== EXPERIMENT COMPLETE ===
+Both facts now experimentally observed, not merely cited from documentation.
+
+Exit code: 0

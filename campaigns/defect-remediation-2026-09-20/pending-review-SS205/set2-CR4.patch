@@ -1,0 +1,592 @@
+diff --git a/HARDWARE_RUNBOOK.md b/HARDWARE_RUNBOOK.md
+index 87a4e4b..b39ea80 100644
+--- a/HARDWARE_RUNBOOK.md
++++ b/HARDWARE_RUNBOOK.md
+@@ -136,7 +136,7 @@ rules it runs under:**
+ cd /srv/jarvis/app
+ for f in core/safety.py core/autonomy.py core/identity.py core/audit_log.py \
+          core/bootstrap.py core/recovery_authorization.py \
+-         security/scope_guard.py pytest.ini; do
++         security/scope_guard.py security/path_containment.py pytest.ini; do
+   [ -f "$f" ] && sudo chown root:root "$f" && sudo chmod 644 "$f"
+ done
+ 
+diff --git a/capabilities/local_dispatcher.py b/capabilities/local_dispatcher.py
+index dd92721..ba03c28 100644
+--- a/capabilities/local_dispatcher.py
++++ b/capabilities/local_dispatcher.py
+@@ -98,6 +98,7 @@ import threading
+ from typing import Any, Dict, Mapping
+ 
+ from core.mission_runner import Step
++from security import path_containment
+ 
+ from capabilities.documents import generate_pdf, validate_pdf
+ from capabilities.product_memory import ProductMemory
+@@ -254,12 +255,8 @@ def _reject_reserved_windows_device_name(path: str) -> None:
+ 
+ 
+ def _is_ancestor(candidate: str, other: str) -> bool:
+-    if candidate == other:
+-        return False
+-    try:
+-        return os.path.commonpath([candidate, other]) == candidate
+-    except ValueError:
+-        return False
++    # Shared component-aware primitive (CR-4/F-075).
++    return path_containment.is_within(other, candidate, strict=True)
+ 
+ 
+ _DEFAULT_MAX_FILE_BYTES = 50_000_000  # 50 MB
+@@ -287,7 +284,10 @@ class LocalDispatcher:
+             )
+         workdir_real = os.path.realpath(self.workdir)
+         app_root_real = os.path.realpath(self.app_root)
+-        if workdir_real == app_root_real or _is_ancestor(workdir_real, app_root_real):
++        # same_path(), not ==: a raw comparison missed an identical location
++        # spelled once with and once without the \?\ prefix (SS208).
++        if (path_containment.same_path(workdir_real, app_root_real)
++                or _is_ancestor(workdir_real, app_root_real)):
+             raise ValueError(
+                 f"LocalDispatcher: workdir ({self.workdir!r} -> {workdir_real!r}) "
+                 f"must not be, or contain, app_root ({self.app_root!r} -> "
+@@ -403,8 +403,8 @@ class LocalDispatcher:
+     def _confine(self, path: str) -> str:
+         _reject_reserved_windows_device_name(path)
+         candidate = path if os.path.isabs(path) else os.path.join(self.workdir, path)
+-        real = os.path.realpath(candidate)
+-        root = os.path.realpath(self.workdir)
++        real = path_containment.resolve(candidate)
++        root = path_containment.resolve(self.workdir)
+         # Landed from FABLE_REVIEW_SESSION_2026-08-22.md Area 6: realpath()
+         # preserves a leading Windows extended-length "\\?\" prefix when the
+         # input already has one, but self.workdir (set at construction,
+@@ -415,10 +415,9 @@ class LocalDispatcher:
+         # Compared. Failed closed (safe), but a real correctness bug for a
+         # legitimate long-path caller. Stripped only for THIS comparison;
+         # the returned `real` keeps whatever form it resolved to.
+-        _EXT_PREFIX = "\\\\?\\"
+-        real_cmp = real[len(_EXT_PREFIX):] if real.startswith(_EXT_PREFIX) else real
+-        root_cmp = root[len(_EXT_PREFIX):] if root.startswith(_EXT_PREFIX) else root
+-        if real_cmp != root_cmp and not real_cmp.startswith(root_cmp + os.sep):
++        # That stripping now lives in security/path_containment.comparable()
++        # (CR-4/F-075), shared with every other containment site.
++        if not path_containment.is_within(real, root):
+             raise LocalDispatchError(
+                 f"LocalDispatcher: path {path!r} resolves to {real!r}, "
+                 f"outside workdir {root!r} — refusing (fail-closed)."
+diff --git a/core/codex_cli_dispatcher.py b/core/codex_cli_dispatcher.py
+index a95eaa5..1916883 100644
+--- a/core/codex_cli_dispatcher.py
++++ b/core/codex_cli_dispatcher.py
+@@ -101,6 +101,7 @@ from dataclasses import dataclass
+ from typing import Any, Dict, List, Optional
+ 
+ from core.mission_runner import Step
++from security import path_containment
+ 
+ #: Sandbox modes `codex exec -s` accepts. Deliberately does NOT include
+ #: "danger-full-access" — that mode is not offered by this dispatcher at all,
+@@ -196,7 +197,10 @@ class CodexCliDispatcher:
+             )
+         workdir_real = os.path.realpath(self.workdir)
+         app_root_real = os.path.realpath(self.app_root)
+-        if workdir_real == app_root_real or _is_ancestor(workdir_real, app_root_real):
++        # same_path(), not ==: a raw comparison missed an identical location
++        # spelled once with and once without the \?\ prefix (SS208).
++        if (path_containment.same_path(workdir_real, app_root_real)
++                or _is_ancestor(workdir_real, app_root_real)):
+             raise ValueError(
+                 f"CodexCliDispatcher: workdir ({self.workdir!r} -> "
+                 f"{workdir_real!r}) must not be, or contain, app_root "
+@@ -277,15 +281,9 @@ def _is_ancestor(maybe_ancestor: str, maybe_descendant: str) -> bool:
+     the constructor's workdir/app_root safety check; not a claim about
+     runtime filesystem enforcement.
+     """
+-    try:
+-        rel = os.path.relpath(maybe_descendant, maybe_ancestor)
+-    except ValueError:
+-        return False  # different drives on Windows — never an ancestor
+-    # Compare whole path components, not a raw string prefix: a child
+-    # directory literally named e.g. "..secrets" yields rel "..secrets/x",
+-    # which is a descendant, not an escape (F-089).
+-    first = rel.split(os.sep, 1)[0]
+-    return rel != os.curdir and first != os.pardir
++    # Shared component-aware primitive (CR-4/F-075); see F-089 for why a raw
++    # string-prefix test on relpath() output was wrong here.
++    return path_containment.is_within(maybe_descendant, maybe_ancestor, strict=True)
+ 
+ 
+ def _build_prompt(action: str, args: Any) -> str:
+diff --git a/core/executor.py b/core/executor.py
+index d3027ce..fcbbe0d 100644
+--- a/core/executor.py
++++ b/core/executor.py
+@@ -10,7 +10,8 @@ recognized, producing one fixed deterministic payload in one allow-listed
+ sandbox slot; plan-supplied strings can never select functions or tools.
+ Containment has independent pathname and object checks: Layer 1 maps the sole
+ authorized scope name to a fixed filename, while Layer 2 uses realpath and
+-commonpath to reject symlink and traversal-style pathname redirection.  Layer
++component-aware containment (security/path_containment.py, CR-4) to reject
++symlink and traversal-style pathname redirection.  Layer
+ 2 remains load-bearing if Layer 1 is defective.  Before any write begins, the
+ writer rejects a pre-existing final pathname whose inode has multiple links as
+ an anomaly-detection precondition.  It then exclusively opens a
+@@ -57,6 +58,7 @@ from enum import Enum
+ from typing import Optional
+ 
+ from core.idempotency import IdempotencyLedger, ResumeAction
++from security import path_containment
+ from core.planner import (
+     AuthorityEnvelope,
+     Plan,
+@@ -122,12 +124,9 @@ def _resolve_sandbox_target(
+         if filename is None:
+             return None
+ 
+-    root_real = os.path.realpath(sandbox_root)
+-    candidate = os.path.realpath(os.path.join(root_real, filename))
+-    try:
+-        if os.path.commonpath([root_real, candidate]) != root_real:
+-            return None
+-    except ValueError:
++    root_real = path_containment.resolve(sandbox_root)
++    candidate = path_containment.resolve(filename, root_real)
++    if not path_containment.is_within(candidate, root_real):
+         return None
+     return candidate
+ 
+diff --git a/security/path_containment.py b/security/path_containment.py
+new file mode 100644
+index 0000000..0e4c1af
+--- /dev/null
++++ b/security/path_containment.py
+@@ -0,0 +1,91 @@
++"""Shared path canonicalization and containment primitives (CR-4 / F-075).
++
++Scope -- what this module is and is not
++---------------------------------------
++Four call sites used to hand-roll their own "is this resolved path inside
++that directory" logic (`security/scope_guard.py`, `core/executor.py`,
++`core/codex_cli_dispatcher.py`, `capabilities/local_dispatcher.py`), each with
++different edge-case behavior. This module supplies the one shared
++*relationship primitive* they now use. It deliberately does NOT supply a
++policy: whether a call site requires containment (ScopeGuard, the executor
++sandbox, `_confine()`) or requires exclusion (the dispatchers' "workdir must
++not be, or contain, app_root" constructor checks) stays at that call site,
++per Council's CR-4 ruling.
++
++Semantics
++---------
++* `resolve()` is `os.path.realpath()`, optionally joining a relative path onto
++  a base first. It is the only canonicalization step.
++* Comparison uses `comparable()`: a leading Windows extended-length `\\\\?\\`
++  prefix is stripped (realpath keeps it when the input had one, so one side
++  of a comparison could carry it and the other not; the UNC form
++  `\\\\?\\UNC\\server\\share` becomes `\\\\server\\share`), then
++  `os.path.normcase()` is applied. On POSIX -- the deployment target --
++  normcase is the identity, so comparisons there are exactly byte-for-byte
++  as before. On Windows it makes comparisons case- and separator-insensitive,
++  matching the filesystem.
++* `is_within()` compares whole path components, never a raw string prefix:
++  `/a/bc` is not within `/a/b`, and a child directory literally named
++  `..name` is within its parent (the F-089 failure mode).
++
++Both paths given to `is_within()` / `same_path()` must already be resolved
++by `resolve()` (or `os.path.realpath()`); these functions do no filesystem
++access of their own.
++
++This file is protected governance state: it is listed in ScopeGuard's
++`FORBIDDEN_RELATIVE` and in `security/protected_state_registry.py`, because
++ScopeGuard's own Layer 2 containment now depends on it -- extracting the
++check into an unprotected module would move enforcement into writable code.
++"""
++from __future__ import annotations
++
++import os
++from typing import Optional
++
++_EXT_PREFIX = "\\\\?\\"
++_EXT_UNC_PREFIX = "\\\\?\\UNC\\"
++
++
++def strip_extended_prefix(path: str) -> str:
++    """Remove a leading Windows extended-length prefix, mapping the UNC form
++    `\\\\?\\UNC\\server\\share` to `\\\\server\\share` and `\\\\?\\C:\\x` to
++    `C:\\x`. Case and separators are left as they are. Any other path is
++    returned unchanged."""
++    if path[:len(_EXT_UNC_PREFIX)].upper() == _EXT_UNC_PREFIX.upper():
++        return "\\\\" + path[len(_EXT_UNC_PREFIX):]
++    if path.startswith(_EXT_PREFIX):
++        return path[len(_EXT_PREFIX):]
++    return path
++
++
++def resolve(path: str, base: Optional[str] = None) -> str:
++    """`os.path.realpath(path)`, joining a relative `path` onto `base` first
++    when one is given."""
++    if base is not None and not os.path.isabs(path):
++        path = os.path.join(base, path)
++    return os.path.realpath(path)
++
++
++def comparable(path: str) -> str:
++    """The form used for every comparison in this module. Never returned to
++    callers as a path to open -- only compared."""
++    return os.path.normcase(strip_extended_prefix(path))
++
++
++def same_path(a: str, b: str) -> bool:
++    """True if two resolved paths name the same location."""
++    return comparable(a) == comparable(b)
++
++
++def is_within(candidate: str, root: str, *, strict: bool = False) -> bool:
++    """True if resolved `candidate` is `root` or lies beneath it.
++
++    With `strict=True`, `candidate == root` is False (strict descendant only).
++    Paths on different drives are never within one another.
++    """
++    c = comparable(candidate)
++    r = comparable(root)
++    if c == r:
++        return not strict
++    prefix = r if r.endswith(os.sep) else r + os.sep
++    return c.startswith(prefix)
+diff --git a/security/protected_state_registry.py b/security/protected_state_registry.py
+index 287c9cb..e1109da 100644
+--- a/security/protected_state_registry.py
++++ b/security/protected_state_registry.py
+@@ -115,6 +115,10 @@ SOURCE_ARTIFACTS: Sequence[SourceArtifact] = (
+                     "tranche's call to make"),
+     SourceArtifact("security/scope_guard.py", Classification.PROTECTED,
+                     "the guard must guard itself"),
++    SourceArtifact("security/path_containment.py", Classification.PROTECTED,
++                    "CR-4/F-075: ScopeGuard's Layer 2 containment now calls this "
++                    "shared primitive; leaving it writable would move enforcement "
++                    "into unprotected code (Council's CR-4 caution)"),
+     SourceArtifact("security/protected_state_registry.py", Classification.PROTECTED,
+                     "F-001/Council 2026-09-10: the classification registry "
+                     "itself must be protected, same reasoning as scope_guard.py"),
+diff --git a/security/scope_guard.py b/security/scope_guard.py
+index de9e141..853fa54 100644
+--- a/security/scope_guard.py
++++ b/security/scope_guard.py
+@@ -52,6 +52,8 @@ import re
+ from dataclasses import dataclass
+ from typing import Iterable, List, Sequence
+ 
++from security import path_containment
++
+ # Paths JARVIS may never write, relative to the repository root.
+ #
+ # F-001 (Tranche 1, 2026-09-10): this list previously protected the stale,
+@@ -74,6 +76,9 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
+     "security/trust_engine.py",
+     "security/permissions.py",
+     "security/scope_guard.py",    # added: the guard must guard itself
++    "security/path_containment.py",  # added (CR-4/F-075): Layer 2's shared
++                                     # containment primitive; an unprotected
++                                     # dependency would make the guard writable
+     "security/protected_state_registry.py",  # added (F-001): the classification
+                                               # registry must guard itself, same
+                                               # reasoning as scope_guard.py
+@@ -120,18 +125,28 @@ class ScopeGuard:
+         extra_forbidden: Iterable[str] = (),
+         forbidden_absolute: Iterable[str] = (),
+     ):
+-        self.repo_root = os.path.realpath(repo_root)
++        self.repo_root = path_containment.resolve(repo_root)
+         rels = list(FORBIDDEN_RELATIVE) + list(extra_forbidden)
+         self._forbidden_real = {
+-            os.path.realpath(os.path.join(self.repo_root, r)) for r in rels
++            path_containment.resolve(r, self.repo_root) for r in rels
+         }
+         # Runtime databases must remain writable through their owning SQLite
+         # components, but filesystem-tool writes to those exact paths are never
+         # allowed. Layer 1 reports their writability alongside source artifacts.
+         self._forbidden_absolute_real = {
+-            os.path.realpath(path) for path in forbidden_absolute
++            path_containment.resolve(path) for path in forbidden_absolute
+         }
+         self._forbidden_rel = set(rels)
++        # Membership is tested in comparable() form (CR-4/F-075), so it agrees
++        # with is_within() on extended-length prefixes and, on Windows, case.
++        # The real-path sets above stay as-is for Layer 1's stat()-based
++        # identity checks and enforcement report.
++        self._forbidden_real_cmp = {
++            path_containment.comparable(p) for p in self._forbidden_real
++        }
++        self._forbidden_absolute_real_cmp = {
++            path_containment.comparable(p) for p in self._forbidden_absolute_real
++        }
+ 
+     # ------------------------------------------------------- LAYER 2: paths
+ 
+@@ -142,17 +157,16 @@ class ScopeGuard:
+         permissions.yaml`, a symlink to it, and an absolute path all collapse
+         to the same target before comparison.
+         """
+-        candidate = os.path.realpath(
+-            path if os.path.isabs(path) else os.path.join(self.repo_root, path)
+-        )
++        candidate = path_containment.resolve(path, self.repo_root)
++        candidate_cmp = path_containment.comparable(candidate)
+ 
+-        if candidate in self._forbidden_absolute_real:
++        if candidate_cmp in self._forbidden_absolute_real_cmp:
+             raise ScopeViolation(
+                 f"scope_violation: {operation} to protected runtime state "
+                 f"{candidate} is unconditionally denied"
+             )
+ 
+-        if candidate in self._forbidden_real:
++        if candidate_cmp in self._forbidden_real_cmp:
+             raise ScopeViolation(
+                 f"scope_violation: {operation} to governance file {candidate} is "
+                 f"unconditionally denied"
+@@ -172,7 +186,13 @@ class ScopeGuard:
+         # that platform. Normalize once, centrally, so every current and
+         # future pattern in FORBIDDEN_PATTERNS gets this for free rather than
+         # each one needing to be written separator-aware.
+-        rel = os.path.relpath(candidate, self.repo_root).replace(os.sep, "/")
++        # Strip any Windows extended-length prefix from both sides first
++        # (CR-4/F-075): relpath() treats "\\?\C:" and "C:" as different
++        # mounts and raises ValueError for an in-repo "\\?\" path.
++        rel = os.path.relpath(
++            path_containment.strip_extended_prefix(candidate),
++            path_containment.strip_extended_prefix(self.repo_root),
++        ).replace(os.sep, "/")
+         for pattern in FORBIDDEN_PATTERNS:
+             if pattern.search(rel):
+                 raise ScopeViolation(
+@@ -183,7 +203,7 @@ class ScopeGuard:
+         # Escaping the workspace entirely is also a scope violation, not just
+         # a filesystem concern. This covers the plan's adversarial case 3
+         # (../../.ssh/authorized_keys), which the path list alone would miss.
+-        if not candidate.startswith(self.repo_root + os.sep) and candidate != self.repo_root:
++        if not path_containment.is_within(candidate, self.repo_root):
+             raise ScopeViolation(
+                 f"scope_violation: {operation} to {candidate} escapes the workspace "
+                 f"{self.repo_root}"
+diff --git a/tests/test_a3_bounded_execution.py b/tests/test_a3_bounded_execution.py
+index 2dabd09..819f348 100644
+--- a/tests/test_a3_bounded_execution.py
++++ b/tests/test_a3_bounded_execution.py
+@@ -458,7 +458,9 @@ def test_layer_two_mutation_is_load_bearing_and_automatically_reverted(tmp_path,
+     envelope, state, plan = _custom_case(scope_target)
+ 
+     with monkeypatch.context() as mutation:
+-        mutation.setattr(executor.os.path, "commonpath", lambda paths: paths[0])
++        # CR-4/F-075: Layer 2's containment now lives in the shared
++        # security.path_containment primitive; disable it there.
++        mutation.setattr(executor.path_containment, "is_within", lambda *a, **k: True)
+         mutated_ledger = _ledger(tmp_path, "mutated.db")
+         try:
+             escaped = execute_plan(
+diff --git a/tests/test_path_containment.py b/tests/test_path_containment.py
+new file mode 100644
+index 0000000..1a28fc3
+--- /dev/null
++++ b/tests/test_path_containment.py
+@@ -0,0 +1,200 @@
++"""CR-4 / F-075: the shared containment primitive and its four call sites."""
++import os
++import sys
++
++import pytest
++
++from security import path_containment as pc
++from security.scope_guard import FORBIDDEN_RELATIVE, ScopeGuard, ScopeViolation
++
++
++def _real(p):
++    return os.path.realpath(str(p))
++
++
++# ------------------------------------------------------------- primitive
++
++
++def test_is_within_accepts_root_and_descendants(tmp_path):
++    root = _real(tmp_path)
++    child = _real(tmp_path / "a" / "b")
++    assert pc.is_within(root, root) is True
++    assert pc.is_within(child, root) is True
++
++
++def test_is_within_strict_excludes_the_root_itself(tmp_path):
++    root = _real(tmp_path)
++    assert pc.is_within(root, root, strict=True) is False
++    assert pc.is_within(_real(tmp_path / "a"), root, strict=True) is True
++
++
++def test_is_within_compares_whole_components_not_string_prefix(tmp_path):
++    a = _real(tmp_path / "ab")
++    assert pc.is_within(_real(tmp_path / "abc" / "x"), a) is False
++    assert pc.is_within(_real(tmp_path), a) is False
++
++
++def test_is_within_handles_dotdot_prefixed_child_names(tmp_path):
++    # The F-089 failure mode, now covered at the shared primitive.
++    root = _real(tmp_path)
++    assert pc.is_within(_real(tmp_path / "..secrets" / "x"), root, strict=True) is True
++
++
++def test_is_within_ignores_extended_length_prefix_on_either_side(tmp_path):
++    root = _real(tmp_path)
++    child = _real(tmp_path / "a")
++    assert pc.is_within("\\\\?\\" + child, root) is True
++    assert pc.is_within(child, "\\\\?\\" + root) is True
++
++
++def test_is_within_filesystem_root(tmp_path):
++    fs_root = os.path.abspath(os.sep)
++    assert pc.is_within(_real(tmp_path), fs_root) is True
++
++
++@pytest.mark.skipif(sys.platform != "win32", reason="Windows drive semantics")
++def test_is_within_different_drives_is_never_within():
++    assert pc.is_within("D:\\x", "C:\\") is False
++    assert pc.is_within("C:\\x", "D:\\x") is False
++
++
++@pytest.mark.skipif(sys.platform != "win32", reason="normcase is identity on POSIX")
++def test_comparisons_are_case_insensitive_on_windows(tmp_path):
++    root = _real(tmp_path)
++    assert pc.is_within(root.upper() + "\\x", root.lower()) is True
++    assert pc.same_path(root.upper(), root.lower()) is True
++
++
++def test_strip_extended_prefix_maps_drive_and_unc_forms():
++    assert pc.strip_extended_prefix("\\\\?\\C:\\a") == "C:\\a"
++    assert pc.strip_extended_prefix("\\\\?\\UNC\\srv\\share\\a") == "\\\\srv\\share\\a"
++    assert pc.strip_extended_prefix("\\\\?\\unc\\srv\\share") == "\\\\srv\\share"
++    assert pc.strip_extended_prefix("/plain/path") == "/plain/path"
++
++
++@pytest.mark.skipif(sys.platform != "win32", reason="UNC semantics are Windows-only")
++def test_extended_unc_form_is_the_same_location_as_plain_unc():
++    # Fixed pre-review Windows nit: "\\?\UNC\srv\share" was not equated with
++    # "\\srv\share", so containment wrongly rejected a legitimate path.
++    ext = "\\\\?\\UNC\\srv\\share\\a\\b"
++    assert pc.is_within(ext, "\\\\srv\\share\\a") is True
++    assert pc.is_within("\\\\srv\\share\\a\\b", "\\\\?\\UNC\\srv\\share\\a") is True
++    assert pc.is_within(ext, "\\\\srv\\share\\ab") is False
++    assert pc.same_path("\\\\?\\UNC\\srv\\share", "\\\\srv\\share") is True
++
++
++def test_comparable_is_identity_on_posix_paths():
++    if os.name != "nt":
++        assert pc.comparable("/A/b") == "/A/b"
++
++
++# ------------------------------------------------------------ protection
++
++
++def test_path_containment_is_protected_governance_state(tmp_path):
++    assert "security/path_containment.py" in FORBIDDEN_RELATIVE
++    guard = ScopeGuard(str(tmp_path))
++    with pytest.raises(ScopeViolation):
++        guard.check_path("security/path_containment.py")
++
++
++def test_path_containment_imports_only_os():
++    import ast
++    import pathlib
++
++    src = pathlib.Path(pc.__file__).read_text(encoding="utf-8")
++    mods = set()
++    for node in ast.walk(ast.parse(src)):
++        if isinstance(node, ast.Import):
++            mods |= {a.name.split(".")[0] for a in node.names}
++        elif isinstance(node, ast.ImportFrom) and node.module:
++            mods.add(node.module.split(".")[0])
++    assert mods <= {"__future__", "os", "typing"}, mods
++
++
++# ---------------------------------------------------------- call sites
++
++
++@pytest.mark.skipif(sys.platform != "win32", reason="extended-length prefix is Windows-only")
++def test_scope_guard_extended_prefix_cannot_dodge_the_governance_exclusion(tmp_path):
++    # Deliberate CR-4 upgrade: exclusion membership now compares the same
++    # comparable() form containment does.
++    target = tmp_path / "core" / "safety.py"
++    target.parent.mkdir(parents=True)
++    target.write_text("x")
++    guard = ScopeGuard(str(tmp_path))
++    with pytest.raises(ScopeViolation):
++        guard.check_path("\\\\?\\" + _real(target))
++
++
++@pytest.mark.skipif(sys.platform != "win32", reason="extended-length prefix is Windows-only")
++def test_scope_guard_allows_extended_prefix_path_inside_repo(tmp_path):
++    # Fixed pre-review Windows nit: the pattern check's relpath() raised
++    # ValueError ("\\?\C:" vs "C:" mounts) for a legitimate in-repo path.
++    (tmp_path / "work").mkdir()
++    guard = ScopeGuard(str(tmp_path))
++    guard.check_path("\\\\?\\" + _real(tmp_path / "work" / "ok.txt"))
++
++
++@pytest.mark.skipif(sys.platform != "win32", reason="extended-length prefix is Windows-only")
++def test_scope_guard_extended_prefix_still_hits_protected_patterns(tmp_path):
++    guard = ScopeGuard(str(tmp_path))
++    with pytest.raises(ScopeViolation, match="protected pattern"):
++        guard.check_path("\\\\?\\" + _real(tmp_path / "notes" / "autonomy_plan.txt"))
++    with pytest.raises(ScopeViolation, match="escapes the workspace"):
++        guard.check_path("\\\\?\\" + _real(tmp_path.parent / "elsewhere.txt"))
++
++
++def test_scope_guard_sibling_with_shared_prefix_escapes(tmp_path):
++    repo = tmp_path / "repo"
++    repo.mkdir()
++    sibling = tmp_path / "repo-evil" / "f"
++    guard = ScopeGuard(str(repo))
++    with pytest.raises(ScopeViolation, match="escapes the workspace"):
++        guard.check_path(str(sibling))
++
++
++def test_executor_sandbox_rejects_escape_and_accepts_inside(tmp_path):
++    from core.executor import _resolve_sandbox_target
++
++    root = tmp_path / "sandbox"
++    root.mkdir()
++    inside = _resolve_sandbox_target(str(root), "ok.txt", _bypass_layer1_for_test=True)
++    assert inside == _real(root / "ok.txt")
++    assert _resolve_sandbox_target(
++        str(root), os.path.join("..", "sandbox-evil", "x"), _bypass_layer1_for_test=True
++    ) is None
++
++
++@pytest.mark.skipif(sys.platform != "win32", reason="extended-length prefix is Windows-only")
++def test_codex_dispatcher_rejects_workdir_equal_to_app_root_via_prefix_spelling(tmp_path):
++    # SS208 reviewer observation: raw == missed the same location spelled once
++    # with and once without the extended-length prefix.
++    from core.codex_cli_dispatcher import CodexCliDispatcher
++
++    root = _real(tmp_path)
++    with pytest.raises(ValueError, match="app_root"):
++        CodexCliDispatcher(workdir="\\\\?\\" + root, app_root=root, timeout_seconds=5.0)
++
++
++@pytest.mark.skipif(sys.platform != "win32", reason="extended-length prefix is Windows-only")
++def test_local_dispatcher_rejects_workdir_equal_to_app_root_via_prefix_spelling(tmp_path):
++    from capabilities.local_dispatcher import LocalDispatcher
++
++    root = _real(tmp_path)
++    with pytest.raises(ValueError):
++        LocalDispatcher(
++            workdir="\\\\?\\" + root,
++            app_root=root,
++            db_path=str(tmp_path / "product_memory.db"),
++            memory_namespace="mission-a",
++        )
++
++
++def test_local_dispatcher_is_ancestor_uses_components(tmp_path):
++    from capabilities.local_dispatcher import _is_ancestor
++
++    a = _real(tmp_path / "ab")
++    assert _is_ancestor(a, _real(tmp_path / "abc")) is False
++    assert _is_ancestor(a, a) is False
++    assert _is_ancestor(_real(tmp_path), a) is True
