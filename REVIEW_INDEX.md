@@ -29,3 +29,9 @@ Full review write-ups: `campaigns/T1-remediation/G1-review-T1-B.md`, `campaigns/
 **Note on implementer role (Human Principal correction, 2026-09-10):** T1-A/T1-B/T1-C were implemented directly by Claude (Director) rather than delegated to Codex (Worker), deviating from the campaign order's intended role split. Per the Human Principal's explicit instruction, subsequent clusters and any rework route implementation through Codex. `/route` was attempted for T1-B-fix but hard-blocked on this dev machine's failed `preflight` (kill_switch/scope_guard both genuinely ADVISORY, not OS-enforced — expected on unhardened Windows; CLAUDE.md's target is Ubuntu 24.04 with root-owned governance files) — `/route`'s own rules forbid any "continue anyway" path around a failed preflight. Per the Human Principal's follow-up choice, Codex is now invoked directly (`codex exec -m gpt-6-astra`) as Worker, bypassing `/route`'s MissionRunner-gated orchestration for this campaign until the environment is hardened or another path is chosen.
 
 A PASS verdict is evidence, not merge authorization (Council ruling, 2026-09-10) — final acceptance remains Council's call.
+
+## Coverage note (2026-10-07, proposal under Council ruling COUNCIL-SUBMISSION-2026-10-07 Q4/N4)
+
+The tables above end at 2026-09-11. Independent reviews after that date (including those behind commits `8beb239`, `998756c`, `1b883e4`,
+`4fae60e`, `e8b24df`, `9dc9370`, `62a52c8`, `dfee0b7`, `1a06c5d`) are recorded in `HANDOVER.md` (SS148 onward) and in review RESULT files in
+the external audit folder, not in this ledger. This ledger is therefore incomplete after 2026-09-11; whether to backfill rows is a Council decision.
