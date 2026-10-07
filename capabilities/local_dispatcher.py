@@ -903,7 +903,7 @@ class LocalDispatcher:
             # external-vs-internal classifier, so two files hardlinked to
             # each other entirely inside workdir are also refused here, not
             # only on write (see the paired tests in
-            # tests/test_local_dispatcher.py).
+            # capabilities/tests/test_local_dispatcher.py).
             try:
                 fd = os.open(target, os.O_RDONLY)
             except OSError as exc:

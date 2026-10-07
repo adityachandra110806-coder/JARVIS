@@ -29,9 +29,12 @@ needed to understand what happened. Those are on a permanent deny list that
 the pre-authorization file cannot override.
 
 Interaction with the rest of H0:
-  * pre-authorization lives in configs/services.yaml, which ScopeGuard puts
+  * pre-authorization comes from JARVIS_AUTORECOVER_SERVICES, set in the
+    root-owned daemon environment and parsed by core/bootstrap.py; it must stay
     beyond JARVIS's write access — otherwise "pre-authorized" means
-    "authorized by whoever asked", which is JARVIS
+    "authorized by whoever asked", which is JARVIS. (configs/services.yaml,
+    named by earlier designs, does not exist; from_config() below has no
+    production caller.)
   * anything not authorized here returns Tier 3, and AutonomyDial places
     Tier 3 outside every autonomy level's unattended set
   * every decision, allow or deny, is meant to be written to the audit log
@@ -109,7 +112,10 @@ class RecoveryAuthorizer:
         radius: Optional[BlastRadius] = None,
         clock: Callable[[], float] = time.time,
     ) -> "RecoveryAuthorizer":
-        """Build from configs/services.yaml entries.
+        """Build from configs/services.yaml-style entries.
+
+        No production caller: production pre-authorization comes from
+        JARVIS_AUTORECOVER_SERVICES via core/bootstrap.py.
 
         A service is pre-authorized only if it carries an explicit
         `auto_recover: true`. Absence is not consent — this is the canonical
