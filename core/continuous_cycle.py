@@ -115,7 +115,8 @@ from core.decision_ledger import DecisionLedger
 from core.eligibility_streak import ELIGIBLE, INELIGIBLE
 from core.planner import AuthorityEnvelope
 from core.plan_safety import PlanBudget, PlanRejected, validate_plan_graph
-from core.route_entrypoint import run_one_step
+from core.f108_supervision import supervise
+from core.route_entrypoint import run_one_step  # legacy test injection seam
 
 
 class CycleOutcome(str, Enum):
@@ -435,8 +436,17 @@ def _consume_active_handoff(
             "dispatcher": dispatcher_config,
             "recovery": recovery_config,
         }
-        result = run_one_step(payload, rt)
+        result = supervise(payload, rt)
         step_results.append(result)
+        if (result.get("status") == "uncertain" or
+                (result.get("status") == "escalated" and result.get("attempt_id"))):
+            return CycleResult(
+                CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK, objective_id,
+                snapshot.mission_id,
+                reason=f"F-108 attempt requires independent reconciliation: {result.get('attempt_id')}",
+                coordinator_result=coordinator_result,
+                step_results=tuple(step_results),
+            )
         if not result.get("dispatched"):
             # preflight refused inside run_one_step itself -- e.g. the
             # kill switch tripped mid-mission. Terminal for the loop,

@@ -20,6 +20,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from cp13_test_support import TestExecutableBinding
+
 from core.autonomy import AutonomyLevel
 from core.bootstrap import Runtime
 from core.idempotency import IdempotencyLedger
@@ -53,6 +55,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_safety.db"))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(data / "jarvis_audit.db"))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
+    suffix = ".cmd" if os.name == "nt" else ".sh"
+    monkeypatch.setenv("JARVIS_SYSTEMCTL_BIN", str(tmp_path / ("fake_systemctl" + suffix)))
+    monkeypatch.setattr("core.bootstrap.ExecutableBinding", TestExecutableBinding)
     return SimpleNamespace(app=app, data=data, halt_file=halt_file)
 
 
@@ -174,8 +179,8 @@ def test_pre_authorized_restart_dispatches_through_real_gate_chain(
     report DISPATCHED with the executor's real result."""
     operator_sets(authorized_rt, AutonomyLevel.ACT_AND_REPORT)
     code = CountingDispatcher()
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
-    health_check = SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
+    health_check = SystemctlHealthCheck(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
 
     def dispatcher(step):
         service = step.get("service")
@@ -199,8 +204,8 @@ def test_successful_health_check_closes_guard_as_recovered(
     authorized_rt, authorized_ledger, mission_id, fake_systemctl_bin
 ):
     operator_sets(authorized_rt, AutonomyLevel.ACT_AND_REPORT)
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
-    health_check = SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
+    health_check = SystemctlHealthCheck(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     runner = MissionRunner(
         authorized_rt, mission_id,
         lambda step: executor(step.get("action"), step["service"]),
@@ -224,7 +229,7 @@ def test_forbidden_service_cannot_be_recovered_even_at_full_autonomy(
     (core/recovery_authorization.py) -- not config, code. Full autonomy and
     a real, working executor must not matter."""
     operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     calls = []
 
     def spying_executor(action, service):
@@ -253,7 +258,7 @@ def test_forbidden_service_cannot_be_recovered_via_colon_qualifier(
     regex, so the deny-list check must strip it the same way it strips an
     "@instance" suffix, not just check the raw split-on-"@" prefix."""
     operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     calls = []
 
     def spying_executor(action, service):
@@ -281,7 +286,7 @@ def test_unknown_verb_fails_and_never_reaches_the_code_dispatcher(
 ):
     operator_sets(authorized_rt, AutonomyLevel.ACT_AND_REPORT)
     code = CountingDispatcher()
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
 
     def dispatcher(step):
         service = step.get("service")
@@ -305,7 +310,7 @@ def test_halted_kill_switch_blocks_recovery_before_any_dispatch(
     authorized_rt, authorized_ledger, mission_id, fake_systemctl_bin, env
 ):
     env.halt_file.write_text("")
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     calls = []
 
     def dispatcher(step):
@@ -326,7 +331,7 @@ def test_observe_autonomy_blocks_recovery_before_any_dispatch(
     authorized_rt, authorized_ledger, mission_id, fake_systemctl_bin
 ):
     # AutonomyLevel defaults to OBSERVE; not raised in this test.
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     calls = []
 
     def dispatcher(step):
@@ -360,8 +365,8 @@ def test_failed_health_check_records_not_recovered_and_tightens_guard(
     # "UNHEALTHY" check fire on the exact string the step declares.
     authorized_rt.recovery.pre_authorized.add("unhealthy-widget-svc")
     operator_sets(authorized_rt, AutonomyLevel.ACT_AND_REPORT)
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
-    health_check = SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
+    health_check = SystemctlHealthCheck(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     runner = MissionRunner(
         authorized_rt, mission_id,
         lambda step: executor(step.get("action"), step["service"]),
@@ -388,7 +393,7 @@ def test_action_failure_produces_failed_outcome_and_still_closes_accounting(
     close -- a failed restart still consumed blast radius."""
     authorized_rt.recovery.pre_authorized.add("fail-widget-svc")
     operator_sets(authorized_rt, AutonomyLevel.ACT_AND_REPORT)
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     runner = MissionRunner(
         authorized_rt, mission_id,
         lambda step: executor(step.get("action"), step["service"]),
@@ -414,7 +419,7 @@ def test_unknown_verb_exception_still_closes_recovery_accounting(
     systemctl-exit-code failure case above, since this exception fires
     earlier, inside RecoveryExecutor's own validation."""
     operator_sets(authorized_rt, AutonomyLevel.ACT_AND_REPORT)
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     runner = MissionRunner(
         authorized_rt, mission_id,
         lambda step: executor(step.get("action"), step["service"]),
@@ -439,7 +444,7 @@ def test_breaker_opens_after_repeated_action_failures(
     any other dispatcher."""
     authorized_rt.recovery.pre_authorized.add("fail-widget-svc")
     operator_sets(authorized_rt, AutonomyLevel.ACT_AND_REPORT)
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     runner = MissionRunner(
         authorized_rt, mission_id,
         lambda step: executor(step.get("action"), step["service"]),

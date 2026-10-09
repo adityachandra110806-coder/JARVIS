@@ -17,6 +17,7 @@ import pytest
 
 from core.autonomy import AutonomyLevel
 from core.bootstrap import Runtime, main
+from tests.cp13_test_support import TestExecutableBinding
 from security.scope_guard import ScopeViolation
 
 
@@ -48,6 +49,8 @@ def env(tmp_path, monkeypatch):
 def nominal_preflight(env, monkeypatch, *, halted, data_writable=True):
     """Return a runtime with every preflight gate nominal except those requested."""
     runtime = Runtime()
+    runtime.codex_executable = TestExecutableBinding("codex")
+    runtime.systemctl_executable = TestExecutableBinding("systemctl")
     monkeypatch.setattr(
         runtime.kill_switch,
         "enforcement_report",

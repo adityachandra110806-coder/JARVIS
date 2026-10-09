@@ -1,0 +1,150 @@
+"""Hermetic F-108 crash, restart and admission checks."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+
+from core import f108_launcher as launcher
+from core import f108_supervision as f108
+from core.idempotency import IdempotencyLedger, ResumeAction
+from core.mission_runner import step_id_for, step_payload
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class FakeRuntime:
+    def __init__(self, data): self.data = str(data)
+    def preflight(self): return {"go": True}
+
+
+def request():
+    return {"mission_id":"m", "index":0, "step":{"step_id":"s1","action":"fake"},
+            "dispatcher":{"timeout_seconds":0.01}}
+
+
+def child(script, *args):
+    env = dict(os.environ, PYTHONPATH=str(ROOT))
+    return subprocess.run([sys.executable,"-c",script,*map(str,args)],
+                          cwd=ROOT,env=env,timeout=5,capture_output=True)
+
+
+def admitted(rt):
+    with f108._connect(rt.data) as connection:
+        attempt, _, fresh = f108.admit(connection,rt.data,request(),time.time()+5)
+        assert fresh
+        return attempt
+
+
+def assert_blocked(rt, attempt):
+    repeat = f108.supervise(request(),rt)
+    assert repeat["status"] == "escalated" and repeat["attempt_id"] == attempt
+    with f108._connect(rt.data) as connection:
+        assert connection.execute("SELECT count(*) FROM attempts").fetchone() == (1,)
+
+
+def test_worker_crash_before_claim_blocks_retry(tmp_path):
+    rt = FakeRuntime(tmp_path); f108.initialize_store(rt.data)
+    attempt = admitted(rt)
+    with f108._connect(rt.data) as connection:
+        connection.execute("UPDATE attempts SET state='go' WHERE attempt_id=?",(attempt,))
+    script = ("import os,sys; from core import f108_supervision as f; "
+              "f.assert_release=lambda:os._exit(23); "
+              "from core.f108_worker import work; work(sys.argv[1],sys.argv[2])")
+    assert child(script,rt.data,attempt).returncode == 23
+    with f108._connect(rt.data) as connection:
+        assert connection.execute("SELECT result_json FROM attempts").fetchone() == (None,)
+    ledger = IdempotencyLedger(str(tmp_path / "jarvis_intent.db"))
+    try:
+        step_id = step_id_for(request()["step"], 0)
+        step = step_payload(request()["step"], step_id)
+        assert ledger.lookup(request()["mission_id"], step_id, step) is None
+        assert ledger.resume_action(request()["mission_id"], step_id, step) is ResumeAction.RUN
+    finally:
+        ledger.close()
+    assert_blocked(rt,attempt)
+
+
+def test_parent_crash_restart_and_fenced_cancellation(tmp_path):
+    rt = FakeRuntime(tmp_path); f108.initialize_store(rt.data)
+    script = ("import json,os,sys,time; from core import f108_supervision as f; "
+              "c=f._connect(sys.argv[1]); a,_,_=f.admit(c,sys.argv[1],json.loads(sys.argv[2]),time.time()+5); "
+              "c.execute(\"UPDATE attempts SET state='launching' WHERE attempt_id=?\",(a,)); "
+              "os._exit(24)")
+    assert child(script,rt.data,f108.canonical(request()).decode()).returncode == 24
+    with f108._connect(rt.data) as connection:
+        (attempt,) = connection.execute("SELECT attempt_id FROM attempts").fetchone()
+        assert connection.execute("SELECT state FROM attempts").fetchone() == ("launching",)
+    restart = ("import sys; from core import f108_launcher as l; "
+               "from core import f108_supervision as f; "
+               "c=f._connect(sys.argv[1]); l.reconcile_restart(c); "
+               "l.launch_one(c,sys.argv[1],sys.argv[2]); c.close()")
+    assert child(restart,rt.data,attempt).returncode == 0
+    with f108._connect(rt.data) as connection:
+        assert connection.execute("SELECT state,result_json FROM attempts").fetchone() == (
+            "uncertain", None)
+        assert not launcher._transition(connection,attempt,"launching","go")
+    assert_blocked(rt,attempt)
+
+
+def test_post_side_effect_crash_is_uncertain(tmp_path):
+    rt = FakeRuntime(tmp_path); f108.initialize_store(rt.data)
+    attempt = admitted(rt)
+    with f108._connect(rt.data) as connection:
+        connection.execute("UPDATE attempts SET state='go' WHERE attempt_id=?",(attempt,))
+    marker = tmp_path / "effect"
+    script = ("import os,sys; from core import route_entrypoint as r; "
+              "r.run_one_step=lambda _: (open(sys.argv[3],'w').write('effect'),os._exit(25)); "
+              "from core.f108_worker import work; work(sys.argv[1],sys.argv[2])")
+    assert child(script,rt.data,attempt,marker).returncode == 25
+    assert marker.read_text() == "effect"
+    with f108._connect(rt.data) as connection:
+        launcher.reconcile_restart(connection)
+        assert connection.execute("SELECT state,result_json FROM attempts").fetchone() == ("uncertain",None)
+    assert_blocked(rt,attempt)
+
+
+def test_corrupt_store_fails_closed(tmp_path):
+    rt = FakeRuntime(tmp_path)
+    (tmp_path / f108.DB_NAME).write_bytes(b"corrupt sqlite")
+    result = f108.supervise(request(),rt)
+    assert result["status"] == "uncertain" and result["dispatched"] == "unknown"
+
+
+def test_pre_release_cancel_prevents_real_worker_dispatch(tmp_path):
+    rt = FakeRuntime(tmp_path); f108.initialize_store(rt.data)
+    attempt = admitted(rt)
+    with f108._connect(rt.data) as connection:
+        connection.execute("UPDATE attempts SET state='launching' WHERE attempt_id=?",(attempt,))
+    env = dict(os.environ,PYTHONPATH=str(ROOT))
+    proc = subprocess.Popen([sys.executable,"-m","core.f108_worker",rt.data,attempt],
+                            cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    try:
+        with f108._connect(rt.data) as connection:
+            assert launcher.cancel_unreleased(connection,attempt)
+            assert not launcher._transition(connection,attempt,"launching","go")
+        assert proc.wait(timeout=5) == 2
+    finally:
+        if proc.poll() is None:
+            proc.kill(); proc.wait(timeout=2)
+    assert_blocked(rt,attempt)
+
+
+def test_concurrent_identical_admission_has_one_winner(tmp_path):
+    rt = FakeRuntime(tmp_path); f108.initialize_store(rt.data)
+    barrier = threading.Barrier(2); outcomes = []; errors = []
+    def contender():
+        try:
+            with f108._connect(rt.data) as connection:
+                barrier.wait(timeout=2)
+                outcomes.append(f108.admit(connection,rt.data,request(),time.time()+5))
+        except BaseException as exc: errors.append(exc)
+    threads = [threading.Thread(target=contender) for _ in range(2)]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join(timeout=3)
+    assert not errors and all(not thread.is_alive() for thread in threads)
+    assert sorted(fresh for _,_,fresh in outcomes) == [False,True]
+    assert outcomes[0][0] == outcomes[1][0]

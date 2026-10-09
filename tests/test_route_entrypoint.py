@@ -28,6 +28,15 @@ from unittest.mock import patch
 
 import pytest
 
+@pytest.fixture(autouse=True)
+def legacy_direct_cli_in_existing_route_tests(monkeypatch):
+    """Existing direct route assertions retain their original test seam."""
+    from core import f108_supervision, route_entrypoint
+    monkeypatch.setattr(f108_supervision, "supervise",
+                        lambda payload: route_entrypoint.run_one_step(payload))
+
+from cp13_test_support import TestExecutableBinding
+
 import core.route_entrypoint as route_entrypoint_module
 from core.audit_log import ActionStatus
 from core.autonomy import AutonomyLevel
@@ -79,6 +88,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_safety.db"))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(data / "jarvis_audit.db"))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
+    suffix = ".cmd" if os.name == "nt" else ".sh"
+    monkeypatch.setenv("JARVIS_CODEX_BIN", str(tmp_path / ("fake_codex" + suffix)))
+    monkeypatch.setenv("JARVIS_SYSTEMCTL_BIN", str(tmp_path / ("fake_systemctl" + suffix)))
+    monkeypatch.setattr("core.bootstrap.ExecutableBinding", TestExecutableBinding)
     return SimpleNamespace(app=str(app), workspace=str(workspace), data=str(data))
 
 
@@ -173,7 +186,7 @@ def base_payload(fake_codex_bin, **overrides):
             "step_id": "s1", "action": "hello", "risk_tier": 0,
             "side_effect_free": True,
         },
-        "dispatcher": {"codex_bin": fake_codex_bin, "timeout_seconds": 10.0},
+        "dispatcher": {"timeout_seconds": 10.0},
     }
     payload.update(overrides)
     if payload.get("approval"):
@@ -422,7 +435,7 @@ def test_pre_authorized_recovery_restart_dispatches_through_route_entrypoint(
               "side_effect_free": False},
         approval={"approved": True, "note": "operator said yes", "step_id": "s1"},
     )
-    payload["recovery"] = {"systemctl_bin": fake_systemctl_bin, "timeout_seconds": 10.0,
+    payload["recovery"] = {"timeout_seconds": 10.0,
                             "health_check_timeout_seconds": 10.0}
     result = run_one_step(payload, rt=rt)
 
@@ -486,7 +499,7 @@ def test_pre_authorized_recovery_is_still_denied_by_unsatisfiable_debounce_witho
               "side_effect_free": False},
         # Deliberately NO approval supplied -- this is meant to be the
         # Tier-2 unattended fast path.
-        recovery={"systemctl_bin": fake_systemctl_bin, "timeout_seconds": 10.0,
+        recovery={"timeout_seconds": 10.0,
                   "health_check_timeout_seconds": 10.0},
     )
     result = run_one_step(payload, rt=rt)
@@ -553,7 +566,7 @@ def test_fixed_approver_refuses_when_bound_step_id_is_none():
 
 
 def test_build_dispatcher_uses_runtime_paths_never_step_data(rt, env):
-    d = build_dispatcher(rt, {"codex_bin": "codex", "timeout_seconds": 5.0})
+    d = build_dispatcher(rt, {"timeout_seconds": 5.0})
     assert d.workdir == rt.workspace
     assert d.app_root == rt.app
 
@@ -774,7 +787,7 @@ def test_replaced_recovery_authorizer_connection_is_actually_closed(
               "side_effect_free": False},
         approval={"approved": True, "note": "operator said yes", "step_id": "s1"},
     )
-    payload["recovery"] = {"systemctl_bin": fake_systemctl_bin, "timeout_seconds": 10.0,
+    payload["recovery"] = {"timeout_seconds": 10.0,
                             "health_check_timeout_seconds": 10.0}
 
     run_one_step(payload, rt=rt)
@@ -904,7 +917,7 @@ def test_blast_radius_state_persists_across_separate_run_one_step_calls(
               "side_effect_free": False},
         approval={"approved": True, "note": "operator said yes", "step_id": "s1"},
     )
-    payload["recovery"] = {"systemctl_bin": fake_systemctl_bin, "timeout_seconds": 10.0,
+    payload["recovery"] = {"timeout_seconds": 10.0,
                             "health_check_timeout_seconds": 10.0}
     result1 = run_one_step(payload, rt=rt1)
     assert result1["status"] == StepStatus.DISPATCHED.value, (result1["reason"], result1["error"])

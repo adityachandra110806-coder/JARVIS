@@ -15,6 +15,8 @@ import textwrap
 
 import pytest
 
+from cp13_test_support import TestExecutableBinding
+
 from core.recovery_executor import (
     ALLOWED_ACTIONS,
     RecoveryActionError,
@@ -74,7 +76,7 @@ def fake_systemctl_bin(tmp_path):
 # ------------------------------------------------------------------ vocabulary
 
 def test_start_stop_restart_all_succeed(fake_systemctl_bin):
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     for action in ("start", "stop", "restart"):
         result = executor(action, "demo-service")
         assert result["action"] == action
@@ -91,7 +93,7 @@ def test_allowed_actions_is_exactly_the_closed_vocabulary():
     ["reload", "enable", "disable", "kill", "mask", "status", "", "START", "Start", "restart "],
 )
 def test_unknown_or_malformed_verbs_are_rejected(fake_systemctl_bin, action):
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     with pytest.raises(RecoveryActionError, match="unsupported action"):
         executor(action, "demo-service")
 
@@ -110,13 +112,13 @@ def test_unknown_or_malformed_verbs_are_rejected(fake_systemctl_bin, action):
 def test_arbitrary_command_strings_as_action_are_rejected(fake_systemctl_bin, malicious_action):
     """No action string outside the closed vocabulary is ever accepted,
     regardless of what it looks like it is trying to do."""
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     with pytest.raises(RecoveryActionError, match="unsupported action"):
         executor(malicious_action, "demo-service")
 
 
 def test_non_string_action_is_rejected(fake_systemctl_bin):
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     with pytest.raises(RecoveryActionError, match="unsupported action"):
         executor(["start"], "demo-service")  # type: ignore[arg-type]
 
@@ -154,7 +156,7 @@ def test_shell_metacharacter_service_names_are_rejected_before_any_subprocess(
         return real_run(*args, **kwargs)
 
     monkeypatch.setattr("core.recovery_executor.subprocess.run", spy_run)
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     with pytest.raises(RecoveryActionError, match="refusing service name"):
         executor("restart", malicious_service)
     assert calls == [], "subprocess.run must never be invoked for a rejected service name"
@@ -171,7 +173,7 @@ def test_shell_is_never_true(fake_systemctl_bin, monkeypatch):
         return real_run(*args, **kwargs)
 
     monkeypatch.setattr("core.recovery_executor.subprocess.run", spy_run)
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     executor("restart", "demo-service")
     assert captured_kwargs["shell"] is False
 
@@ -185,13 +187,13 @@ def test_argv_uses_double_dash_separator_before_service(fake_systemctl_bin, monk
         return real_run(argv, *args, **kwargs)
 
     monkeypatch.setattr("core.recovery_executor.subprocess.run", spy_run)
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     executor("restart", "demo-service")
     assert captured_argv == [fake_systemctl_bin, "restart", "--", "demo-service"]
 
 
 def test_valid_service_names_with_allowed_characters_succeed(fake_systemctl_bin):
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     for service in ("nginx", "my-service", "my_service", "my.service", "app@1", "svc123"):
         result = executor("start", service)
         assert result["service"] == service
@@ -200,7 +202,7 @@ def test_valid_service_names_with_allowed_characters_succeed(fake_systemctl_bin)
 # ------------------------------------------------------------------ failure / timeout
 
 def test_nonzero_exit_raises_recovery_action_error(fake_systemctl_bin):
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     with pytest.raises(RecoveryActionError, match="exited"):
         executor("restart", "FAIL-service")
 
@@ -208,14 +210,14 @@ def test_nonzero_exit_raises_recovery_action_error(fake_systemctl_bin):
 def test_timeout_propagates_unwrapped(fake_systemctl_bin):
     """Matches CodexCliDispatcher's own documented reasoning: a distinct
     exception type is itself the timeout-vs-ordinary-failure signal."""
-    executor = RecoveryExecutor(systemctl_bin=fake_systemctl_bin, timeout_seconds=0.2)
+    executor = RecoveryExecutor(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=0.2)
     with pytest.raises(subprocess.TimeoutExpired):
         executor("restart", "HANG-service")
 
 
 def test_missing_binary_raises_recovery_action_error(tmp_path):
-    executor = RecoveryExecutor(systemctl_bin=str(tmp_path / "does-not-exist"), timeout_seconds=5.0)
-    with pytest.raises(RecoveryActionError, match="not found"):
+    executor = RecoveryExecutor(timeout_seconds=5.0)
+    with pytest.raises(RecoveryActionError, match="FD_EXEC_UNAVAILABLE"):
         executor("restart", "demo-service")
 
 
@@ -229,32 +231,32 @@ def test_timeout_seconds_must_be_positive():
 # ------------------------------------------------------------------ health check
 
 def test_health_check_returns_true_for_active_service(fake_systemctl_bin):
-    check = SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    check = SystemctlHealthCheck(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     assert check("demo-service") is True
 
 
 def test_health_check_returns_false_for_inactive_service(fake_systemctl_bin):
-    check = SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    check = SystemctlHealthCheck(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     assert check("UNHEALTHY-service") is False
 
 
 def test_health_check_returns_false_never_raises_on_missing_binary(tmp_path):
-    check = SystemctlHealthCheck(systemctl_bin=str(tmp_path / "does-not-exist"), timeout_seconds=5.0)
+    check = SystemctlHealthCheck(timeout_seconds=5.0)
     assert check("demo-service") is False
 
 
 def test_health_check_returns_false_never_raises_on_timeout(fake_systemctl_bin):
-    check = SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin, timeout_seconds=0.2)
+    check = SystemctlHealthCheck(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=0.2)
     assert check("HANG-service") is False
 
 
 def test_health_check_returns_false_for_malformed_service_name(fake_systemctl_bin):
-    check = SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    check = SystemctlHealthCheck(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     assert check("nginx; rm -rf /") is False
 
 
 def test_health_check_result_is_a_real_bool_not_truthy_value(fake_systemctl_bin):
-    check = SystemctlHealthCheck(systemctl_bin=fake_systemctl_bin, timeout_seconds=10.0)
+    check = SystemctlHealthCheck(executable=TestExecutableBinding(fake_systemctl_bin), timeout_seconds=10.0)
     result = check("demo-service")
     assert isinstance(result, bool)
 

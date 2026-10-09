@@ -152,6 +152,21 @@ SOURCE_ARTIFACTS: Sequence[SourceArtifact] = (
 
 RUNTIME_ARTIFACTS: Sequence[RuntimeArtifact] = (
     RuntimeArtifact(
+        "f108_attempt_store", Classification.PROTECTED,
+        "F-108: durable route admission and worker result journal",
+        resolve=_under_data("f108_attempts.sqlite3"),
+    ),
+    RuntimeArtifact(
+        "f108_attempt_store_journal", Classification.PROTECTED,
+        "F-108: SQLite rollback journal for durable admission",
+        resolve=_under_data("f108_attempts.sqlite3-journal"),
+    ),
+    RuntimeArtifact(
+        "f108_attempt_secrets", Classification.PROTECTED,
+        "F-108: per-attempt result authentication keys",
+        resolve=_under_data("f108_secrets"),
+    ),
+    RuntimeArtifact(
         "idempotency_ledger", Classification.PROTECTED,
         "F-004: MissionRunner's idempotency/replay-guard ledger",
         resolve=_under_data(LEDGER_FILENAME),
@@ -271,6 +286,7 @@ KNOWN_FILENAMES: Set[str] = {
     "objection_state.sqlite3",
     "objections.checkpoint",      # core/objection.py -- UNRESOLVED (F-002)
     "objections.checkpoint.lock",
+    "f108_attempts.sqlite3",  # F-108 protected attempt store; registry entry above
 }
 
 # Text-based, not AST-based: matches a quoted string literal that looks like

@@ -32,6 +32,15 @@ from unittest.mock import Mock, call
 
 import pytest
 
+@pytest.fixture(autouse=True)
+def legacy_direct_route_in_existing_cycle_tests(monkeypatch):
+    """Existing cycle gate assertions retain their original test seam."""
+    from core import continuous_cycle as cycle
+    monkeypatch.setattr(cycle, "supervise",
+                        lambda payload, rt: cycle.run_one_step(payload, rt))
+
+from cp13_test_support import TestExecutableBinding
+
 from core.autonomy import AutonomyLevel
 from core.bootstrap import Runtime
 from core.campaign_state import CampaignStateStore
@@ -90,6 +99,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_safety.db"))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(data / "jarvis_audit.db"))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
+    suffix = ".cmd" if os.name == "nt" else ".sh"
+    monkeypatch.setenv("JARVIS_CODEX_BIN", str(tmp_path / ("fake_codex" + suffix)))
+    monkeypatch.setenv("JARVIS_SYSTEMCTL_BIN", str(tmp_path / ("fake_systemctl" + suffix)))
+    monkeypatch.setattr("core.bootstrap.ExecutableBinding", TestExecutableBinding)
     return SimpleNamespace(app=str(app), workspace=str(workspace), data=str(data))
 
 
@@ -477,7 +490,7 @@ def test_concurrent_identical_mission_execution_collision(rt, env, tmp_path, fak
         result = run_one_continuous_cycle(
             rt, thread_ledger, thread_cs, "O1", objectives_path,
             _envelope("O1"), {"hostA": True},
-            dispatcher_config={"codex_bin": fake_codex_bin.path, "timeout_seconds": 10.0},
+            dispatcher_config={"timeout_seconds": 10.0},
             high_risk_actions=(),
         )
         with lock:
@@ -1053,7 +1066,7 @@ def test_service_bearing_step_dispatches_through_real_gate_chain_when_permitted(
     result = run_one_continuous_cycle(
         rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
         recovery_config={
-            "systemctl_bin": fake_systemctl_bin, "timeout_seconds": 10.0,
+            "timeout_seconds": 10.0,
             "health_check_timeout_seconds": 10.0,
         },
         high_risk_actions=(),

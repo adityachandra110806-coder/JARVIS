@@ -18,6 +18,7 @@ import pytest
 from core import observation_sources as sources
 from core.event_ingress import IngressVerdict, ingest_event
 from core.recovery_executor import SystemctlHealthCheck, _is_valid_service_name
+from tests.cp13_test_support import TestExecutableBinding
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -160,7 +161,7 @@ def test_existing_systemctl_probe_and_validator_reused(monkeypatch):
     assert sources._is_valid_service_name is _is_valid_service_name
     run = Mock(return_value=SimpleNamespace(returncode=3, stdout="inactive"))
     monkeypatch.setattr(subprocess, "run", run)
-    observer = sources.ServiceHealthObserver(SystemctlHealthCheck(), 1, 1)
+    observer = sources.ServiceHealthObserver(SystemctlHealthCheck(executable=TestExecutableBinding("systemctl")), 1, 1)
     assert probe(observer)["class_id"] == "service_health_degraded"
     assert run.call_args.args[0] == ["systemctl", "is-active", "--", "alpha.service"]
 

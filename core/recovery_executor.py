@@ -60,6 +60,9 @@ from __future__ import annotations
 import re
 import subprocess
 from dataclasses import dataclass
+from typing import Optional
+
+from security.exec_verify import ExecutableBinding, ExecutableRefusal
 
 #: The entire A4 action vocabulary. Closed — never extended by config, by a
 #: step's own data, or by any override mechanism.
@@ -134,7 +137,8 @@ class RecoveryExecutor:
     `_approval_binding()` before this module ever existed.
     """
 
-    systemctl_bin: str = "systemctl"
+    systemctl_bin: str = "systemctl"  # legacy field; never executed
+    executable: Optional[ExecutableBinding] = None
     timeout_seconds: float = 30.0
 
     def __post_init__(self) -> None:
@@ -147,10 +151,12 @@ class RecoveryExecutor:
     def __call__(self, action: object, service: object) -> dict:
         action = _validate_action(action)
         service = _validate_service(service)
-        argv = [self.systemctl_bin, action, "--", service]
+        argv = [action, "--", service]
 
         try:
-            proc = subprocess.run(
+            if self.executable is None:
+                raise ExecutableRefusal("FD_EXEC_UNAVAILABLE")
+            proc = self.executable.run(
                 argv,
                 capture_output=True,
                 text=True,
@@ -158,10 +164,9 @@ class RecoveryExecutor:
                 shell=False,
                 check=False,
             )
-        except FileNotFoundError as exc:
+        except ExecutableRefusal as exc:
             raise RecoveryActionError(
-                f"RecoveryExecutor: systemctl executable not found "
-                f"({self.systemctl_bin!r}): {exc}"
+                f"RecoveryExecutor: {exc.code}"
             ) from exc
         # subprocess.TimeoutExpired deliberately propagates unwrapped — see
         # RecoveryActionError's docstring.
@@ -195,7 +200,8 @@ class SystemctlHealthCheck:
     the breaker toward OPEN), never loosen it.
     """
 
-    systemctl_bin: str = "systemctl"
+    systemctl_bin: str = "systemctl"  # legacy field; never executed
+    executable: Optional[ExecutableBinding] = None
     timeout_seconds: float = 10.0
 
     def __post_init__(self) -> None:
@@ -206,14 +212,16 @@ class SystemctlHealthCheck:
         if not _is_valid_service_name(service):
             return False
         try:
-            proc = subprocess.run(
-                [self.systemctl_bin, "is-active", "--", service],
+            if self.executable is None:
+                return False
+            proc = self.executable.run(
+                ["is-active", "--", service],
                 capture_output=True,
                 text=True,
                 timeout=self.timeout_seconds,
                 shell=False,
                 check=False,
             )
-        except (subprocess.TimeoutExpired, OSError):
+        except (subprocess.TimeoutExpired, OSError, ExecutableRefusal):
             return False
         return proc.returncode == 0 and proc.stdout.strip() == "active"

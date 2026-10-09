@@ -63,6 +63,9 @@ def test_resolve_runtime_protected_paths_covers_every_protected_artifact(tmp_pat
         os.path.join(data_dir, RECOVERY_GUARD_FILENAME),
         os.path.join(data_dir, RECOVERY_CLAIM_STATE_FILENAME),
         os.path.join(data_dir, RECOVERY_AUTHORIZER_STATE_FILENAME),
+        os.path.join(data_dir, "f108_attempts.sqlite3"),
+        os.path.join(data_dir, "f108_attempts.sqlite3-journal"),
+        os.path.join(data_dir, "f108_secrets"),
     }
     assert resolved == expected
 

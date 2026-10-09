@@ -27,6 +27,7 @@ from security.protected_state_registry import (
     resolve_runtime_protected_paths,
 )
 from security.scope_guard import ScopeGuard
+from security.exec_verify import ExecutableBinding, ExecutableRefusal
 
 
 def env(name: str, default: str) -> str:
@@ -37,6 +38,8 @@ class Runtime:
     """Everything the daemon needs, built from the environment."""
 
     def __init__(self) -> None:
+        self.codex_executable = ExecutableBinding(os.environ.get("JARVIS_CODEX_BIN"))
+        self.systemctl_executable = ExecutableBinding(os.environ.get("JARVIS_SYSTEMCTL_BIN"))
         self.home = env("JARVIS_HOME", "/srv/jarvis")
         self.app = env("JARVIS_APP", os.path.join(self.home, "app"))
         self.workspace = env("JARVIS_WORKSPACE", os.path.join(self.home, "workspace"))
@@ -108,7 +111,16 @@ class Runtime:
             "data_writable": os.access(self.data, os.W_OK),
             "running_as_root": hasattr(os, "geteuid") and os.geteuid() == 0,
         }
+        executable_reason = None
+        try:
+            self.codex_executable.verify()
+            self.systemctl_executable.verify()
+        except ExecutableRefusal as exc:
+            executable_reason = exc.code
+        checks["executable_identity_bound"] = executable_reason is None
         blockers = []
+        if executable_reason:
+            blockers.append(f"executable configuration: {executable_reason}")
         if status.halted:
             blockers.append(f"kill switch halted: {status.detail}")
         if not checks["kill_switch_os_enforced"]:
@@ -136,6 +148,11 @@ class Runtime:
             "go": not blockers,
             "checks": checks,
             "blockers": blockers,
+            "executable_security": {
+                "mode": "FD_BOUND" if executable_reason is None else "REFUSED",
+                "residual_risk": ("ROOT_OR_MOUNT_REPLACEMENT" if executable_reason is None
+                                  else "NONE_EXECUTED"),
+            },
             "autonomy": level.name,
             "halted": status.halted,
             "kill_switch": ks,

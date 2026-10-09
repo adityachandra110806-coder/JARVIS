@@ -111,6 +111,8 @@ docstring for why that is documentation, not a second check.
 
 from __future__ import annotations
 
+from core.f108_errors import UncertainDispatch
+
 import hashlib
 import json
 import os
@@ -1395,6 +1397,9 @@ class MissionRunner:
         try:
             # ------------------------ THE DISPATCH BOUNDARY ------------------------
             try:
+                if __import__("os").environ.get("JARVIS_F108_WORKER") == "1":
+                    from core.f108_supervision import assert_release
+                    assert_release()
                 result = self._dispatch(step, service)
                 dispatch_returned = True
             except SystemHalted:
@@ -1404,6 +1409,9 @@ class MissionRunner:
                 # and a caller doing `try: run(...) except SystemHalted:` would
                 # never see it. The `finally` blocks still close the ledger and
                 # the recovery accounting on the way out.
+                raise
+            except UncertainDispatch:
+                # Preserve IN_FLIGHT and INTENT. The action may have run.
                 raise
             except Exception as exc:  # noqa: BLE001 - a failing tool is an outcome
                 dispatch_error = f"{type(exc).__name__}: {exc}"

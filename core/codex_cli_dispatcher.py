@@ -102,6 +102,7 @@ from typing import Any, Dict, List, Optional
 
 from core.mission_runner import Step
 from security import path_containment
+from security.exec_verify import ExecutableBinding, ExecutableRefusal
 
 #: Sandbox modes `codex exec -s` accepts. Deliberately does NOT include
 #: "danger-full-access" — that mode is not offered by this dispatcher at all,
@@ -175,7 +176,8 @@ class CodexCliDispatcher:
     ever grants Codex.
     """
 
-    codex_bin: str = "codex"
+    codex_bin: str = "codex"  # legacy construction field; never executed
+    executable: Optional[ExecutableBinding] = None
     workdir: str = "."
     app_root: str = "."
     sandbox_mode: str = "workspace-write"
@@ -226,7 +228,7 @@ class CodexCliDispatcher:
 
         prompt = _build_prompt(action, step.get("args"))
 
-        argv: List[str] = [self.codex_bin, "exec"]
+        argv: List[str] = ["exec"]
         argv += ["-s", self.sandbox_mode]
         argv += ["-C", self.workdir]
         argv += ["--skip-git-repo-check"]
@@ -235,19 +237,25 @@ class CodexCliDispatcher:
         argv += ["--", prompt]
 
         try:
-            proc = subprocess.run(
-                argv,
-                cwd=self.workdir,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout_seconds,
-                shell=False,
-                check=False,
-            )
-        except FileNotFoundError as exc:
+            if self.executable is None:
+                raise ExecutableRefusal("FD_EXEC_UNAVAILABLE")
+            if os.environ.get("JARVIS_F108_WORKER") == "1":
+                from core.f108_output import managed_run
+                proc = managed_run(self.executable, argv, self.workdir,
+                                   self.timeout_seconds)
+            else:
+                proc = self.executable.run(
+                    argv,
+                    cwd=self.workdir,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.timeout_seconds,
+                    shell=False,
+                    check=False,
+                )
+        except ExecutableRefusal as exc:
             raise CodexCliDispatchError(
-                f"CodexCliDispatcher: codex executable not found "
-                f"({self.codex_bin!r}): {exc}"
+                f"CodexCliDispatcher: {exc.code}"
             ) from exc
         # subprocess.TimeoutExpired is deliberately NOT caught here — see the
         # class docstring on why letting it propagate is the correct
@@ -265,7 +273,9 @@ class CodexCliDispatcher:
             "returncode": proc.returncode,
             "stdout": _excerpt(proc.stdout),
             "stderr": _excerpt(proc.stderr),
-            "truncated": len(proc.stdout) > _EXCERPT_CHARS or len(proc.stderr) > _EXCERPT_CHARS,
+            "truncated": (getattr(proc, "f108_truncated", False)
+                          or len(proc.stdout) > _EXCERPT_CHARS
+                          or len(proc.stderr) > _EXCERPT_CHARS),
         }
 
 

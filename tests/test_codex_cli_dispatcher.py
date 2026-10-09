@@ -24,6 +24,8 @@ from unittest.mock import patch
 
 import pytest
 
+from cp13_test_support import TestExecutableBinding
+
 from core.audit_log import ActionStatus
 from core.autonomy import AutonomyLevel
 from core.bootstrap import Runtime
@@ -119,7 +121,7 @@ def fake_codex_bin(tmp_path, fake_codex):
 def test_rejects_danger_full_access_sandbox_mode(workdir, app_root):
     with pytest.raises(ValueError, match="sandbox_mode"):
         CodexCliDispatcher(
-            workdir=workdir, app_root=app_root, sandbox_mode="danger-full-access",
+            executable=TestExecutableBinding("codex"), workdir=workdir, app_root=app_root, sandbox_mode="danger-full-access",
             timeout_seconds=5.0,
         )
 
@@ -136,30 +138,30 @@ def test_rejects_arbitrary_sandbox_mode_string(workdir, app_root):
 @pytest.mark.parametrize("bad_timeout", [0, -1, -0.5])
 def test_rejects_non_positive_timeout(workdir, app_root, bad_timeout):
     with pytest.raises(ValueError, match="timeout_seconds"):
-        CodexCliDispatcher(workdir=workdir, app_root=app_root, timeout_seconds=bad_timeout)
+        CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=workdir, app_root=app_root, timeout_seconds=bad_timeout)
 
 
 def test_rejects_workdir_equal_to_app_root(app_root):
     with pytest.raises(ValueError, match="app_root"):
-        CodexCliDispatcher(workdir=app_root, app_root=app_root, timeout_seconds=5.0)
+        CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=app_root, app_root=app_root, timeout_seconds=5.0)
 
 
 def test_rejects_workdir_that_contains_app_root(tmp_path, app_root):
     parent = str(tmp_path)  # tmp_path is an ancestor of app_root
     with pytest.raises(ValueError, match="app_root"):
-        CodexCliDispatcher(workdir=parent, app_root=app_root, timeout_seconds=5.0)
+        CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=parent, app_root=app_root, timeout_seconds=5.0)
 
 
 def test_accepts_workdir_that_is_a_sibling_of_app_root(tmp_path, workdir, app_root):
     # workdir ("<tmp>/workspace") is neither app_root nor its ancestor.
-    d = CodexCliDispatcher(workdir=workdir, app_root=app_root, timeout_seconds=5.0)
+    d = CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=workdir, app_root=app_root, timeout_seconds=5.0)
     assert d.workdir == workdir
 
 
 def test_rejects_nonexistent_workdir(tmp_path, app_root):
     missing = str(tmp_path / "does-not-exist")
     with pytest.raises(ValueError, match="does not exist"):
-        CodexCliDispatcher(workdir=missing, app_root=app_root, timeout_seconds=5.0)
+        CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=missing, app_root=app_root, timeout_seconds=5.0)
 
 
 # ------------------------------------------------------------------ _is_ancestor
@@ -247,7 +249,7 @@ def _mock_completed(returncode=0, stdout="", stderr=""):
 
 
 def test_argv_is_a_list_and_shell_is_false(workdir, app_root):
-    d = CodexCliDispatcher(workdir=workdir, app_root=app_root, timeout_seconds=5.0)
+    d = CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=workdir, app_root=app_root, timeout_seconds=5.0)
     with patch("core.codex_cli_dispatcher.subprocess.run", return_value=_mock_completed()) as m:
         d({"action": "say hi"})
     args, kwargs = m.call_args
@@ -258,7 +260,7 @@ def test_argv_is_a_list_and_shell_is_false(workdir, app_root):
 
 
 def test_argv_uses_separator_before_prompt(workdir, app_root):
-    d = CodexCliDispatcher(workdir=workdir, app_root=app_root, timeout_seconds=5.0)
+    d = CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=workdir, app_root=app_root, timeout_seconds=5.0)
     with patch("core.codex_cli_dispatcher.subprocess.run", return_value=_mock_completed()) as m:
         d({"action": "--dangerously-bypass-approvals-and-sandbox"})
     argv = m.call_args[0][0]
@@ -268,7 +270,7 @@ def test_argv_uses_separator_before_prompt(workdir, app_root):
 
 def test_step_cannot_control_sandbox_mode_or_model(workdir, app_root):
     d = CodexCliDispatcher(
-        workdir=workdir, app_root=app_root, sandbox_mode="read-only",
+        executable=TestExecutableBinding("codex"), workdir=workdir, app_root=app_root, sandbox_mode="read-only",
         model="fixed-model", timeout_seconds=5.0,
     )
     with patch("core.codex_cli_dispatcher.subprocess.run", return_value=_mock_completed()) as m:
@@ -286,7 +288,7 @@ def test_step_cannot_control_sandbox_mode_or_model(workdir, app_root):
 
 
 def test_timeout_passed_through_to_subprocess_run(workdir, app_root):
-    d = CodexCliDispatcher(workdir=workdir, app_root=app_root, timeout_seconds=42.0)
+    d = CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=workdir, app_root=app_root, timeout_seconds=42.0)
     with patch("core.codex_cli_dispatcher.subprocess.run", return_value=_mock_completed()) as m:
         d({"action": "say hi"})
     assert m.call_args[1]["timeout"] == 42.0
@@ -299,7 +301,7 @@ def test_write_paths_never_reaches_argv_at_all(tmp_path, workdir, app_root):
     flag-shaped entry that would have been unguarded by `--` — must have
     zero effect on argv. `write_paths` is simply not read by this dispatcher.
     """
-    d = CodexCliDispatcher(workdir=workdir, app_root=app_root, timeout_seconds=5.0)
+    d = CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=workdir, app_root=app_root, timeout_seconds=5.0)
     with patch("core.codex_cli_dispatcher.subprocess.run", return_value=_mock_completed()) as m:
         d({
             "action": "write it",
@@ -316,7 +318,7 @@ def test_write_paths_never_reaches_argv_at_all(tmp_path, workdir, app_root):
 
 
 def test_missing_action_refuses_without_calling_subprocess(workdir, app_root):
-    d = CodexCliDispatcher(workdir=workdir, app_root=app_root, timeout_seconds=5.0)
+    d = CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=workdir, app_root=app_root, timeout_seconds=5.0)
     with patch("core.codex_cli_dispatcher.subprocess.run") as m:
         with pytest.raises(CodexCliDispatchError, match="action"):
             d({})
@@ -324,7 +326,7 @@ def test_missing_action_refuses_without_calling_subprocess(workdir, app_root):
 
 
 def test_nonzero_exit_raises_with_truncated_stderr(workdir, app_root):
-    d = CodexCliDispatcher(workdir=workdir, app_root=app_root, timeout_seconds=5.0)
+    d = CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=workdir, app_root=app_root, timeout_seconds=5.0)
     huge_stderr = "E" * 100_000
     with patch(
         "core.codex_cli_dispatcher.subprocess.run",
@@ -338,7 +340,7 @@ def test_nonzero_exit_raises_with_truncated_stderr(workdir, app_root):
 
 
 def test_success_returns_structured_result(workdir, app_root):
-    d = CodexCliDispatcher(workdir=workdir, app_root=app_root, timeout_seconds=5.0)
+    d = CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=workdir, app_root=app_root, timeout_seconds=5.0)
     with patch(
         "core.codex_cli_dispatcher.subprocess.run",
         return_value=_mock_completed(returncode=0, stdout="hello", stderr=""),
@@ -355,7 +357,7 @@ def test_success_stdout_is_bounded_not_unbounded(workdir, app_root):
     stdout/stderr flow unbounded into `AuditLog.record_outcome` — a
     permanent, hash-chained, append-only row. Both outcomes must be capped.
     """
-    d = CodexCliDispatcher(workdir=workdir, app_root=app_root, timeout_seconds=5.0)
+    d = CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=workdir, app_root=app_root, timeout_seconds=5.0)
     huge_stdout = "O" * 100_000
     with patch(
         "core.codex_cli_dispatcher.subprocess.run",
@@ -367,7 +369,7 @@ def test_success_stdout_is_bounded_not_unbounded(workdir, app_root):
 
 
 def test_never_retries_single_call_only(workdir, app_root):
-    d = CodexCliDispatcher(workdir=workdir, app_root=app_root, timeout_seconds=5.0)
+    d = CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=workdir, app_root=app_root, timeout_seconds=5.0)
     with patch(
         "core.codex_cli_dispatcher.subprocess.run",
         return_value=_mock_completed(returncode=1, stderr="boom"),
@@ -378,7 +380,7 @@ def test_never_retries_single_call_only(workdir, app_root):
 
 
 def test_no_background_or_detached_execution_flags(workdir, app_root):
-    d = CodexCliDispatcher(workdir=workdir, app_root=app_root, timeout_seconds=5.0)
+    d = CodexCliDispatcher(executable=TestExecutableBinding("codex"), workdir=workdir, app_root=app_root, timeout_seconds=5.0)
     with patch("core.codex_cli_dispatcher.subprocess.run", return_value=_mock_completed()) as m:
         d({"action": "say hi"})
     argv = m.call_args[0][0]
@@ -389,20 +391,20 @@ def test_no_background_or_detached_execution_flags(workdir, app_root):
 # ------------------------------------------------------------------ real subprocess boundary (fake_codex)
 
 def test_real_subprocess_success_roundtrip(tmp_path, workdir, app_root, fake_codex_bin):
-    d = CodexCliDispatcher(codex_bin=fake_codex_bin, workdir=workdir, app_root=app_root, timeout_seconds=10.0)
+    d = CodexCliDispatcher(executable=TestExecutableBinding(fake_codex_bin), workdir=workdir, app_root=app_root, timeout_seconds=10.0)
     result = d({"action": "hello world"})
     assert result["returncode"] == 0
     assert "ok: hello world" in result["stdout"]
 
 
 def test_real_subprocess_nonzero_exit_becomes_dispatch_error(workdir, app_root, fake_codex_bin):
-    d = CodexCliDispatcher(codex_bin=fake_codex_bin, workdir=workdir, app_root=app_root, timeout_seconds=10.0)
+    d = CodexCliDispatcher(executable=TestExecutableBinding(fake_codex_bin), workdir=workdir, app_root=app_root, timeout_seconds=10.0)
     with pytest.raises(CodexCliDispatchError, match="7"):
         d({"action": "TRIGGER_FAIL please"})
 
 
 def test_real_subprocess_timeout_raises_timeout_expired_not_generic_error(workdir, app_root, fake_codex_bin):
-    d = CodexCliDispatcher(codex_bin=fake_codex_bin, workdir=workdir, app_root=app_root, timeout_seconds=1.0)
+    d = CodexCliDispatcher(executable=TestExecutableBinding(fake_codex_bin), workdir=workdir, app_root=app_root, timeout_seconds=1.0)
     with pytest.raises(subprocess.TimeoutExpired):
         d({"action": "TRIGGER_TIMEOUT please"})
 
@@ -416,7 +418,7 @@ def test_real_subprocess_receives_the_dispatchers_actual_argv(
     dump_path = str(tmp_path / "argv_dump.json")
     monkeypatch.setenv("FAKE_CODEX_DUMP", dump_path)
     d = CodexCliDispatcher(
-        codex_bin=fake_codex_bin, workdir=workdir, app_root=app_root,
+        executable=TestExecutableBinding(fake_codex_bin), workdir=workdir, app_root=app_root,
         sandbox_mode="read-only", timeout_seconds=10.0,
     )
     d({"action": "--looks-like-a-flag", "write_paths": []})
@@ -467,7 +469,7 @@ def test_real_route_mission_runner_dispatcher_chain(route_env, fake_codex_bin):
     """
     rt = Runtime()
     dispatcher = CodexCliDispatcher(
-        codex_bin=fake_codex_bin, workdir=route_env.workspace, app_root=route_env.app,
+        executable=TestExecutableBinding(fake_codex_bin), workdir=route_env.workspace, app_root=route_env.app,
         timeout_seconds=10.0,
     )
     approver = lambda step, reasons: (True, "approved for test", "test-approver")

@@ -84,13 +84,13 @@ Payload (stdin, one JSON object)
                                        #   See FixedApprover's docstring.
       } | null,
       "dispatcher": {
-        "codex_bin": str,             # default "codex"
+        # codex_bin forbidden: executable comes from Runtime
         "sandbox_mode": str,          # default "workspace-write"
         "model": str | null,
         "timeout_seconds": number     # default 600
       } | null,
       "recovery": {
-        "systemctl_bin": str,               # default "systemctl"
+        # systemctl_bin forbidden: executable comes from Runtime
         "timeout_seconds": number,          # default 30 (RecoveryExecutor)
         "health_check_timeout_seconds": number  # default 10 (SystemctlHealthCheck)
       } | null
@@ -295,6 +295,25 @@ class FixedApprover:
         return self._approved, self._note, self._approving_principal
 
 
+class PayloadExecutableConfigError(ValueError):
+    def __init__(self, code: str, fields: list[str]) -> None:
+        self.code = code
+        self.fields = fields
+        super().__init__(code)
+
+
+def _validate_executable_payload(payload: Dict[str, Any]) -> None:
+    malformed = [name for name in ("dispatcher", "recovery")
+                 if payload.get(name) is not None and not isinstance(payload[name], dict)]
+    if malformed:
+        raise PayloadExecutableConfigError("INVALID_EXECUTABLE_CONFIG_CONTAINER", malformed)
+    forbidden = [f"{name}.{key}" for name, key in
+                 (("dispatcher", "codex_bin"), ("recovery", "systemctl_bin"))
+                 if isinstance(payload.get(name), dict) and key in payload[name]]
+    if forbidden:
+        raise PayloadExecutableConfigError("EXECUTABLE_OVERRIDE_FORBIDDEN", forbidden)
+
+
 def build_dispatcher(rt: Any, config: Optional[Dict[str, Any]]) -> CodexCliDispatcher:
     """The only place a `CodexCliDispatcher` is constructed for `/route`.
 
@@ -307,7 +326,7 @@ def build_dispatcher(rt: Any, config: Optional[Dict[str, Any]]) -> CodexCliDispa
     """
     config = config or {}
     return CodexCliDispatcher(
-        codex_bin=config.get("codex_bin", "codex"),
+        executable=rt.codex_executable,
         workdir=rt.workspace,
         app_root=rt.app,
         sandbox_mode=config.get("sandbox_mode", "workspace-write"),
@@ -316,7 +335,7 @@ def build_dispatcher(rt: Any, config: Optional[Dict[str, Any]]) -> CodexCliDispa
     )
 
 
-def build_recovery_executor(config: Optional[Dict[str, Any]]) -> RecoveryExecutor:
+def build_recovery_executor(rt: Any, config: Optional[Dict[str, Any]]) -> RecoveryExecutor:
     """The only place a `RecoveryExecutor` is constructed for `/route`.
 
     `systemctl_bin`/`timeout_seconds` are caller-configurable only via the
@@ -325,7 +344,7 @@ def build_recovery_executor(config: Optional[Dict[str, Any]]) -> RecoveryExecuto
     """
     config = config or {}
     return RecoveryExecutor(
-        systemctl_bin=config.get("systemctl_bin", "systemctl"),
+        executable=rt.systemctl_executable,
         timeout_seconds=float(config.get("timeout_seconds", 30.0)),
     )
 
@@ -394,7 +413,7 @@ def build_recovery_authorizer(rt: Any) -> PersistentRecoveryAuthorizer:
     )
 
 
-def build_health_check(config: Optional[Dict[str, Any]]) -> SystemctlHealthCheck:
+def build_health_check(rt: Any, config: Optional[Dict[str, Any]]) -> SystemctlHealthCheck:
     """The only place a `SystemctlHealthCheck` is constructed for `/route`.
 
     Shares the top-level `recovery` payload key's `systemctl_bin` with
@@ -404,7 +423,7 @@ def build_health_check(config: Optional[Dict[str, Any]]) -> SystemctlHealthCheck
     """
     config = config or {}
     return SystemctlHealthCheck(
-        systemctl_bin=config.get("systemctl_bin", "systemctl"),
+        executable=rt.systemctl_executable,
         timeout_seconds=float(config.get("health_check_timeout_seconds", 10.0)),
     )
 
@@ -463,6 +482,8 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
     if not preflight["go"]:
         return {"preflight": preflight, "dispatched": False}
 
+    _validate_executable_payload(payload)
+
     mission_id = payload["mission_id"]
     # Fail closed on a malformed/arbitrary mission_id rather than accepting
     # any string: a colliding or malformed id would still fail closed at the
@@ -509,8 +530,8 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
         runner = MissionRunner(
             rt, mission_id, build_dispatcher(rt, payload.get("dispatcher")),
             ledger=ledger, approver=approver,
-            health_check=build_health_check(recovery_config),
-            recovery_dispatcher=build_recovery_executor(recovery_config),
+            health_check=build_health_check(rt, recovery_config),
+            recovery_dispatcher=build_recovery_executor(rt, recovery_config),
             guard_provider=build_guard_provider(rt),
             actor="route",
         )
@@ -565,8 +586,13 @@ def main(argv=None) -> int:
         print(json.dumps({"error": "payload must be an object including 'mission_id' and 'step'"}))
         return 3
 
+    from core.f108_supervision import supervise
     try:
-        result = run_one_step(payload)
+        result = supervise(payload)
+    except PayloadExecutableConfigError as exc:
+        print(json.dumps({"error": {"code": exc.code, "fields": exc.fields},
+                          "dispatched": False}, separators=(",", ":")))
+        return 3
     except SystemHalted as exc:
         print(json.dumps({"error": f"SystemHalted: {exc}", "halted": True}))
         return 4
@@ -622,7 +648,15 @@ def main(argv=None) -> int:
         }))
         return 8
 
+    if result.get("cli_exit") == 3 and isinstance(result.get("error"), dict):
+        print(json.dumps({"error": result["error"], "dispatched": False},
+                         separators=(",", ":")))
+        return 3
     print(json.dumps(result, default=str))
+    if result.get("status") == "legacy_exception":
+        return result["cli_exit"]
+    if result.get("status") == "uncertain":
+        return 9
     return 0 if result.get("dispatched", False) else 2
 
 
