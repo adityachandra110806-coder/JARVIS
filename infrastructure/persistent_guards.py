@@ -99,6 +99,7 @@ deployment/operationalization, not designed here.
 from __future__ import annotations
 
 import json
+import math
 import random
 import sqlite3
 import time
@@ -124,6 +125,8 @@ MAX_RETRIES = 8
 RECONCILIATION_GRACE_SECONDS = 90.0
 SWEEP_INTERVAL_SECONDS = 300.0
 SWEEP_STALENESS_BOUND_SECONDS = 3 * SWEEP_INTERVAL_SECONDS  # 900.0
+# Inclusive wall-clock tolerance for a future sweep heartbeat (CP-09).
+SWEEP_FUTURE_TOLERANCE_SECONDS = 5.0
 _HEARTBEAT_RESOURCE_KEY = "recovery_sweep_heartbeat"
 _COLD_OPEN_MAX_ATTEMPTS = 6  # matches core/idempotency.py's own established pattern
 
@@ -289,10 +292,11 @@ class PersistentRecoveryGuard(RecoveryGuard):
         # approve past).
         now = self.clock()
         heartbeat_row = self._cs.read(_HEARTBEAT_RESOURCE_KEY)
-        if heartbeat_row is None or (now - heartbeat_row.payload["last_swept_at"]) > SWEEP_STALENESS_BOUND_SECONDS:
+        if not _heartbeat_admissible(now, heartbeat_row):
             raise ReconciliationSweepStale(
                 f"recovery admission for {self.service} refused: "
-                f"reconciliation sweep heartbeat missing or stale "
+                f"reconciliation sweep heartbeat missing, stale, future-dated "
+                f"beyond {SWEEP_FUTURE_TOLERANCE_SECONDS:g}s, or malformed "
                 f"(no evidence reconciliation is running)"
             )
         if self._locked:
@@ -441,6 +445,36 @@ class PersistentRecoveryGuard(RecoveryGuard):
             self._reservation_token = None
             self._claim_id = None
             self._claim_resource_key = None
+
+
+def _finite_timestamp(value) -> float | None:
+    """Return a finite numeric timestamp, or None for a malformed value."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError, TypeError):
+        # float(10**400), for example, raises OverflowError.
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _heartbeat_admissible(now, heartbeat_row) -> bool:
+    """Check the inclusive wall-clock window without admitting malformed values."""
+    if heartbeat_row is None:
+        return False
+    payload = heartbeat_row.payload
+    if not isinstance(payload, dict):
+        return False
+    current = _finite_timestamp(now)
+    last = _finite_timestamp(payload.get("last_swept_at"))
+    if current is None or last is None:
+        return False
+    age = current - last
+    return (
+        math.isfinite(age)
+        and -SWEEP_FUTURE_TOLERANCE_SECONDS <= age <= SWEEP_STALENESS_BOUND_SECONDS
+    )
 
 
 def write_heartbeat(cs: CampaignStateStore, now: float) -> None:
