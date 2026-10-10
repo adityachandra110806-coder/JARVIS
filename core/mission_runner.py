@@ -1397,7 +1397,7 @@ class MissionRunner:
         try:
             # ------------------------ THE DISPATCH BOUNDARY ------------------------
             try:
-                if __import__("os").environ.get("JARVIS_F108_WORKER") == "1":
+                if os.environ.get("JARVIS_F108_WORKER") == "1":
                     from core.f108_supervision import assert_release
                     assert_release()
                 result = self._dispatch(step, service)
