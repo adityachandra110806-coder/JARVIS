@@ -69,7 +69,7 @@ Claude is responsible for:
 
 - milestone scope
 - architectural judgment
-- authorization to reopen frozen milestones
+- preparing requests to reopen frozen milestones (authorization is by Council ruling, section 5)
 - authorization of genuinely new architectural decisions
 - adjudication of Codex and Fable evidence
 - final milestone acceptance
@@ -274,7 +274,7 @@ modifying a frozen milestone:
 
 1. identify the milestone
 2. explain why reopening is necessary
-3. obtain explicit authorization from Claude
+3. obtain explicit authorization by Council ruling (Claude prepares the request and does not authorize its own reopening)
 4. record the authorization
 5. record the pre-change fingerprint
 6. make the minimum necessary change

@@ -5,7 +5,9 @@ JARVIS PRE-CAMPAIGN GOVERNANCE REPAIR phase. Records what this repository
 actually establishes as authoritative vs. secondary vs. historical — it does
 not decide anything, and creating it required no policy decision (every
 classification below restates findings already produced by the preceding
-TRUTH-FIRST GOVERNANCE PHASE v2 read-only audit).
+TRUTH-FIRST GOVERNANCE PHASE v2 read-only audit, except later entries and
+notes that record a Human Principal designation or an amendment, each marked
+where it appears; recording such an item here does not grant authority).
 
 This index does not supersede any individual contract document. If this
 file and a contract document ever disagree, treat that as a new
@@ -35,14 +37,24 @@ inconsistency to report, not resolve by preferring one over the other.
 ## AUTHORITATIVE
 
 Documents whose authority over engineering behavior and conventions in
-this repository is explicitly established (checked into the repo,
-identified in the system-level project instructions as governing):
+this repository, or over a stated register scope, is explicitly
+established (checked into the repo, identified as governing either in the
+system-level project instructions or by an explicit designation of the
+Human Principal recorded below):
 
 - **`CLAUDE.md`** — establishes, verbatim: *"Tier 3 actions (deploy,
   delete, critical) never run unattended regardless of level."* This is
   the only in-repo text that directly and unambiguously governs Tier-3
   consequences. It does **not** provide an operational definition of
   "critical," and does not itself resolve F-C2-3 or F-C9-6.
+
+- **`FINDINGS.md`** — designated by the Human Principal as the register
+  of record for **findings only** (identifier, severity, status, owner).
+  Scope note: this designation does not extend to certification state,
+  tier classification, or deployment authority; it neither establishes
+  nor changes any authority over them, and this map does not itself
+  designate a governing document for certification state or deployment
+  authority. It does not describe how a finding's status is changed.
 
 No other document in this repository carries an explicit, unambiguous
 "this governs Tier classification" designation.
@@ -104,6 +116,12 @@ mistake them for current state:
   C/N1, C3, C1) — governs a **different, unrelated** set of H0 code-fix
   milestones (idempotency, scope guard, mission-runner correctness). Not
   applicable to F-C2-3/F-C9-6.
+- `MASTER_PROMPT.md` sections 1.1 and 5 - the clause giving Claude "authorization
+  to reopen frozen milestones" was AMENDED in MASTER_PROMPT.md; the prior
+  clause is SUPERSEDED as a statement of current practice. Current practice:
+  a frozen module or milestone is reopened only by an explicit, bounded
+  Council ruling; Claude prepares the request and does not authorize its
+  own reopening. The prior text is preserved in git history.
 
 ## UNKNOWN / MISSING SOURCE
 
