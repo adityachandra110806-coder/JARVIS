@@ -123,6 +123,29 @@ mistake them for current state:
   Council ruling; Claude prepares the request and does not authorize its
   own reopening. The prior text is preserved in git history.
 
+## OTHER ROOT RECORDS AND THEIR STATED PURPOSES (N4 proposal, 2026-10-13)
+
+These root-level records are listed for navigation. The descriptions below
+are bounded to what the committed documents say about themselves. Listing
+them grants no authority or new decision.
+
+- `HARDWARE_RUNBOOK.md` -- the Stage 1 hardware validation runbook. Its
+  committed banner says deployment is blocked by F-093/F-094, the procedure
+  is unaccepted, and it confers no deployment or activation authority.
+- `A5_CONTRACT.md` -- the Bounded Continuous Autonomy contract, authored
+  against the frozen A4 checkpoint.
+- `REMEDIATION_STATE.md` -- a Remediation Campaign continuity/resume artifact.
+  Its notice marks the 2026-09-16 checkpoint historical and points to
+  `HANDOVER.md` SS242 onward for the live continuity record.
+- `ORCHESTRATION_BOUNDARY.md` -- the orchestration boundary decision record.
+  Its later correction says `MissionRunner` has a real production caller.
+- `HANDOVER.md` -- the session-by-session handover log.
+- `REVIEW_INDEX.md` -- the independent-review ledger per Campaign Order
+  section 20. Its coverage note says its tables are incomplete after
+  2026-09-11.
+
+---
+
 ## UNKNOWN / MISSING SOURCE
 
 Referenced canonical material that cannot currently be inspected in this
