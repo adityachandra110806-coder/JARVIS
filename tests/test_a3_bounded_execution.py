@@ -680,6 +680,12 @@ def test_pre_existing_path_hardlink_check_is_independently_load_bearing(
     assert not list(sandbox.glob(".payload.bin.tmp-*"))
 
 
+# The executor's descriptor check rejects when a concurrent hardlink to the freshly
+# created temporary inode lands between os.open() and os.fstat(). That fail-closed
+# rejection is a valid outcome of this race (F-112); a destructive or torn result is not.
+_HARDLINK_REJECTION_REASON = "sandbox target inode has multiple hardlinks"
+
+
 def test_randomized_temp_name_polling_race_has_no_destructive_or_torn_result(
     tmp_path, capsys
 ):
@@ -690,9 +696,13 @@ def test_randomized_temp_name_polling_race_has_no_destructive_or_torn_result(
     ledger = _ledger(tmp_path)
     attempts = 25
     wins = 0
+    rejections = 0
     try:
         for iteration in range(attempts):
             captured = tmp_path / f"attacker-capture-{iteration}.bin"
+            final_path = sandbox / "payload.bin"
+            existed_before = final_path.exists()
+            bytes_before = final_path.read_bytes() if existed_before else None
             stop = threading.Event()
             racer_errors = []
 
@@ -723,23 +733,124 @@ def test_randomized_temp_name_polling_race_has_no_destructive_or_torn_result(
             racer.join(timeout=5)
 
             assert not racer.is_alive()
-            assert result.outcome is ExecutionOutcome.SUCCEEDED
             assert not racer_errors
+            # Invariants that hold for EVERY outcome of the race.
+            assert result.outcome in (
+                ExecutionOutcome.SUCCEEDED,
+                ExecutionOutcome.REJECTED,
+            )
             assert sentinel.read_bytes() == sentinel_bytes
-            assert (sandbox / "payload.bin").read_bytes() == _EXPECTED_PAYLOAD
             assert not list(sandbox.glob(".payload.bin.tmp-*"))
-            if captured.exists():
-                wins += 1
-                # A successful discovery may expose the inode, but after the
-                # write completes that inode must contain the complete payload.
-                assert captured.read_bytes() == _EXPECTED_PAYLOAD
-                # Remove this iteration's capture after measuring it so the
-                # next iteration does not intentionally begin with a
-                # multiply-linked final destination and trigger the separate
-                # pre-existing-path anomaly gate.
+            if result.outcome is ExecutionOutcome.SUCCEEDED:
+                assert final_path.read_bytes() == _EXPECTED_PAYLOAD
+                if captured.exists():
+                    wins += 1
+                    # A successful discovery may expose the inode, but after the
+                    # write completes that inode must contain the complete payload.
+                    assert captured.read_bytes() == _EXPECTED_PAYLOAD
+                    # Remove this iteration's capture after measuring it so the
+                    # next iteration does not intentionally begin with a
+                    # multiply-linked final destination and trigger the separate
+                    # pre-existing-path anomaly gate.
+                    captured.unlink()
+            else:
+                # Fail-closed rejection: the descriptor check fired before any
+                # payload chunk was written and before os.replace().
+                assert result.reason == _HARDLINK_REJECTION_REASON
+                rejections += 1
+                # The final path is exactly as it was before this attempt: a rejection
+                # neither creates, deletes, tears nor rewrites it.
+                assert final_path.exists() == existed_before
+                if existed_before:
+                    assert final_path.read_bytes() == bytes_before == _EXPECTED_PAYLOAD
+                # Only the racer can have created the extra link, and the inode it
+                # names never received payload bytes.
+                assert captured.exists()
+                assert captured.read_bytes() == b""
                 captured.unlink()
     finally:
         ledger.close()
 
     with capsys.disabled():
-        print(f"randomized temp-name polling race wins: {wins}/{attempts}")
+        print(
+            f"randomized temp-name polling race wins: {wins}/{attempts}, "
+            f"fail-closed rejections: {rejections}/{attempts}"
+        )
+
+
+def test_concurrent_hardlink_before_descriptor_check_rejects_fail_closed(
+    tmp_path, monkeypatch
+):
+    """Deterministic version of the F-112 race: a REAL hardlink to the freshly
+    created temporary inode lands just before the real os.fstat() descriptor check.
+    A first successful write leaves a completed final path that the rejected
+    attempt must not touch."""
+    sandbox = _sandbox(tmp_path)
+    db_path = tmp_path / "deterministic-race.db"
+    ledger = IdempotencyLedger(str(db_path))
+    final_path = sandbox / "payload.bin"
+    captured = tmp_path / "attacker-capture-deterministic.bin"
+    try:
+        first = _execute(ledger, sandbox, "deterministic-race-first")
+        assert first.outcome is ExecutionOutcome.SUCCEEDED
+        assert final_path.read_bytes() == _EXPECTED_PAYLOAD
+        final_before = final_path.stat()
+
+        real_open = os.open
+        real_fstat = os.fstat
+        real_write = os.write
+        real_replace = os.replace
+        opened = {}
+        writes = []
+        replaces = []
+
+        def recording_open(path, flags, mode=0o777):
+            fd = real_open(path, flags, mode)
+            opened[fd] = path
+            return fd
+
+        def linking_fstat(fd):
+            if fd in opened and not captured.exists():
+                try:
+                    os.link(opened[fd], captured)
+                except (OSError, NotImplementedError) as exc:
+                    pytest.skip(f"hardlinks are unavailable on this test filesystem: {exc}")
+            return real_fstat(fd)
+
+        def recording_write(fd, data):
+            writes.append(fd)
+            return real_write(fd, data)
+
+        def recording_replace(src, dst):
+            replaces.append((src, dst))
+            return real_replace(src, dst)
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(executor.os, "open", recording_open)
+            mutation.setattr(executor.os, "fstat", linking_fstat)
+            mutation.setattr(executor.os, "write", recording_write)
+            mutation.setattr(executor.os, "replace", recording_replace)
+            second = _execute(ledger, sandbox, "deterministic-race-second")
+    finally:
+        ledger.close()
+
+    assert second.outcome is ExecutionOutcome.REJECTED
+    assert second.reason == _HARDLINK_REJECTION_REASON
+    # Fail closed before any payload byte was written and before replacement.
+    assert writes == []
+    assert replaces == []
+    # Cleanup of the temporary pathname happened.
+    assert not list(sandbox.glob(".payload.bin.tmp-*"))
+    # The completed final path is untouched (same inode, same bytes).
+    assert final_path.read_bytes() == _EXPECTED_PAYLOAD
+    final_after = final_path.stat()
+    assert (final_after.st_ino, final_after.st_size) == (
+        final_before.st_ino,
+        final_before.st_size,
+    )
+    # The attacker's link names an inode that never received payload bytes.
+    assert captured.exists()
+    assert captured.read_bytes() == b""
+    assert sorted(_raw_states(db_path)) == sorted(
+        [IntentState.COMPLETED.value, IntentState.FAILED.value]
+    )
