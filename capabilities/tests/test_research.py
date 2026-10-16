@@ -488,6 +488,9 @@ def test_redirect_limit_still_enforced(monkeypatch):
 @pytest.mark.parametrize("address,blocked", [
     ("10.0.0.1", True),
     ("127.0.0.1", True),
+    ("169.254.1.1", True),
+    ("224.0.0.1", True),
+    ("240.0.0.1", True),
     ("8.8.8.8", False),
     ("100.64.0.0", True),
     ("100.64.0.1", True),
@@ -508,13 +511,36 @@ def test_redirect_limit_still_enforced(monkeypatch):
     ("64:ff9b::1", True),
     ("64:ff9b::127.0.0.1", True),
     ("::ffff:127.0.0.1", True),
+    ("::ffff:169.254.1.1", True),
     ("::ffff:224.0.0.1", True),
+    ("::ffff:240.0.0.1", True),
 ])
 def test_f039_address_classification_matrix(address, blocked):
     import ipaddress
 
     # Literal policy expectations from G0-design-F039.md, including NAT64
     # regressions and both representations of the CGNAT range boundaries.
+    assert research._is_blocked_ip(ipaddress.ip_address(address)) is blocked
+
+
+@pytest.mark.parametrize("address,blocked", [
+    ("::ffff:100.63.255.255", False),
+    ("::ffff:100.64.0.0", True),
+    ("::ffff:100.64.0.1", True),
+    ("::ffff:100.127.255.255", True),
+    ("::ffff:100.128.0.0", False),
+])
+def test_f039_mapped_policy_with_python_3123_properties(monkeypatch, address, blocked):
+    import ipaddress
+
+    # 3.12.3 reports is_reserved=True and is_global=True for mapped addresses.
+    # The classifier must use embedded IPv4 properties, including for CGNAT.
+    original_reserved = ipaddress.IPv6Address.is_reserved
+    original_global = ipaddress.IPv6Address.is_global
+    monkeypatch.setattr(ipaddress.IPv6Address, "is_reserved", property(
+        lambda ip: True if ip.ipv4_mapped is not None else original_reserved.fget(ip)))
+    monkeypatch.setattr(ipaddress.IPv6Address, "is_global", property(
+        lambda ip: True if ip.ipv4_mapped is not None else original_global.fget(ip)))
     assert research._is_blocked_ip(ipaddress.ip_address(address)) is blocked
 
 

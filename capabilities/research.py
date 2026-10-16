@@ -53,6 +53,9 @@ class ResearchError(RuntimeError):
 
 
 def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
+    # Classify IPv4-mapped IPv6 by its embedded IPv4 address on every runtime.
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
     # F-040 documented limitation: on the investigated Python runtimes only
     # (3.12.10 on this dev machine; 3.12.3-1ubuntu0.15 in a real Ubuntu 24.04
     # WSL environment), every address in 192.88.99.0/24 was verified to report
