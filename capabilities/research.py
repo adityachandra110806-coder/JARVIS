@@ -37,6 +37,7 @@ import ipaddress
 import re
 import socket
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -46,6 +47,112 @@ from html.parser import HTMLParser
 
 _READ_CHUNK_BYTES = 65536
 _DEFAULT_MAX_RESPONSE_BYTES = 10_000_000  # 10 MB
+_monotonic = time.monotonic
+_RESOLVER_WORKER_CAP = 8
+_resolver_lock = threading.Lock()
+
+
+class _ResolverSlot:
+    def __init__(self):
+        self.started = threading.Event()
+        self.failed = threading.Event()
+        self.abandoned = threading.Event()
+
+
+# A reservation stays counted until start fails or the started worker exits.
+_resolver_workers = {}  # thread -> _ResolverSlot
+_resolver_cap_refusals = 0
+
+
+def _reap_resolvers_locked():
+    for worker, slot in tuple(_resolver_workers.items()):
+        if slot.failed.is_set() or (slot.started.is_set() and not worker.is_alive()):
+            del _resolver_workers[worker]
+
+
+def resolver_worker_counts() -> dict[str, int]:
+    """Process-wide bounded counts; return no URL, hostname, or address."""
+    with _resolver_lock:
+        _reap_resolvers_locked()
+        return {"live": sum(worker.is_alive() for worker in _resolver_workers),
+                "abandoned_live": sum(slot.abandoned.is_set() and worker.is_alive()
+                                      for worker, slot in _resolver_workers.items()),
+                "cap_refusals": _resolver_cap_refusals}
+
+
+def _wait_for_resolution(done, remaining):
+    return done.wait(remaining)
+
+
+def _bounded_getaddrinfo(host, port, budget):
+    global _resolver_cap_refusals
+    budget.check()
+    done = threading.Event()
+    result = []
+
+    def resolve():
+        try:
+            try:
+                result.append((True, socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)))
+            except BaseException as exc:
+                result.append((False, exc))
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=resolve, daemon=True, name="research-resolver")
+    remaining = budget.deadline - _monotonic()
+    if remaining <= 0 or not _resolver_lock.acquire(timeout=remaining):
+        raise ResearchError("DNS resolution exceeded total timeout")
+    try:
+        budget.check()
+        _reap_resolvers_locked()
+        if len(_resolver_workers) >= _RESOLVER_WORKER_CAP:
+            _resolver_cap_refusals = min(_resolver_cap_refusals + 1, 2**31 - 1)
+            raise ResearchError("resolver worker capacity exhausted")
+        slot = _ResolverSlot()
+        _resolver_workers[worker] = slot  # Reserve atomically with the cap check.
+    finally:
+        _resolver_lock.release()
+    try:
+        budget.check()
+    except BaseException:
+        slot.failed.set()
+        raise
+    try:
+        worker.start()
+    except BaseException as exc:
+        if worker.is_alive():
+            slot.started.set()
+            slot.abandoned.set()
+        else:
+            slot.failed.set()
+        raise ResearchError("DNS resolver worker failed to start") from exc
+    slot.started.set()
+    remaining = budget.deadline - _monotonic()
+    if remaining <= 0 or not _resolver_lock.acquire(timeout=remaining):
+        slot.abandoned.set()
+        raise ResearchError("DNS resolution exceeded total timeout")
+    try:
+        budget.check()
+    except ResearchError:
+        slot.abandoned.set()
+        raise
+    finally:
+        _resolver_lock.release()
+    if not _wait_for_resolution(done, max(0.0, budget.deadline - _monotonic())):
+        slot.abandoned.set()
+        raise ResearchError("DNS resolution exceeded total timeout")
+    try:
+        budget.check()  # A completed but late answer is never validated or pinned.
+    except ResearchError:
+        slot.abandoned.set()
+        raise
+    ok, value = result[0]
+    if not ok:
+        if isinstance(value, OSError):
+            raise ResearchError(f"DNS resolution failed for host {host!r}: {value}") from value
+        raise value
+    return value
 
 
 class ResearchError(RuntimeError):
@@ -102,10 +209,14 @@ def _request_destination(url: str) -> tuple[str, str, int]:
     return parsed.scheme, host, port if port is not None else (443 if parsed.scheme == "https" else 80)
 
 
-def _check_url_is_not_ssrf_target(url: str, allow_private_networks: bool) -> _ConnectionPin:
+def _check_url_is_not_ssrf_target(url: str, allow_private_networks: bool,
+                                  budget=None) -> _ConnectionPin:
     scheme, host, port = _request_destination(url)
+    if budget is not None:
+        budget.check()
     try:
-        addrinfos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        addrinfos = (_bounded_getaddrinfo(host, port, budget) if budget is not None
+                     else socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
     except OSError as exc:
         raise ResearchError(f"DNS resolution failed for host {host!r}: {exc}") from exc
     if not addrinfos:
@@ -138,36 +249,43 @@ def _check_url_is_not_ssrf_target(url: str, allow_private_networks: bool) -> _Co
             )
         validated.append(_ConnectionPin(scheme, host, port, family, sockaddr))
     # Selection happens only AFTER the entire answer set has passed policy.
+    if budget is not None:
+        budget.check()
     return validated[0]
 
 
 class _FetchBudget:
     """Interrupt socket I/O at one deadline across headers, body and redirects."""
-    def __init__(self, timeout):
-        import threading
-        self.deadline = time.monotonic() + timeout
+    def __init__(self, deadline):
+        self.deadline = deadline
         self._sockets = []
         self._lock = threading.Lock()
-        self._timer = threading.Timer(timeout, self._expire)
-        self._timer.daemon = True
+        self._timer = None
+
+    def remaining(self):
+        self.check()
+        return max(0.001, self.deadline - _monotonic())
 
     def __enter__(self):
         self.check()
+        self._timer = threading.Timer(self.remaining(), self._expire)
+        self._timer.daemon = True
         self._timer.start()
         return self
 
     def __exit__(self, *exc):
-        self._timer.cancel()
+        if self._timer is not None:
+            self._timer.cancel()
 
     def check(self):
-        if time.monotonic() >= self.deadline:
+        if _monotonic() >= self.deadline:
             raise ResearchError("fetch exceeded total timeout")
 
     def watch(self, sock):
         with self._lock:
             self.check()
             self._sockets.append(sock)
-            sock.settimeout(max(0.001, self.deadline - time.monotonic()))
+            sock.settimeout(self.remaining())
 
     def _expire(self):
         with self._lock:
@@ -255,7 +373,7 @@ class _SSRFSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
             budget.check()
         if not newurl.startswith(("http://", "https://")):
             raise ResearchError(f"refusing redirect to non-http(s) url: {newurl!r}")
-        pin = _check_url_is_not_ssrf_target(newurl, self._allow_private_networks)
+        pin = _check_url_is_not_ssrf_target(newurl, self._allow_private_networks, budget)
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
         if redirected is not None:
             redirected._connection_pin = pin
@@ -356,6 +474,7 @@ def fetch_and_extract(
     `web_fetch` step is asserting that fact about the SPECIFIC target URL,
     not something this function proves for them.
     """
+    started = _monotonic()
     if not isinstance(url, str):
         # Landed from a real, directly-reproduced gap found while extending
         # this campaign's mutation-testing coverage: a non-str url (e.g.
@@ -375,17 +494,21 @@ def fetch_and_extract(
         # URLError handler via a different code path — this check closes
         # the negative-timeout case specifically, and makes both explicit.)
         raise ResearchError(f"timeout must be a positive number, got {timeout!r}")
-    pin = _check_url_is_not_ssrf_target(url, allow_private_networks)
+    budget = _FetchBudget(started + timeout)
+    budget.check()
+    pin = _check_url_is_not_ssrf_target(url, allow_private_networks, budget)
+    budget.check()
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         _PinnedHTTPHandler(),
         _PinnedHTTPSHandler(),
         _SSRFSafeRedirectHandler(allow_private_networks),
     )
+    budget.check()
     req = urllib.request.Request(url, headers={"User-Agent": "jarvis-research-mmi/0.1"})
     req._connection_pin = pin
-    budget = _FetchBudget(timeout)
     req._fetch_budget = budget
+    budget.check()
     # `timeout=` passed to urlopen only bounds each individual blocking
     # socket operation, not the total wall-clock time of resp.read() — a
     # slow/malicious server can drip small chunks, each comfortably inside
@@ -394,14 +517,14 @@ def fetch_and_extract(
     # FABLE_REVIEW_SESSION_2026-08-22.md Area 3 — a 1.0s timeout took 3.6s
     # against a real slow-drip local server). Reading in bounded chunks
     # with an explicit wall-clock deadline closes that gap.
-    deadline = time.monotonic() + timeout
     try:
-        with budget, opener.open(req, timeout=timeout) as resp:
+        with budget, opener.open(req, timeout=budget.remaining()) as resp:
             budget.check()
             status = resp.status
             chunks = []
             total_bytes = 0
             while True:
+                budget.check()
                 # read1(), unlike read(), returns as soon as any data is
                 # available from a single underlying recv — plain read(n)
                 # keeps blocking internally until n bytes accumulate or the
@@ -428,11 +551,7 @@ def fetch_and_extract(
                         f"response for {url!r} exceeded max_response_bytes="
                         f"{max_response_bytes} — aborting fetch"
                     )
-                if time.monotonic() > deadline:
-                    raise ResearchError(
-                        f"fetch exceeded total timeout of {timeout}s for {url!r} "
-                        f"(server is responding but too slowly)"
-                    )
+                budget.check()
             raw = b"".join(chunks)
     except urllib.error.URLError as exc:
         raise ResearchError(f"fetch failed for {url!r}: {exc}") from exc
@@ -448,10 +567,14 @@ def fetch_and_extract(
     except (OSError, http.client.HTTPException) as exc:
         raise ResearchError(f"fetch failed for {url!r}: {exc}") from exc
 
+    budget.check()
     html = raw.decode("utf-8", errors="replace")
+    budget.check()
     parser = _TextExtractor()
     parser.feed(html)
+    budget.check()
     text = re.sub(r"\s+", " ", parser.text).strip()
+    budget.check()
     return FetchResult(
         url=url,
         status=status,
