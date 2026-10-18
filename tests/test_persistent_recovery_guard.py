@@ -17,19 +17,35 @@ never modified.
 from __future__ import annotations
 
 import threading
-import time
 
 import pytest
 
 from core.campaign_state import CampaignStateStore
 from infrastructure.guards import GuardPolicy, ProbeOutcome, RecoveryReservationStore
 from infrastructure.persistent_guards import (
+    SWEEP_FUTURE_TOLERANCE_SECONDS,
+    SWEEP_STALENESS_BOUND_SECONDS,
     ClaimReconciled,
     PersistentRecoveryGuard,
+    ReconciliationSweepStale,
     _scan_claim_rows,
     reconcile_service,
     write_heartbeat,
 )
+
+# Test-owned clock (F-116 candidate A; Council B48-3, scope widened by B49-1
+# to every begin_attempt() admission in this file). Every heartbeat write,
+# guard clock, lease claim and reconciliation 'now' in this file reads one
+# fixed synthetic wall time instead of live fixed_clock(), so a host wall-clock
+# step between the fixture's heartbeat write and a later begin_attempt()
+# cannot make the fixture's own heartbeat look future-dated or stale. The
+# product heartbeat gate is unchanged; its exact boundaries are exercised by
+# the CP-09 boundary tests at the end of this file.
+FIXED_NOW = 1_800_000_000.0
+
+
+def fixed_clock() -> float:
+    return FIXED_NOW
 
 
 # ------------------------------------------------------------------ fixtures
@@ -44,14 +60,14 @@ def paths(tmp_path):
     the already-reviewed begin_attempt()/end_attempt() logic, not the
     heartbeat mechanism itself."""
     cs_path = str(tmp_path / "campaign_state.db")
-    write_heartbeat(CampaignStateStore(cs_path), time.time())
+    write_heartbeat(CampaignStateStore(cs_path), fixed_clock())
     return {
         "cs": cs_path,
         "res": str(tmp_path / "reservation.db"),
     }
 
 
-def make_guard(paths, service="svc", clock=time.time, policy=None):
+def make_guard(paths, service="svc", clock=fixed_clock, policy=None):
     g = PersistentRecoveryGuard(
         service=service,
         policy=policy or GuardPolicy(consecutive_unhealthy_required=1, cooldown_seconds=0),
@@ -200,17 +216,17 @@ def test_crash_between_phase0_and_phase1_reconciled_as_abandoned(paths):
     cs = CampaignStateStore(paths["cs"])
     claim_id = "deadbeef"
     resource_key = f"recovery_claim:svc:{claim_id}"
-    now = time.time() - 1000
+    now = fixed_clock() - 1000
     cs.create(resource_key, "pending",
               {"service": "svc", "claim_id": claim_id, "claimed_at": now, "outcome": None})
     # No reservation claim() call ever happened -- simulates a crash
     # strictly between Phase 0 and Phase 1.
     res = RecoveryReservationStore(paths["res"])
-    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", time.time(), grace_seconds=1.0)
+    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", fixed_clock(), grace_seconds=1.0)
     row = cs.read(resource_key)
     assert row.state == "terminal"
     assert row.payload["outcome"] == "abandoned_before_admission"
-    assert not res.active("svc", time.time())
+    assert not res.active("svc", fixed_clock())
 
 
 def test_crash_after_phase2_lease_actively_released(paths):
@@ -225,16 +241,16 @@ def test_crash_after_phase2_lease_actively_released(paths):
     cs = CampaignStateStore(paths["cs"])
     row = cs.read(g._claim_resource_key)
     cs.transition(g._claim_resource_key, row.generation, row.state, row.state,
-                  {**row.payload, "claimed_at": time.time() - 1000})
+                  {**row.payload, "claimed_at": fixed_clock() - 1000})
 
     res = RecoveryReservationStore(paths["res"])
-    assert res.active("svc", time.time())  # lease genuinely held before reconciliation
-    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", time.time(), grace_seconds=1.0)
+    assert res.active("svc", fixed_clock())  # lease genuinely held before reconciliation
+    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", fixed_clock(), grace_seconds=1.0)
 
     final = cs.read(g._claim_resource_key)
     assert final.state == "terminal"
     assert final.payload["outcome"] == "reconciled_crashed"
-    assert not res.active("svc", time.time()), "lease must be actively released, not left to expire"
+    assert not res.active("svc", fixed_clock()), "lease must be actively released, not left to expire"
 
     fresh = make_guard(paths)
     admit(fresh)
@@ -252,23 +268,23 @@ def test_crash_between_phase1_and_phase2_lease_actively_released(paths):
     res = RecoveryReservationStore(paths["res"])
     claim_id = "phase1to2crash"
     resource_key = f"recovery_claim:svc:{claim_id}"
-    claimed_at = time.time() - 1000  # already past any reasonable grace
+    claimed_at = fixed_clock() - 1000  # already past any reasonable grace
     cs.create(resource_key, "pending",
               {"service": "svc", "claim_id": claim_id, "claimed_at": claimed_at, "outcome": None})
-    assert res.claim("svc", claim_id, time.time(), lease_seconds=86400)  # Phase 1 succeeded
+    assert res.claim("svc", claim_id, fixed_clock(), lease_seconds=86400)  # Phase 1 succeeded
     # Crash here: Phase 2's transition to "admitted" never ran -- row is
     # still "pending", unlike the after-Phase-2 test above.
 
     row_before = cs.read(resource_key)
     assert row_before.state == "pending"
-    assert res.active("svc", time.time())
+    assert res.active("svc", fixed_clock())
 
-    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", time.time(), grace_seconds=1.0)
+    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", fixed_clock(), grace_seconds=1.0)
 
     final = cs.read(resource_key)
     assert final.state == "terminal"
     assert final.payload["outcome"] == "reconciled_crashed"
-    assert not res.active("svc", time.time()), "lease must be actively released, not left to expire"
+    assert not res.active("svc", fixed_clock()), "lease must be actively released, not left to expire"
 
     fresh = make_guard(paths)
     admit(fresh)
@@ -314,8 +330,8 @@ def test_end_attempt_after_reconciliation_raises_no_bookkeeping_applied(paths):
     res = RecoveryReservationStore(paths["res"])
     row = cs.read(g._claim_resource_key)
     cs.transition(g._claim_resource_key, row.generation, row.state, row.state,
-                  {**row.payload, "claimed_at": time.time() - 1000})
-    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", time.time(), grace_seconds=1.0)
+                  {**row.payload, "claimed_at": fixed_clock() - 1000})
+    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", fixed_clock(), grace_seconds=1.0)
 
     counters_before = g.consecutive_failed_recoveries
     breaker_before = g.breaker
@@ -345,7 +361,7 @@ def test_end_attempt_cas_loss_real_thread_race(paths):
         resource_key = setup._claim_resource_key
         row = setup._cs.read(resource_key)
         setup._cs.transition(resource_key, row.generation, row.state, row.state,
-                              {**row.payload, "claimed_at": time.time() - 1000})
+                              {**row.payload, "claimed_at": fixed_clock() - 1000})
 
         outcome = {}
 
@@ -368,7 +384,7 @@ def test_end_attempt_cas_loss_real_thread_race(paths):
             cs2 = CampaignStateStore(paths["cs"])
             res2 = RecoveryReservationStore(paths["res"])
             reconcile_service(cs2, res2, paths["cs"], paths["res"], service,
-                               time.time(), grace_seconds=1.0)
+                               fixed_clock(), grace_seconds=1.0)
 
         t1 = threading.Thread(target=caller)
         t2 = threading.Thread(target=reconciler)
@@ -397,7 +413,7 @@ def test_terminate_own_claim_exhaustion_gives_up_silently(paths, monkeypatch):
     claim_id = "abc123"
     resource_key = f"recovery_claim:{g.service}:{claim_id}"
     g._cs.create(resource_key, "pending",
-                 {"service": g.service, "claim_id": claim_id, "claimed_at": time.time(), "outcome": None})
+                 {"service": g.service, "claim_id": claim_id, "claimed_at": fixed_clock(), "outcome": None})
 
     calls = {"n": 0}
     real_transition = g._cs.transition
@@ -439,7 +455,7 @@ def test_ordinary_refusal_never_orphans_a_marker(paths):
     # young to distinguish slow from crashed", not instantly stale.
     cs = CampaignStateStore(paths["cs"])
     res = RecoveryReservationStore(paths["res"])
-    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", time.time(), grace_seconds=60.0)
+    reconcile_service(cs, res, paths["cs"], paths["res"], "svc", fixed_clock(), grace_seconds=60.0)
     winner_row = cs.read(winner._claim_resource_key)
     assert winner_row.state == "admitted", "genuine holder must be untouched by reconciliation"
     winner.end_attempt(recovered=True)  # must still succeed normally
@@ -469,3 +485,64 @@ def test_close_is_safe_to_call_twice(paths):
     g = make_guard(paths)
     g.close()
     g.close()  # must not raise a second time
+
+# ------------------------------------------------- CP-09 heartbeat boundaries
+# Council B48-3: age == -5 accepts, age < -5 refuses, age > 900 refuses,
+# malformed heartbeat refuses. Each case drives the real heartbeat row
+# through write_heartbeat() and the real begin_attempt() hard gate; a
+# refusal must happen before any claim row exists.
+
+def _guard_with_heartbeat(paths, last_swept_at):
+    write_heartbeat(CampaignStateStore(paths["cs"]), last_swept_at)
+    g = make_guard(paths)
+    admit(g)
+    return g
+
+
+def _assert_refused_before_claim(paths, g):
+    with pytest.raises(ReconciliationSweepStale):
+        g.begin_attempt()
+    assert g._claim_id is None
+    assert g._locked is False
+    assert _scan_claim_rows(paths["cs"], g.service) == []
+
+
+def test_heartbeat_exactly_at_future_tolerance_is_admitted(paths):
+    g = _guard_with_heartbeat(paths, FIXED_NOW + SWEEP_FUTURE_TOLERANCE_SECONDS)  # age == -5
+    g.begin_attempt()
+    assert g._claim_id is not None
+    g.end_attempt(recovered=True)
+
+
+def test_heartbeat_beyond_future_tolerance_is_refused(paths):
+    g = _guard_with_heartbeat(paths, FIXED_NOW + SWEEP_FUTURE_TOLERANCE_SECONDS + 0.001)  # age < -5
+    _assert_refused_before_claim(paths, g)
+
+
+def test_heartbeat_exactly_at_staleness_bound_is_admitted(paths):
+    g = _guard_with_heartbeat(paths, FIXED_NOW - SWEEP_STALENESS_BOUND_SECONDS)  # age == 900
+    g.begin_attempt()
+    assert g._claim_id is not None
+    g.end_attempt(recovered=True)
+
+
+def test_heartbeat_beyond_staleness_bound_is_refused(paths):
+    g = _guard_with_heartbeat(paths, FIXED_NOW - SWEEP_STALENESS_BOUND_SECONDS - 0.001)  # age > 900
+    _assert_refused_before_claim(paths, g)
+
+
+@pytest.mark.parametrize("malformed", ["not-a-number", None, True])
+def test_malformed_heartbeat_is_refused(paths, malformed):
+    g = _guard_with_heartbeat(paths, malformed)
+    _assert_refused_before_claim(paths, g)
+
+
+def test_missing_heartbeat_row_is_refused(tmp_path):
+    no_heartbeat = {
+        "cs": str(tmp_path / "campaign_state.db"),
+        "res": str(tmp_path / "reservation.db"),
+    }
+    CampaignStateStore(no_heartbeat["cs"])  # schema only, no heartbeat row
+    g = make_guard(no_heartbeat)
+    admit(g)
+    _assert_refused_before_claim(no_heartbeat, g)
