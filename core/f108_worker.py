@@ -7,9 +7,10 @@ import os
 import sqlite3
 import sys
 import time
+from typing import Callable
 
 from core.f108_supervision import (
-    _connect, _key_path, canonical, result_mac,
+    _connect, _key_path, _worker_wall_clock, _worker_wall_now, canonical, result_mac,
 )
 from core.f108_errors import UncertainDispatch
 from core.identity import InvalidId
@@ -52,7 +53,7 @@ def _work(data_dir: str, attempt_id: str) -> int:
         request, digest, deadline = row
         if hashlib.sha256(request).hexdigest() != digest:
             return 9
-        while time.time() < deadline:
+        while _worker_wall_now() < deadline:
             state = connection.execute(
                 "SELECT state FROM attempts WHERE attempt_id=?",
                 (attempt_id,)).fetchone()
@@ -102,14 +103,18 @@ def _work(data_dir: str, attempt_id: str) -> int:
         return 0 if updated else 9
 
 
-def work(data_dir: str, attempt_id: str) -> int:
+def work(data_dir: str, attempt_id: str,
+         *, now_wall: Callable[[], float] | None = None) -> int:
     """Also safe for in-process harness calls: worker markers never leak."""
     names = ("JARVIS_F108_WORKER", "JARVIS_F108_ATTEMPT",
              "JARVIS_F108_DATA", "JARVIS_F108_DIGEST")
     previous = {name: os.environ.get(name) for name in names}
+    clock_token = _worker_wall_clock.set(now_wall) if now_wall is not None else None
     try:
         return _work(data_dir, attempt_id)
     finally:
+        if clock_token is not None:
+            _worker_wall_clock.reset(clock_token)
         for name, value in previous.items():
             if value is None:
                 os.environ.pop(name, None)

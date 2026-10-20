@@ -12,8 +12,9 @@ import os
 import secrets
 import sqlite3
 import time
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from core.f108_errors import UncertainDispatch
 from core.idempotency import intent_key, payload_hash
@@ -25,6 +26,16 @@ MAX_RESULT_BYTES = 1024 * 1024
 POLL_SECONDS = 0.02
 CLEANUP_GRACE_SECONDS = 5.0
 ROUTE_OVERHEAD_SECONDS = 30.0
+
+# Set only by an explicit in-process worker test seam. Never persisted or
+# inherited by the independently launched worker process.
+_worker_wall_clock: ContextVar[Callable[[], float] | None] = ContextVar(
+    "f108_worker_wall_clock", default=None)
+
+
+def _worker_wall_now() -> float:
+    clock = _worker_wall_clock.get()
+    return time.time() if clock is None else clock()
 
 
 def canonical(value: Any) -> bytes:
@@ -168,7 +179,7 @@ def assert_release() -> None:
             "SELECT state,request_digest,deadline_wall FROM attempts WHERE attempt_id=?",
             (attempt_id,)).fetchone()
     if (row is None or row[0] != "go" or row[1] != os.environ.get("JARVIS_F108_DIGEST")
-            or time.time() >= row[2]):
+            or _worker_wall_now() >= row[2]):
         raise UncertainDispatch("F-108 release fence closed")
 
 

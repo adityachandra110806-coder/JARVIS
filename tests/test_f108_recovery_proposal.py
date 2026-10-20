@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from core.idempotency import IdempotencyLedger, ResumeAction
 from core.mission_runner import step_id_for, step_payload
 
 ROOT = Path(__file__).resolve().parents[1]
+TEST_WALL = 1_000_000_000.0
 
 
 class FakeRuntime:
@@ -32,9 +34,11 @@ def child(script, *args):
                           cwd=ROOT,env=env,timeout=5,capture_output=True)
 
 
-def admitted(rt):
+def admitted(rt, deadline_wall=None):
     with f108._connect(rt.data) as connection:
-        attempt, _, fresh = f108.admit(connection,rt.data,request(),time.time()+5)
+        attempt, _, fresh = f108.admit(
+            connection,rt.data,request(),
+            time.time()+5 if deadline_wall is None else deadline_wall)
         assert fresh
         return attempt
 
@@ -92,18 +96,60 @@ def test_parent_crash_restart_and_fenced_cancellation(tmp_path):
 
 def test_post_side_effect_crash_is_uncertain(tmp_path):
     rt = FakeRuntime(tmp_path); f108.initialize_store(rt.data)
-    attempt = admitted(rt)
+    attempt = admitted(rt, TEST_WALL + 5)
+    with f108._connect(rt.data) as connection:
+        connection.execute("UPDATE attempts SET state='go' WHERE attempt_id=?",(attempt,))
+    marker = tmp_path / "effect"
+    script = ("import os,sys,time; from core import route_entrypoint as r; "
+               "r.run_one_step=lambda _: (open(sys.argv[3],'w').write('effect'),os._exit(25)); "
+              "from core.f108_worker import work; "
+              "time.time=lambda:float(sys.argv[4])+60; "
+              "raise SystemExit(work(sys.argv[1],sys.argv[2],now_wall=lambda:float(sys.argv[4])))")
+    assert child(script,rt.data,attempt,marker,TEST_WALL).returncode == 25
+    assert marker.read_text() == "effect"
+    with f108._connect(rt.data) as connection:
+        launcher.reconcile_restart(connection)
+        assert connection.execute("SELECT state,result_json FROM attempts").fetchone() == ("uncertain",None)
+    assert_blocked(rt,attempt)
+
+
+def test_expired_release_deadline_blocks_worker_effect(tmp_path):
+    rt = FakeRuntime(tmp_path); f108.initialize_store(rt.data)
+    attempt = admitted(rt, TEST_WALL - 1)
     with f108._connect(rt.data) as connection:
         connection.execute("UPDATE attempts SET state='go' WHERE attempt_id=?",(attempt,))
     marker = tmp_path / "effect"
     script = ("import os,sys; from core import route_entrypoint as r; "
               "r.run_one_step=lambda _: (open(sys.argv[3],'w').write('effect'),os._exit(25)); "
-              "from core.f108_worker import work; work(sys.argv[1],sys.argv[2])")
-    assert child(script,rt.data,attempt,marker).returncode == 25
-    assert marker.read_text() == "effect"
+              "from core.f108_worker import work; "
+              "raise SystemExit(work(sys.argv[1],sys.argv[2],now_wall=lambda:float(sys.argv[4])))")
+    assert child(script,rt.data,attempt,marker,TEST_WALL).returncode == 2
+    assert not marker.exists()
     with f108._connect(rt.data) as connection:
+        assert connection.execute("SELECT state,result_json FROM attempts").fetchone() == ("go",None)
         launcher.reconcile_restart(connection)
         assert connection.execute("SELECT state,result_json FROM attempts").fetchone() == ("uncertain",None)
+    assert_blocked(rt,attempt)
+
+
+def test_deadline_crossed_at_release_fence_has_no_effect(tmp_path):
+    rt = FakeRuntime(tmp_path); f108.initialize_store(rt.data)
+    attempt = admitted(rt, TEST_WALL + 5)
+    with f108._connect(rt.data) as connection:
+        connection.execute("UPDATE attempts SET state='go' WHERE attempt_id=?",(attempt,))
+    marker = tmp_path / "effect"
+    script = ("import os,sys; from core import route_entrypoint as r; "
+              "r.run_one_step=lambda _: (open(sys.argv[3],'w').write('effect'),os._exit(25)); "
+              "from core.f108_worker import work; "
+              "ticks=iter((float(sys.argv[4]),float(sys.argv[4])+6)); "
+              "raise SystemExit(work(sys.argv[1],sys.argv[2],now_wall=lambda:next(ticks)))")
+    assert child(script,rt.data,attempt,marker,TEST_WALL).returncode == 0
+    assert not marker.exists()
+    with f108._connect(rt.data) as connection:
+        state, raw = connection.execute("SELECT state,result_json FROM attempts").fetchone()
+        assert state == "go" and json.loads(raw)["status"] == "uncertain"
+        launcher.reconcile_restart(connection)
+        assert connection.execute("SELECT state FROM attempts").fetchone() == ("uncertain",)
     assert_blocked(rt,attempt)
 
 
