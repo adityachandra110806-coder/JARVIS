@@ -1,0 +1,457 @@
+{
+ "dupe_defs": {
+  "main": [
+   "capabilities/demo_harness.py",
+   "capabilities/memory_documents_integration_harness.py",
+   "capabilities/scheduling_demo.py",
+   "core/bootstrap.py",
+   "core/event_taxonomy_checker.py",
+   "core/reconciliation_sweep.py",
+   "core/route_entrypoint.py",
+   "tools/interpreter_trace.py"
+  ],
+  "_excerpt": [
+   "capabilities/local_dispatcher.py",
+   "core/codex_cli_dispatcher.py"
+  ],
+  "_is_ancestor": [
+   "capabilities/local_dispatcher.py",
+   "core/codex_cli_dispatcher.py"
+  ],
+  "resource_key_for": [
+   "core/campaign_registration.py",
+   "core/coordinator.py",
+   "core/eligibility_streak.py"
+  ],
+  "payload_hash": [
+   "core/decision_ledger.py",
+   "core/idempotency.py"
+  ]
+ },
+ "missing_refs": {
+  "tests/test_plan_safety.py": [
+   "C3-PROJECTEXEC-1.0.md"
+  ],
+  "configs/services.yaml": [
+   "CLAUDE.md",
+   "HANDOVER.md",
+   "HARDWARE_RUNBOOK.md",
+   "NOT_DONE_YET.md",
+   "ORCHESTRATION_BOUNDARY.md",
+   "TRANCHE_1_REPORT.md",
+   "VERIFICATION.md",
+   "audit.sh",
+   "campaigns/A4-recovery-admission-persistence/G0-design-reconciliation-scheduler.md",
+   "campaigns/A4-recovery-authorizer-persistence/G0-design.md",
+   "campaigns/historical-decisions-retrospective/RETROSPECTIVE-DECISIONS.md",
+   "core/recovery_authorization.py",
+   "security/protected_state_registry.py",
+   "security/scope_guard.py",
+   "tests/test_h0.py"
+  ],
+  "agents/registry.py": [
+   "FINDINGS.md",
+   "HARDWARE_RUNBOOK.md",
+   "VERIFICATION.md",
+   "VERIFICATION_2.md",
+   "campaigns/T1-remediation/G1-review-T1-B.md",
+   "security/protected_state_registry.py",
+   "security/scope_guard.py"
+  ],
+  "security/permissions.py": [
+   "FINDINGS.md",
+   "campaigns/T1-remediation/G1-review-T1-B.md",
+   "security/protected_state_registry.py",
+   "security/scope_guard.py"
+  ],
+  "security/trust_engine.py": [
+   "FINDINGS.md",
+   "VERIFICATION.md",
+   "campaigns/T1-remediation/G1-review-T1-B.md",
+   "security/protected_state_registry.py",
+   "security/scope_guard.py",
+   "tests/test_h0.py"
+  ],
+  "tools/registry.py": [
+   "FINDINGS.md",
+   "HANDOVER.md",
+   "HARDWARE_RUNBOOK.md",
+   "VERIFICATION.md",
+   "VERIFICATION_2.md",
+   "campaigns/T1-remediation/G0-design.md",
+   "security/protected_state_registry.py",
+   "security/scope_guard.py",
+   "tests/test_h0.py",
+   "tests/test_protected_state_registry.py"
+  ],
+  ".campaign/evidence/concurrency-recovery-evidence.json": [
+   "HANDOVER.md"
+  ],
+  "_pytest/capture.py": [
+   "HANDOVER.md"
+  ],
+  "app_root/permissions.yaml": [
+   "HANDOVER.md"
+  ],
+  "configs/permissions.yaml": [
+   "HANDOVER.md",
+   "HARDWARE_RUNBOOK.md",
+   "VERIFICATION.md",
+   "security/protected_state_registry.py",
+   "security/scope_guard.py",
+   "tests/test_h0.py"
+  ],
+  "core/event_bus.py": [
+   "HANDOVER.md",
+   "VERIFICATION.md",
+   "VERIFICATION_2.md"
+  ],
+  "core/executive_agent.py": [
+   "HANDOVER.md"
+  ],
+  "workdir/innocuous.yaml": [
+   "HANDOVER.md"
+  ],
+  "workspace/innocuous_looking_file.yaml": [
+   "HANDOVER.md",
+   "tests/test_h0.py"
+  ],
+  "configs/risk_tiers.yaml": [
+   "HARDWARE_RUNBOOK.md",
+   "VERIFICATION.md",
+   "security/protected_state_registry.py",
+   "security/scope_guard.py",
+   "tests/test_h0.py"
+  ],
+  "agents/system_monitor.py": [
+   "VERIFICATION.md"
+  ],
+  "core/planner_provider.py": [
+   "VERIFICATION.md"
+  ],
+  "core/planner_providers.py": [
+   "VERIFICATION.md"
+  ],
+  "infrastructure/monitor.py": [
+   "VERIFICATION.md",
+   "VERIFICATION_2.md"
+  ],
+  "memory/lessons.py": [
+   "VERIFICATION.md",
+   "VERIFICATION_2.md"
+  ],
+  "tools/infrastructure.py": [
+   "VERIFICATION.md",
+   "VERIFICATION_2.md"
+  ],
+  "tools/terminal.py": [
+   "VERIFICATION.md",
+   "VERIFICATION_2.md",
+   "security/scope_guard.py",
+   "tests/test_steps_2_5.py"
+  ],
+  "core/recovery_guard_persistence.py": [
+   "campaigns/A4-recovery-admission-persistence/G0-design-v2.md",
+   "campaigns/A4-recovery-admission-persistence/G0-design.md"
+  ],
+  "core/recovery_authorizer_persistence.py": [
+   "campaigns/A4-recovery-authorizer-persistence/G0-design.md"
+  ],
+  "infrastructure/bridge.py": [
+   "campaigns/A5-advancement/G0-design-F042.md",
+   "tests/test_a3_isolation_boundary.py"
+  ],
+  "infrastructure/sub/bridge.py": [
+   "campaigns/A5-advancement/G0-design-F042.md",
+   "tests/test_a3_isolation_boundary.py"
+  ],
+  "trust_engine.py/permissions.py": [
+   "campaigns/T1-remediation/G1-review-T1-B.md"
+  ],
+  "tests/test_interpreter_trace.py": [
+   "campaigns/T2-remediation/G0-design-F011.md"
+  ],
+  "tests/test_decision_ledger.py": [
+   "campaigns/T2-remediation/G1-review-T2-F014-G0.md"
+  ],
+  "application/dispatch.py": [
+   "tests/test_a3_isolation_boundary.py"
+  ],
+  "core/entry.py": [
+   "tests/test_a3_isolation_boundary.py"
+  ],
+  "infrastructure/helper.py": [
+   "tests/test_a3_isolation_boundary.py"
+  ],
+  "security/guard.py": [
+   "tests/test_a3_isolation_boundary.py"
+  ],
+  "core/kill_switch_helper.py": [
+   "tests/test_h0.py"
+  ],
+  "lib/autonomy_util.py": [
+   "tests/test_h0.py"
+  ],
+  "workspace/../configs/permissions.yaml": [
+   "tests/test_h0.py"
+  ],
+  "workspace/sub/dir/file.py": [
+   "tests/test_h0.py"
+  ],
+  "app/exec.py": [
+   "tests/test_steps_2_5.py"
+  ],
+  "app/net.py": [
+   "tests/test_steps_2_5.py"
+  ],
+  "tests/test_x.py": [
+   "tests/test_steps_2_5.py"
+  ]
+ },
+ "gov_counts": {
+  "capabilities/__init__.py": [
+   0,
+   0
+  ],
+  "capabilities/cross_device_sync.py": [
+   1,
+   1
+  ],
+  "capabilities/cross_device_sync_server.py": [
+   0,
+   0
+  ],
+  "capabilities/demo_harness.py": [
+   4,
+   11
+  ],
+  "capabilities/deployment.py": [
+   1,
+   1
+  ],
+  "capabilities/documents.py": [
+   1,
+   3
+  ],
+  "capabilities/image_understanding.py": [
+   0,
+   0
+  ],
+  "capabilities/local_dispatcher.py": [
+   9,
+   24
+  ],
+  "capabilities/memory_documents_integration_harness.py": [
+   1,
+   3
+  ],
+  "capabilities/messaging_whatsapp.py": [
+   0,
+   0
+  ],
+  "capabilities/product_memory.py": [
+   2,
+   0
+  ],
+  "capabilities/reflection.py": [
+   2,
+   16
+  ],
+  "capabilities/research.py": [
+   4,
+   8
+  ],
+  "capabilities/scheduling.py": [
+   3,
+   1
+  ],
+  "capabilities/scheduling_demo.py": [
+   1,
+   1
+  ],
+  "capabilities/security_assistant.py": [
+   0,
+   1
+  ],
+  "capabilities/smart_home.py": [
+   0,
+   0
+  ],
+  "capabilities/video_understanding.py": [
+   0,
+   0
+  ],
+  "capabilities/voice.py": [
+   0,
+   0
+  ],
+  "core/__init__.py": [
+   0,
+   0
+  ],
+  "core/a5_gate.py": [
+   3,
+   37
+  ],
+  "core/audit_log.py": [
+   2,
+   25
+  ],
+  "core/autonomy.py": [
+   3,
+   22
+  ],
+  "core/bootstrap.py": [
+   21,
+   56
+  ],
+  "core/campaign_registration.py": [
+   2,
+   4
+  ],
+  "core/campaign_state.py": [
+   2,
+   33
+  ],
+  "core/codex_cli_dispatcher.py": [
+   2,
+   17
+  ],
+  "core/continuous_cycle.py": [
+   12,
+   40
+  ],
+  "core/coordinator.py": [
+   10,
+   25
+  ],
+  "core/decision_ledger.py": [
+   11,
+   20
+  ],
+  "core/eligibility_streak.py": [
+   1,
+   14
+  ],
+  "core/event_ingress.py": [
+   0,
+   8
+  ],
+  "core/event_instance.py": [
+   1,
+   9
+  ],
+  "core/event_taxonomy_checker.py": [
+   0,
+   8
+  ],
+  "core/evidence.py": [
+   0,
+   5
+  ],
+  "core/executor.py": [
+   6,
+   39
+  ],
+  "core/idempotency.py": [
+   3,
+   45
+  ],
+  "core/identity.py": [
+   1,
+   5
+  ],
+  "core/mission_runner.py": [
+   14,
+   119
+  ],
+  "core/objection.py": [
+   13,
+   11
+  ],
+  "core/objective_selector.py": [
+   4,
+   16
+  ],
+  "core/observation_sources.py": [
+   4,
+   6
+  ],
+  "core/persistent_recovery_authorizer.py": [
+   3,
+   7
+  ],
+  "core/plan_safety.py": [
+   8,
+   23
+  ],
+  "core/planner.py": [
+   3,
+   28
+  ],
+  "core/reconciliation_sweep.py": [
+   4,
+   17
+  ],
+  "core/recovery_authorization.py": [
+   1,
+   33
+  ],
+  "core/recovery_executor.py": [
+   1,
+   11
+  ],
+  "core/resource_kind_constraint.py": [
+   0,
+   4
+  ],
+  "core/route_entrypoint.py": [
+   10,
+   116
+  ],
+  "core/safety.py": [
+   5,
+   23
+  ],
+  "core/tool_registry.py": [
+   5,
+   10
+  ],
+  "infrastructure/__init__.py": [
+   0,
+   0
+  ],
+  "infrastructure/guards.py": [
+   0,
+   32
+  ],
+  "infrastructure/persistent_guards.py": [
+   5,
+   22
+  ],
+  "security/__init__.py": [
+   0,
+   0
+  ],
+  "security/path_containment.py": [
+   1,
+   3
+  ],
+  "security/protected_state_registry.py": [
+   9,
+   5
+  ],
+  "security/scope_guard.py": [
+   5,
+   45
+  ],
+  "tools/__init__.py": [
+   0,
+   0
+  ],
+  "tools/interpreter_trace.py": [
+   5,
+   14
+  ]
+ }
+}

@@ -12,5 +12,15 @@ htmlcov/
 
 # JARVIS_WORKSPACE, when nested under JARVIS_APP per HARDWARE_RUNBOOK.md's
 # topology invariant (core/bootstrap.py's workspace_nested_under_app check).
-# Runtime-writable scratch state, never source.
+# Runtime-writable scratch state, never source. JARVIS_APP is the contents of
+# 01-CORE-ENGINE/ since the 2026-11-26 five-section layout.
 /workspace/
+/01-CORE-ENGINE/workspace/
+
+# Five-section layout: sections 03 and 05 hold private, local-only material
+# (scratch work, side-branch git histories, agent memory, test keys, multi-
+# hundred-MB backups). Only their README is tracked; nothing else is pushed.
+/03-WORKSPACE-AND-SCRATCH/*
+!/03-WORKSPACE-AND-SCRATCH/README.md
+/05-BACKUP-ARCHIVES/*
+!/05-BACKUP-ARCHIVES/README.md

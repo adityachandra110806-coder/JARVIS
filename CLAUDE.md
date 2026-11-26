@@ -8,10 +8,23 @@ JARVIS H0 (Hardening Phase 0) is a **safety kernel** for an autonomous infrastru
 
 This repo uses **Python 3.12**. The H0 kernel (`core/`, `security/`, `infrastructure/`) uses the **standard library only** (with pytest for testing); `capabilities/requirements.txt` lists Pillow, opencv-python-headless, numpy, and playwright, scoped to the capabilities layer.
 
+## Repository Layout (five sections, since 2026-11-26)
+
+| Folder | Contents |
+|---|---|
+| `01-CORE-ENGINE/` | All code and its governance records: `core/`, `security/`, `infrastructure/`, `capabilities/`, `tests/`, `tools/`, `configs/`, `campaigns/`, `.campaign/`, the governed `pytest.ini`, `audit.sh`. This folder's contents are what gets deployed as `JARVIS_APP` (`/srv/jarvis/app`). |
+| `02-DOCUMENTATION/` | The former root `.md` files: `01-contracts/` (A5_CONTRACT, ORCHESTRATION_BOUNDARY), `02-capabilities/` (C*-1.0 specs), `03-governance/` (GOVERNANCE_MAP, HARDWARE_RUNBOOK, MASTER_PROMPT, NOT_DONE_YET, VERIFICATION*), `04-reports-and-reviews/` (FINDINGS, HANDOVER, REVIEW_INDEX, campaign/certification/session reports), `05-council-requests/` |
+| `03-WORKSPACE-AND-SCRATCH/` | Local only (git-ignored except README) |
+| `04-AUDIT-AND-VERIFICATION/` | 2026-09-25/26 repository-audit products (historical, pre-layout paths) |
+| `05-BACKUP-ARCHIVES/` | Local only (git-ignored except README) |
+
+**All code paths in this file (`core/...`, `security/...`, `tests/...`, `configs/...`, `campaigns/...`) are relative to `01-CORE-ENGINE/`.** A bare document name (`HANDOVER.md`, `FINDINGS.md`, `HARDWARE_RUNBOOK.md`, ...) in this file or in code comments means that document's file in `02-DOCUMENTATION/`; citations were not rewritten when the files moved. `CLAUDE.md` and a root `pytest.ini` stay at the repository root.
+
 ## Commands
 
 ```bash
-# Run hermetic tests (default — excludes live/network tests)
+# Run hermetic tests (default — excludes live/network tests); works from the
+# repo root (root pytest.ini) or from 01-CORE-ENGINE/ (governed pytest.ini)
 pytest -q
 
 # Run live tests only (requires external services)
@@ -19,6 +32,9 @@ pytest -q -m live
 
 # Run full suite (overrides addopts)
 pytest -m ""
+
+# The python -m commands below run from 01-CORE-ENGINE/
+cd 01-CORE-ENGINE
 
 # Run with coverage
 pytest --cov core/

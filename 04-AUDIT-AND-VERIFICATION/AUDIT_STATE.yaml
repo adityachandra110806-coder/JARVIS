@@ -1,0 +1,48 @@
+audit_id: jarvis-h0-census-2026-09-25
+repository: C:\Users\DELL\Downloads\jarvis-h0
+baseline_commit: 3433984e095882908c74dd379b26f3606e567252
+baseline_note: "Tracked diff at baseline = HANDOVER.md only (uncommitted by established practice; SS211 is its last section). 45 untracked top-level entries (pre-existing scratch dirs/logs). Baseline artifacts in baseline/."
+started_at: "2026-09-25 22:56 IST"
+last_updated: "2026-09-25 23:14 IST"
+brief: AUDIT_PROMPT.md
+phase: 12
+status: COMPLETE
+
+coverage:
+  total_git_tracked_files: 319
+  inventoried: 313
+  excluded: 0
+  uncertain: 6
+  unresolved: 0
+  reconciles: "319 = 313 + 0 + 6"
+
+passes:
+  census: done (index.json)
+  indexing: done (index.json, AST only)
+  entry_points: done (graph.json, reach.json)
+  consumer_resolution: done (graph.json: imports, -m, doc paths, string modules, monkeypatch)
+  dead_code: done
+  legacy: done
+  duplication: done
+  documentation: done
+  architecture: done
+  reorganization: done
+  governance: done
+  final_verification: done
+
+artifacts:
+  completed: [AUDIT_PROMPT.md, prep_file_count.md, baseline/, index.json, graph.json, reach.json, evidence.json, symbols.json, deadcode_deep.json, dead_tests.json, coverage.json, tools/, REPO_MAP.md, FILE_INVENTORY.md, IMPORT_GRAPH.md, ENTRY_POINTS.md, dead-code.md, duplicates.md, legacy.md, docs-drift.md, boundaries.md, reorganization.md, migration-matrix.md, do-not-touch.md, uncertainty.md, governance-cross-reference.md, integrity.md]
+  in_progress: []
+
+open_questions:
+  - "27 governance files untracked by git (council-requests/, campaigns/F020-F049-authentication/, campaigns/defect-remediation-2026-09-20/) -- recorded, not acted on"
+  - "6 capability modules with no non-test caller -- disclosed-gap modules or orphans?"
+
+incidents: []
+
+rules_in_force:
+  - GIT_OPTIONAL_LOCKS=0 for every git command (avoid .git/index refresh writes)
+  - PYTHONDONTWRITEBYTECODE=1; analysis scripts live in this directory, never import repo modules
+  - no pytest, no project CLI, no HANDOVER.md edits until audit end
+
+next_action: "none -- audit COMPLETE; follow-ups require separate authorization (Council workflow)"

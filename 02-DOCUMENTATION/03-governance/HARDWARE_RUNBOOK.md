@@ -103,6 +103,10 @@ sudo mkdir -p /srv/jarvis/app
 sudo chown jarvis:jarvis /srv/jarvis/app
 # copy your repo contents into /srv/jarvis/app, then unzip jarvis-v1.5-H0.zip
 # over it so core/, security/, tools/, infrastructure/, tests/ merge in.
+# Since the 2026-11-26 five-section layout, the deployable app is the CONTENTS
+# of the repo's 01-CORE-ENGINE/ folder (core/, security/, pytest.ini, ...):
+# copy 01-CORE-ENGINE/* into /srv/jarvis/app, not the repo root. Every
+# /srv/jarvis/app path in this runbook refers to that copy.
 
 # Workspace lives INSIDE the app tree, not beside it — see the topology note
 # below before you change this.

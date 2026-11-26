@@ -1,0 +1,382 @@
+{
+ "J_unused_param_private_fn": [
+  {
+   "path": "capabilities/demo_harness.py",
+   "line": 75,
+   "function": "_demo_approver",
+   "param": "step"
+  },
+  {
+   "path": "capabilities/demo_harness.py",
+   "line": 75,
+   "function": "_demo_approver",
+   "param": "reasons"
+  },
+  {
+   "path": "capabilities/messaging_whatsapp.py",
+   "line": 52,
+   "function": "_detect_login_surface",
+   "param": "title"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 264,
+   "function": "_boom",
+   "param": "a"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 264,
+   "function": "_boom",
+   "param": "k"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 477,
+   "function": "_boom",
+   "param": "a"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 477,
+   "function": "_boom",
+   "param": "k"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 622,
+   "function": "_boom",
+   "param": "a"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 622,
+   "function": "_boom",
+   "param": "k"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 559,
+   "function": "_boom",
+   "param": "a"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 559,
+   "function": "_boom",
+   "param": "k"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 227,
+   "function": "_fake_run",
+   "param": "kwargs"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 267,
+   "function": "_fake_run",
+   "param": "args"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 267,
+   "function": "_fake_run",
+   "param": "kwargs"
+  },
+  {
+   "path": "core/event_instance.py",
+   "line": 44,
+   "function": "_immutable",
+   "param": "args"
+  },
+  {
+   "path": "core/event_instance.py",
+   "line": 44,
+   "function": "_immutable",
+   "param": "kwargs"
+  },
+  {
+   "path": "core/event_instance.py",
+   "line": 61,
+   "function": "_immutable",
+   "param": "args"
+  },
+  {
+   "path": "core/event_instance.py",
+   "line": 61,
+   "function": "_immutable",
+   "param": "kwargs"
+  },
+  {
+   "path": "core/event_taxonomy_checker.py",
+   "line": 428,
+   "function": "_pass_internal_reference_integrity",
+   "param": "doc"
+  },
+  {
+   "path": "tests/test_continuous_cycle.py",
+   "line": 922,
+   "function": "_authorized_rt_for",
+   "param": "env"
+  },
+  {
+   "path": "tests/test_route_entrypoint.py",
+   "line": 376,
+   "function": "_authorized_rt_for",
+   "param": "env"
+  }
+ ],
+ "I_unused_local": [
+  {
+   "path": "capabilities/local_dispatcher.py",
+   "line": 484,
+   "function": "__call__",
+   "name": "namespace"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 263,
+   "function": "test_delete_task_genuine_failure_raises_schedulingerror",
+   "name": "returncode"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 264,
+   "function": "test_delete_task_genuine_failure_raises_schedulingerror",
+   "name": "stdout"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 265,
+   "function": "test_delete_task_genuine_failure_raises_schedulingerror",
+   "name": "stderr"
+  },
+  {
+   "path": "core/event_taxonomy_checker.py",
+   "line": 295,
+   "function": "_check_event_class_fields",
+   "name": "responses"
+  },
+  {
+   "path": "tests/test_a1_objective_selection.py",
+   "line": 302,
+   "function": "test_plain_retry_with_same_cycle_id_does_not_double_claim",
+   "name": "db_path"
+  },
+  {
+   "path": "tests/test_a3_bounded_execution.py",
+   "line": 573,
+   "function": "test_temp_descriptor_hardlink_check_rejects_and_cleans_up",
+   "name": "st_nlink"
+  },
+  {
+   "path": "tests/test_a3_bounded_execution.py",
+   "line": 598,
+   "function": "test_hardlink_protection_is_load_bearing_and_automatically_reverted",
+   "name": "st_nlink"
+  },
+  {
+   "path": "tests/test_a3_bounded_execution.py",
+   "line": 652,
+   "function": "test_pre_existing_path_hardlink_check_is_independently_load_bearing",
+   "name": "st_nlink"
+  },
+  {
+   "path": "tests/test_campaign_registration.py",
+   "line": 211,
+   "function": "test_recomputed_payload_would_create_duplicate_registration",
+   "name": "committed"
+  },
+  {
+   "path": "tests/test_campaign_registration.py",
+   "line": 462,
+   "function": "test_register_against_terminal_campaign_is_refused",
+   "name": "row"
+  },
+  {
+   "path": "tests/test_campaign_registration.py",
+   "line": 764,
+   "function": "test_g3v2_concurrent_delegation_storm",
+   "name": "total"
+  },
+  {
+   "path": "tests/test_mission_runner.py",
+   "line": 2501,
+   "function": "test_close_closes_every_cached_guard_exactly_once",
+   "name": "second"
+  },
+  {
+   "path": "tests/test_patch.py",
+   "line": 130,
+   "function": "test_evidence_decays",
+   "name": "i"
+  },
+  {
+   "path": "tests/test_persistent_recovery_guard.py",
+   "line": 223,
+   "function": "test_crash_after_phase2_lease_actively_released",
+   "name": "claim_id"
+  },
+  {
+   "path": "tests/test_reconciliation_scheduler.py",
+   "line": 551,
+   "function": "test_negative_control_v1_shaped_guard_is_bypassed_by_approval",
+   "name": "outcome"
+  },
+  {
+   "path": "tests/test_route_entrypoint.py",
+   "line": 548,
+   "function": "test_fixed_approver_refuses_when_bound_step_id_is_none",
+   "name": "note"
+  },
+  {
+   "path": "tools/interpreter_trace.py",
+   "line": 549,
+   "function": "scan_repo",
+   "name": "fn_name"
+  }
+ ],
+ "C_unreferenced_method": [
+  {
+   "path": "capabilities/product_memory.py",
+   "line": 66,
+   "class": "ProductMemory",
+   "method": "all_for",
+   "bases": [],
+   "decorators": [],
+   "doc_mentions": 0
+  },
+  {
+   "path": "capabilities/research.py",
+   "line": 229,
+   "class": "_PinnedHTTPHandler",
+   "method": "http_open",
+   "bases": [
+    "urllib.request.HTTPHandler"
+   ],
+   "decorators": [],
+   "doc_mentions": 0
+  },
+  {
+   "path": "capabilities/research.py",
+   "line": 235,
+   "class": "_PinnedHTTPSHandler",
+   "method": "https_open",
+   "bases": [
+    "urllib.request.HTTPSHandler"
+   ],
+   "decorators": [],
+   "doc_mentions": 0
+  },
+  {
+   "path": "core/audit_log.py",
+   "line": 194,
+   "class": "AuditLog",
+   "method": "_tip",
+   "bases": [],
+   "decorators": [],
+   "doc_mentions": 0
+  }
+ ],
+ "A_unused_import": [
+  {
+   "path": "capabilities/tests/test_demo_harness.py",
+   "line": 9,
+   "name": "glob",
+   "stmt": "import glob",
+   "reexported_elsewhere": false
+  },
+  {
+   "path": "capabilities/tests/test_demo_harness.py",
+   "line": 244,
+   "name": "synthesize_test_video",
+   "stmt": "from capabilities.video_understanding import synthesize_test_video",
+   "reexported_elsewhere": false
+  },
+  {
+   "path": "capabilities/tests/test_documents.py",
+   "line": 1,
+   "name": "os",
+   "stmt": "import os",
+   "reexported_elsewhere": false
+  },
+  {
+   "path": "capabilities/tests/test_product_memory.py",
+   "line": 3,
+   "name": "textwrap",
+   "stmt": "import textwrap",
+   "reexported_elsewhere": false
+  },
+  {
+   "path": "tests/test_a5_gate.py",
+   "line": 24,
+   "name": "pytest",
+   "stmt": "import pytest",
+   "reexported_elsewhere": false
+  },
+  {
+   "path": "tests/test_campaign_registration.py",
+   "line": 13,
+   "name": "json",
+   "stmt": "import json",
+   "reexported_elsewhere": false
+  },
+  {
+   "path": "tests/test_campaign_state.py",
+   "line": 9,
+   "name": "json",
+   "stmt": "import json",
+   "reexported_elsewhere": false
+  },
+  {
+   "path": "tests/test_persistent_recovery_guard.py",
+   "line": 25,
+   "name": "BreakerState",
+   "stmt": "from infrastructure.guards import BreakerState, GuardPolicy, ProbeOutcome, RecoveryReservationStore",
+   "reexported_elsewhere": false
+  },
+  {
+   "path": "tests/test_persistent_recovery_guard.py",
+   "line": 26,
+   "name": "ReconciliationSweepStale",
+   "stmt": "from infrastructure.persistent_guards import (",
+   "reexported_elsewhere": false
+  },
+  {
+   "path": "tests/test_protected_state_registry.py",
+   "line": 18,
+   "name": "pytest",
+   "stmt": "import pytest",
+   "reexported_elsewhere": false
+  },
+  {
+   "path": "tests/test_reconciliation_scheduler.py",
+   "line": 24,
+   "name": "textwrap",
+   "stmt": "import textwrap",
+   "reexported_elsewhere": false
+  },
+  {
+   "path": "tests/test_reconciliation_scheduler.py",
+   "line": 27,
+   "name": "SimpleNamespace",
+   "stmt": "from types import SimpleNamespace",
+   "reexported_elsewhere": false
+  }
+ ],
+ "K_orphan_noncode_file": [
+  {
+   "path": ".campaign/audit/RULING-2026-09-03-schema-violation-disposition.md",
+   "size": 4523
+  },
+  {
+   "path": ".campaign/evidence/wsl-linux-execution-evidence.jsonl",
+   "size": 3941
+  },
+  {
+   "path": "SESSION_HANDOFF_2026-08-21.md",
+   "size": 7605
+  }
+ ]
+}

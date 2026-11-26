@@ -1,0 +1,332 @@
+{
+ "unconditional_skip": [],
+ "skipif": [
+  {
+   "path": "capabilities/tests/test_documents.py",
+   "line": 31,
+   "test": "test_independent_third_party_parser_reads_it",
+   "mark": "pytest.mark.skipif(shutil.which('pdftotext') is None, reason='pdftotext not installed')"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 643,
+   "test": "test_write_file_rejects_reserved_windows_device_name",
+   "mark": "pytest.mark.skipif(os.name != 'nt', reason='Windows-only reserved device names')"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 649,
+   "test": "test_read_file_rejects_reserved_windows_device_name",
+   "mark": "pytest.mark.skipif(os.name != 'nt', reason='Windows-only reserved device names')"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 675,
+   "test": "test_extended_length_path_to_real_in_workdir_file_is_accepted",
+   "mark": "pytest.mark.skipif(os.name != 'nt', reason='\"\\\\\\\\?\\\\\" is a Windows-only path convention')"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 684,
+   "test": "test_extended_length_path_escape_is_still_refused",
+   "mark": "pytest.mark.skipif(os.name != 'nt', reason='\"\\\\\\\\?\\\\\" is a Windows-only path convention')"
+  },
+  {
+   "path": "tests/test_path_containment.py",
+   "line": 56,
+   "test": "test_is_within_different_drives_is_never_within",
+   "mark": "pytest.mark.skipif(sys.platform != 'win32', reason='Windows drive semantics')"
+  },
+  {
+   "path": "tests/test_path_containment.py",
+   "line": 62,
+   "test": "test_comparisons_are_case_insensitive_on_windows",
+   "mark": "pytest.mark.skipif(sys.platform != 'win32', reason='normcase is identity on POSIX')"
+  },
+  {
+   "path": "tests/test_path_containment.py",
+   "line": 76,
+   "test": "test_extended_unc_form_is_the_same_location_as_plain_unc",
+   "mark": "pytest.mark.skipif(sys.platform != 'win32', reason='UNC semantics are Windows-only')"
+  },
+  {
+   "path": "tests/test_path_containment.py",
+   "line": 119,
+   "test": "test_scope_guard_extended_prefix_cannot_dodge_the_governance_exclusion",
+   "mark": "pytest.mark.skipif(sys.platform != 'win32', reason='extended-length prefix is Windows-only')"
+  },
+  {
+   "path": "tests/test_path_containment.py",
+   "line": 131,
+   "test": "test_scope_guard_allows_extended_prefix_path_inside_repo",
+   "mark": "pytest.mark.skipif(sys.platform != 'win32', reason='extended-length prefix is Windows-only')"
+  },
+  {
+   "path": "tests/test_path_containment.py",
+   "line": 140,
+   "test": "test_scope_guard_extended_prefix_still_hits_protected_patterns",
+   "mark": "pytest.mark.skipif(sys.platform != 'win32', reason='extended-length prefix is Windows-only')"
+  },
+  {
+   "path": "tests/test_path_containment.py",
+   "line": 170,
+   "test": "test_codex_dispatcher_rejects_workdir_equal_to_app_root_via_prefix_spelling",
+   "mark": "pytest.mark.skipif(sys.platform != 'win32', reason='extended-length prefix is Windows-only')"
+  },
+  {
+   "path": "tests/test_path_containment.py",
+   "line": 181,
+   "test": "test_local_dispatcher_rejects_workdir_equal_to_app_root_via_prefix_spelling",
+   "mark": "pytest.mark.skipif(sys.platform != 'win32', reason='extended-length prefix is Windows-only')"
+  }
+ ],
+ "xfail": [],
+ "no_assertion": [
+  {
+   "path": "tests/test_h0.py",
+   "line": 583,
+   "test": "test_nonexistent_candidate_path_is_unaffected_by_identity_check",
+   "calls": [
+    "ScopeGuard"
+   ]
+  },
+  {
+   "path": "tests/test_mission_runner.py",
+   "line": 1568,
+   "test": "test_representative_plan_is_accepted_by_validate_plan_graph",
+   "calls": [
+    "PlanBudget",
+    "representative_plan",
+    "validate_plan_graph"
+   ]
+  },
+  {
+   "path": "tests/test_mission_runner.py",
+   "line": 2383,
+   "test": "test_validate_step_accepts_registry_tier",
+   "calls": [
+    "validate_step"
+   ]
+  },
+  {
+   "path": "tests/test_mission_runner.py",
+   "line": 2413,
+   "test": "test_validate_step_registry_has_no_authority_over_undeclared_actions",
+   "calls": [
+    "validate_step"
+   ]
+  },
+  {
+   "path": "tests/test_mission_runner.py",
+   "line": 2424,
+   "test": "test_validate_step_registry_ignores_missing_fields",
+   "calls": [
+    "validate_step"
+   ]
+  },
+  {
+   "path": "tests/test_patch.py",
+   "line": 402,
+   "test": "test_valid_linear_plan_passes",
+   "calls": [
+    "_step",
+    "validate_plan_graph"
+   ]
+  },
+  {
+   "path": "tests/test_patch.py",
+   "line": 406,
+   "test": "test_implicit_fallthrough_plan_at_depth_budget_passes",
+   "calls": [
+    "PlanBudget",
+    "_step",
+    "range",
+    "validate_plan_graph"
+   ]
+  },
+  {
+   "path": "tests/test_patch.py",
+   "line": 435,
+   "test": "test_acyclic_backward_edge_is_allowed_when_enabled",
+   "calls": [
+    "PlanBudget",
+    "_step",
+    "validate_plan_graph"
+   ]
+  },
+  {
+   "path": "tests/test_patch.py",
+   "line": 445,
+   "test": "test_mixed_explicit_and_fallthrough_plan_at_depth_budget_passes",
+   "calls": [
+    "PlanBudget",
+    "_step",
+    "range",
+    "validate_plan_graph"
+   ]
+  },
+  {
+   "path": "tests/test_patch.py",
+   "line": 897,
+   "test": "test_migrate_lease_columns_idempotent_on_already_migrated_db",
+   "calls": [
+    "IdempotencyLedger"
+   ]
+  },
+  {
+   "path": "tests/test_path_containment.py",
+   "line": 131,
+   "test": "test_scope_guard_allows_extended_prefix_path_inside_repo",
+   "calls": [
+    "ScopeGuard",
+    "_real",
+    "str"
+   ]
+  },
+  {
+   "path": "tests/test_persistent_recovery_guard.py",
+   "line": 464,
+   "test": "test_close_with_no_campaign_state_attached_is_a_harmless_no_op",
+   "calls": [
+    "PersistentRecoveryGuard"
+   ]
+  },
+  {
+   "path": "tests/test_persistent_recovery_guard.py",
+   "line": 469,
+   "test": "test_close_is_safe_to_call_twice",
+   "calls": [
+    "make_guard"
+   ]
+  },
+  {
+   "path": "tests/test_reconciliation_scheduler.py",
+   "line": 100,
+   "test": "test_boundary_just_under_bound_allows",
+   "calls": [
+    "CampaignStateStore",
+    "admit",
+    "make_guard",
+    "write_heartbeat"
+   ]
+  },
+  {
+   "path": "tests/test_reconciliation_scheduler.py",
+   "line": 114,
+   "test": "test_no_campaign_state_bypasses_heartbeat_check",
+   "calls": [
+    "GuardPolicy",
+    "PersistentRecoveryGuard",
+    "admit"
+   ]
+  }
+ ],
+ "live_marked": [
+  {
+   "path": "capabilities/tests/test_demo_harness.py",
+   "line": 24,
+   "test": "test_main_completes_and_cleans_up_its_own_temp_root"
+  },
+  {
+   "path": "capabilities/tests/test_demo_harness.py",
+   "line": 155,
+   "test": "test_web_fetch_real_fetch_dispatches_successfully_through_missionrunner"
+  },
+  {
+   "path": "capabilities/tests/test_demo_harness.py",
+   "line": 187,
+   "test": "test_schedule_task_step_produces_real_authorization_and_audit_rows"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 880,
+   "test": "test_schedule_task_creates_real_task_then_check_task_exists_reflects_it"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 899,
+   "test": "test_unschedule_task_removes_real_task"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 916,
+   "test": "test_check_task_exists_false_for_task_never_created"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 992,
+   "test": "test_schedule_task_propagates_real_past_time_rejection"
+  },
+  {
+   "path": "capabilities/tests/test_local_dispatcher.py",
+   "line": 1129,
+   "test": "test_web_fetch_real_fetch_dispatches_successfully"
+  },
+  {
+   "path": "capabilities/tests/test_messaging_whatsapp.py",
+   "line": 140,
+   "test": "test_real_browser_reaches_whatsapp_qr_login_surface"
+  },
+  {
+   "path": "capabilities/tests/test_research.py",
+   "line": 280,
+   "test": "test_real_fetch_against_example_com"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 59,
+   "test": "test_create_then_task_exists_true"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 70,
+   "test": "test_delete_removes_task_from_real_scheduler"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 79,
+   "test": "test_create_accepts_task_name_with_spaces"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 93,
+   "test": "test_task_exists_false_for_task_that_was_never_created"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 99,
+   "test": "test_create_with_malformed_time_raises_schedulingerror"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 108,
+   "test": "test_create_with_empty_time_raises_schedulingerror"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 116,
+   "test": "test_schedulingerror_message_includes_schtasks_diagnostic"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 134,
+   "test": "test_create_with_past_time_raises_schedulingerror_before_calling_schtasks"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 210,
+   "test": "test_delete_of_nonexistent_task_does_not_raise"
+  },
+  {
+   "path": "capabilities/tests/test_scheduling.py",
+   "line": 280,
+   "test": "test_recreate_same_task_name_overwrites_via_force_flag"
+  },
+  {
+   "path": "capabilities/tests/test_voice.py",
+   "line": 10,
+   "test": "test_real_tts_then_stt_roundtrip"
+  }
+ ],
+ "test_count": 1083
+}

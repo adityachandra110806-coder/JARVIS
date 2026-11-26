@@ -1,0 +1,18 @@
+{
+ "coverage": {
+  "total": 319,
+  "inventoried": 319,
+  "excluded": 0,
+  "uncertain": 6
+ },
+ "status_counts": {
+  "HISTORICAL; GOVERNED": 146,
+  "TOOLING": 3,
+  "ACTIVE; GOVERNED": 34,
+  "HISTORICAL": 33,
+  "SUPPORTING": 17,
+  "SUPPORTING; UNCERTAIN": 6,
+  "TEST-ONLY": 64,
+  "GOVERNED": 16
+ }
+}
