@@ -24,3 +24,22 @@ htmlcov/
 !/03-WORKSPACE-AND-SCRATCH/README.md
 /05-BACKUP-ARCHIVES/*
 !/05-BACKUP-ARCHIVES/README.md
+
+# Local scratch at the repository root: pytest temp/cache folders, review and
+# verification runs, git worktrees, logs. They contain pytest-generated key
+# files, SQLite databases and run logs, never source. Every root-level dot
+# entry is ignored except the ones listed with "!" below.
+/.*
+!/.gitignore
+!/.gitattributes
+!/.github/
+!/.claude/
+/*.log
+/codex
+
+# Claude Code: per-user local permissions, agent worktrees and lock files stay
+# local. (.claude/settings.json and .claude/hooks/ are project config and may
+# be committed deliberately.)
+/.claude/settings.local.json
+/.claude/worktrees/
+/.claude/scheduled_tasks.lock

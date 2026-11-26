@@ -23,8 +23,12 @@ This repo uses **Python 3.12**. The H0 kernel (`core/`, `security/`, `infrastruc
 ## Commands
 
 ```bash
-# Run hermetic tests (default — excludes live/network tests); works from the
-# repo root (root pytest.ini) or from 01-CORE-ENGINE/ (governed pytest.ini)
+# Run hermetic tests (default — excludes live/network tests). From the repo
+# root, plain `pytest -q` works (root pytest.ini sets pythonpath). From inside
+# 01-CORE-ENGINE/ use `python -m pytest -q` (the governed pytest.ini sets no
+# pythonpath, same as before the layout change). To run specific test files,
+# do it from 01-CORE-ENGINE/ (`python -m pytest -q tests/test_h0.py`): naming
+# 01-CORE-ENGINE/... paths from the root makes pytest pick the governed ini.
 pytest -q
 
 # Run live tests only (requires external services)
