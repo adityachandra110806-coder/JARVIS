@@ -105,8 +105,10 @@ sudo chown jarvis:jarvis /srv/jarvis/app
 # over it so core/, security/, tools/, infrastructure/, tests/ merge in.
 # Since the 2026-11-26 five-section layout, the deployable app is the CONTENTS
 # of the repo's 01-CORE-ENGINE/ folder (core/, security/, pytest.ini, ...):
-# copy 01-CORE-ENGINE/* into /srv/jarvis/app, not the repo root. Every
-# /srv/jarvis/app path in this runbook refers to that copy.
+# copy it with `cp -a 01-CORE-ENGINE/. /srv/jarvis/app/` (the trailing "/."
+# also copies hidden entries such as .campaign/, which "01-CORE-ENGINE/*"
+# would skip), not the repo root. Every /srv/jarvis/app path in this runbook
+# refers to that copy.
 
 # Workspace lives INSIDE the app tree, not beside it — see the topology note
 # below before you change this.
@@ -524,13 +526,13 @@ and evaluates both the standalone decision function and the registered callback.
 From the repository root, run:
 
 ```bash
-node --test campaigns/H0-recovery-privilege/policy/policy.test.cjs
+node --test 01-CORE-ENGINE/campaigns/H0-recovery-privilege/policy/policy.test.cjs
 ```
 
 For an authorized deployment, the standalone copy can be installed directly:
 
 ```bash
-sudo install -o root -g root -m 0644 campaigns/H0-recovery-privilege/policy/50-jarvis-recovery.rules /etc/polkit-1/rules.d/50-jarvis-recovery.rules
+sudo install -o root -g root -m 0644 01-CORE-ENGINE/campaigns/H0-recovery-privilege/policy/50-jarvis-recovery.rules /etc/polkit-1/rules.d/50-jarvis-recovery.rules
 ```
 
 Polkit reloads changed rules automatically. Inspect polkitd's journal for parsing

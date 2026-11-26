@@ -26,7 +26,7 @@ function decision(verb, ...args) {
 }
 
 test('runbook embedded rule and standalone rule are character-identical (LF normalized)', () => {
-    const runbook = fs.readFileSync(path.resolve(__dirname, '../../../HARDWARE_RUNBOOK.md'), 'utf8')
+    const runbook = fs.readFileSync(path.resolve(__dirname, '../../../../02-DOCUMENTATION/03-governance/HARDWARE_RUNBOOK.md'), 'utf8')
         .replace(/\r\n/g, '\n');
     const match = runbook.match(/<!-- F046-POLKIT-BEGIN -->\n```javascript\n([\s\S]*?)```\n<!-- F046-POLKIT-END -->/);
     assert.ok(match, 'missing uniquely marked rule block');

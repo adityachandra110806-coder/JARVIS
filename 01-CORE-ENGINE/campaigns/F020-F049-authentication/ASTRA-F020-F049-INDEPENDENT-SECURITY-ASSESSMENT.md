@@ -39,8 +39,8 @@ References below use original working-tree line numbers, not line numbers inside
 | R | [SS177-package-resolution-report.md](SS177-package-resolution-report.md): all four packages, claim/evidence tables, proposed consolidated mechanisms, scripts, and unresolved qualifications |
 | B | [EXTERNAL-SECURITY-REVIEW-BRIEF.md](EXTERNAL-SECURITY-REVIEW-BRIEF.md): reviewer instructions and governance packaging; Parts 3–4 checked against D and R; Part 5 read directly |
 | C | [REVIEWER-HANDOFF-CHECKLIST.md](REVIEWER-HANDOFF-CHECKLIST.md): complete companion instructions |
-| H | [HANDOVER.md](../../HANDOVER.md), sections SS152–SS188, located by SS1 section headings; the unrelated preceding history was not read wholesale |
-| F | [FINDINGS.md](../../FINDINGS.md): F-020 at line 131, F-049 at line 191, and associated cross-references |
+| H | [HANDOVER.md](../../../02-DOCUMENTATION/04-reports-and-reviews/HANDOVER.md), sections SS152–SS188, located by SS1 section headings; the unrelated preceding history was not read wholesale |
+| F | [FINDINGS.md](../../../02-DOCUMENTATION/04-reports-and-reviews/FINDINGS.md): F-020 at line 131, F-049 at line 191, and associated cross-references |
 | E | [experiments-SS177](experiments-SS177/): all five experiment scripts and all four accompanying logs, inspected without execution |
 | S | Direct dependency source: core/autonomy.py, core/campaign_state.py, core/a5_gate.py, core/safety.py, relevant MissionRunner gates/dispatch, core/recovery_authorization.py, and core/recovery_executor.py |
 

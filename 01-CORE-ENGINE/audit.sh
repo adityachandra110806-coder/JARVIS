@@ -5,7 +5,13 @@
 # installs, migrates, or "fixes" anything. If it exits non-zero, that is the
 # finding, not an error to be worked around.
 #
-#   usage: ./audit.sh /path/to/jarvis-repo
+#   usage: ./audit.sh /path/to/jarvis-app
+#
+# The argument is the APP root: the folder holding core/, security/ and the
+# governed pytest.ini. Since the 2026-11-26 five-section layout that is the
+# repository's 01-CORE-ENGINE/ folder (or a deployed /srv/jarvis/app), e.g.
+#   ./01-CORE-ENGINE/audit.sh 01-CORE-ENGINE
+# NOT_DONE_YET.md now lives in 02-DOCUMENTATION/03-governance/.
 #
 # Every gate prints PASS / FAIL / UNVERIFIED. UNVERIFIED means the evidence
 # was not available — it is never silently upgraded to PASS.
@@ -13,7 +19,7 @@
 set -uo pipefail
 REPO="${1:-}"
 if [[ -z "$REPO" || ! -d "$REPO" ]]; then
-  echo "usage: $0 /path/to/jarvis-repo" >&2
+  echo "usage: $0 /path/to/jarvis-app   (the 01-CORE-ENGINE folder)" >&2
   exit 2
 fi
 cd "$REPO" || exit 2
