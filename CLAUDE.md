@@ -40,8 +40,8 @@ pytest -m ""
 # The python -m commands below run from 01-CORE-ENGINE/
 cd 01-CORE-ENGINE
 
-# Run with coverage
-pytest --cov core/
+# Run with coverage (needs: pip install pytest-cov)
+python -m pytest --cov=core
 
 # Preflight check (go/no-go gate before daemon start)
 python -m core.bootstrap preflight

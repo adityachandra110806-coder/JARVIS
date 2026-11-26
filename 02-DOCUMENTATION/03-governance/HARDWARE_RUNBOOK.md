@@ -101,14 +101,14 @@ Copy your JARVIS repo and the H0 modules onto the machine, then:
 ```bash
 sudo mkdir -p /srv/jarvis/app
 sudo chown jarvis:jarvis /srv/jarvis/app
-# copy your repo contents into /srv/jarvis/app, then unzip jarvis-v1.5-H0.zip
-# over it so core/, security/, tools/, infrastructure/, tests/ merge in.
-# Since the 2026-11-26 five-section layout, the deployable app is the CONTENTS
-# of the repo's 01-CORE-ENGINE/ folder (core/, security/, pytest.ini, ...):
-# copy it with `cp -a 01-CORE-ENGINE/. /srv/jarvis/app/` (the trailing "/."
-# also copies hidden entries such as .campaign/, which "01-CORE-ENGINE/*"
-# would skip), not the repo root. Every /srv/jarvis/app path in this runbook
-# refers to that copy.
+# The deployable app is the CONTENTS of the repo's 01-CORE-ENGINE/ folder
+# (core/, security/, tools/, infrastructure/, tests/, pytest.ini, ...), not
+# the repo root (five-section layout, 2026-11-26). From the repo root:
+#   cp -a 01-CORE-ENGINE/. /srv/jarvis/app/
+# The trailing "/." also copies hidden entries such as .campaign/, which
+# "01-CORE-ENGINE/*" would skip. If you also use the jarvis-v1.5-H0.zip
+# archive, unzip it over /srv/jarvis/app afterwards so its modules merge in.
+# Every /srv/jarvis/app path in this runbook refers to that copy.
 
 # Workspace lives INSIDE the app tree, not beside it — see the topology note
 # below before you change this.

@@ -11,3 +11,11 @@ was on 2026-09-25/26 and use its old, pre-layout paths (`core/...` meaning
 `01-CORE-ENGINE/core/...` today). They are historical records, not current
 status: for current open findings see
 `02-DOCUMENTATION/04-reports-and-reviews/FINDINGS.md`.
+
+The scripts in `tools/` are kept only as a record of how these files were
+made. They cannot be re-run as-is: they hard-code the original machine's
+local folders (`C:\Users\...\jarvis-h0`, `...\jarvis-audit-2026-09-25`),
+expect the old pre-layout repository paths, and read inputs from the
+`baseline/` and `followups/` subfolders, which were not copied.
+`AUDIT_STATE.yaml` is likewise kept verbatim, although it is not strictly
+valid YAML.

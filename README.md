@@ -12,17 +12,22 @@ the kernel is standard-library only. Full guidance: [`CLAUDE.md`](CLAUDE.md).
 |---|---|
 | [`01-CORE-ENGINE/`](01-CORE-ENGINE/) | All code, tests, configs and campaign governance records. Its contents are the deployable app (`/srv/jarvis/app`). |
 | [`02-DOCUMENTATION/`](02-DOCUMENTATION/) | Contracts, capability specs, governance (incl. `HARDWARE_RUNBOOK.md`), reports and reviews (incl. `FINDINGS.md`, `HANDOVER.md`), Council requests |
-| `03-WORKSPACE-AND-SCRATCH/` | Local-only scratch area; not tracked |
+| `03-WORKSPACE-AND-SCRATCH/` | Local-only scratch area; only its README is tracked |
 | [`04-AUDIT-AND-VERIFICATION/`](04-AUDIT-AND-VERIFICATION/) | 2026-09-25/26 repository-audit records (historical) |
-| `05-BACKUP-ARCHIVES/` | Local-only backups; not tracked |
+| `05-BACKUP-ARCHIVES/` | Local-only backups; only its README is tracked |
 
 ## Quick start
 
 ```bash
-pip install pytest            # kernel needs nothing else
-pytest -q                     # hermetic suite, from the repo root
+pip install pytest
+# The kernel (core/, security/, infrastructure/) needs nothing else; the
+# capabilities layer's tests also need Pillow, OpenCV, NumPy and Playwright:
+pip install -r 01-CORE-ENGINE/capabilities/requirements.txt
+pytest -q                     # whole hermetic suite, from the repo root
 
 cd 01-CORE-ENGINE
+python -m pytest -q tests     # kernel tests only (pytest alone is enough)
+python -m pytest -q tests/test_h0.py   # one file: run it from 01-CORE-ENGINE
 python -m core.bootstrap status
 python -m core.bootstrap preflight
 ```
