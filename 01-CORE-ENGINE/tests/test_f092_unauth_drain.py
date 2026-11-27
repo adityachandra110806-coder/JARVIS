@@ -10,7 +10,23 @@ import time
 
 import pytest
 
+import capabilities.cross_device_sync as cross_device_sync
 from capabilities.cross_device_sync import _make_handler
+
+
+@pytest.fixture
+def long_drain_deadline(monkeypatch):
+    """For slot-accounting tests (A6, A7, A9) only.
+
+    Those tests park eight connections in the drain and then assert that none
+    has finished. With the production 1.0 s DRAIN_DEADLINE, a slow or loaded
+    host can spend that whole budget just opening and confirming the eight
+    connections, so the first ones time out by design and the "still occupied"
+    assertion fails intermittently (observed on Linux: 2 of 9 standalone runs).
+    These tests check slot counting, not the deadline, so they get a longer
+    deadline. The deadline itself stays covered by A5 and A8 at the real 1.0 s.
+    """
+    monkeypatch.setattr(cross_device_sync, "DRAIN_DEADLINE", 5.0)
 
 
 TOKEN = "f092-test-token-" + "x" * 32
@@ -283,7 +299,7 @@ def occupy_eight(env, prefix):
     # Eight server-side events confirm all eight clients have acquired a slot
     # and entered read1 BEFORE the ninth connection is opened.
     for _, record in clients:
-        assert record.entered.wait(1)
+        assert record.entered.wait(3)
     assert all(not record.done.is_set() for _, record in clients)
     return clients
 
@@ -296,7 +312,7 @@ def complete_eight(clients):
         assert record.consumed == 16
 
 
-def test_a6_eight_slots_busy_refusal_and_full_slot_recovery():
+def test_a6_eight_slots_busy_refusal_and_full_slot_recovery(long_drain_deadline):
     with running_server() as env:
         clients = occupy_eight(env, "occupied")
         client, record = connect(env, "ninth", [("Content-Length", "16")])
@@ -309,7 +325,7 @@ def test_a6_eight_slots_busy_refusal_and_full_slot_recovery():
 
 
 @pytest.mark.parametrize("fault", ["read", "restore", "gettimeout"])
-def test_a7_failures_release_every_slot_and_keep_serving(fault):
+def test_a7_failures_release_every_slot_and_keep_serving(fault, long_drain_deadline):
     with running_server() as env:
         for index in range(8):
             # No unread socket bytes on the injected no-read paths.
@@ -348,7 +364,7 @@ def test_a8_successful_restore_preserves_exact_prior_timeout(default_timeout, ex
         socket.setdefaulttimeout(old_default)
 
 
-def test_a9_separate_handler_classes_have_independent_slots():
+def test_a9_separate_handler_classes_have_independent_slots(long_drain_deadline):
     with running_server() as first, running_server() as second:
         clients = occupy_eight(first, "first")
         client, record = connect(second, "second", [("Content-Length", "16")], b"x" * 16)
