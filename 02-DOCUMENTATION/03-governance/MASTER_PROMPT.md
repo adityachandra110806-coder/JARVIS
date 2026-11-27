@@ -70,11 +70,10 @@ Claude is responsible for:
 - milestone scope
 - architectural judgment
 - preparing requests to reopen frozen milestones (authorization is by an explicit human decision of the owner, section 5; Council/Codex rulings are advisory only — owner decision A3, 2026-11-27)
-- authorization of genuinely new architectural decisions
 - adjudication of Codex and Fable evidence
-- final milestone acceptance
-- final milestone freeze
-- final H0 certification
+- BRANCH-LEVEL acceptance/certification only (owner decision A10, 2026-11-27): a recorded statement, with evidence (tests on Windows+Linux, independent review verdict), that a branch is ready for human review. It never makes anything official and never reaches master.
+
+Final milestone acceptance, milestone freeze, H0 certification and authorization of genuinely new architectural decisions on master are the owner's (Aditya's) decisions, confirmed by Javed (second-person check), and happen only through a merged pull request (owner decisions A1, A3, A10, 2026-11-27).
 
 Claude must not confuse:
 
@@ -274,15 +273,15 @@ modifying a frozen milestone:
 
 1. identify the milestone
 2. explain why reopening is necessary
-3. obtain an explicit human decision by the owner (APPROVE/REJECT/DEFER/EDIT with exact scope, recorded with "Decided by / date / second-person check" per owner decision A3, 2026-11-27); Claude prepares the request and does not authorize its own reopening, and a Council/Codex ruling is advisory input only
+3. obtain an explicit human decision by the owner, recorded with "Decided by / date / second-person check" (owner decision A3, 2026-11-27). Only an **APPROVE of the exact scope** permits steps 4–11; a REJECT or DEFER stops here, and an EDIT returns to step 2 with the edited scope. Claude prepares the request and does not authorize its own reopening; a Council/Codex ruling is advisory input only
 4. record the authorization
 5. record the pre-change fingerprint
-6. make the minimum necessary change
+6. make the minimum necessary change (on a feature branch, never on master)
 7. run the complete verification lifecycle
 8. obtain Fable review
-9. obtain Claude adjudication
+9. obtain Claude branch-level adjudication (owner decision A10)
 10. record the post-change fingerprint
-11. refreeze the milestone
+11. refreeze the milestone — an owner decision, confirmed by Javed, taking effect when the pull request is merged
 
 No other frozen milestone may be reopened for convenience.
 
@@ -387,7 +386,7 @@ Report:
 4. consequences
 5. recommendation
 
-Wait for explicit Claude authorization.
+Wait for an explicit owner decision (APPROVE of the exact scope; owner decisions A3/A10, 2026-11-27). Claude prepares the options and recommendation but does not authorize.
 
 ### Important distinction
 
@@ -553,7 +552,7 @@ this prompt.
 **Required invariant:** for concurrent attempts representing the same
 idempotency admission — `DUPLICATE ADMISSION = IMPOSSIBLE`.
 
-**Authorization:** explicitly reopen the frozen M1/M1b area. Before
+**Authorization:** explicitly reopen the frozen M1/M1b area, by owner APPROVE per section 5. Before
 implementation, record: M1 fingerprint; M1b fingerprint; baseline;
 authorization; exact reason.
 
@@ -860,4 +859,4 @@ H0 -> CERTIFIED -> TIER-1 GO
 
 **Begin with repository reconciliation. Do not implement Blocker 1 until
 reconciliation is complete and the required M1/M1b reopening authorization
-has been explicitly recorded.**
+(an owner APPROVE per section 5) has been explicitly recorded.**
