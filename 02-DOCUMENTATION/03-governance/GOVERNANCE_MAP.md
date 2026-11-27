@@ -120,9 +120,11 @@ mistake them for current state:
   to reopen frozen milestones" was AMENDED in MASTER_PROMPT.md; the prior
   clause is SUPERSEDED as a statement of current practice. Current practice:
   a frozen module or milestone is reopened only by an explicit, bounded
-  human decision of the owner (owner decision A3, 2026-11-27: APPROVE/
-  REJECT/DEFER/EDIT with exact scope, recorded with "Decided by / date /
-  second-person check"); Council/Codex rulings are advisory input only.
+  human decision of the owner (owner decision A3, 2026-11-27), recorded with
+  "Decided by / date / second-person check". Only an APPROVE of the exact
+  scope permits reopening; REJECT or DEFER stops, and EDIT returns the
+  request for a revised scope (MASTER_PROMPT.md section 5, step 3).
+  Council/Codex rulings are advisory input only.
   Claude prepares the request and does not authorize its own reopening.
   (Until 2026-11-27 the text said "Council ruling"; superseded by A3.)
   The prior text is preserved in git history.

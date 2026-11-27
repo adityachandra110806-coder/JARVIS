@@ -12,14 +12,21 @@ the rule against accidental self-authorization).
 ## 0. Mission
 
 The sole objective of this session is to take the existing JARVIS H0
-foundation from its current verified state to:
+foundation from its current verified state to a branch that is ready for the
+owner's certification decision:
 
 ```
-FOUNDATION: GREEN
-H0: CERTIFIED
-ORCHESTRATION: READY TO BEGIN INTEGRATION
-TIER 1 READY: YES
+BRANCH READY FOR OWNER DECISION (branch-level, owner decision A10):
+  FOUNDATION: GREEN (candidate)
+  H0: CERTIFICATION CANDIDATE
+  ORCHESTRATION: READY TO BEGIN INTEGRATION (candidate)
+  TIER 1 READY: CANDIDATE
 ```
+
+These are branch-level labels. `H0: CERTIFIED` becomes official only by the
+owner's (Aditya's) decision, confirmed by Javed, through a merged pull request;
+starting Tier-1 construction needs a further, separate owner authorization
+(section 24).
 
 This is a **certification and hardening phase**, not a feature-development
 phase.
@@ -48,7 +55,7 @@ satisfied.**
 
 ```
 Claude Code
-  Director / Architect / Final Architectural Judge
+  Director / Architect (branch-level judgment; final decisions are the owner's)
         |
         v
 Codex
@@ -203,7 +210,7 @@ must be reconciled against the repository.
 
 ## 3. Frozen T1 Decision
 
-**T1 IS ACCEPTED AND FROZEN.** This decision is final for this directive.
+**T1 IS ACCEPTED AND FROZEN.** This records the historical freeze (`HANDOVER.md`); it is final for this directive. Any future reopening of T1 follows section 5 (an owner APPROVE of the exact scope).
 
 ### T1 requirements
 
@@ -779,11 +786,15 @@ In this section and section 24, "declare" means: Claude reports, with
 evidence, that a branch meets the criterion and is ready for human review
 (branch-level, owner decision A10). The official declaration on master is the
 owner's (Aditya's) decision, confirmed by Javed, through a merged pull request.
+Claude's reports use the branch-level labels of section 0 (`FOUNDATION: GREEN
+(candidate)`, `H0: CERTIFICATION CANDIDATE`, `ORCHESTRATION: READY TO BEGIN
+INTEGRATION (candidate)`, `TIER 1 READY: CANDIDATE`); the unqualified labels
+below name the criteria the owner decides on.
 
 Declare `FOUNDATION: GREEN` only when every load-bearing H0 blocker has
 executable evidence of closure.
 
-Declare `H0: CERTIFIED` only when: all five blockers are closed; required
+Declare `H0: CERTIFIED` (branch report: `H0: CERTIFICATION CANDIDATE`) only when: all five blockers are closed; required
 architectural decisions are resolved; targeted tests pass; full regression
 is understood; adversarial verification passes; Fable accepts the evidence;
 frozen fingerprints are intact; no safety invariant has been weakened;
@@ -792,20 +803,23 @@ residual limitations are explicitly documented.
 Declare `ORCHESTRATION: READY TO BEGIN INTEGRATION` only when the certified
 foundation supports the existing orchestration boundary.
 
-Declare `TIER 1 READY: YES` only when H0 certification is complete and no
-remaining foundation blocker prevents Tier-1 integration.
+Declare `TIER 1 READY: YES` (branch report: `TIER 1 READY: CANDIDATE`) only
+when H0 certification is official (owner decision, confirmed by Javed, merged
+pull request) and no remaining foundation blocker prevents Tier-1 integration.
+Readiness is not authorization: Tier-1 construction starts only after a
+separate owner authorization (section 24).
 
 ---
 
 ## 24. Mandatory Stop Condition
 
-The moment evidence honestly supports:
+The moment evidence honestly supports the branch-level report:
 
 ```
-FOUNDATION: GREEN
-H0: CERTIFIED
-ORCHESTRATION: READY TO BEGIN INTEGRATION
-TIER 1 READY: YES
+FOUNDATION: GREEN (candidate)
+H0: CERTIFICATION CANDIDATE
+ORCHESTRATION: READY TO BEGIN INTEGRATION (candidate)
+TIER 1 READY: CANDIDATE
 ```
 
 **STOP.** Do not continue engineering. Do not begin: O1–O10; Tier-1 feature
@@ -823,7 +837,8 @@ hardening; cleanup; refactoring.
 7. environmental limitations
 
 Then: **WAIT FOR EXPLICIT AUTHORIZATION BEFORE BEGINNING TIER-1
-CONSTRUCTION.**
+CONSTRUCTION** — an owner decision (Aditya), confirmed by Javed, separate from
+and after the merged certification pull request.
 
 ---
 
@@ -872,7 +887,8 @@ NO FROZEN-STATE AUTHORIZATION      -> NO REOPENING
 NO OWNER DECISION + MERGED PR      -> NO FREEZE / NO CERTIFICATION
 NO H0 CERTIFICATION                -> NO TIER 1
 
-H0 -> CLAUDE BRANCH-LEVEL -> OWNER DECISION + JAVED -> MERGED PR = CERTIFIED -> TIER-1 GO
+H0 -> CLAUDE BRANCH-LEVEL -> OWNER DECISION + JAVED -> MERGED PR = CERTIFIED
+   -> SEPARATE OWNER AUTHORIZATION (+ JAVED) -> TIER-1 GO
 ```
 
 **Begin with repository reconciliation. Do not implement Blocker 1 until
