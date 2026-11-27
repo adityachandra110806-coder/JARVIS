@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from http.server import ThreadingHTTPServer
 import json
 import socket
+import struct
+import sys
 import threading
 import time
 
@@ -16,7 +18,7 @@ from capabilities.cross_device_sync import _make_handler
 
 @pytest.fixture
 def long_drain_deadline(monkeypatch):
-    """For slot-accounting tests (A6, A7, A9) only.
+    """For slot-accounting tests (A6, A7, A9, A10) only.
 
     Those tests park eight connections in the drain and then assert that none
     has finished. With the production 1.0 s DRAIN_DEADLINE, a slow or loaded
@@ -36,20 +38,29 @@ INITIAL = {"unchanged": [1, 2, 3]}
 @dataclass
 class Observation:
     fault: str = ""
+    disconnect: bool = False
     started: float = 0.0
     sent: float = 0.0
     consumed: int = 0
     sizes: list = field(default_factory=list)
+    read_apis: list = field(default_factory=list)
+    request_methods: list = field(default_factory=list)
     prior: object = None
     restored: object = None
     parsed_lengths: object = None
     timed_out: bool = False
     reads_after_timeout: int = 0
     restore_attempted: bool = False
+    close_before_auth: bool = True
     close: bool = False
     state_ok: bool = False
+    state_accessed: bool = False
+    read_error: object = None
+    response_error: object = None
+    eof_seen: bool = False
     statuses: list = field(default_factory=list)
     entered: threading.Event = field(default_factory=threading.Event)
+    reading_remainder: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
 
 
@@ -57,28 +68,57 @@ class CountingReader:
     def __init__(self, raw, handler):
         self.raw = raw
         self.handler = handler
+        self.reading_body = False
 
     def __getattr__(self, name):
         return getattr(self.raw, name)
 
-    def _check_timeout(self):
+    def _observe_read(self, api):
         record = getattr(self.handler, "record", None)
         if record is not None and record.timed_out:
             record.reads_after_timeout += 1
+        if self.reading_body:
+            record.read_apis.append(api)
 
     def read(self, *args):
-        self._check_timeout()
+        self._observe_read("read")
         return self.raw.read(*args)
 
     def readline(self, *args):
-        self._check_timeout()
+        self._observe_read("readline")
         return self.raw.readline(*args)
 
+    def readlines(self, *args):
+        self._observe_read("readlines")
+        return self.raw.readlines(*args)
+
+    def readinto(self, *args):
+        self._observe_read("readinto")
+        return self.raw.readinto(*args)
+
+    def readinto1(self, *args):
+        self._observe_read("readinto1")
+        return self.raw.readinto1(*args)
+
+    def peek(self, *args):
+        self._observe_read("peek")
+        return self.raw.peek(*args)
+
+    def __iter__(self):
+        self._observe_read("iter")
+        return self
+
+    def __next__(self):
+        self._observe_read("next")
+        return next(self.raw)
+
     def read1(self, size):
-        self._check_timeout()
+        self._observe_read("read1")
         record = self.handler.record
         record.sizes.append(size)
         record.entered.set()  # Slot has been acquired before read1 is reached.
+        if record.consumed:
+            record.reading_remainder.set()
         if record.fault == "read":
             raise OSError("injected read failure")
         try:
@@ -86,6 +126,10 @@ class CountingReader:
         except TimeoutError:
             record.timed_out = True
             raise
+        except ConnectionError as exc:
+            record.read_error = exc
+            raise
+        record.eof_seen = not chunk
         record.consumed += len(chunk)
         return chunk
 
@@ -113,25 +157,44 @@ class ObservedConnection:
 
 
 @contextmanager
-def running_server():
+def running_server(protocol_version="HTTP/1.0"):
     state = json.loads(json.dumps(INITIAL))
     lock = threading.Lock()
+    state_accessed = threading.Event()
     records = {}
     errors = []
-    base = _make_handler(state, lock, TOKEN)
+
+    class ObservedStateLock:
+        def __enter__(self):
+            lock.acquire()
+            state_accessed.set()
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    base = _make_handler(state, ObservedStateLock(), TOKEN)
 
     class Handler(base):
         def setup(self):
             super().setup()
-            # A1 injection: original setup first, then wrap its buffered reader.
             self.rfile = CountingReader(self.rfile, self)
             self.connection = ObservedConnection(self.connection, self)
 
+        def handle_one_request(self):
+            try:
+                super().handle_one_request()
+            finally:
+                self.rfile.reading_body = False
+
         def _authorized(self):
             self.record = records[self.headers["X-Case"]]
+            self.record.request_methods.append(self.command)
+            self.record.close_before_auth = self.close_connection
             self.record.prior = self.connection.raw.gettimeout()
             self.record.parsed_lengths = self.headers.get_all("Content-Length")
             self.record.started = time.monotonic()
+            # Header parsing has finished, so subsequent reads are body reads.
+            self.rfile.reading_body = True
             return super()._authorized()
 
         def send_response(self, code, message=None):
@@ -141,6 +204,15 @@ def running_server():
             self.record.close = self.close_connection
             return super().send_response(code, message)
 
+        def end_headers(self):
+            try:
+                super().end_headers()
+            except ConnectionError as exc:
+                record = getattr(self, "record", None)
+                if record is not None and record.disconnect:
+                    record.response_error = exc
+                raise
+
         def finish(self):
             try:
                 super().finish()
@@ -149,13 +221,15 @@ def running_server():
                 if record is not None:
                     with lock:
                         record.state_ok = state == INITIAL
+                        record.state_accessed = state_accessed.is_set()
                     record.done.set()
+
+    Handler.protocol_version = protocol_version
 
     class Server(ThreadingHTTPServer):
         daemon_threads = False
 
         def handle_error(self, request, client_address):
-            import sys
             errors.append(sys.exc_info()[1])
 
     server = Server(("127.0.0.1", 0), Handler)
@@ -168,9 +242,9 @@ def running_server():
         server.server_close()
         worker.join(3)
         assert not worker.is_alive()
-        # These tests keep the receiver open through the refusal. No transport
-        # errors are retried, ignored, or reclassified as successful responses.
-        assert errors == []
+        # A deliberately disconnected client can fail the refusal write.
+        assert errors == [record.response_error for record in records.values()
+                          if record.response_error is not None]
         for record in records.values():
             assert record.done.is_set()
             assert record.reads_after_timeout == 0
@@ -179,9 +253,9 @@ def running_server():
 
 
 def connect(env, name, headers=(), body=b"", method="POST", version="HTTP/1.1",
-            fault="", eof=False):
+            fault="", eof=False, disconnect=False):
     server, records, _ = env
-    record = records[name] = Observation(fault=fault)
+    record = records[name] = Observation(fault=fault, disconnect=disconnect)
     wire = (f"{method} /state {version}\r\nHost: localhost\r\nX-Case: {name}\r\n"
             + "".join(f"{key}: {value}\r\n" for key, value in headers)
             + "\r\n").encode("ascii") + body
@@ -192,7 +266,7 @@ def connect(env, name, headers=(), body=b"", method="POST", version="HTTP/1.1",
     return client, record
 
 
-def receive(client, record, status=401):
+def receive(client, record, status=401, protocol_version="HTTP/1.0"):
     with client:
         pieces = []
         while True:
@@ -204,7 +278,7 @@ def receive(client, record, status=401):
     response = b"".join(pieces)
     head, body = response.split(b"\r\n\r\n", 1)
     lines = head.decode("ascii").split("\r\n")
-    assert lines[0] == f"HTTP/1.0 {status} " + ("Unauthorized" if status == 401 else "OK")
+    assert lines[0] == f"{protocol_version} {status} " + ("Unauthorized" if status == 401 else "OK")
     headers = dict(line.split(": ", 1) for line in lines[1:])
     assert record.statuses == [status]
     if status == 401:
@@ -217,6 +291,7 @@ def receive(client, record, status=401):
 
 
 @pytest.mark.parametrize("headers,body,expected,parsed,eof", [
+    ([], b"", 0, None, False),
     ([("Content-Length", "0")], b"", 0, ["0"], False),
     *[([("Content-Length", str(n))], b"x" * n, n, [str(n)], False)
       for n in (16, 4095, 4096, 4097, 65536)],
@@ -233,7 +308,7 @@ def receive(client, record, status=401):
     ([("Transfer-Encoding", "chunked")], b"", 0, None, False),
     ([("Transfer-Encoding", ""), ("Content-Length", "16")], b"", 0, ["16"], False),
     ([("Content-Length", "16")], b"short", 5, ["16"], True),
-], ids=["zero", "16", "4095", "4096", "4097", "cap", "over-cap",
+], ids=["absent", "zero", "16", "4095", "4096", "4097", "cap", "over-cap",
         "eight-digits", "sign", "leading-space-parsed", "trailing-space",
         "hex", "empty", "duplicate", "chunked", "empty-te", "eof"])
 def test_a1_framing_and_exact_byte_accounting(headers, body, expected, parsed, eof):
@@ -243,28 +318,36 @@ def test_a1_framing_and_exact_byte_accounting(headers, body, expected, parsed, e
         assert record.parsed_lengths == parsed
         assert record.consumed == expected
         if expected == 0:
-            assert record.sizes == []
+            assert record.read_apis == []
         else:
             assert all(0 < size <= 4096 for size in record.sizes)
 
 
+def pipelined_get(case):
+    return (f"GET /state HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\n"
+            f"X-Case: {case}\r\n\r\n").encode("ascii")
+
+
 def test_a2_pipelined_request_is_not_consumed_or_processed():
-    second = (f"GET /state HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n"
-              "X-Case: second\r\n\r\n").encode("ascii")
-    with running_server() as env:
+    second = pipelined_get("a2")
+    with running_server("HTTP/1.1") as env:
         client, record = connect(env, "a2", [("Content-Length", "16")], b"x" * 16 + second)
-        receive(client, record)
+        receive(client, record, protocol_version="HTTP/1.1")
+        assert not record.close_before_auth
         assert record.consumed == 16
         assert record.sizes == [16]
-        assert list(env[1]) == ["a2"]
+        assert record.request_methods == ["POST"]
 
 
 @pytest.mark.parametrize("version", ["HTTP/1.0", "HTTP/1.1"])
 def test_a3_protocols_always_close(version):
-    with running_server() as env:
-        client, record = connect(env, "a3", [("Connection", "keep-alive")], version=version)
-        receive(client, record)
-        assert record.sizes == []
+    with running_server("HTTP/1.1") as env:
+        client, record = connect(env, "a3", [("Connection", "keep-alive")],
+                                 pipelined_get("a3"), version=version)
+        receive(client, record, protocol_version="HTTP/1.1")
+        assert not record.close_before_auth
+        assert record.read_apis == []
+        assert record.request_methods == ["POST"]
 
 
 @pytest.mark.parametrize("has_body", [False, True])
@@ -275,7 +358,7 @@ def test_a4_get_uses_the_same_drain_rules(has_body):
         receive(client, record)
         assert record.consumed == (16 if has_body else 0)
         if not has_body:
-            assert record.sizes == []
+            assert record.read_apis == []
             assert record.parsed_lengths is None
 
 
@@ -317,7 +400,7 @@ def test_a6_eight_slots_busy_refusal_and_full_slot_recovery(long_drain_deadline)
         clients = occupy_eight(env, "occupied")
         client, record = connect(env, "ninth", [("Content-Length", "16")])
         receive(client, record)
-        assert record.sizes == []
+        assert record.read_apis == []
         assert record.sent - record.started < 0.2
         assert all(not item.done.is_set() for _, item in clients)
         complete_eight(clients)
@@ -396,3 +479,35 @@ def test_a10_state_and_authenticated_get_post_contract():
         assert headers == {"Content-Type": "application/json", "Content-Length": str(len(expected))}
         assert body == expected
         assert record.sizes == []
+
+
+def test_a10_mid_drain_disconnect_restores_timeout_and_releases_slot(long_drain_deadline):
+    with running_server() as env:
+        client, record = connect(env, "disconnect", [("Content-Length", "16")],
+                                 b"partial", disconnect=True)
+        with client:
+            assert record.reading_remainder.wait(3)
+            reset = True
+            try:
+                linger = struct.pack("HH" if sys.platform == "win32" else "ii", 1, 0)
+                client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+            except OSError:
+                reset = False  # Closing still interrupts the incomplete body with EOF.
+
+        assert record.done.wait(3)
+        assert record.consumed == len(b"partial")
+        if reset:
+            assert isinstance(record.read_error, ConnectionResetError)
+        else:
+            assert record.eof_seen
+        assert record.restore_attempted
+        assert record.restored == record.prior
+        assert record.statuses == [401]
+        assert not record.state_accessed
+        assert record.state_ok
+        complete_eight(occupy_eight(env, "after-disconnect"))
+
+        auth = [("Authorization", "Bearer " + TOKEN)]
+        client, record = connect(env, "get-after-disconnect", auth, method="GET")
+        _, body = receive(client, record, 200)
+        assert json.loads(body) == INITIAL
