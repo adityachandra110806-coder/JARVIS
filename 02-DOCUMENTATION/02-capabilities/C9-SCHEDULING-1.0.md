@@ -38,9 +38,12 @@ delete_task(task_name)                                      -> None   # no-op if
 `start_time_hhmm` validated as a real future 24h time **before** calling
 `schtasks` (closes a real `schtasks`-native silent-wrong-success: rejecting
 a past time only at the OS layer still lets the task get created, per
-F-05, `FABLE_ADVERSARIAL_REPORT_2026-08-21.md`). `command` is written to a
-real script file rather than passed as an inline quoted string, closing a
-real `/tr` re-quoting corruption bug found the same session. `delete_task`
+F-05, `FABLE_ADVERSARIAL_REPORT_2026-08-21.md`). `command` is passed to
+`schtasks /tr` inline and unchanged. Only the demo (`scheduling_demo.py`)
+writes its trigger action to a real script file, which avoids a real `/tr`
+re-quoting corruption bug found the same session; a `command` containing
+nested quotes is therefore not protected (F-130, documentation corrected).
+`delete_task`
 distinguishes "task never existed" (real, matched `schtasks` diagnostic
 string → silent no-op, intentional) from any other real failure (raises).
 
