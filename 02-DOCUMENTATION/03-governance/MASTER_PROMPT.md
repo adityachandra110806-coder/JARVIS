@@ -60,7 +60,11 @@ Fable
         |
         v
 Claude Code
-  Final Adjudication + Milestone Freeze
+  Branch-level adjudication (branch ready for human review)
+        |
+        v
+Owner (Aditya) decision + second-person check (Javed)
+  Final acceptance, Milestone Freeze, H0 certification — via a merged pull request
 ```
 
 ### 1.1 Claude Code — Director / Architect
@@ -71,7 +75,7 @@ Claude is responsible for:
 - architectural judgment
 - preparing requests to reopen frozen milestones (authorization is by an explicit human decision of the owner, section 5; Council/Codex rulings are advisory only — owner decision A3, 2026-11-27)
 - adjudication of Codex and Fable evidence
-- BRANCH-LEVEL acceptance/certification only (owner decision A10, 2026-11-27): a recorded statement, with evidence (tests on Windows+Linux, independent review verdict), that a branch is ready for human review. It never makes anything official and never reaches master.
+- BRANCH-LEVEL acceptance/certification only (owner decision A10, 2026-11-27): a recorded statement, with evidence (tests on Windows+Linux, independent review verdict), that a branch is ready for human review. The statement may be kept as evidence in the pull request or the repository, but it never makes anything official and confers no master-level authority.
 
 Final milestone acceptance, milestone freeze, H0 certification and authorization of genuinely new architectural decisions on master are the owner's (Aditya's) decisions, confirmed by Javed (second-person check), and happen only through a merged pull request (owner decisions A1, A3, A10, 2026-11-27).
 
@@ -118,8 +122,11 @@ the permanent review model.**
 ### 1.4 Final Authority
 
 No milestone is frozen until Claude has reviewed the combined evidence and
-explicitly accepts it. No worker may convert "tests pass" into "certified"
-without the complete lifecycle and final adjudication.
+given branch-level acceptance, **and** the owner (Aditya) has decided to
+accept and freeze it, confirmed by Javed, through a merged pull request (owner
+decisions A1, A3, A10, 2026-11-27). Claude's acceptance is necessary but never
+sufficient. No worker may convert "tests pass" into "certified" without the
+complete lifecycle, Claude's branch-level adjudication and the owner's decision.
 
 ---
 
@@ -277,7 +284,7 @@ modifying a frozen milestone:
 4. record the authorization
 5. record the pre-change fingerprint
 6. make the minimum necessary change (on a feature branch, never on master)
-7. run the complete verification lifecycle
+7. run the pre-freeze verification stages of section 9 (targeted tests through adversarial verification)
 8. obtain Fable review
 9. obtain Claude branch-level adjudication (owner decision A10)
 10. record the post-change fingerprint
@@ -292,7 +299,9 @@ No other frozen milestone may be reopened for convenience.
 Blocker 1 requires modification to the frozen M1/M1b area because the
 relevant method is `IdempotencyLedger.begin()`.
 
-**Explicit authorization is required before changing `core/idempotency.py`.**
+**Explicit authorization is required before changing `core/idempotency.py`:**
+an owner APPROVE of this exact scope, recorded per section 5 (owner decision
+A3, 2026-11-27).
 
 The authorization is limited to: `IdempotencyLedger.begin()` concurrent
 atomicity correction.
@@ -356,7 +365,8 @@ The required invariant is:
 - update evidence records
 - re-check frozen fingerprints
 - re-check the regression baseline
-- freeze only after Claude accepts the evidence
+- freeze only after Claude gives branch-level acceptance and the owner
+  decides to freeze, confirmed by Javed, via a merged pull request (A10)
 
 ---
 
@@ -415,8 +425,9 @@ INSPECT
   -> FULL TEST SUITE
   -> INDEPENDENT ADVERSARIAL VERIFICATION
   -> FABLE REVIEW
-  -> CLAUDE ADJUDICATION
-  -> FREEZE
+  -> CLAUDE BRANCH-LEVEL ADJUDICATION
+  -> OWNER DECISION (Aditya) + SECOND-PERSON CHECK (Javed)
+  -> MERGED PULL REQUEST = FREEZE
   -> FINGERPRINT + BASELINE RECHECK
 ```
 
@@ -572,7 +583,7 @@ authorization; exact reason.
 - repeated execution
 - failure/retry behavior where relevant
 
-Then: `FULL SUITE -> ADVERSARIAL -> FABLE -> CLAUDE -> REFREEZE M1/M1b`.
+Then: `FULL SUITE -> ADVERSARIAL -> FABLE -> CLAUDE (branch-level) -> OWNER DECISION + JAVED -> MERGED PR = REFREEZE M1/M1b`.
 Record new fingerprints.
 
 ---
@@ -698,9 +709,10 @@ BEFORE
   -> FULL REGRESSION
   -> ADVERSARIAL VERIFICATION
   -> FABLE
-  -> CLAUDE
+  -> CLAUDE (branch-level)
   -> AFTER
-  -> FREEZE
+  -> OWNER DECISION + JAVED
+  -> MERGED PR = FREEZE
 ```
 
 ---
@@ -763,6 +775,11 @@ the evidence supports `H0 CERTIFIED`.
 
 ## 23. Certification Criteria
 
+In this section and section 24, "declare" means: Claude reports, with
+evidence, that a branch meets the criterion and is ready for human review
+(branch-level, owner decision A10). The official declaration on master is the
+owner's (Aditya's) decision, confirmed by Javed, through a merged pull request.
+
 Declare `FOUNDATION: GREEN` only when every load-bearing H0 blocker has
 executable evidence of closure.
 
@@ -797,7 +814,7 @@ hardening; cleanup; refactoring.
 
 **Report:**
 
-1. final certification result
+1. branch-level certification result (ready for the owner's decision; not official until merged)
 2. exact evidence
 3. final regression baseline
 4. final frozen fingerprints
@@ -852,9 +869,10 @@ NO ADVERSARIAL PROOF               -> NO SECURITY CLOSURE
 NO FABLE ACCEPTANCE                -> NO FREEZE
 NO ARCHITECTURAL AUTHORIZATION     -> NO ARCHITECTURAL CHANGE
 NO FROZEN-STATE AUTHORIZATION      -> NO REOPENING
+NO OWNER DECISION + MERGED PR      -> NO FREEZE / NO CERTIFICATION
 NO H0 CERTIFICATION                -> NO TIER 1
 
-H0 -> CERTIFIED -> TIER-1 GO
+H0 -> CLAUDE BRANCH-LEVEL -> OWNER DECISION + JAVED -> MERGED PR = CERTIFIED -> TIER-1 GO
 ```
 
 **Begin with repository reconciliation. Do not implement Blocker 1 until
