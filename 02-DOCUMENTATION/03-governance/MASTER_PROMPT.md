@@ -801,8 +801,12 @@ is understood; adversarial verification passes; Fable accepts the evidence;
 frozen fingerprints are intact; no safety invariant has been weakened;
 residual limitations are explicitly documented.
 
-Declare `ORCHESTRATION: READY TO BEGIN INTEGRATION` only when the certified
-foundation supports the existing orchestration boundary.
+Report `ORCHESTRATION: READY TO BEGIN INTEGRATION (candidate)` (branch
+level, before any merge) when the branch evidence shows the H0 certification
+criteria above are met and the foundation supports the existing orchestration
+boundary. The official `ORCHESTRATION: READY TO BEGIN INTEGRATION` additionally
+requires official H0 certification (owner decision, confirmed by Javed, merged
+pull request).
 
 Report `TIER 1 READY: CANDIDATE` (branch level) when the branch evidence
 shows no remaining foundation blocker prevents Tier-1 integration; this is
