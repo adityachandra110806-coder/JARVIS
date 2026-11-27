@@ -223,7 +223,8 @@ must be reconciled against the repository.
 - Preserve its tests.
 - Preserve its architectural meaning.
 
-Certification/design/handover records must continue to state:
+While the T1 freeze is in force (unless reopened under section 5),
+certification/design/handover records must continue to state:
 
 ```
 T1 = ACCEPTED
@@ -803,11 +804,13 @@ residual limitations are explicitly documented.
 Declare `ORCHESTRATION: READY TO BEGIN INTEGRATION` only when the certified
 foundation supports the existing orchestration boundary.
 
-Declare `TIER 1 READY: YES` (branch report: `TIER 1 READY: CANDIDATE`) only
-when H0 certification is official (owner decision, confirmed by Javed, merged
-pull request) and no remaining foundation blocker prevents Tier-1 integration.
-Readiness is not authorization: Tier-1 construction starts only after a
-separate owner authorization (section 24).
+Report `TIER 1 READY: CANDIDATE` (branch level) when the branch evidence
+shows no remaining foundation blocker prevents Tier-1 integration; this is
+reported, and section 24's stop applies, **before** any merge, so the owner can
+review it. `TIER 1 READY: YES` (official) requires, in addition, that H0
+certification is official (owner decision, confirmed by Javed, merged pull
+request). Readiness is not authorization: Tier-1 construction starts only
+after a separate owner authorization (section 24).
 
 ---
 
@@ -874,7 +877,9 @@ the author, can conclude:
 > The H0 foundation satisfies its required safety and orchestration
 > invariants; the known load-bearing blockers have been closed; the changes
 > survived regression and independent adversarial review; the frozen
-> decisions remain intact; and Tier 1 can now safely begin.
+> decisions remain intact; and Tier 1 could safely begin once the owner
+> certifies H0 through a merged pull request and separately authorizes
+> Tier-1 construction.
 
 Therefore:
 
