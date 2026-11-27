@@ -128,11 +128,11 @@ Databases are SQLite3 at `/srv/jarvis/data/jarvis_*.db`. Target OS is Ubuntu 24.
   `tests/test_mission_runner.py`, `tests/test_persistent_recovery_authorizer.py`, and others)
 - `tests/test_patch.py` — integration tests
 - Tests marked `@pytest.mark.live` require network/external services and are excluded from the default run
-- The hermetic baseline **must** pass before the daemon starts (`python -m core.bootstrap preflight`)
+- The hermetic baseline **must** pass before the daemon starts. Run it yourself (`pytest -q`); `python -m core.bootstrap preflight` is a separate go/no-go check of the safety gates and environment and does **not** run the test suite
 
 ## Status and Known Gaps
 
-These modules are delivered but **not yet integrated** into the Phase 4 build. `NOT_DONE_YET.md` is a 30-item audit dated 2026-08-13, predating the H0 gates, the A0–A5 pipeline, and the capabilities layer described above. A 2026-09-08 reconciliation pass against actual current source (see `HANDOVER.md` SS95-adjacent entries) found:
+These modules are delivered but **not yet integrated** into the Phase 4 build. `NOT_DONE_YET.md` is a 30-item audit dated 2026-08-13, predating the H0 gates, the A0–A5 pipeline, and the capabilities layer described above. A 2026-09-08 reconciliation pass against actual current source (see `HANDOVER.md` SS101) found:
 
 - **Confirmed resolved by direct code inspection**: no kill switch (now `core/safety.py`'s `KillSwitch`), no autonomy dial (now `core/autonomy.py`'s `AutonomyDial`), the undecided daemon-recovery-vs-Tier-3-approval question (now resolved via a root-controlled pre-authorized-service environment variable plus blast-radius limiting), undefined audit-log immutability (now SHA-256 hash-chained with watermark tamper detection — tamper-*evident*, not tamper-*proof* at the OS level), and untested self-scope-expansion (now covered by `ScopeGuard`'s tested governance-file write/symlink/hardlink blocking plus `core/planner.py`'s type-level-immutable `AuthorityEnvelope`).
 - **Revised, not fully resolved**: five/six memory types missing (capabilities/product_memory.py adds one additional, product-layer memory type distinct from H0's own state — still short of all six); no evaluation harness (capabilities/reflection.py implements an adjacent self-improvement loop, not a multi-provider scoring harness); no Event Bus (superseded by a different Dispatcher/Coordinator/DecisionLedger design, not literally built); Tool/Agent Registry exists (`core/tool_registry.py`: shared, frozen action-to-risk-tier lookup, with undeclared tiers left explicit; `core/mission_runner.py`'s `validate_step()` rejects conflicts with recorded tiers).
