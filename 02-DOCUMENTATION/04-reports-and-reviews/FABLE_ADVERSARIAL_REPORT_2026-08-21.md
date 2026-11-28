@@ -372,6 +372,8 @@ Reviewed together — identical evidence chain (`capabilities/demo_harness.py`, 
 
 **15. Reproducibility:** The quoting-bug fix should reproduce on any Windows host; the interactive-logon-session failure may or may not reproduce on a host with a genuine, persistent interactive desktop session — **untested**, since no such session was available here either.
 
+> **Correction note (2026-11-28, F-130):** the "quoting-bug fix" in item 15 is a workaround in `capabilities/scheduling_demo.py` only (action written to a script file; quoted interpreter and script paths passed to `/tr`). `create_one_shot_task()` in `capabilities/scheduling.py` still forwards the caller's command string unchanged as `/tr`, so the fix does not carry over to other callers. The original text above is kept as the historical record.
+
 **16. Scope match:** The *lifecycle* (create/persist/query/cleanup) matches the requirement. The *core* requirement — "trigger it" — is the one link that failed. A capability named "scheduling" whose scheduled actions do not fire is not yet scheduling in any useful sense.
 
 **17. Verdict: PARTIAL** — not BLOCKED, because unlike #4/#13, there is no external account/hardware/service missing; the failure is inside an environment this session *does* control (Windows Task Scheduler configuration/session type), and it was not exhaustively diagnosed (e.g., `/RL LIMITED`, checking the actual Task Scheduler event log via `Get-WinEvent`, or confirming whether *any* interactive-logon task fires on this host at all, were not attempted). Calling this BLOCKED would overstate how thoroughly the environment boundary was actually characterized.
