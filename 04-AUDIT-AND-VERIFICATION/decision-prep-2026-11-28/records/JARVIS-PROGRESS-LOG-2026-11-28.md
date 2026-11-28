@@ -289,3 +289,27 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 
 ## 2026-11-28 14:43 LOGBOOK
 - F8 review PASS; pushed; draft PR #16. Stale-rows review FAIL (F-116 disposition note, F-100 wording); Claude fixed (5f80115), review r2 dispatched. C1 draft rev2 copied back. G1-G6 cross-check FAIL; fix worker dispatched. Council batch C (C1 model choice + PR #16) dispatched. F-016 fix implementation still running.
+
+## 2026-11-28 14:46 LOGBOOK pass
+- codex W-f016-fix-impl-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex R-findings-stale-rows-r2: RUNNER: DONE exit=0 :: VERDICT: PASS
+- codex COUNCIL-batchC-c1-pr16-r1: RUNNER: DONE exit=0 :: COUNCIL: DONE
+- codex W-fix-g1-g6-sheet-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex COUNCIL-batchD-javed-review-inputs-r1: running
+- Claude: B1 Trusted Controller brief for Javed finished (6 stale refs incl. autonomy/safety DB split; 4 open points sent to Council batch D).
+- master: 87aaf21
+- No merges.
+
+## Council rulings recorded 2026-11-28 (COUNCIL-batchC-c1-pr16-r1). Ruled by: Council (delegated by Aditya, 2026-11-28, G-3). Second-person check: pending (Javed). Aditya may overrule.
+- **C1 / F-132: APPROVE option 2 with rev2 Model 5** (synchronous privileged per-unit executor preserving start/stop/exact restart) for ONE detailed design plus independent review, including F-134 and existing ledger rows. The design must prove: (1) effect admission ordering (F-108 release, deadline/revocation, claim expiry, manager admission; durable pre-send marker); (2) exclusive enforcement (all entry points, persistent guard with both stores, unit-scoped rights, F-046 grant withdrawal); (3) legacy-row disposition (restartable fail-closed cutover); (4) outcome and clearance rules (one budget debit, a returned effect never cleared as not_run); (5) exact touch set with separate protected scopes (mission_runner.py, route_entrypoint.py). B2 and A2 remain pending; disposable-Linux validation before implementation acceptance; if the design fails review, unresolved questions go to Javed. No implementation, deployment or closure authorized.
+- **PR #16 (F8 retrospective): APPROVE** b92b5a5 for Javed to merge after review.
+
+
+## Council rulings recorded 2026-11-28 (COUNCIL-batchD-javed-review-inputs-r1). Ruled by: Council (delegated by Aditya, G-3). Second-person check: pending (Javed). Aditya may overrule.
+- **B1-a: EDIT.** Javed's review may satisfy SS183's human-review gate only through an explicit case-specific substitution commissioned by Aditya. Aditya decides adoption of Javed's verdict, and the adoption record states 'Second-person check: recused (Javed, report author)'. Javed accepts, records his expertise, and discloses prior involvement. *Claude note: Aditya's B3 amendment ('Javed is going to do all the review work ... for B3 and everything that is required') is recorded as the owner's commission in substance; the formal SS183 substitution line and the adoption decision remain for Aditya.*
+- **B1-b: EDIT.** Javed reports one factual verdict (NO MATERIAL BLOCKER / CORRECTIONS REQUIRED / FUNDAMENTAL DESIGN ISSUE / INSUFFICIENT EVIDENCE) plus one SS183 disposition per the mapping table, with an explicit hold when no outcome is supported.
+- **B1-c: EDIT.** F-102 is added as a read-only interface question (does the Controller's claim depend on authenticated /route Tier-3 consent?); the full F-102 review stays under DEC-45.
+- **B1-d: EDIT.** The authoritative ASTRA attachment is the 70,299-byte blob at cf556b8 (SHA-256 93d0ac01...1aab); the 87aaf21 copy is a current-path reference; the comparison table goes in the cover note.
+- **B3-a: APPROVE.** Claude refreshes F-107 evidence at 87aaf21: apply only the hash-pinned D1 r2 patch (SHA-256 f0942f4c...5167, 01-CORE-ENGINE prefix) in isolated scratch worktrees, run full hermetic suites patched and unpatched on Windows and Linux, refresh the caller census. Never committed, pushed or PR'd. Evidence is labelled non-independent and submitted for independent verification.
+- **B3-b: EDIT.** Build a new internal bundle for Javed (unpatched audit_log.py, f108_launcher.py, test_f108_proposal.py, test_h0.py, refreshed census, B3-a evidence; bootstrap/route_entrypoint/mission_runner listed by pinned path and hash), a new manifest and SHA256SUMS; the original 38-file archive is preserved.
+
