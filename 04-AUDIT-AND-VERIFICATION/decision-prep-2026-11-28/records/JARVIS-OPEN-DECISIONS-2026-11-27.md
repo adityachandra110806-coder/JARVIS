@@ -1,0 +1,135 @@
+# JARVIS — Everything waiting for YOUR decision (v2, 2026-11-27)
+
+Built from: FINDINGS.md at master 87aaf21 (counted by script), the repo docs (HANDOVER.md ends at SS389, 2026-10-04),
+the governance records in `C:\Users\DELL\Downloads\jarvis-audit-2026-09-25\followups\` (last activity 2026-10-21; ~30k files,
+top-level files read fully, job folders not), Claude's memory notes, and today's GitHub work. Three independent sweeps + spot checks.
+Nothing below is decided. "HP-DECISION" files and chat answers recorded by AI are NOT decisions (your 10-21 protocol).
+v1 of this list had ~40 items and a wrong findings count (73); v2 corrects both.
+
+---------------------------------------------------------------------------------------------------
+## A. How decisions and approvals work (do these first — they unblock almost everything)
+| # | Decision | Status / evidence |
+|---|---|---|
+| A1 ✅ | **DECIDED.** (1) Every change goes through a branch and a pull request; nobody pushes to master. (2) Javed reviews code and merges pull requests into master. (3) Aditya makes the governance and product decisions (the A–I list); Javed confirms them as second-person check. (4, as amended by Aditya) Claude, Codex and "Council" may be used as coding aids only; they never commit-approve and are never the final check — everything goes to Javed before master. The old "Council decides / Council per-commit OK" delegation (B59-1) is retired. **Decided by: Aditya (owner), 2026-11-27. Second-person check: pending (Javed).** — Original item: **Commit-approval rule now that Javed is here.** Old Council delegation B59-1 was narrowed then revoked (every commit needs your fresh OK). Is the new rule "PR approved by the other human + merged"? Does Codex/"Council" keep any role? Also retire the old memory rule "Council decides, don't wait for HP". | draft `followups\HP-DECISION-D1-B59-1-2026-10-20.md` (not approved) |
+| A2 | **Ratify or re-review work done under unverified authority:** the 4 FINDINGS commits of 10-20 (0927faa, 572f4aa, b1e3b9d, b7eebc8), the code commit **ddc6b30** (F-116B, cites only Council B58-3), and the overnight audit outputs J1–J6 / F-132 r5–r7 (their authorization file was reclassified UNVERIFIED) | none ratified |
+| A3 ✅ | **DECIDED – Decision protocol.** (1) A decision is official when Aditya states it explicitly: APPROVE, REJECT, DEFER or EDIT, plus exactly what it covers. (2) It is written down with "Decided by / date / second-person check". (3) Javed confirms it (second-person check); until then it is marked "pending". (4) It is saved in the governance record (A6/A7) and never edited afterwards; changes become a new, linked decision. (5) AI-written drafts, chat answers recorded by AI, and Codex/"Council" rulings are never decisions by themselves. (6) Follow-up PR (Javed reviews): MASTER_PROMPT.md and GOVERNANCE_MAP.md updated to say only humans reopen frozen work, not "Council". Signing keys and identity verification (A5) left for later as a separate decision. **Decided by: Aditya (owner), 2026-11-27 (explicit "approve" in chat on the exact text above). Second-person check: pending (Javed).** — Original item: **Adopt the binding decision protocol** (who, explicit APPROVE/REJECT/DEFER/EDIT, exact scope, your own record, archive, second-person check) — and then amend MASTER_PROMPT.md:72,277 and GOVERNANCE_MAP.md:120-124, which still say frozen milestones are reopened "by Council ruling" | PROPOSED only |
+| A4 ✅ (with H1) | **DECIDED – Javed's role.** (1) Code reviewer: reviews and merges every pull request into master. (2) Second-person check for decisions: confirms each of Aditya's decisions (A3 point 3). (3) Not decided now: whether Javed is also the second person for the CP-11 recovery policy (B7) — separate, later decision. (4) Javed must accept these roles; until then the role is "proposed to Javed". **Decided by: Aditya (owner), 2026-11-27 ("Okay, let us do that" on the exact text above). Second-person check: pending (Javed) — Javed's acceptance of the role also pending.** | decided |
+| A5 | **Identity method + signing keys** (e.g. FIDO2 or passphrase key, fingerprint confirmed out of band); no keys exist, no commits are signed | blocked |
+| A6 ⏸ + A7 ⏸ | **DEFERRED** (proposal: separate private repo JARVIS-GOVERNANCE with DECISIONS/ + as-is import of followups\). Aditya: "stay as it is and decide on a later date after Javed accepts." Until then decisions stay in this file + Claude's memory. **Decided (DEFER) by: Aditya (owner), 2026-11-27. Second-person check: pending (Javed).** — Original A6: **Governance archive location** (proposed `D:\JARVIS-GOVERNANCE-ARCHIVE\`, unconfirmed). Off-PC copy: partly done — 11-04 USB pen drive (unencrypted, single copy) | archive location open |
+| A7 | **Governance records under version control:** you already chose A+B+C at SS318 (track a governance dir, commit HANDOVER at checkpoints, off-disk backup). Still to do: confirm under the protocol and carry out — `followups\` (all rulings since 10-04) is NOT in git or on GitHub; HANDOVER.md stops at SS389 | chosen, not executed |
+| A8 | **Encrypted backup plan D4-C** (encrypted SSD, keys in password manager + paper, hashes on second medium) — execute or replace; the current USB copy is unencrypted | not done |
+| A9 | **Copy the T1A hash (46cf458e…) off this PC** — your own action | not confirmed |
+
+| A3a ✅ | **DECIDED – A3 amendment.** When Aditya explicitly states APPROVE/REJECT/DEFER/EDIT in chat and Claude records it with "Decided by: Aditya", that record IS the official decision (still pending Javed's second-person check). Claude never decides on its own; A1 unchanged. Today's records of A1, A3, A4/H1 and the A6/A7 deferral are valid decisions. Replaces A3 point 5 for this case. **Decided by: Aditya (owner), 2026-11-27. Second-person check: pending (Javed).** | decided |
+| P1 ✅ | **DECIDED – Work plan** (`C:\Users\DELL\.claude\plans\before-you-push-i-m-linked-reddy-of-968cc9d8-4b3e-4f3b-8b17-1ce56a6714e0.md`): Claude directs, Codex + Claude share work and cross-review, branch-only, Javed merges, 5-minute progress log while jobs run. **Decided by: Aditya (owner), 2026-11-27. Second-person check: pending (Javed).** | decided |
+| A10 ✅ | **DECIDED – Claude's certification is branch-level only** (MASTER_PROMPT.md §1.1): "Claude may give BRANCH-LEVEL acceptance/certification only: a recorded statement, with evidence (tests on Windows+Linux, independent review verdict), that a branch is ready for human review. It never makes anything official and never reaches master. Final milestone acceptance, milestone freeze, H0 certification and authorization of new architectural decisions on master are the owner's (Aditya's) decisions, confirmed by Javed, and happen only through a merged pull request." **Decided by: Aditya (owner), 2026-11-27. Second-person check: pending (Javed).** | decided |
+| G-1 ✅ | **DECIDED – Goal pre-authorizations (2026-11-27, before the autonomous goal):** (a) standing OK for Claude/Codex to commit + push FEATURE BRANCHES and open/update PRs without asking (never master; Javed merges); (b) **F-092 (PR #1): APPROVE implementing F-092 with the reviewed drain design; merge only after a real Linux Gate B PASS and Javed's review**; (c) prepare DRAFT PRs for fixes not touching protected/frozen files: F-008, F-010, F-015, F-016, F-017, F-114 rebuild, CAND-03 (each with tests, cross-review, Decision section for Aditya); (d) protected-file fixes (F-030, F-102/F-118, F-109, F-093) NOT now; DEC-13 files untouched; (e) register CAND-01, CAND-03, CAND-04, CAND-06, F-131 as OPEN candidates (no disposition) + one "reviewed, not registered" note for CAND-02/05/07–18; (f) leftovers: fold F-095 into PR #1 if still correct, write G2 HANDOVER continuity record, review Fable leftover tests into a test PR, record DEC-48 CLAUDE.md patch as dropped (superseded); (g) stop when all approved work is drafted, or earlier if an uncovered decision / protected-frozen file / non-green tests / GitHub-master anomaly; if Codex credits run out continue Claude-only and note it; (h) housekeeping: install local pre-push guard blocking master, refresh backup bundle, delete D:\javed copies, delete Claude's scratch clones (keep logs/reports). **Decided by: Aditya (owner), 2026-11-27. Second-person check: pending (Javed).** | decided |
+| G-2 ✅ | **DECIDED – Goal extension (Aditya: "include these also wherever you can, whatever possible"):** add to the goal, as preparation only (no decisions): A2 Codex re-review of 0927faa/572f4aa/b1e3b9d/b7eebc8/ddc6b30 + 10-21 overnight outputs; B2 refresh the SS183-F132 scope draft to r7 (DRAFT); register J3 N-1 + interpreter_trace A/B as OPEN candidates too; E triage table of all 75 open findings; F6 revive/drop assessment of old doc patches; F12 F-130 doc fix as draft PR after Codex review; G5 runbook note that `python -m main`/root requirements.txt don't exist (in PR #1); G6 proposed corrected /route skill text as a separate file (no overwrite); I2 redrafted reviewer letter; I4 also delete WSL folders Claude created 2026-11-27; I8 moot-check report; decision packs (options + recommendation) for B1, B3, B4, B6–B10, B12, B13, C1, F8–F10, G1–G4, H2, H4 in Downloads\JARVIS-DECISION-PACKS-2026-11-27.md; how-to notes for A5, A8, A9, B3-send, I5, I6, I7. **Decided by: Aditya (owner), 2026-11-27. Second-person check: pending (Javed).** | decided |
+| P2 ✅ | **DECIDED – Codex model rule:** every Codex call uses `--model gpt-6.2-sol` ("Sol 6.2"); if rejected, stop and ask — no fallback. **Decided by: Aditya (owner), 2026-11-27. Second-person check: pending (Javed).** | decided |
+
+## B. Reviews, scope, freezes, hosts
+| # | Decision | Status |
+|---|---|---|
+| B1 | **SS183:** keep deferring the external security review of the Trusted Controller (fix for F-020/F-049; also the P6/P7 acceptance hold), or commission it | deferred (SS318 D2) |
+| B2 | **SS183 scope ruling for F-132** — the draft is STALE (cites the r4 design); must be updated to the current r7 scope before you approve or reject it | draft `HP-DECISION-SS183-F132-SCOPE-2026-10-20.md` |
+| B3 | **Hire the external human reviewer** for the F-107 AuditLog fix (job post ready, never sent). Widening that review to CP-04/AutonomyDial is deferred until it's done | `hp-help-2026-10-19\D1-REVIEWER-JOB-POST-READY.txt` |
+| B4 | **Target host (D3):** which machine JARVIS runs on. Earlier plan: Hetzner Cloud VPS (separate admin email + 2FA), weekly 2-hour Saturday window — account never created | open |
+| B5 | **Host gates waiting on B4:** CP-13/F-108 host gate, F-090 v4 fresh-distro runbook gate, CP-09 timer, F-092 gate B (DEC-52: exclusive window + who runs it), CP-12 host facts, F-006 real OS-enforcement proof, F-107 disposable permission proof on WSL `jarvis-f107-proof`, accept/route the 10-19 `host_facts.sh` result | all open |
+| B6 | **Reopen DEC-13?** (KillSwitch/AutonomyDial/AuditLog frozen). Needed for F-098, F-099, F-103, F-107, CAND-01 and the **CP-07/08 KillSwitch** implementation (your HP-1..HP-5 choices depend on it) | frozen |
+| B7 | **CP-11 recovery anchor policy:** blocked until an external reviewer exists; you chose single-person (D2-a) because no second person existed — Javed may change that (D2-b) | blocked |
+| B8 | **H0 certification freeze (SS374)** keep or open a gate; CERT_STATE rev6 is an unratified draft | frozen |
+| B9 | **A5 activation** + the other human-reserved A5 items (taxonomy→pipeline connection, planner-outcome mapping, M8, run_python risk-tier dispute F-C2-3/F-C9-6) | not authorized |
+| B10 | **Switch on the C-4 "disagree loudly" objection log** in production (F-002, P0; precondition F-111)? Design was authorized, activation never | WAITING |
+| B11 ✅ | **DECIDED – Codex:** standing program-wide OK to use Codex (gpt-6.2-sol) as worker/reviewer on feature branches; every dispatch logged; Aditya can re-hold anytime; Codex never approves or merges. **Decided by: Aditya (owner), 2026-11-27. Second-person check: pending (Javed).** | decided |
+| B12 | **Queued jobs never run** (each needs per-key OK or drop): COUNCIL-B58, R-cp09-concrete-r3, R-cp0708-integrated-r3, COUNCIL-B59 (CP-09/07/08), W-f131-containment-design-r4b, COUNCIL-B63, R-f130-doc-candidate-r1, R-f132-fence-design-r4 (overtaken). All pinned to old commits | queued |
+| B13 | **Master audit campaign:** resume to J7 (readiness dossier) or close it; record the chat-only Evidence-to-Certification dossier spec as a file, or drop it | stopped 10-21 |
+
+## C. F-132 and F-131
+| # | Decision | Status |
+|---|---|---|
+| C1 | **F-132** (top risk): designs r1–r3 and r5–r7 FAILED review, r4 was never independently reviewed; you closed the loop at r7. Authorize r8, a different approach, a human reviewer, or keep parked. r7 review also extends CAND-03 to existing ledger rows | parked |
+| C2 | **F-131** is NOT registered in FINDINGS.md: register it (or not), and choose a provider-access route for its containment design | unregistered |
+
+## D. Candidate findings not yet in FINDINGS.md (register / reject / rule)
+- **CAND-01** audit masking — Medium, reproduced by author (fix needs B6)
+- **CAND-03** recovery step may declare side_effect_free → second dispatch — Medium, reproduced (also existing rows)
+- **CAND-04** clock jump — Low–Medium conditional (needs B4)
+- **CAND-06 = A5_CONTRACT contradiction** (§10 :294-295 vs §11 :513-517: is ESCALATE optional or mandatory after ESCALATE_UNDEFINED?) — needs a RULING, not rejection
+- **J3 N-1** stale observed_state
+- CAND-07–09 test weaknesses (Low); CAND-02, 05, 10, 12 Low/conditional; CAND-17 conditional; CAND-11, 13–16, 18 overstated or no supported impact
+- **interpreter_trace candidates A/B** (scheduling doc overstates a fix; possible `_confine` directory-swap race) — unregistered
+- **Fable squad observations** (A5 NC-4/NC-5, A6 B2–B7, A7 P1–P4) — possibly not all absorbed into F-117..F-129; keep squad stopped or resume a defined scope (e.g. F-118 reproduction, F-119 xfail)
+Record: `followups\J5-RECONCILIATION-2026-10-21.md`
+
+## E. Findings register: **75 open** = 71 OPEN + 4 waiting/partial — **2 P0, 19 High**, 30 Medium, 15 Low, rest unclassified
+- **P0:** F-002 (objection log not wired — see B10), F-006 (enforcement reporting can overclaim OS enforcement — see B5)
+- **High:** F-008, F-010, F-015, F-016, F-017, F-018, F-030, F-093, F-096, F-098, F-099, F-100, F-102, F-103, F-105, F-107, F-109, F-118, F-132
+- **Deferred by you:** F-115 (until you invest in quorum/key infrastructure)
+- **Stale rows to correct (record-only):** F-100 (fix already in code), F-105 (possibly fixed), F-112 (test was committed 84c2716), F-116 (F-116A/B committed 8eff01d/ddc6b30, row still "candidate")
+Each open finding needs: fix / accept risk / defer / close — one branch + PR with a written Decision section.
+
+## F. Uncommitted or unfinished work
+| # | Decision | Status |
+|---|---|---|
+| F1 | **PR #1 – F-092 drain fix:** your decision on implementing F-092 this way (written into the PR), fix 2 flaky Linux tests | draft PR |
+| F2 | **PR #1 – runbook rewrite:** accept? Does it replace the F-090 v4 track? | draft PR |
+| F3 | **PR #2 – team rules** (CONTRIBUTING.md + hooks): approve wording with Javed | open PR |
+| F4 | **F-114 fix** (exists only in `D:\JARVIS-H0-SAFETY-SAVES-2026-11-07\` + `D:\jarvis-work\f114-cand-*`): rebuild on the new layout, gate, review, commit — or park. Blocks T2/T3 | deferred 10-20 |
+| F5 | **F-095** runbook env-template one-liner (7603fd6): deferred; the runbook is now rewritten in PR #1 — re-route or drop | deferred |
+| F6 | **Old reviewed-but-uncommitted docs chain:** DEC-48 CLAUDE.md patch v3c (now needs rebase after the reorg), CLAUDE.md v4 patch (A8's 8 inaccuracies), exec docs v6, D1D2, C4 v2, R123 v4 — revive or drop. CLAUDE.md still has known errors (e.g. "SS95-adjacent" should be SS101; preflight claim line 131). **2026-11-28 record (per G-1(f), not a new decision):** DEC-48 CLAUDE.md patch v3c (`followups\gov-patches-repin-2026-10-10\DEC48-...-v3c-...patch`) recorded as DROPPED (superseded); the file is kept, not applied. The rest of F6 is still open. | uncommitted (DEC-48 part: dropped) |
+| F7 | **G2 r5 HANDOVER continuity record** (was to be the last commit after F-114): commit or drop | not committed |
+| F8 | **Retrospective decisions draft** (`campaigns/historical-decisions-retrospective/RETROSPECTIVE-DECISIONS.md`, answers NOT_DONE_YET A-5): authorize merge or reject | draft |
+| F9 | **CR-002-DEC-1 has two different texts** (`.campaign/decisions/INDEX.md:88` "requires human disambiguation"): choose one | open |
+| F10 | **Tranche 1 closure** (REMEDIATION_STATE.md:373 "pending the Human Principal's own closure decision") | open |
+| F11 | **Fable-squad leftovers** (A7's 5 unreviewed diffs, A3's 3 salvaged tests, 5 test_fable_periph_*.py, cr014 taxonomy draft) — only in safety saves/worktrees: keep, review or discard | uncommitted |
+| F12 | **F-130 documentation-correction candidate** (diff on D:, never reviewed) | queued (B12) |
+
+## G. Product and architecture (owner decisions only you can make)
+| # | Decision | Status |
+|---|---|---|
+| G1 | **DEC-47 – owner decision for 18 components:** 13 capability modules, LocalDispatcher's role, A3 executor (retire vs milestone), core/evidence.py, the daemon — production-later / demo / retire / keep | open |
+| G2 | **Classify safety-relevant capabilities** (S/A/N proposal exists, "not adopted"; you said "I'll classify") | open |
+| G3 | **Product scope where capability intent is unresolved** (reserved to you by Council 09-25) | open |
+| G4 | **NOT_DONE_YET architecture choices:** accept SQLite instead of PostgreSQL/Redis (G-1); write+ratify or drop the Volume I specs (A-2/A-3); close the five Part 9 open decisions (A-4); build vs buy health monitoring (G-2); merge the 10-20 reconciliation (6 resolved, 4 partial, 2 drafted, 8 open) | open |
+| G5 | **No daemon / entry point:** runbook names `python -m main` and an app-root requirements.txt that don't exist | open |
+| G6 | **/route skill contradicts the code** (`~/.claude/skills/route/SKILL.md`: approval step lacks content_digest/mission_id, health_check=None, exit codes > 5) — correct its text | open |
+
+## H. GitHub and team
+| # | Decision | Status |
+|---|---|---|
+| H1 ✅ | Decided together with A4 (code reviewer + merger + second-person check; CP-11 role left for B7). Awaiting Javed's acceptance | decided |
+| H2 | Repo privacy long-term (rewrite history before ever going public?) | private |
+| H3 | Branch protection on master (if plan allows) | not set |
+| H4 | `.gitattributes` for HANDOVER.md mixed line endings (if Javed's clone shows it modified) | open |
+| H5 | Javed accepts invite + clone check | pending |
+
+## I. Housekeeping
+| # | Decision | Status |
+|---|---|---|
+| I1 | Reviewer's `D:\javed\jarvis` and `D:\javed\javis h0` (stale, contain private notes/keys): keep or delete. Has the reviewer's promised new file arrived? `JARVIS-H0-Reorg-Amended.ps1` is now obsolete | kept |
+| I2 | Letter to the outside reviewer (`[Your name]` placeholder): send, update, drop | unsent? |
+| I3 | Refresh backup bundle to current state; copy to E: pen drive | bundle at 7f122ca |
+| I4 | Scratch cleanup: `D:\jarvis-prepush`, `D:\jarvis-final-check`, `D:\jarvis-reorg` temp, WSL `~/jarvis-*`, older ~15 GB deletes, gitignored `.pytest_tmp_*` dirs at repo root, six unreadable `UsersDELL…` dirs | kept |
+| I5 | C: drive cleanup (ISOs 12 GB, installers ~3 GB, old worktrees) and 14.7 GB pagefile/hibernation | NO-GO since 10-10 |
+| I6 | DEC-43: elevated list-only listing of the ~1,700 locked folders | not run |
+| I7 | claude-code-setup plugin (you run the install) — or drop | not installed |
+| I8 | Low-confidence old items: .wslconfig draft, Q8(A)/Q8(C)/Q9–Q11, DEC-44 (encrypted drive/VeraCrypt), DEC-51, DEC-42 (/route skill fix WP-12a), pip upgrade (records disagree whether done) — confirm moot or act | unverified |
+
+---------------------------------------------------------------------------------------------------
+## Already resolved (do not re-raise)
+A2 authority HOLD (committed 6b2eec8); Linux race test → F-112 (84c2716); MASTER_PROMPT clause + FINDINGS register of record (6b2eec8); pytest-cov/PyYAML no-install (10-09); gc.auto=0 (set); REMEDIATION_STATE banner (998756c); 6 Fable reviews (dropped); HP-1..HP-5 + CP-11/12 *choices* (made; implementation open above); CR-1..CR-4 council requests (implemented); event-class taxonomy authorship (moot, frozen v1.0.0); 2026-09 cleanup go/no-go (NO-GO); DEC-50 (6b2eec8); 09-25 reserved items except product scope (done); USB off-machine copy (done 11-04); dirty runbook/cross_device_sync (now PR #1).
+
+## Suggested order
+1. **A1, A3, A4, H1** — how approvals and decisions work with Javed (small, unblocks everything).
+2. **A6, A7** — where decisions live and get backed up (bring `followups\` under version control).
+3. **F1–F3** — finish the two open PRs.
+4. **B1, B3, B4, B6** — reviewer hire, SS183, host, DEC-13 (these unlock most High/P0 findings).
+5. **G1–G4** — product/architecture owner decisions.
+6. Then findings and leftovers one at a time, each as its own branch + PR with a written Decision section.
+
+## Owner decisions recorded 2026-11-28 (Aditya accepted Claude's recommendations in chat; recorded by Claude under A3; second-person check: pending, Javed)
+- PR decisions: #3, #4, #5, #6, #8, #9, #10 APPROVE; #7 APPROVE with F-008 option (b); #11 APPROVE, merge only after #1; #1 DEFER until a real Linux Gate B PASS (needs host, B4). Recorded in each PR's Decision section. Javed merges; Claude merges nothing.
+- F-015 sub-claim 2: DEFER, with a condition: must be fixed before ObjectionLog is wired into the production Runtime.
+- F-016: REOPEN for verification only (reproduce the bootstrap crash gap in a test-only branch, no code change). Unfreezing core/campaign_state.py is a separate, later decision.
+- F-017: REOPEN as a Linux-host verification task (not a code fix), run together with PR #1's Gate B (B4).
+- CAND-03: REGISTER as a finding (Medium, reproduced, incl. existing ledger rows) and handle together with F-132.
