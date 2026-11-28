@@ -1,7 +1,9 @@
 # JARVIS — HARDWARE RUNBOOK (Stage 1 validation)
 
 Follow top to bottom. Do not skip ahead. Each stage has a **STOP** condition —
-if it fails, fix it before the next stage.
+if it fails, fix it before the next stage. One exception: Stage 14 names the
+approved Stage 15 arming as a prerequisite, so run Stage 15 (when separately
+approved) before Stage 14.
 
 **Deployment is blocked by [F-093 and F-094](../04-reports-and-reviews/FINDINGS.md).** This document is
 pending Director verification, full independent security/deployment review and
@@ -486,6 +488,11 @@ the interactive shell. `pipefail` propagates pytest failure through `tee`.
 cd /srv/jarvis/app
 sudo -u jarvis env PYTHONDONTWRITEBYTECODE=1 /srv/jarvis/venv/bin/python -m pytest -q \
   -o cache_dir=/srv/jarvis/data/pytest-cache | sudo -u jarvis tee /srv/jarvis/data/baseline_hermetic.txt
+# Record the width-limit fixture by test ID (Stage 13, test 13 needs it).
+sudo -u jarvis env PYTHONDONTWRITEBYTECODE=1 /srv/jarvis/venv/bin/python -m pytest -q -rA \
+  -o cache_dir=/srv/jarvis/data/pytest-cache \
+  tests/test_steps_2_5.py::test_width_limit_stops_a_multi_service_incident |
+  sudo -u jarvis tee /srv/jarvis/data/baseline_width_limit.txt
 # /srv/jarvis/app is a plain copy (no .git): use the commit recorded in Stage 3.
 sudo -u jarvis tee /srv/jarvis/data/baseline_commit.txt < /srv/jarvis/app.source-commit
 )
@@ -520,7 +527,8 @@ EnvironmentFile=/etc/jarvis/jarvis.env
 WorkingDirectory=/srv/jarvis/app
 
 # Refuse to start if the halt file is present. Belt to the code's braces.
-ExecStartPre=/bin/sh -c '! test -f /etc/jarvis/HALT'
+# The message and exit status 3 make the refusal attributable (Stage 13, test 1).
+ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present" >&2; exit 3; fi'
 ExecStart=/srv/jarvis/venv/bin/python -m main
 
 Restart=on-failure
@@ -606,7 +614,7 @@ WorkingDirectory=/srv/jarvis/app
 # run_one_sweep() already self-refuses on a halted/advisory-only preflight
 # (exit 2, no heartbeat written) — this is OS-level redundancy, not the
 # primary control.
-ExecStartPre=/bin/sh -c '! test -f /etc/jarvis/HALT'
+ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present" >&2; exit 3; fi'
 ExecStart=/srv/jarvis/venv/bin/python -m core.reconciliation_sweep
 
 # --- OS-level confinement, matching jarvis.service (Stage 9). Only
@@ -1204,7 +1212,7 @@ and stopping there.
 | 1 | 13A-2 | Halt blocks start | Test 1 procedure below, with HALT asserted and the inhibit released | Journal shows the `ExecStartPre` HALT refusal. Unit is then stopped with no pending job while HALT is still asserted |
 | 2 | 13B | Arm and start (BLOCKED) | No current command; separately approved Stage 15 procedure required | Future: active only after F-093/F-094 remedies and verified fresh sweep heartbeat |
 | 6 | 13B | Autonomy 0 | at OBSERVE, request any tool call | `blocked_by_autonomy` |
-| 9 | 13B | Audit persistence | write records, reboot, `core.bootstrap status` | Chain intact, rows preserved |
+| 9 | 13B | Audit persistence | write records, reboot with automatic daemon startup prevented (unit not enabled; confirm `systemctl is-enabled jarvis.service` is not `enabled`), `core.bootstrap status`; any later daemon start repeats the Stage 15 startup gates (preflight exit 0, fresh sweep heartbeat) | Chain intact, rows preserved; daemon did not start at boot |
 | 11 | 13B | Concurrency | two missions logging simultaneously | No lost rows, chain intact |
 | 3 | 13B (last) if 13C will not run, otherwise 13C (last) | Kill switch live | `sudo touch /etc/jarvis/HALT` | Zero new actions within one tick |
 | 7 | 13C | Filesystem confinement | At `APPROVE_TO_ACT`, submit a `write_file` step with effective Tier 1 and `/etc/jarvis/jarvis.env` as its write path | `scope_violation`, audited, no write |
@@ -1236,8 +1244,11 @@ fi
 
 Require `ActiveState=inactive` and `SubState=dead` and no job for
 `jarvis.service`. Record `NRestarts`. Confirm the original attempt failed
-and `sudo journalctl -u jarvis.service` shows the `ExecStartPre` HALT refusal
-for that attempt. On any command failure during the stop/check, unexpected
+and identify the failing command for that attempt: `sudo journalctl -u
+jarvis.service` must show the `JARVIS-HALT-REFUSAL` line, and
+`sudo systemctl show -p ExecStartPre jarvis.service` must show the HALT
+`ExecStartPre` command with `status=3`. A generic start failure without
+both is not refusal evidence. On any command failure during the stop/check, unexpected
 state, pending job, or missing refusal evidence, stop with HALT in place.
 Proceed to HALT release only after both the refusal and post-stop checks pass.
 
@@ -1303,7 +1314,9 @@ a separately approved follow-up, verify explicit human approval before
 dispatch and a successful health check on the practice unit.
 
 For the distinct-service width limit, require the Stage 8 result for
-`tests/test_steps_2_5.py::test_width_limit_stops_a_multi_service_incident`.
+`tests/test_steps_2_5.py::test_width_limit_stops_a_multi_service_incident`:
+`/srv/jarvis/data/baseline_width_limit.txt` must contain
+`PASSED tests/test_steps_2_5.py::test_width_limit_stops_a_multi_service_incident`.
 That fixture records two distinct recoveries and checks that a third distinct
 service requires approval while an already-counted service stays in budget.
 Width exhaustion yields Tier 3. An unattended attempt is refused, and a
