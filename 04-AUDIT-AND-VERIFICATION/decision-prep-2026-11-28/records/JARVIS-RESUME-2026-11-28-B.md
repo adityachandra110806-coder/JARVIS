@@ -86,3 +86,9 @@ Merge order for Javed: #3 before #12, #13 before #18, #1 before #11.
 - Decision on whether this satisfies G-1(b) Gate B, or whether to keep or revert the PR #1 merge: Aditya (owner). Second-person check: n/a (Javed is the merger).
 
 - 2026-11-29 01:48 PR #1/Gate B: statement (person identifying as Javed): he demonstrated all the commands to Aditya on a video call; verified; no failures; all passed. No written output was captured. PENDING: Aditya's explicit confirmation and decision: (a) accept the Arch Linux run as satisfying Gate B and keep the merge, or (b) keep the merge but still require the Ubuntu 24.04 deployment Gate B run when B4 is chosen.
+
+## 2026-11-29 01:48 OWNER DECISION: PR #1 merge
+- Aditya (chat): "Keep the merge for now; still require the Ubuntu 24.04 Gate B run when the server is chosen."
+- Effect: PR #1 (and #11) stay merged on master 0e4e50a. The G-1(b) Gate B requirement remains OPEN: a real Ubuntu 24.04 deployment run (systemd service layout, runbook stages incl. HALT refusal + reboot tests, F-092 A1-A10 on that host) must be done when B4 selects the server. Javed's Arch Linux run (shown on a video call, no written log) is recorded as interim evidence only.
+**Decided by: Aditya (owner), 2026-11-29. Second-person check: pending (Javed).**
+
