@@ -591,3 +591,7 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 ## Council ruling recorded 2026-11-28 23:26 (COUNCIL-batchL-f019-scope-r1). Ruled by: Council (delegated by Aditya, G-3). Second-person check: pending (Javed).
 - **F-019-scope: EDIT option (b).** Keep the runtime change limited to snapshotting allowed_means and high_risk_means as frozenset; correct both immutability claims (CLAUDE.md wording) in the same PR. Full text + exact file scope: followups\wave1-2026-11-28\RULING-COUNCIL-batchL-f019-scope-r1.md. Next: apply the wording fix on branch fix/f019-freeze-authority-collections, re-review, then PR.
 
+
+## 2026-11-28 23:41 LOGBOOK
+- F-127 review r4 FAIL (flattened pytest temp trees; .CLAUDE case) -> fixed a7c2559 (pushed), review r5 dispatched. Live scan 0/10/5. F-110 must be rebased onto F-127 after PASS (the r4 review notes 84c6c93 restores the old blanket .claude exclusion).
+- Council L (F-019 scope: option b, CLAUDE.md wording fix in same PR) recorded.
