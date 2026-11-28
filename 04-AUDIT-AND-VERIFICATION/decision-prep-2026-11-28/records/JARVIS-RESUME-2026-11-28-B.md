@@ -1,0 +1,41 @@
+# JARVIS — RESUME HERE (written 2026-11-28 ~18:50; supersedes JARVIS-RESUME-2026-11-28.md)
+
+GitHub master = **87aaf21** (unchanged). Nothing merged by Claude or Codex. Pre-push hook blocks master/main.
+Records: `Downloads\JARVIS-OPEN-DECISIONS-2026-11-27.md` (every decision and Council ruling, append-only), `Downloads\JARVIS-PROGRESS-LOG-2026-11-28.md`, branch `records/decision-prep-2026-11-28` (auto-synced by `D:\jarvis-work\scripts\Sync-RecordsBranch.ps1`, cron every 15 min while the session lives).
+
+## Governance in force
+- **G-3 (Aditya, 11-28):** Council (a separate read-only Codex gpt-6.2-sol session, key COUNCIL-*) rules on every pending decision. Recorded as "Ruled by: Council (delegated by Aditya, 2026-11-28). Second-person check: pending (Javed)". Aditya can overrule. Council-approved deletions may run (export or bundle first).
+- **B3 amended:** no outside hire. **Javed does all review work** (F-107, B1, C1 fallback, B6 implementation review, B7 second person).
+- **CODEX IS OUT OF CREDITS since 15:07.** `followups\CODEX-HOLD-UNTIL.txt` = 2099, so Dispatch-Codex refuses. Council is paused. To resume: refill credits, set the hold file to a past date, then re-run the queued Council items below.
+
+## PRs (github.com/adityachandra110806-coder/JARVIS)
+| PR | What | Status |
+|---|---|---|
+| #1 | F-092 + runbook | DEFER until a real Linux Gate B (B4 deferred) |
+| #2 | team rules | wording with Javed |
+| #3–#10 | register, records, F-114, F-015, F-008(b), F-130, G2 HANDOVER, Fable tests | APPROVE (Aditya) |
+| #11 | F-010 | APPROVE, merge after #1 |
+| #12 | F-134 ruling | APPROVE, merge after #3 |
+| #13 | F-016 reproduction test | APPROVE |
+| #14 | F9/F10/Fable records | APPROVE (Council) |
+| #15 | CAND-06 A5 contract §10/§11 | APPROVE (Council) |
+| #16 | F8 retrospective | APPROVE (Council) |
+| #17 | stale-row correction notes | APPROVE (Council) |
+| #18 | **F-016 fix** (one-transaction schema), base = #13 | APPROVE (Council); merge after #13 |
+| #19 | G1–G5 product scope / safety classes / lifecycle records | review PASS (Claude); **merge ruling pending (Council paused)** |
+Merge order for Javed: #3 before #12, #13 before #18, #1 before #11.
+
+## Done today (highlights)
+- Decisions by Aditya: sessions 1–3 (B2–B4, B6, C1, F8–F10, CAND-06, Fable, B12, F-016, PRs).
+- Council rulings A–F: F-016 scope, B6 scope (KillSwitch staged; deploy draft-only; disposable VM; G5 hold), B1/B7/B8/B9/B10/B13, G1–G6, C1 = Model 5, Javed review inputs (B1-a..d, B3-a/b), PR merges #14–#18.
+- G6 done: `~/.claude/skills/route/SKILL.md` corrected (SHA-256 09C32E55…54E8). Backup at `D:\jarvis-bundles\route-skill-backup-2026-11-28\`. Invocation check gave exit 2 as required. DEC-42/WP-12a closed.
+- F-107: fresh evidence at 87aaf21 (scratch only). Javed's bundle `D:\jarvis-work\f107-evidence\JAVED-F107-BUNDLE-87aaf21\` (31 files, SHA256SUMS d2baf845…ce1e). Independent review PASS (round 2).
+- B1 brief for Javed (with annexes A–D): `followups\wave1-2026-11-28\B1-TRUSTED-CONTROLLER-REVIEW-BRIEF-FOR-JAVED-87aaf21.md`.
+- F-132 Model 5 design: review FAIL. Per C1, 11 questions for Javed: `followups\wave1-2026-11-28\F132-QUESTIONS-FOR-JAVED.md`.
+- All decision-prep drafts: `followups\wave1-2026-11-28\` (and in the records branch).
+
+## Next
+1. **Aditya:** refill Codex credits; record the SS183 substitution for Javed (B1-a); B4 server (still deferred); own tasks A5/A8/A9/I3/I5/I7/H3.
+2. **When Codex is back (Council):** PR #19 merge ruling; the F-108 release-contract cutoff for F-132 (review C1.1); findings decision batches (drafts DISPOSITIONS-*-DRAFT.md); small items (A2, F6, H2, H4, I2, I4 cleanup, C2); the race-test follow-up (capture the BLOCKED reason over 100+ runs) if wanted.
+3. **Javed:** accept role; review/merge in the order above; F-107 review (bundle); B1 review (brief); answer the F-132 questions.
+4. **Implementation waiting on rulings/inputs:** B6 KillSwitch implementation (scope approved; needs a disposable VM for proofs; full merge held by G5); B10 F-111 evidence + plan (approved, not started: needs Codex).

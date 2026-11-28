@@ -109,3 +109,55 @@ The fix is narrow:
 None of these items calls for re-running the suites.
 
 VERDICT: FAIL
+
+
+## Round 2 (2026-11-28): re-check of the builder's census fixes
+
+Scope: only what changed, plus a full recomputation of the hash lists.
+
+### Hash lists
+- CONFIRMED: the new `SHA256SUMS` verifies.
+  - Its own SHA-256 is `d2baf8453fa2ef464fc8191ca07b1e8b21f0301571fb39ace5951a51d305ce1e`, which matches the coordinator's `d2baf845...ce1e`.
+  - It has 30 entries, and every one matches Get-FileHash. The only unlisted file is `SHA256SUMS` itself.
+- CONFIRMED: only four files changed since Round 1.
+  - `03-census/CALLER-CENSUS-87aaf21.md` changed from `422f43ee...` to `0d3a3a44...`.
+  - `04-evidence-b3a/SUMMARY.md` changed from `bfd66ca5...` to `a8e34434...`.
+  - `MANIFEST.md` changed from `459308bb...` to `6f74e6dd...`.
+  - `04-evidence-b3a/windows/rerun-race-win.ps1` is new (`b997d713...`).
+  - The other 26 files have exactly their Round 1 hashes. These include the patch, the applied diff, the patched and unpatched `audit_log.py`, every raw output, both traces, `census-lexical`, `census_scan.py` and `COVER-BRIEF.md`.
+  - The MANIFEST rows for the changed files match their hashes and sizes.
+
+### Census r2 (`03-census/CALLER-CENSUS-87aaf21.md`)
+- CONFIRMED: `core/continuous_cycle.py` is now covered, and the citations hold against the unpatched tree.
+  - It appears as a verify path through `rt.preflight()` at `:280`, and a refusal there gives `PREFLIGHT_REFUSED` (281-285).
+  - It appears as a writer driver through `supervise(payload, rt)` at `:439`.
+  - An `uncertain` result, or `escalated` with an `attempt_id`, gives `WITHHELD_AT_EXECUTE_RECHECK` (441-449). The census correctly states that this sets no persistent hold or latch (census lines 72 and 82).
+- CONFIRMED: `core/f108_worker.py:79` is now listed.
+  - `UncertainDispatch` maps to `uncertain` (82-84).
+  - Any other non-legacy `BaseException` maps to `uncertain` with "worker exception: <Type>" (85-90).
+- CONFIRMED: the other new citations are accurate.
+  - `f108_supervision.py`: the not-fresh `escalated` result is at 222-225 and the `uncertain` result at 233-235.
+  - `route_entrypoint.py`: `MissionRunner` and `run_step` are at 530-538, the `except BaseException` with cleanup and re-raise at 539-552, and `main` maps `uncertain` to exit 9 at 658-659.
+  - `mission_runner.run` starts at 709.
+- CONFIRMED: the module count is now right.
+  - The count is 11: 2 direct constructors, the writer module, 5 indirect `core/` modules and 3 harnesses (census lines 35-39).
+  - This matches my own Round 1 search. I found no further non-test caller.
+- CONFIRMED: both harnesses are now classified as writer-reaching. These are `demo_harness.py:122` and `memory_documents_integration_harness.py:97,142`.
+- CONFIRMED: the harness verify call is added. It is at `memory_documents_integration_harness.py:150`, with the assertion at `:151`.
+- CONFIRMED: the stage name now reads `witness-tail` (census line 58), as the patch has it.
+- CONFIRMED: the stricter `risk_tier` type check is now noted (census line 59).
+- CONFIRMED: the writer sites and both observations are unchanged and still correct.
+
+### SUMMARY.md and the new script
+- CONFIRMED: SUMMARY.md now discloses both scratch commits.
+  - `SUMMARY.md:18` names `fb36967` and `1788235`.
+  - It states that the applied diff equals `git diff fb36967 1788235`, which I verified in Round 1.
+  - It also adds the polling-race observation (`:39`) and the r2 census summary (`:57`).
+- NIT (accepted as disclosed): the new script is a reconstruction. `rerun-race-win.ps1` openly says it re-records an inline loop and is not the literal file that was executed (its lines 2-3). Its logic is consistent with the format of `win-race-rerun-*.txt`. The script supports reproducibility but does not prove what was run.
+
+### Still open, not blocking
+- SUSPECTED: the race test's BLOCKED reason is still not captured, and the samples are still small (Round 1 §3). This was recommended before any reopening and does not affect this evidence check.
+
+The Round 1 completeness defect is fixed. Every other item still verifies, and nothing outside the four declared files changed.
+
+VERDICT: PASS
