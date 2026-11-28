@@ -69,8 +69,34 @@ def build_throwaway_runtime(root: str) -> Runtime:
     os.environ["JARVIS_AUTONOMY_DB"] = os.path.join(data, "jarvis_safety.db")
     os.environ["JARVIS_AUDIT_DB"] = os.path.join(data, "jarvis_audit.db")
     os.environ["JARVIS_AUTORECOVER_SERVICES"] = ""
-    os.environ["JARVIS_ENABLE_LOCAL_EXECUTION"] = "1"
     return Runtime()
+
+
+_LOCAL_EXECUTION_OPT_IN = "JARVIS_ENABLE_LOCAL_EXECUTION"
+
+
+def _demo_dispatcher(rt: Runtime) -> LocalDispatcher:
+    """Build the demo's own dispatcher with run_python/schedule_task enabled.
+
+    The opt-in (F-008) is applied only while this one dispatcher is
+    constructed, then the caller's environment is restored, so later
+    dispatchers in the same process (for example the memory/documents
+    harness) do not inherit it. Throwaway demo runtime only."""
+    prior = os.environ.get(_LOCAL_EXECUTION_OPT_IN)
+    os.environ[_LOCAL_EXECUTION_OPT_IN] = "1"
+    try:
+        return LocalDispatcher(
+            workdir=rt.workspace,
+            app_root=rt.app,
+            db_path=os.path.join(rt.data, "product_memory.db"),
+            memory_namespace="campaign-demo",
+            timeout_seconds=30.0,
+        )
+    finally:
+        if prior is None:
+            os.environ.pop(_LOCAL_EXECUTION_OPT_IN, None)
+        else:
+            os.environ[_LOCAL_EXECUTION_OPT_IN] = prior
 
 
 def _demo_approver(step: Dict[str, Any], reasons: List[str]):
@@ -97,13 +123,7 @@ def _demo_approver(step: Dict[str, Any], reasons: List[str]):
 def run_project(
     rt: Runtime, steps: List[Dict[str, Any]], approver=None
 ) -> "MissionReport":  # noqa: F821
-    dispatcher = LocalDispatcher(
-        workdir=rt.workspace,
-        app_root=rt.app,
-        db_path=os.path.join(rt.data, "product_memory.db"),
-        memory_namespace="campaign-demo",
-        timeout_seconds=30.0,
-    )
+    dispatcher = _demo_dispatcher(rt)
     # WARNING (flagged by independent Council architectural review,
     # COUNCIL_REVIEW_2026-08-22.md): this is a demo/test harness operating
     # on a throwaway runtime. It self-authorizes operator=True on every

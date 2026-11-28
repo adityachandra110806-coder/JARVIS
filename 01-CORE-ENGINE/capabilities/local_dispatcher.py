@@ -84,9 +84,16 @@ semantics, failure/recovery behavior — all independently addressed) is
 separately implemented, tested, adversarially reviewed, and accepted. That
 milestone is not authorized by this note and was not attempted here.
 
-`run_python` and `schedule_task` are disabled by default. To enable them,
-set `JARVIS_ENABLE_LOCAL_EXECUTION=1` in the operator-controlled environment
-before constructing this dispatcher. The opt-in is fixed for that instance.
+Note (2026-11-28): the "no planner exists" sentence above is out of date.
+`core/planner.py` (A2 bounded planning) now exists as reviewed code that is
+not activated, and it does not reference this dispatcher. The boundary
+above still applies.
+
+`run_python` and `schedule_task` are disabled by default (F-008). To enable
+them, set `JARVIS_ENABLE_LOCAL_EXECUTION=1` in the operator-controlled
+environment before constructing this dispatcher. The opt-in is fixed for
+that instance. `capabilities/demo_harness.py` opts in only while building
+its own throwaway demo dispatcher and then restores the environment.
 MissionRunner still requires Tier 3 approval for each step.
 """
 
