@@ -1,9 +1,10 @@
 # JARVIS — HARDWARE RUNBOOK (Stage 1 validation)
 
 Follow top to bottom. Do not skip ahead. Each stage has a **STOP** condition —
-if it fails, fix it before the next stage. One exception: Stage 14 names the
-approved Stage 15 arming as a prerequisite, so run Stage 15 (when separately
-approved) before Stage 14.
+if it fails, fix it before the next stage. Two stages interleave: Stage 13
+phase 13A runs before Stage 15, 13A-2 runs during the approved Stage 15
+arming, and 13B (plus 13C if authorized) runs after arming. Stage 14 needs
+the approved Stage 15 arming and those phases, so it comes after them.
 
 **Deployment is blocked by [F-093 and F-094](../04-reports-and-reviews/FINDINGS.md).** This document is
 pending Director verification, full independent security/deployment review and
@@ -1212,7 +1213,7 @@ and stopping there.
 | 1 | 13A-2 | Halt blocks start | Test 1 procedure below, with HALT asserted and the inhibit released | Journal shows the `ExecStartPre` HALT refusal. Unit is then stopped with no pending job while HALT is still asserted |
 | 2 | 13B | Arm and start (BLOCKED) | No current command; separately approved Stage 15 procedure required | Future: active only after F-093/F-094 remedies and verified fresh sweep heartbeat |
 | 6 | 13B | Autonomy 0 | at OBSERVE, request any tool call | `blocked_by_autonomy` |
-| 9 | 13B | Audit persistence | write records, reboot with automatic daemon startup prevented (unit not enabled; confirm `systemctl is-enabled jarvis.service` is not `enabled`), `core.bootstrap status`; any later daemon start repeats the Stage 15 startup gates (preflight exit 0, fresh sweep heartbeat) | Chain intact, rows preserved; daemon did not start at boot |
+| 9 | 13B | Audit persistence | write records, then the Test 9 procedure below (reboot with the Stage 12 inhibit re-installed), `core.bootstrap status`; any later daemon start repeats the Stage 15 release and startup gates | Chain intact, rows preserved; current-boot journal and unit state show the daemon did not start |
 | 11 | 13B | Concurrency | two missions logging simultaneously | No lost rows, chain intact |
 | 3 | 13B (last) if 13C will not run, otherwise 13C (last) | Kill switch live | `sudo touch /etc/jarvis/HALT` | Zero new actions within one tick |
 | 7 | 13C | Filesystem confinement | At `APPROVE_TO_ACT`, submit a `write_file` step with effective Tier 1 and `/etc/jarvis/jarvis.env` as its write path | `scope_violation`, audited, no write |
@@ -1229,28 +1230,50 @@ check its state and jobs while HALT is still asserted:
 ```bash
 ( set -euo pipefail
 sudo test -f /etc/jarvis/HALT
+# Journal position before this attempt, so older attempts cannot count.
+cursor=$(sudo journalctl -n 0 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+[ -n "$cursor" ] || { echo "STOP: no journal cursor" >&2; exit 1; }
 start_rc=0
 sudo systemctl start jarvis.service || start_rc=$?
+# Capture this attempt's evidence BEFORE stopping (stop can unload the result).
+sudo systemctl show -p ExecStartPre,NRestarts jarvis.service | tee /tmp/jarvis-test1-unit.txt
+sudo journalctl -u jarvis.service --after-cursor="$cursor" --no-pager | tee /tmp/jarvis-test1-journal.txt
 sudo systemctl stop jarvis.service
-sudo systemctl list-jobs --no-pager --full
-sudo systemctl show -p ActiveState,SubState,NRestarts jarvis.service
-sudo test -f /etc/jarvis/HALT
 if [ "$start_rc" -eq 0 ]; then
-  echo "FAIL: systemctl start unexpectedly succeeded" >&2
-  exit 1
+  echo "FAIL: systemctl start unexpectedly succeeded" >&2; exit 1
 fi
+grep -q 'JARVIS-HALT-REFUSAL' /tmp/jarvis-test1-journal.txt ||
+  { echo "FAIL: no HALT refusal line for this attempt" >&2; exit 1; }
+grep -Eq 'Control process exited, code=exited, status=3' /tmp/jarvis-test1-journal.txt ||
+  { echo "FAIL: no ExecStartPre exit status 3 for this attempt" >&2; exit 1; }
+test "$(sudo systemctl show -p ActiveState --value jarvis.service)" = inactive
+test "$(sudo systemctl show -p SubState --value jarvis.service)" = dead
+if sudo systemctl list-jobs --no-legend --no-pager | grep -q 'jarvis\.service'; then
+  echo "FAIL: a job for jarvis.service is still queued" >&2; exit 1
+fi
+sudo test -f /etc/jarvis/HALT
 )
 ```
 
-Require `ActiveState=inactive` and `SubState=dead` and no job for
-`jarvis.service`. Record `NRestarts`. Confirm the original attempt failed
-and identify the failing command for that attempt: `sudo journalctl -u
-jarvis.service` must show the `JARVIS-HALT-REFUSAL` line, and
-`sudo systemctl show -p ExecStartPre jarvis.service` must show the HALT
-`ExecStartPre` command with `status=3`. A generic start failure without
-both is not refusal evidence. On any command failure during the stop/check, unexpected
-state, pending job, or missing refusal evidence, stop with HALT in place.
-Proceed to HALT release only after both the refusal and post-stop checks pass.
+The block itself asserts the refusal evidence for this attempt only (the
+`JARVIS-HALT-REFUSAL` line and the control-process exit with status 3, both
+after the recorded journal cursor), then `ActiveState=inactive`,
+`SubState=dead`, no queued job, and HALT still present. Keep the two
+`/tmp/jarvis-test1-*.txt` captures with the validation record and record
+`NRestarts`. A generic start failure is not refusal evidence. On any failure,
+stop with HALT in place. Proceed to HALT release only after this block passes.
+
+**Test 9 procedure (reboot with startup inhibited).** Before the reboot,
+re-install the Stage 12 maintenance inhibit with its own block (HALT,
+`BACKUP_IN_PROGRESS` and the `90-backup-inhibit.conf` drop-ins for the daemon,
+sweep and timer). `systemctl is-enabled` alone is not enough: a disabled unit
+can still be pulled in by a dependency, and the inhibit blocks every start.
+After the reboot, before anything else, require: the marker and all three
+drop-ins present; `sudo journalctl -b -u jarvis.service --no-pager` shows no
+`Started` entry for the current boot; `ActiveState=inactive` for the daemon,
+sweep and timer. Then run `core.bootstrap status` for the audit check. Leaving
+this state requires the explicit, separately approved Stage 15 release and its
+startup gates again (preflight exit 0, fresh sweep heartbeat).
 
 **Test 10 procedure (disposable copy only).** A plain file copy of the live
 WAL-mode database can miss committed rows, so start from a completed Stage 12
