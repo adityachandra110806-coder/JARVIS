@@ -645,3 +645,6 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 
 ## 2026-11-29 00:17 STEP 1 DONE: merge guide
 - Downloads\JARVIS-MERGE-GUIDE-FOR-JAVED-2026-11-29.md: 27 open PRs in safe order; merge simulation on master 0e4e50a: 25 clean, 2 FINDINGS.md conflicts (#14 change-log append; #17 row notes vs #4); combined tree 2023 passed / 2 failed (PR #10 strict xfail for F-122, fixed by #22 -> one-line follow-up after both merge). Scratch simulation worktree removed.
+
+## 2026-11-29 00:20 STEP 2 in progress: F-127 round 7 (Claude-only)
+- Nested-definition de-dup REVERTED to base (it lost a real indirect HIGH); temp regex needs pytest hex suffix; workspace prune follows repo layout. 35 tests pass; live scan 0/10/5. Pushed cd637bd. Full Win+Linux suites running; independent Claude reviewer running.
