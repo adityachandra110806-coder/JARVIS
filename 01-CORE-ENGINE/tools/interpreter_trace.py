@@ -555,6 +555,14 @@ _SCAN_EXCLUDED_DIRS = {
 }
 _ROOT_HIDDEN_KEEP = {".claude", ".github"}
 _DATED_SCRATCH_DIR = re.compile(r"\..+_20[0-9]{6}(?:_|$)")
+# Root-level pytest scratch trees whose names are a flattened temp path, e.g.
+# "UsersDELLAppDataLocalTempjarvis_f040_after_..." (review R-f127-fix-r4).
+_FLATTENED_TEMP_DIR = re.compile(r"users.*appdata.*local.*temp", re.IGNORECASE)
+
+
+def _nc(name: str) -> str:
+    """Case-normalise a path component the way the host filesystem compares it."""
+    return os.path.normcase(name)
 
 
 def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
@@ -572,15 +580,18 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
         at_root = dir_abs == root_norm
         dirnames[:] = [
             d for d in dirnames
-            if d not in _SCAN_EXCLUDED_DIRS
+            if _nc(d) not in {_nc(x) for x in _SCAN_EXCLUDED_DIRS}
             # Root-level hidden directories are scratch/review copies, except the
             # tracked .claude (hooks) and .github trees (review R-f127-fix-r2).
-            and not (at_root and d.startswith(".") and d not in _ROOT_HIDDEN_KEEP)
+            and not (at_root and d.startswith(".")
+                     and _nc(d) not in {_nc(x) for x in _ROOT_HIDDEN_KEEP})
             and not (at_root and _DATED_SCRATCH_DIR.match(d))
+            and not (at_root and _FLATTENED_TEMP_DIR.search(d))
             # .claude/hooks hold active guard scripts and must stay in scope;
             # only .claude/worktrees (agent scratch checkouts) is pruned.
-            and not (d == "worktrees"
-                     and os.path.basename(dir_abs) == ".claude")
+            # Case-normalised so ".CLAUDE" on Windows is treated the same (r4).
+            and not (_nc(d) == _nc("worktrees")
+                     and _nc(os.path.basename(dir_abs)) == _nc(".claude"))
         ]
         if skip_tests and "tests" in os.path.normpath(dirpath).split(os.sep):
             dirnames.clear()

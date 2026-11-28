@@ -297,7 +297,9 @@ def test_repo_scan_prunes_stale_copies_but_honors_explicit_root(tmp_path):
     copies = {".worktrees/branch", ".claude/worktrees/branch", ".review_20260911_baseline",
               "03-WORKSPACE-AND-SCRATCH/copy", "05-BACKUP-ARCHIVES/copy",
               # undated root-level hidden scratch copies (review R-f127-fix-r2)
-              ".f041_after_tmp", ".review_fix_full_01"}
+              ".f041_after_tmp", ".review_fix_full_01",
+              # flattened pytest temp trees at the root (review R-f127-fix-r4)
+              "UsersDELLAppDataLocalTempjarvis_f040_after_abc"}
     for rel in production | tests | {f"{copy}/stale.py" for copy in copies}:
         _write(tmp_path, rel, source)
 
