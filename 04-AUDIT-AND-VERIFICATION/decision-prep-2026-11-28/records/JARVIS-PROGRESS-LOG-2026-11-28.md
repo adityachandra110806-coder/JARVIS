@@ -321,3 +321,21 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - Claude: Council batch D recorded (6 rulings); B1 brief annexes A-D added; Claude agent running F-107 scratch evidence + Javed bundle (B3-a/B3-b). PRs #16 and #17 exist (F8, stale rows); #16 ruled APPROVE.
 - master: 87aaf21
 - No merges.
+
+## 2026-11-28 14:56 LOGBOOK pass
+- codex R-f016-fix-r1: RUNNER: DONE exit=0 :: VERDICT: PASS
+- codex COUNCIL-batchE-g1-g6-r1: RUNNER: DONE exit=0 :: COUNCIL: DONE
+- codex R-f132-model5-design-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- F-016 fix 4614fe1: Windows full 1669 passed / Linux full 1664 passed, 0 failed; awaiting Codex review before push.
+- Claude agent: F-107 scratch evidence + Javed bundle running.
+- master: 87aaf21
+- No merges.
+
+## Council rulings recorded 2026-11-28 (COUNCIL-batchE-g1-g6-r1). Ruled by: Council (delegated by Aditya, G-3). Second-person check: pending (Javed). Aditya may overrule.
+- **G3: APPROVE options 1+3.** Initial production target: operator-supervised infrastructure recovery for explicitly approved local services on one Ubuntu 24.04 host (Aditya is the initial operator; host via B4). Unresolved capability workflows stay in isolated demo/dev. Revisit after B4 + verified F-093/F-094, subject to G5.
+- **G2: EDIT option 2.** Adopt the amended S/A/N matrix at 87aaf21: S (12) = local_dispatcher, demo_harness, memory_documents_integration_harness, scheduling, scheduling_demo, deployment, security_assistant, voice, cross_device_sync, cross_device_sync_server, messaging_whatsapp, reflection; A (5) = research, product_memory, smart_home, image_understanding, video_understanding; N (1) = documents. Classify by the highest-risk reachable behaviour; unclassified = S controls; smart-home control moves to S. Review controls per class as in the ruling.
+- **G1: APPROVE all 18 dispositions.** research and product_memory are production-later candidates; security_assistant is kept as a defensive dev tool; local_dispatcher is the dev/test dispatcher (PR #7 default-off kept); core/executor.py (A3) is a reviewed test-only milestone; core/evidence.py is kept; scheduling and voice are Windows demo/dev; the rest demo/dev with scope limits; daemon entry production-later (held under G5); no retirements. A docs-only lifecycle PR may add the table.
+- **G4: APPROVE option 3.** Record SQLite as the current single-host variance (original rationale unknown); defer Volume I, the five Part 9 items and monitoring with named reopen triggers; keep the October reconciliation as dated review input.
+- **G5: EDIT option 2 + conditional design.** Keep PR #1's interim runbook fixes; the systemd unit stays disabled and unstarted; commission a daemon entry-point design only when an F-093/F-094 remedy design is accepted or B6 reaches its integration-merge gate; daemon-entry edits and the B6 full merge stay held.
+- **G6: EDIT option 2.** Back up and correct ~/.claude/skills/route/SKILL.md (verify original SHA-256 484E7798...8A5B): prohibit recovery planning/dispatch (stop if any step has 'service'), approval object with step_id + content_digest, mission_id top-level, gpt-6.2-sol for all Codex calls (stop on rejection), BOM-free stdin via cmd.exe, full exit-code table (2-9, legacy). Verify with a failing-preflight scratch payload (exit 2). Show Aditya the diff and hashes; close DEC-42/WP-12a only after verification.
+
