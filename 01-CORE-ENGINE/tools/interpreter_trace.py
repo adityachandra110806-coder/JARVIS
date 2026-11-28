@@ -557,7 +557,10 @@ _ROOT_HIDDEN_KEEP = {".claude", ".github"}
 _DATED_SCRATCH_DIR = re.compile(r"\..+_20[0-9]{6}(?:_|$)")
 # Root-level pytest scratch trees whose names are a flattened temp path, e.g.
 # "UsersDELLAppDataLocalTempjarvis_f040_after_..." (review R-f127-fix-r4).
-_FLATTENED_TEMP_DIR = re.compile(r"users.*appdata.*local.*temp", re.IGNORECASE)
+_FLATTENED_TEMP_DIR = re.compile(r"^Users[A-Za-z0-9]*AppDataLocalTemp")
+# Runtime scratch named by the repo layout: `workspace/` at the root and
+# `01-CORE-ENGINE/workspace/` (review R-f127-fix-r5).
+_WORKSPACE_PARENTS = {"01-CORE-ENGINE"}
 
 
 def _nc(name: str) -> str:
@@ -586,7 +589,10 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
             and not (at_root and d.startswith(".")
                      and _nc(d) not in {_nc(x) for x in _ROOT_HIDDEN_KEEP})
             and not (at_root and _DATED_SCRATCH_DIR.match(d))
-            and not (at_root and _FLATTENED_TEMP_DIR.search(d))
+            and not (at_root and _FLATTENED_TEMP_DIR.match(d))
+            and not (_nc(d) == _nc("workspace")
+                     and (at_root or _nc(os.path.basename(dir_abs))
+                          in {_nc(x) for x in _WORKSPACE_PARENTS}))
             # .claude/hooks hold active guard scripts and must stay in scope;
             # only .claude/worktrees (agent scratch checkouts) is pruned.
             # Case-normalised so ".CLAUDE" on Windows is treated the same (r4).

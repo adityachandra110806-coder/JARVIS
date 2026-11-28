@@ -292,14 +292,20 @@ def test_repo_scan_prunes_stale_copies_but_honors_explicit_root(tmp_path):
     source = 'def read(path):\n    open(path)\n'
     # .claude/hooks hold active guard scripts and stay in scope (review R-f127-fix-r1).
     production = {"app/attest_signing.py", "app/archive_20260911/module.py",
-                  ".claude/hooks/guard_commands.py"}
+                  ".claude/hooks/guard_commands.py",
+                  # ordinary source that only resembles a temp name (review r5)
+                  "users_appdata_local_templates/module.py",
+                  # a nested 'workspace' package is ordinary source
+                  "app/workspace/module.py"}
     tests = {"app/test_read.py", "app/read_test.py", "app/tests/helpers.py"}
     copies = {".worktrees/branch", ".claude/worktrees/branch", ".review_20260911_baseline",
               "03-WORKSPACE-AND-SCRATCH/copy", "05-BACKUP-ARCHIVES/copy",
               # undated root-level hidden scratch copies (review R-f127-fix-r2)
               ".f041_after_tmp", ".review_fix_full_01",
               # flattened pytest temp trees at the root (review R-f127-fix-r4)
-              "UsersDELLAppDataLocalTempjarvis_f040_after_abc"}
+              "UsersDELLAppDataLocalTempjarvis_f040_after_abc",
+              # runtime scratch named by the layout (review R-f127-fix-r5)
+              "workspace/check_20260912_094953", "01-CORE-ENGINE/workspace/tmp"}
     for rel in production | tests | {f"{copy}/stale.py" for copy in copies}:
         _write(tmp_path, rel, source)
 
