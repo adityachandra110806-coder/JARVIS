@@ -55,7 +55,6 @@ import json
 import os
 import re
 import sys
-from collections import deque
 from dataclasses import dataclass, asdict
 from enum import Enum
 from typing import Dict, List, Optional, Sequence, Set, Tuple
@@ -280,7 +279,7 @@ class FunctionTracer(ast.NodeVisitor):
         self.path_values: Dict[str, object] = {}
         self.file_content: Dict[object, str] = {}
         self.findings: List[Finding] = []
-        self.calls_with_taint: Dict[str, List[Tuple[str, str, int]]] = {}
+        self.calls_with_taint: List[Tuple[str, str, int]] = []  # (callee, why, line)
 
         for arg in self._all_args(func):
             if arg.arg.lower() in TAINT_NAMES:
@@ -373,24 +372,7 @@ class FunctionTracer(ast.NodeVisitor):
         for stmt in node.body:
             self.visit(stmt)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        # Headers belong to the enclosing scope. Trace the body with its own parameters.
-        body = set(node.body)
-        for child in ast.iter_child_nodes(node):
-            if child not in body:
-                self.visit(child)
-
-        nested = FunctionTracer(self.path, node, self.lines, node.name,
-                                self.verified_imports, self.builtin_open)
-        nested.tainted = self.tainted | nested.tainted
-        nested.findings = self.findings
-        nested.calls_with_taint = self.calls_with_taint
-        for stmt in node.body:
-            nested.visit(stmt)
-
-    visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_ClassDef(self, node: ast.ClassDef | ast.Lambda) -> None:
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         # Nested scopes inherit ordinary taint, but their new facts stay local.
         saved = self.file_handles, self.path_values, self.file_content, self.tainted
         self.file_handles, self.path_values, self.file_content = {}, {}, {}
@@ -398,7 +380,9 @@ class FunctionTracer(ast.NodeVisitor):
         self.generic_visit(node)
         self.file_handles, self.path_values, self.file_content, self.tainted = saved
 
-    visit_Lambda = visit_ClassDef
+    visit_AsyncFunctionDef = visit_FunctionDef
+    visit_Lambda = visit_FunctionDef
+    visit_ClassDef = visit_FunctionDef
 
     def _safe_yaml_loader(self, node: ast.AST) -> bool:
         if isinstance(node, ast.Name):
@@ -505,8 +489,7 @@ class FunctionTracer(ast.NodeVisitor):
             for arg in list(node.args) + [kw.value for kw in node.keywords]:
                 why = self._taint_reason(arg)
                 if why and dotted:
-                    self.calls_with_taint.setdefault(self.qualname, []).append(
-                        (dotted.split(".")[-1], why, node.lineno))
+                    self.calls_with_taint.append((dotted.split(".")[-1], why, node.lineno))
                     break
 
         self.generic_visit(node)
@@ -532,19 +515,14 @@ def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, 
         for n in ast.walk(tree)
     )
 
-    # F-127: the enclosing tracer owns discovery of nested function bodies.
-    pending = deque([tree])
-    while pending:
-        node = pending.popleft()
+    for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             tracer = FunctionTracer(path, node, lines, node.name, verified_imports, builtin_open)
             for stmt in node.body:
                 tracer.visit(stmt)
             findings.extend(tracer.findings)
-            for name, calls in tracer.calls_with_taint.items():
-                taint_calls.setdefault(name, []).extend(calls)
-        else:
-            pending.extend(ast.iter_child_nodes(node))
+            if tracer.calls_with_taint:
+                taint_calls.setdefault(node.name, []).extend(tracer.calls_with_taint)
 
     return findings, taint_calls
 
@@ -557,7 +535,7 @@ _ROOT_HIDDEN_KEEP = {".claude", ".github"}
 _DATED_SCRATCH_DIR = re.compile(r"\..+_20[0-9]{6}(?:_|$)")
 # Root-level pytest scratch trees whose names are a flattened temp path, e.g.
 # "UsersDELLAppDataLocalTempjarvis_f040_after_..." (review R-f127-fix-r4).
-_FLATTENED_TEMP_DIR = re.compile(r"^Users[A-Za-z0-9]*AppDataLocalTemp")
+_FLATTENED_TEMP_DIR = re.compile(r"^Users[A-Za-z0-9]*AppDataLocalTemp[A-Za-z0-9_]*_[0-9a-f]{16,}$")
 # Runtime scratch named by the repo layout: `workspace/` at the root and
 # `01-CORE-ENGINE/workspace/` (review R-f127-fix-r5).
 _WORKSPACE_PARENTS = {"01-CORE-ENGINE"}
@@ -590,8 +568,12 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
                      and _nc(d) not in {_nc(x) for x in _ROOT_HIDDEN_KEEP})
             and not (at_root and _DATED_SCRATCH_DIR.match(d))
             and not (at_root and _FLATTENED_TEMP_DIR.match(d))
+            # `workspace/` is runtime scratch only at the repository root (the
+            # directory holding 01-CORE-ENGINE) and directly under 01-CORE-ENGINE,
+            # whatever directory the scan started from (review R-f127-fix-r6).
             and not (_nc(d) == _nc("workspace")
-                     and (at_root or _nc(os.path.basename(dir_abs))
+                     and (os.path.isdir(os.path.join(dirpath, "01-CORE-ENGINE"))
+                          or _nc(os.path.basename(dir_abs))
                           in {_nc(x) for x in _WORKSPACE_PARENTS}))
             # .claude/hooks hold active guard scripts and must stay in scope;
             # only .claude/worktrees (agent scratch checkouts) is pruned.

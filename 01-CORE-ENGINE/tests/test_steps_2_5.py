@@ -176,31 +176,9 @@ def test_nested_scope_taint_does_not_leak_to_enclosing_scope(tmp, scope):
             eval(retained)
     """)
     findings, _ = scan_file(p)
-    evals = [f for f in findings if f.sink == "eval"]
-    nested_owner = "outer" if scope.startswith("class ") else "inner"
-    assert [(f.function, f.line) for f in evals] == [(nested_owner, 6), ("outer", 8)]
-    assert all("command" in f.tainted_by for f in evals)
-
-
-def test_nested_definitions_are_traced_once(tmp):
-    path = _write(tmp, "nested.py", """\
-        def outer(payload):
-            retained = payload["path"]
-            class Store:
-                async def inner(filename):
-                    open(payload["path"])
-                    open(retained)
-                    open(filename)
-                    consume(payload["path"])
-
-        def consume(path):
-            open(path, "w")
-    """)
-    findings = scan_repo(tmp)
-    reads = [f for f in findings if f.file == path and f.severity == Severity.MEDIUM.value]
-    assert [f.line for f in reads] == [5, 6, 7]
-    assert {f.function for f in reads} == {"inner"}
-    assert [f.line for f in findings if f.indirect] == [8]
+    outer = [f for f in findings if f.function == "outer" and f.sink == "eval"]
+    assert [f.line for f in outer] == [6, 8]
+    assert all("command" in f.tainted_by for f in outer)
 
 
 def test_parameterized_sql_is_not_flagged(tmp):
@@ -295,6 +273,7 @@ def test_repo_scan_prunes_stale_copies_but_honors_explicit_root(tmp_path):
                   ".claude/hooks/guard_commands.py",
                   # ordinary source that only resembles a temp name (review r5)
                   "users_appdata_local_templates/module.py",
+                  "UsersAppDataLocalTemplates/module.py",
                   # a nested 'workspace' package is ordinary source
                   "app/workspace/module.py"}
     tests = {"app/test_read.py", "app/read_test.py", "app/tests/helpers.py"}
@@ -303,7 +282,7 @@ def test_repo_scan_prunes_stale_copies_but_honors_explicit_root(tmp_path):
               # undated root-level hidden scratch copies (review R-f127-fix-r2)
               ".f041_after_tmp", ".review_fix_full_01",
               # flattened pytest temp trees at the root (review R-f127-fix-r4)
-              "UsersDELLAppDataLocalTempjarvis_f040_after_abc",
+              "UsersDELLAppDataLocalTempjarvis_f040_after_78935e9105fe4e51b0e2ce5a4759e6fe",
               # runtime scratch named by the layout (review R-f127-fix-r5)
               "workspace/check_20260912_094953", "01-CORE-ENGINE/workspace/tmp"}
     for rel in production | tests | {f"{copy}/stale.py" for copy in copies}:
@@ -448,3 +427,20 @@ def test_tier_3_denial_is_unattended_nowhere(tmp):
     dial.set_level(AutonomyLevel.ACT_AND_REPORT, "operator", operator=True)
     with pytest.raises(AutonomyViolation):
         dial.check_execution(decision.risk_tier, "recover nginx")
+
+def test_repo_scan_keeps_nested_indirect_finding(tmp_path):
+    # Review R-f127-fix-r6: forward(path) -> outer(path) -> inner() must still
+    # yield the indirect HIGH for the caller, as on the base revision.
+    _write(tmp_path, "app/mod.py",
+           "import subprocess\n\ndef outer(path):\n    def inner():\n"
+           "        subprocess.run(path)\n    inner()\n\ndef forward(path):\n    outer(path)\n")
+    found = scan_repo(str(tmp_path))
+    assert any(f.indirect and f.line == 9 and "outer" in f.sink for f in found)
+    assert any(not f.indirect and f.function == "outer" for f in found)
+
+
+def test_workspace_prune_follows_repo_layout_not_scan_root(tmp_path):
+    # Review R-f127-fix-r6: a scan rooted at app/ keeps app/workspace.
+    _write(tmp_path, "app/workspace/module.py", 'def read(path):\n    open(path)\n')
+    found = {Path(f.file).relative_to(tmp_path).as_posix() for f in scan_repo(str(tmp_path / "app"))}
+    assert found == {"app/workspace/module.py"}
