@@ -226,6 +226,52 @@ def test_current_translates_corrupt_pointer_json_to_value_error(log):
     assert log.history() == (item,)
 
 
+def test_cas_exhaustion_diagnostic_survives_a_failing_log_handler(log, monkeypatch):
+    record(log, 1)
+    monkeypatch.setattr(CampaignStateStore, "transition", lambda *args: None)
+
+    class FailingHandler(logging.Handler):
+        def emit(self, record):
+            raise OSError("log sink unavailable")
+
+        def handle(self, record):  # bypass Handler's own error trapping
+            self.emit(record)
+
+    handler = FailingHandler(level=logging.ERROR)
+    module.logger.addHandler(handler)
+    try:
+        assert log.raise_objection(objection(2)) == RecordingResult(2, False, "RuntimeError")
+    finally:
+        module.logger.removeHandler(handler)
+    assert log.history() == (objection(1), objection(2))
+
+
+@pytest.mark.parametrize("bad_seq", [1.0, True], ids=["float", "bool"])
+def test_current_rejects_non_int_pointer_sequence(log, bad_seq):
+    item = objection()
+    record(log)
+    with closing(sqlite3.connect(log.state_path, isolation_level=None)) as conn:
+        (raw,) = conn.execute("SELECT state_payload FROM resource_state WHERE resource_key = ?",
+                              (item.mission_id,)).fetchone()
+        payload = json.loads(raw)
+        assert payload["seq"] == 1 and type(payload["seq"]) is int
+        payload["seq"] = bad_seq
+        conn.execute("UPDATE resource_state SET state_payload = ? WHERE resource_key = ?",
+                     (json.dumps(payload), item.mission_id))
+
+    with pytest.raises(ValueError, match="stale or invalid"):
+        log.current(item.mission_id)
+    assert log.history() == (item,)
+
+
+def test_unknown_category_in_verified_row_is_reported_as_value_error():
+    row = {"mission_id": "mis_0123456789", "correlation_id": None,
+           "primary_category": "NOT_A_CATEGORY", "evidence": "{}", "raised_at": 0.0}
+    with pytest.raises(ValueError, match="invalid objection category") as error:
+        ObjectionLog._record(row)
+    assert type(error.value.__cause__) is KeyError
+
+
 def _dispatch(log, cid):
     """Minimal real direct-call action, preserving the existing audit ordering."""
     log.record_intent(cid, "operator", "direct_read", {"value": 7})

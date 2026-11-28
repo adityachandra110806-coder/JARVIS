@@ -342,7 +342,11 @@ class ObjectionLog:
                 if store.transition(mission_id, current.generation, "objection",
                                     "objection", payload) is not None:
                     return
-            logger.error("Objection pointer CAS retries exhausted for sequence %d; durable history retained", seq)
+            try:
+                logger.error("Objection pointer CAS retries exhausted for sequence %d; "
+                             "durable history retained", seq)
+            except Exception:
+                pass  # A failing log handler must not mask the CAS diagnostic below.
             raise RuntimeError("pointer CAS contention; durable history retained")
 
     def raise_objection(self, objection: Objection) -> RecordingResult:
@@ -361,8 +365,14 @@ class ObjectionLog:
 
     @staticmethod
     def _record(row):
-        return Objection(row["mission_id"], row["correlation_id"],
-                         ObjectionCategory[row["primary_category"]],
+        try:
+            category = ObjectionCategory[row["primary_category"]]
+        except KeyError as exc:
+            # A hash-consistent row with an unknown category (coordinated
+            # forgery, which hashing alone cannot catch) is reported with the
+            # module's documented ValueError, not a raw KeyError.
+            raise ValueError("invalid objection category in verified history") from exc
+        return Objection(row["mission_id"], row["correlation_id"], category,
                          row["evidence"], row["raised_at"])
 
     def history(self, *, mission_id=None, correlation_id=None) -> tuple[Objection, ...]:
@@ -386,7 +396,11 @@ class ObjectionLog:
             if not matching and pointer is None:
                 return None
             latest = matching[-1] if matching else None
+            # type() check: 1.0 or True would compare equal to seq 1 in the dict
+            # comparison; publication accepts only int, so reading does too.
             if (latest is None or pointer is None or pointer.state != "objection"
+                    or not isinstance(pointer.payload, dict)
+                    or type(pointer.payload.get("seq")) is not int
                     or pointer.payload != {"seq": latest["seq"], "row_hash": latest["row_hash"]}):
                 raise ValueError("current objection pointer stale or invalid; inspect history")
             return self._record(latest)
