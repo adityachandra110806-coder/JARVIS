@@ -529,3 +529,10 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - Council batch J recorded (F-119 protected edit authorized; all other fixes on unprotected files).
 - PUSHED: F-119 -> PR #21; F-122 -> PR #22 (Council-approved; Javed merges; F-122 merge note re PR #10 strict xfail). GitHub number #20 does not resolve as PR or issue (not ours; noted).
 - F-125 green (Win 1668 / Linux 1663), review R-f125-fix-r1 dispatched. F-127 suites and the second test runner still pending.
+
+## 2026-11-28 23:05 LOGBOOK pass
+- codex R-f125-fix-r1: RUNNER: DONE exit=0 :: VERDICT: PASS
+- codex R-f127-fix-r1: running
+- codex W-fix-small-items-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- runner 2 (f129,f019,f025,f027,f124,f028,f110) running; PRs #21, #22 pushed. master 87aaf21
+- No merges.
