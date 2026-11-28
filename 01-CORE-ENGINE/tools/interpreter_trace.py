@@ -553,11 +553,13 @@ _SCAN_EXCLUDED_DIRS = {
     ".git", "__pycache__", "node_modules", ".venv", "venv", "build", "dist",
     ".worktrees", "03-WORKSPACE-AND-SCRATCH", "05-BACKUP-ARCHIVES",
 }
+_ROOT_HIDDEN_KEEP = {".claude", ".github"}
 _DATED_SCRATCH_DIR = re.compile(r"\..+_20[0-9]{6}(?:_|$)")
 
 
 def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
     root = os.fspath(root)
+    root_norm = os.path.normpath(root)
     findings: List[Finding] = []
     sink_functions: Set[str] = set()
     all_taint_calls: List[Tuple[str, str, str, int]] = []  # (file, callee, why, line)
@@ -565,13 +567,19 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
     py_files: List[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
         # F-127: prune stale descendants, while allowing a directly selected root.
+        # Compare normalized paths so a trailing separator in `root` still works.
+        at_root = os.path.normpath(dirpath) == root_norm
         dirnames[:] = [
             d for d in dirnames
             if d not in _SCAN_EXCLUDED_DIRS
-            and not (dirpath == root and _DATED_SCRATCH_DIR.match(d))
+            # Root-level hidden directories are scratch/review copies, except the
+            # tracked .claude (hooks) and .github trees (review R-f127-fix-r2).
+            and not (at_root and d.startswith(".") and d not in _ROOT_HIDDEN_KEEP)
+            and not (at_root and _DATED_SCRATCH_DIR.match(d))
             # .claude/hooks hold active guard scripts and must stay in scope;
             # only .claude/worktrees (agent scratch checkouts) is pruned.
-            and not (d == "worktrees" and os.path.basename(dirpath) == ".claude")
+            and not (d == "worktrees"
+                     and os.path.basename(os.path.normpath(dirpath)) == ".claude")
         ]
         if skip_tests and "tests" in os.path.normpath(dirpath).split(os.sep):
             dirnames.clear()

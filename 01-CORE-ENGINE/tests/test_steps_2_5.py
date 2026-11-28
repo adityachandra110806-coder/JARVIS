@@ -295,7 +295,9 @@ def test_repo_scan_prunes_stale_copies_but_honors_explicit_root(tmp_path):
                   ".claude/hooks/guard_commands.py"}
     tests = {"app/test_read.py", "app/read_test.py", "app/tests/helpers.py"}
     copies = {".worktrees/branch", ".claude/worktrees/branch", ".review_20260911_baseline",
-              "03-WORKSPACE-AND-SCRATCH/copy", "05-BACKUP-ARCHIVES/copy"}
+              "03-WORKSPACE-AND-SCRATCH/copy", "05-BACKUP-ARCHIVES/copy",
+              # undated root-level hidden scratch copies (review R-f127-fix-r2)
+              ".f041_after_tmp", ".review_fix_full_01"}
     for rel in production | tests | {f"{copy}/stale.py" for copy in copies}:
         _write(tmp_path, rel, source)
 
@@ -306,6 +308,9 @@ def test_repo_scan_prunes_stale_copies_but_honors_explicit_root(tmp_path):
     assert paths(scan_repo(str(tmp_path), skip_tests=False)) == production | tests
     for copy in copies:
         assert paths(scan_repo(str(tmp_path / copy))) == {f"{copy}/stale.py"}
+    # A trailing separator on the root must not change pruning (review R-f127-fix-r2).
+    assert paths(scan_repo(str(tmp_path) + os.sep)) == production
+    assert paths(scan_repo(str(tmp_path / ".claude") + os.sep)) == {".claude/hooks/guard_commands.py"}
 
 
 @pytest.mark.parametrize("read_fails", [False, True])
