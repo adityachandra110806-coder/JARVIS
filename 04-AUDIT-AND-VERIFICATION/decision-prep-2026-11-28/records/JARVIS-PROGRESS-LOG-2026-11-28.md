@@ -399,3 +399,10 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - Resumed after the Claude usage reset (18:40). Codex probe: still out of credits.
 - G6 skill draft: review r2 FAIL (only the malformed legacy_exception table row); Claude split it into two rows (NEW sha256 09C32E55...54E8); r3 review dispatched (Claude agent). Live skill untouched.
 - F-107 evidence independent review (Claude): FAIL only on the caller census (missing continuous_cycle.py, f108_worker.py; harness writer reach; 'witness-tail' name); everything else confirmed (hashes, tree identity, counts, race failure plausibly pre-existing). The builder agent was resumed to fix the census and regenerate MANIFEST/SHA256SUMS.
+
+## G6 carried out 2026-11-28 (per Council ruling COUNCIL-batchE-g1-g6-r1, G6; Aditya may overrule)
+- Backup: original ~/.claude/skills/route/SKILL.md at D:\jarvis-bundles\route-skill-backup-2026-11-28\SKILL.md.original (SHA-256 484E7798...8A5B, verified equal to live before the change).
+- Corrected skill applied: live SHA-256 now 09C32E55E8CFB4DAF687E0B2C17075182BD01698C42DB63ED54B078F2A3054E8. Drafted by Codex W-g6-skill-draft-r1; independent reviews (Claude agents, Codex out of credits): r1 FAIL, r2 FAIL (table row), r3 PASS. Checks: valid front matter, 0 stale model references, no-service guard, Tier-3 approval object with step_id + content_digest, 'no model may satisfy approval', exit table 0/2-9/legacy_exception/any-other.
+- Invocation check (scratch env D:\jarvis-work\g6-invocation-check): BOM-free payload, cmd.exe /d /c "python -X utf8 -m core.route_entrypoint < payload.json" -> EXIT 2, preflight.go=false, dispatched=false (blockers: FD_EXEC_UNAVAILABLE, kill switch advisory, scope guard advisory, workspace not nested). DEC-42 / WP-12a (model edits + invocation) closed by this verification; the exit-table update is recorded against WP-12b.
+- Rollback: copy the backup file over the live skill.
+

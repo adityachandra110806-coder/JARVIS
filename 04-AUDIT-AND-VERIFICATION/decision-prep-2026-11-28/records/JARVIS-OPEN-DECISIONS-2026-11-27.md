@@ -211,3 +211,10 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - **PR #17 (stale-row correction notes): APPROVE** 5f80115 for Javed to merge after review.
 - **PR #18 (F-016 fix): APPROVE** 4614fe1 as the batch A protected durable-state disposition; Javed merges after PR #13 lands, he verifies its evidence and approves PR #18. Evidence record completed: Windows Python 3.12.10 / SQLite 3.49.1; Linux (WSL Ubuntu 24.04 jv_venv) 3.12.3 3.45.1; Director (Claude) verification: diff limited to the three ruled files, SQL text byte-identical, Win full 1669 passed / Linux full 1664 passed, focused 22 passed x3 both; independent review R-f016-fix-r1 PASS.
 
+
+## G6 carried out 2026-11-28 (per Council ruling COUNCIL-batchE-g1-g6-r1, G6; Aditya may overrule)
+- Backup: original ~/.claude/skills/route/SKILL.md at D:\jarvis-bundles\route-skill-backup-2026-11-28\SKILL.md.original (SHA-256 484E7798...8A5B, verified equal to live before the change).
+- Corrected skill applied: live SHA-256 now 09C32E55E8CFB4DAF687E0B2C17075182BD01698C42DB63ED54B078F2A3054E8. Drafted by Codex W-g6-skill-draft-r1; independent reviews (Claude agents, Codex out of credits): r1 FAIL, r2 FAIL (table row), r3 PASS. Checks: valid front matter, 0 stale model references, no-service guard, Tier-3 approval object with step_id + content_digest, 'no model may satisfy approval', exit table 0/2-9/legacy_exception/any-other.
+- Invocation check (scratch env D:\jarvis-work\g6-invocation-check): BOM-free payload, cmd.exe /d /c "python -X utf8 -m core.route_entrypoint < payload.json" -> EXIT 2, preflight.go=false, dispatched=false (blockers: FD_EXEC_UNAVAILABLE, kill switch advisory, scope guard advisory, workspace not nested). DEC-42 / WP-12a (model edits + invocation) closed by this verification; the exit-table update is recorded against WP-12b.
+- Rollback: copy the backup file over the live skill.
+
