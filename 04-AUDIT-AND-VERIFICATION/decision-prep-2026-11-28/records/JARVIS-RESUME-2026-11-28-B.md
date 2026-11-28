@@ -49,3 +49,10 @@ Merge order for Javed: #3 before #12, #13 before #18, #1 before #11.
 ## Council ruling recorded 2026-11-28 23:26 (COUNCIL-batchL-f019-scope-r1). Ruled by: Council (delegated by Aditya, G-3). Second-person check: pending (Javed).
 - **F-019-scope: EDIT option (b).** Keep the runtime change limited to snapshotting allowed_means and high_risk_means as frozenset; correct both immutability claims (CLAUDE.md wording) in the same PR. Full text + exact file scope: followups\wave1-2026-11-28\RULING-COUNCIL-batchL-f019-scope-r1.md. Next: apply the wording fix on branch fix/f019-freeze-authority-collections, re-review, then PR.
 
+
+## 2026-11-28 23:54 STATUS (credits low; stopping iteration on F-127)
+- PRs opened: #26 F-019, #27 F-025, #28 F-027, #29 F-124, #30 F-028 (all Council-approved; tests green Win+Linux; Codex review PASS).
+- **F-127 NOT READY** (branch fix/f127-scanner-coverage-closure @ 66abbca, pushed, no PR). Review r6 FAIL: (1) REAL REGRESSION: the nested-definition change loses an indirect HIGH when outer() always calls inner() and forward(path)->outer(path) (interpreter_trace.py:383,617); (2) _FLATTENED_TEMP_DIR still prefix-matches 'Templates' (use ...Temp(?=jarvis|[a-z0-9]*_) or require the full flattened form); (3) the workspace prune keys off the scan root, so scan_repo('app') skips app/workspace; it should key off the repository layout, not the scan root. Next session: fix these three, re-run the full suites, review r7. Option: drop the nested-definition dedup from F-127 if it can't preserve indirect findings.
+- **F-110** (84c6c93, pushed, no PR): must be rebased onto the final F-127 (its base restores the old blanket .claude exclusion), then tests and review.
+- I4 cleanup still held for Aditya's 'go I4'. Everything committed is pushed; master 87aaf21.
+

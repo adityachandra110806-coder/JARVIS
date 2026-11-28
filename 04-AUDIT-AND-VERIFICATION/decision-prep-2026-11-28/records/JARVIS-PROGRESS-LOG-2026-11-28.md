@@ -598,3 +598,34 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 
 ## 2026-11-28 23:43 LOGBOOK
 - F-019: Council L wording applied verbatim (CLAUDE.md:137 + AuthorityEnvelope docstring), a0eb895 pushed, A2 tests 39 passed, review r2 dispatched. F-127 r5 review running. Everything committed is pushed.
+
+## 2026-11-28 23:43 LOGBOOK pass
+- codex R-f127-fix-r5: running
+- codex R-f019-fix-r2: RUNNER: DONE exit=0 :: VERDICT: PASS
+- master 87aaf21
+- No merges.
+- 23:44 F-019 review r2 PASS -> PR opened (see URL in log of this session).
+
+## 2026-11-28 23:48 LOGBOOK pass
+- codex R-f127-fix-r5: RUNNER: DONE exit=0 :: VERDICT: FAIL
+- PR #26 (F-019) opened. master 87aaf21. No merges.
+
+## 2026-11-28 23:50 LOGBOOK
+- Runner 2 all green (Win/Linux): f129 1668/1663, f019 1669/1664, f025 1679/1674, f027 1671/1666, f124 1669/1664, f028 1667/1662, f110 1677/1672 (f110 on old F-127 base; rebase pending).
+- F-127 r5 FAIL (workspace scratch; loose regex) -> fixed 66abbca (pushed), r6 review running. Reviews dispatched: F-025, F-027, F-124, F-028.
+
+## 2026-11-28 23:53 LOGBOOK pass
+- codex R-f127-fix-r6: RUNNER: DONE exit=0 :: VERDICT: FAIL
+- codex R-f025-fix-r1: RUNNER: DONE exit=0 :: VERDICT: PASS
+- codex R-f027-fix-r1: RUNNER: DONE exit=0 :: VERDICT: PASS
+- codex R-f124-fix-r1: RUNNER: DONE exit=0 :: VERDICT: PASS
+- codex R-f028-fix-r1: RUNNER: DONE exit=0 :: VERDICT: PASS
+- master 87aaf21
+- No merges.
+
+## 2026-11-28 23:54 STATUS (credits low; stopping iteration on F-127)
+- PRs opened: #26 F-019, #27 F-025, #28 F-027, #29 F-124, #30 F-028 (all Council-approved; tests green Win+Linux; Codex review PASS).
+- **F-127 NOT READY** (branch fix/f127-scanner-coverage-closure @ 66abbca, pushed, no PR). Review r6 FAIL: (1) REAL REGRESSION: the nested-definition change loses an indirect HIGH when outer() always calls inner() and forward(path)->outer(path) (interpreter_trace.py:383,617); (2) _FLATTENED_TEMP_DIR still prefix-matches 'Templates' (use ...Temp(?=jarvis|[a-z0-9]*_) or require the full flattened form); (3) the workspace prune keys off the scan root, so scan_repo('app') skips app/workspace; it should key off the repository layout, not the scan root. Next session: fix these three, re-run the full suites, review r7. Option: drop the nested-definition dedup from F-127 if it can't preserve indirect findings.
+- **F-110** (84c6c93, pushed, no PR): must be rebased onto the final F-127 (its base restores the old blanket .claude exclusion), then tests and review.
+- I4 cleanup still held for Aditya's 'go I4'. Everything committed is pushed; master 87aaf21.
+
