@@ -18,7 +18,14 @@ evidence, not proof, and `main()` says so in its output.
     python -m tools.interpreter_trace /path/to/jarvis-repo
     python -m tools.interpreter_trace /path/to/repo --json > trace.json
 
-Exit codes:  0 = no CRITICAL findings   1 = CRITICAL findings   2 = usage error
+Exit codes (for files selected by the repository walk):
+  0 = complete scan with no CRITICAL findings
+  1 = complete scan with CRITICAL findings
+  2 = usage error (including an invalid root)
+  3 = incomplete scan (at least one file could not be read, decoded, or parsed)
+An incomplete scan takes precedence over CRITICAL findings. The report still
+includes all findings, including INFO entries for failed files. With --json,
+the incomplete-scan summary goes to stderr and the findings array stays on stdout.
 
 WHAT IT MISSES (stated so a clean report is not over-read):
   * dynamic dispatch: getattr(mod, name)(...) where name is computed
@@ -495,13 +502,17 @@ class FunctionTracer(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+_UNPARSED_PREFIX = "unparsed: "
+
+
 def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, int]]]]:
     try:
-        with open(path, "r", encoding="utf-8") as source:
+        with open(path, "r", encoding="utf-8-sig") as source:
             src = source.read()
         tree = ast.parse(src, filename=path)
     except (SyntaxError, UnicodeDecodeError, OSError) as exc:
-        return ([Finding(Severity.INFO.value, path, 0, "-", "-", f"unparsed: {exc}", "-", "")], {})
+        failure = Finding(Severity.INFO.value, path, 0, "-", "-", f"{_UNPARSED_PREFIX}{exc}", "-", "")
+        return [failure], {}
 
     lines = src.splitlines()
     findings: List[Finding] = []
@@ -621,7 +632,11 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description="Trace model-controlled data to interpreter sinks.")
+    p = argparse.ArgumentParser(
+        description="Trace model-controlled data to interpreter sinks.",
+        epilog="Exit codes: 0 complete with no CRITICAL findings, 1 complete with CRITICAL "
+               "findings, 2 usage error, 3 incomplete scan (takes precedence over 1).",
+    )
     p.add_argument("root", help="repository root to scan")
     p.add_argument("--json", action="store_true", help="emit JSON")
     p.add_argument("--include-tests", action="store_true")
@@ -634,6 +649,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     findings = scan_repo(a.root, skip_tests=not a.include_tests)
     critical = [f for f in findings if f.severity == Severity.CRITICAL.value]
     high = [f for f in findings if f.severity == Severity.HIGH.value]
+    unparsed_count = sum(
+        f.severity == Severity.INFO.value and f.note.startswith(_UNPARSED_PREFIX)
+        for f in findings
+    )
 
     if a.json:
         print(json.dumps([asdict(f) for f in findings], indent=2))
@@ -653,10 +672,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         if critical:
             print("\nSTOP. The ordering document is explicit: if an unconstrained")
             print("interpreter path exists, halt the rest of the remediation and fix it.")
-        else:
+        elif not unparsed_count:
             print("\nNo CRITICAL findings. This is EVIDENCE, NOT PROOF: the tracer")
             print("cannot follow dynamic dispatch, taint through self attributes, or")
             print("values resolved from config at runtime. Read the executor by hand.")
+    if unparsed_count:
+        print(f"INCOMPLETE SCAN: could not read, decode, or parse {unparsed_count} Python file(s).",
+              file=sys.stderr if a.json else sys.stdout)
+        return 3
     return 1 if critical else 0
 
 
