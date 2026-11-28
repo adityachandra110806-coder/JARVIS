@@ -28,7 +28,9 @@ def long_drain_deadline(monkeypatch):
     These tests check slot counting, not the deadline, so they get a longer
     deadline. The deadline itself stays covered by A5 and A8 at the real 1.0 s.
     """
-    monkeypatch.setattr(cross_device_sync, "DRAIN_DEADLINE", 5.0)
+    # Keep the initial drain budget distinct from the handler timeout that
+    # ObservedConnection uses to identify restoration in the fault tests.
+    monkeypatch.setattr(cross_device_sync, "DRAIN_DEADLINE", 6.0)
 
 
 TOKEN = "f092-test-token-" + "x" * 32
@@ -432,7 +434,9 @@ def test_a7_failures_release_every_slot_and_keep_serving(fault, long_drain_deadl
 
 @pytest.mark.parametrize("default_timeout", [None, 5.0], ids=["blocking", "default-five"])
 @pytest.mark.parametrize("exit_kind", ["deadline", "eof", "complete", "read"])
-def test_a8_successful_restore_preserves_exact_prior_timeout(default_timeout, exit_kind):
+def test_a8_successful_restore_preserves_exact_prior_timeout(default_timeout, exit_kind, monkeypatch):
+    # Exercise inherited socket defaults independently of the sync server's override.
+    monkeypatch.setattr(cross_device_sync, "REQUEST_TIMEOUT", None)
     old_default = socket.getdefaulttimeout()
     socket.setdefaulttimeout(default_timeout)
     try:
@@ -449,6 +453,15 @@ def test_a8_successful_restore_preserves_exact_prior_timeout(default_timeout, ex
             assert record.timed_out == (exit_kind == "deadline")
     finally:
         socket.setdefaulttimeout(old_default)
+
+
+def test_drain_restores_sync_handler_timeout():
+    with running_server() as env:
+        client, record = connect(env, "handler-timeout", [("Content-Length", "16")], b"x" * 16)
+        receive(client, record)
+        assert record.consumed == 16
+        assert record.restore_attempted
+        assert record.prior == record.restored == cross_device_sync.REQUEST_TIMEOUT
 
 
 def test_a9_separate_handler_classes_have_independent_slots(long_drain_deadline):
