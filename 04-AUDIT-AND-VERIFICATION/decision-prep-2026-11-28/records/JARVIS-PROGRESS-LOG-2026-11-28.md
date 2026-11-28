@@ -186,3 +186,28 @@ Aditya (chat, 2026-11-28): "I want you to use council. ChatGPT council. And take
 How it works: Council = a separate read-only Codex session (gpt-6.2-sol), key COUNCIL-<item>-rN, never the worker or reviewer of the same item. Input: checked sheet/pack + evidence + options. Output: RULING + reasons, conditions, dissent. Claude records rulings verbatim and reports each one to Aditya.
 Kept limits: Council never merges or pushes; master is never touched; money, accounts, the server and physical drives still need Aditya's hands; irreversible actions (deleting data, unregistering distros) wait for Aditya's next message after the ruling is shown to him.
 **Decided by: Aditya (owner), 2026-11-28. Second-person check: pending (Javed).**
+
+## 2026-11-28 14:13 LOGBOOK + push pass
+- codex COUNCIL-batchA-f016-b6-pr14-pr15-r1: running
+- codex COUNCIL-batchB-session2-r1: running
+- codex R-c1-f132-rescope-review-r1: running
+- codex W-f8-retrospective-r1: DONE :: 
+- codex W-findings-stale-rows-r1: running
+- unpushed committed work: none; PRs #14 and #15 opened (drafts).
+- G-3 recorded (Council rules on all pending decisions). Aditya declined the last clarifying questions; defaults applied: irreversible actions held until he returns, B3 outreach/fee prepared only, run continues until only Aditya/Javed/server items remain.
+- master: 87aaf21
+- records sync: 14:13 pushed 6aaeb6d to records/decision-prep-2026-11-28 (exit 0)
+- No merges.
+- correction: W-f8-retrospective-r1 is still RUNNING (the DONE match came from quoted log text). Status checks now read only the last 200 bytes of run.log.
+
+## G-3 amendment 2026-11-28 (Aditya, chat): irreversible actions
+- Aditya: "Run all Council-approved". Deletions Council approves may be carried out while he is away. Claude still exports or bundles anything that may hold unique work first (e.g. WSL distros, scratch folders with records), verifies the copy, and logs every deletion.
+- B3 fee/outreach and the stop rule were not answered; defaults applied: B3 is prepared only (outreach and fee wait for Aditya); the run continues until only Aditya/Javed/server items remain.
+**Decided by: Aditya (owner), 2026-11-28. Second-person check: pending (Javed).**
+
+
+## B3 amended 2026-11-28 (Aditya, chat): Javed is the reviewer
+- Aditya: "Javed is going to do all the review work. for B3 and everything that is required, Javed will do it." This replaces B3 option 2 (find outside candidates): **no external hire, no fee, no outreach.** Javed performs the F-107 AuditLog review and the other required human reviews (e.g. B1 security review, the C1 human-reviewer fallback, CP-07/08 / B6 implementation review, and the second person for B7 if chosen), once he accepts his role.
+- Claude's B3 prep (bundle manifest at 87aaf21) is redirected to Javed as reviewer input. Council rulings that assumed an external reviewer are reconciled to this decision; Aditya's decision prevails.
+**Decided by: Aditya (owner), 2026-11-28. Second-person check: pending (Javed); Javed's acceptance of the reviewer role pending.**
+
