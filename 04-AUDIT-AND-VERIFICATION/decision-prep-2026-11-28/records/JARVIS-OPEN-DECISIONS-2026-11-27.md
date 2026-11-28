@@ -229,3 +229,8 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - Accept risk: **F-021** (document per-step lifetime), **F-023** (current MissionRunner write scope), **F-076** (EDIT: accept, pair-review retry policies), **F-120** (EDIT: accept for isolated Windows dev/demos).
 - DEFER with triggers: F-020, F-022, F-024 (residual; F-119 decided), F-026 (Javed's governance inventory review), F-035, F-038, F-046, F-049 (SS183), F-050 (controller hold), F-094, F-101 (CP-10 v5 candidate), F-104 (CP-12), F-106 (CP-31), F-108 (verifier + host), F-117, F-121, F-123. Already decided: F-090, F-111, F-114.
 
+
+## Council rulings recorded 2026-11-28 night (COUNCIL-batchJ-protected-fixes-r1). Ruled by: Council (delegated by Aditya, G-3). Second-person check: pending (Javed). Aditya may overrule.
+- **F-119-protected: APPROVE** the PROTECTED-file edit to core/identity.py exactly as in 8e574eb (.match -> .fullmatch in is_canonical/is_legacy and the validate path).
+- F-122, F-125, F-127, F-110, F-129, F-019, F-025, F-027, F-028, F-124: APPROVE as scoped; none touches a PROTECTED source path. For F-124, any edit to the protected runtime claims DB needs its own ruling. Any PROTECTED file in other fixes needs a separate explicit ruling.
+

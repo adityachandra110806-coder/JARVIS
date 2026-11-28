@@ -501,3 +501,31 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 
 ## 2026-11-28 22:54 LOGBOOK
 - F-119 review: code CONFIRMED correct, but FAIL because core/identity.py is classified PROTECTED (protected_state_registry.py:94). Council batch J dispatched to rule on the protected-file authorization for F-119 and to check every other approved fix's files against the registry. F-028 990ccdc, F-110 84c6c93 committed.
+
+## 2026-11-28 22:55 LOGBOOK pass
+- codex COUNCIL-batchJ-protected-fixes-r1: running
+- codex R-xcheck-small-items-r1: RUNNER: DONE exit=0 :: VERDICT: FAIL
+- f122 linux: 1661 passed, 21 skipped, 21 deselected, 2 warnings in 118.86s (0:01:58) | windows: 1668 passed, 14 skipped, 21 deselected, 2 warnings in 208.16s (0:03:28)
+- f125 linux:  | windows: 
+- f127 linux:  | windows: 
+- master 87aaf21
+- No merges.
+
+## 2026-11-28 23:00 LOGBOOK pass
+- codex COUNCIL-batchJ-protected-fixes-r1: RUNNER: DONE exit=0 :: COUNCIL: DONE
+- codex R-f122-fix-r1: RUNNER: DONE exit=0 :: VERDICT: PASS
+- codex W-fix-small-items-r1: running
+- f125 linux: 1663 passed, 19 skipped, 21 deselected, 2 warnings in 114.86s (0:01:54) | windows: 1668 passed, 14 skipped, 21 deselected, 2 warnings in 193.73s (0:03:13)
+- f127 linux:  | windows: 
+- master 87aaf21
+- No merges.
+
+## Council rulings recorded 2026-11-28 night (COUNCIL-batchJ-protected-fixes-r1). Ruled by: Council (delegated by Aditya, G-3). Second-person check: pending (Javed). Aditya may overrule.
+- **F-119-protected: APPROVE** the PROTECTED-file edit to core/identity.py exactly as in 8e574eb (.match -> .fullmatch in is_canonical/is_legacy and the validate path).
+- F-122, F-125, F-127, F-110, F-129, F-019, F-025, F-027, F-028, F-124: APPROVE as scoped; none touches a PROTECTED source path. For F-124, any edit to the protected runtime claims DB needs its own ruling. Any PROTECTED file in other fixes needs a separate explicit ruling.
+
+
+## 2026-11-28 23:02 LOGBOOK
+- Council batch J recorded (F-119 protected edit authorized; all other fixes on unprotected files).
+- PUSHED: F-119 -> PR #21; F-122 -> PR #22 (Council-approved; Javed merges; F-122 merge note re PR #10 strict xfail). GitHub number #20 does not resolve as PR or issue (not ours; noted).
+- F-125 green (Win 1668 / Linux 1663), review R-f125-fix-r1 dispatched. F-127 suites and the second test runner still pending.
