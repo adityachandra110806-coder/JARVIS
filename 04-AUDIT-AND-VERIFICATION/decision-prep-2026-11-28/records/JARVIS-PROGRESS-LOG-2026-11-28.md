@@ -648,3 +648,9 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 
 ## 2026-11-29 00:20 STEP 2 in progress: F-127 round 7 (Claude-only)
 - Nested-definition de-dup REVERTED to base (it lost a real indirect HIGH); temp regex needs pytest hex suffix; workspace prune follows repo layout. 35 tests pass; live scan 0/10/5. Pushed cd637bd. Full Win+Linux suites running; independent Claude reviewer running.
+
+## 2026-11-29 00:31 SESSION END (Aditya: 'finish this and stop')
+- F-127 -> PR #31 (Linux 1666/0; Windows 1670 + known sync flake, 5/5 on re-run; Claude review r7 PASS; nested-definition item deferred). F-110 rebased onto #31 -> PR #33 (Win 1678 / Linux 1673, 0 failed; review: code correct, runbook gate fixed by companion PR #32). Merge guide updated with #31-#33.
+- Open: PRs #2-#10, #12-#19, #21-#33 for Javed. #1 and #11 were MERGED by Javed (master 0e4e50a) despite #1's DEFER; Aditya to settle with Javed.
+- Nothing running; no loops; Codex hold 2099. Everything committed is pushed.
+

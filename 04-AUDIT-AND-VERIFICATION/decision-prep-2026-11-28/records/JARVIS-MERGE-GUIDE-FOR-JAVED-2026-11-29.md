@@ -56,3 +56,11 @@ Later, F-127 (not yet a PR) will need the same clean-up for `tests/test_fable_pe
 - **B1 Trusted Controller review:** `followups\wave1-2026-11-28\B1-TRUSTED-CONTROLLER-REVIEW-BRIEF-FOR-JAVED-87aaf21.md` (Annex D: Aditya records your commissioning first).
 - **F-132 questions:** `followups\wave1-2026-11-28\F132-QUESTIONS-FOR-JAVED.md` (11 questions).
 - **Second-person checks:** every decision and ruling in `JARVIS-OPEN-DECISIONS-2026-11-27.md` is marked "pending (Javed)".
+
+## Added 2026-11-29 (after the guide was written)
+| Step | PR | What | Approval | Notes |
+|---|---|---|---|---|
+| 28 | #31 | F-127 interpreter_trace coverage/pruning/closure | Council APPROVE | Nested-definition item deferred (reverted after a real regression). PR #10 strict xfail at test_fable_periph_interpreter_trace.py:471-474 must be removed. |
+| 29 | #32 | Runbook Stage 7: stop on any non-zero trace exit | companion to #33 | Merge with or before #33 |
+| 30 | #33 | F-110 BOM + incomplete-scan exit (base = #31's branch) | Council APPROVE | Merge after #31, together with #32. PR #10 BOM strict xfail (:480-487) must be removed. |
+

@@ -69,3 +69,9 @@ Merge order for Javed: #3 before #12, #13 before #18, #1 before #11.
 - This conflicts with the recorded owner decision: PR #1 DEFER until a real Linux Gate B PASS (G-1(b); 2026-11-28 decision). Gate B has not run (B4 deferred). PR #11 was ruled 'merge after #1' (consistent ordering). Claude did not merge anything and has not touched master. **Needs Aditya's attention** (accept as Javed's merge decision, or ask Javed to revert via a PR).
 - Remaining open PRs are based on 87aaf21; the merge guide is computed against the new master 0e4e50a.
 
+
+## 2026-11-29 00:31 SESSION END (Aditya: 'finish this and stop')
+- F-127 -> PR #31 (Linux 1666/0; Windows 1670 + known sync flake, 5/5 on re-run; Claude review r7 PASS; nested-definition item deferred). F-110 rebased onto #31 -> PR #33 (Win 1678 / Linux 1673, 0 failed; review: code correct, runbook gate fixed by companion PR #32). Merge guide updated with #31-#33.
+- Open: PRs #2-#10, #12-#19, #21-#33 for Javed. #1 and #11 were MERGED by Javed (master 0e4e50a) despite #1's DEFER; Aditya to settle with Javed.
+- Nothing running; no loops; Codex hold 2099. Everything committed is pushed.
+
