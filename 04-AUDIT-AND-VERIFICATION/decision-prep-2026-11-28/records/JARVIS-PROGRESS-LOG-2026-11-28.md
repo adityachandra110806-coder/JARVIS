@@ -388,3 +388,14 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 
 ## 2026-11-28 15:12 LOGBOOK (usage limit reached; pausing)
 - PR #19 opened (G1-G5 records; Claude review PASS). G6 skill draft review FAIL (C-1 legacy_exception, C-2 Tier-3 model-consent safeguard, S-1..S-3); Claude applied fixes to _drafts\SKILL.route.NEW.md; needs one more independent review before applying to the live skill (live skill untouched, backup at D:\jarvis-bundles\route-skill-backup-2026-11-28). F-132 questions for Javed written. F-107 independent Claude review still running. Codex out of credits; Council paused.
+
+## 2026-11-28 18:41 LOGBOOK + push pass (combined; many queued loop prompts)
+- Claude usage limit was reached ~15:12; the F-107 independent-review Claude agent stopped early on the limit (its work is saved; resume after the reset). Codex still out of credits (hold active). No Council rulings possible.
+- Old watcher notifications were all for jobs already handled.
+- unpushed committed work: none; master: 87aaf21; records: 18:41 no changes
+- No merges, no decisions.
+
+## 2026-11-28 18:43 LOGBOOK
+- Resumed after the Claude usage reset (18:40). Codex probe: still out of credits.
+- G6 skill draft: review r2 FAIL (only the malformed legacy_exception table row); Claude split it into two rows (NEW sha256 09C32E55...54E8); r3 review dispatched (Claude agent). Live skill untouched.
+- F-107 evidence independent review (Claude): FAIL only on the caller census (missing continuous_cycle.py, f108_worker.py; harness writer reach; 'witness-tail' name); everything else confirmed (hashes, tree identity, counts, race failure plausibly pre-existing). The builder agent was resumed to fix the census and regenerate MANIFEST/SHA256SUMS.
