@@ -143,6 +143,7 @@ them grants no authority or new decision.
 - `REVIEW_INDEX.md` -- the independent-review ledger per Campaign Order
   section 20. Its coverage note says its tables are incomplete after
   2026-09-11.
+- [PRODUCT-SCOPE-AND-LIFECYCLE-2026-11-28.md](PRODUCT-SCOPE-AND-LIFECYCLE-2026-11-28.md) records the Council rulings on product scope, capability classification, component lifecycle, deferrals, and daemon design.
 
 ---
 
