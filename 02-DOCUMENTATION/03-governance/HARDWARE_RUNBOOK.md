@@ -1228,38 +1228,59 @@ and `Restart=on-failure` can queue a retry. Stop the unit immediately and
 check its state and jobs while HALT is still asserted:
 
 ```bash
-( set -euo pipefail
-sudo test -f /etc/jarvis/HALT
+( set -uo pipefail   # no -e: every step below checks its own result
+fail() { echo "FAIL: $*" >&2; exit 1; }
+sudo test -f /etc/jarvis/HALT || fail "HALT is not asserted"
 # Journal position before this attempt, so older attempts cannot count.
-cursor=$(sudo journalctl -n 0 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
-[ -n "$cursor" ] || { echo "STOP: no journal cursor" >&2; exit 1; }
+cursor=$(sudo journalctl -n 0 --show-cursor --no-pager | sed -n 's/^-- cursor: //p') ||
+  fail "journal cursor query failed"
+[ -n "$cursor" ] || fail "no journal cursor"
 start_rc=0
 sudo systemctl start jarvis.service || start_rc=$?
 # Capture this attempt's evidence BEFORE stopping (stop can unload the result).
-sudo systemctl show -p ExecStartPre,NRestarts jarvis.service | tee /tmp/jarvis-test1-unit.txt
-sudo journalctl -u jarvis.service --after-cursor="$cursor" --no-pager | tee /tmp/jarvis-test1-journal.txt
-sudo systemctl stop jarvis.service
-if [ "$start_rc" -eq 0 ]; then
-  echo "FAIL: systemctl start unexpectedly succeeded" >&2; exit 1
-fi
-grep -q 'JARVIS-HALT-REFUSAL' /tmp/jarvis-test1-journal.txt ||
-  { echo "FAIL: no HALT refusal line for this attempt" >&2; exit 1; }
-grep -Eq 'Control process exited, code=exited, status=3' /tmp/jarvis-test1-journal.txt ||
-  { echo "FAIL: no ExecStartPre exit status 3 for this attempt" >&2; exit 1; }
-test "$(sudo systemctl show -p ActiveState --value jarvis.service)" = inactive
-test "$(sudo systemctl show -p SubState --value jarvis.service)" = dead
-if sudo systemctl list-jobs --no-legend --no-pager | grep -q 'jarvis\.service'; then
-  echo "FAIL: a job for jarvis.service is still queued" >&2; exit 1
-fi
-sudo test -f /etc/jarvis/HALT
+# The stop below is attempted even if a capture fails.
+unit_rc=0
+sudo systemctl show -p ExecStartPre,NRestarts jarvis.service > /tmp/jarvis-test1-unit.txt || unit_rc=$?
+journal_rc=0
+sudo journalctl -u jarvis.service --after-cursor="$cursor" --no-pager -o json \
+  > /tmp/jarvis-test1-journal.json || journal_rc=$?
+stop_rc=0
+sudo systemctl stop jarvis.service || stop_rc=$?
+[ "$unit_rc" -eq 0 ] || fail "unit evidence capture failed"
+[ "$journal_rc" -eq 0 ] || fail "journal evidence capture failed"
+[ "$stop_rc" -eq 0 ] || fail "systemctl stop failed"
+[ "$start_rc" -ne 0 ] || fail "systemctl start unexpectedly succeeded"
+# The HALT marker and an exact start-pre exit status 3 must share one invocation.
+python3 - /tmp/jarvis-test1-journal.json <<'PY' || fail "no status-3 start-pre exit tied to the HALT marker"
+import json, sys
+marker, exits = set(), set()
+for line in open(sys.argv[1], encoding="utf-8"):
+    e = json.loads(line)
+    msg = e.get("MESSAGE")
+    if isinstance(msg, str) and "JARVIS-HALT-REFUSAL" in msg and e.get("_SYSTEMD_INVOCATION_ID"):
+        marker.add(e["_SYSTEMD_INVOCATION_ID"])
+    if e.get("EXIT_STATUS") == "3" and e.get("COMMAND") == "start-pre" and e.get("INVOCATION_ID"):
+        exits.add(e["INVOCATION_ID"])
+sys.exit(0 if marker & exits else 1)
+PY
+jobs=$(sudo systemctl list-jobs --no-legend --no-pager --full jarvis.service) ||
+  fail "systemctl list-jobs failed"
+[ -z "$jobs" ] || fail "a job for jarvis.service is still queued: $jobs"
+active=$(sudo systemctl show -p ActiveState --value jarvis.service) || fail "state query failed"
+sub=$(sudo systemctl show -p SubState --value jarvis.service) || fail "state query failed"
+[ "$active" = inactive ] || fail "ActiveState=$active"
+[ "$sub" = dead ] || fail "SubState=$sub"
+sudo test -f /etc/jarvis/HALT || fail "HALT disappeared"
+echo "PASS: test 1"
 )
 ```
 
-The block itself asserts the refusal evidence for this attempt only (the
-`JARVIS-HALT-REFUSAL` line and the control-process exit with status 3, both
-after the recorded journal cursor), then `ActiveState=inactive`,
-`SubState=dead`, no queued job, and HALT still present. Keep the two
-`/tmp/jarvis-test1-*.txt` captures with the validation record and record
+The block itself asserts the refusal evidence for this attempt only: after
+the recorded journal cursor, a `JARVIS-HALT-REFUSAL` line and a manager entry
+with `EXIT_STATUS=3` and `COMMAND=start-pre` for the same invocation ID. It
+then asserts a successful, empty job query, `ActiveState=inactive`,
+`SubState=dead`, and HALT still present, and prints `PASS: test 1`. Keep the
+two `/tmp/jarvis-test1-*` captures with the validation record and record
 `NRestarts`. A generic start failure is not refusal evidence. On any failure,
 stop with HALT in place. Proceed to HALT release only after this block passes.
 
@@ -1271,9 +1292,14 @@ can still be pulled in by a dependency, and the inhibit blocks every start.
 After the reboot, before anything else, require: the marker and all three
 drop-ins present; `sudo journalctl -b -u jarvis.service --no-pager` shows no
 `Started` entry for the current boot; `ActiveState=inactive` for the daemon,
-sweep and timer. Then run `core.bootstrap status` for the audit check. Leaving
-this state requires the explicit, separately approved Stage 15 release and its
-startup gates again (preflight exit 0, fresh sweep heartbeat).
+sweep and timer. For the audit check, record the audit row count and chain tip
+after writing the test records and before the reboot, then compare both after
+the reboot and require `intact: True` in the verification result. Don't rely
+on the exit code of `core.bootstrap status`: it returns 0 even when it reports
+a broken chain. Leaving this state requires the explicit, separately approved
+Stage 15 release and its startup gates again (preflight exit 0, fresh sweep
+heartbeat). Resume the remaining 13B tests (then 13C if authorized, with test
+3 last) only after those gates pass.
 
 **Test 10 procedure (disposable copy only).** A plain file copy of the live
 WAL-mode database can miss committed rows, so start from a completed Stage 12
