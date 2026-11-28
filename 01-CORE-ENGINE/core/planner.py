@@ -79,6 +79,11 @@ class AuthorityEnvelope:
     # narrow it (CR-2/F-069).
     high_risk_means: FrozenSet[str] = frozenset()
 
+    def __post_init__(self) -> None:
+        # F-019: snapshot caller-owned collections when authority is created.
+        object.__setattr__(self, "allowed_means", frozenset(self.allowed_means))
+        object.__setattr__(self, "high_risk_means", frozenset(self.high_risk_means))
+
     def resource_limit(self, resource: str) -> Optional[float]:
         for name, limit in self.resource_limits:
             if name == resource:
