@@ -1,11 +1,14 @@
 """Tests for sequence steps 2-5 as specified by the ordering document."""
 
+import io
 import os
 import tempfile
 import textwrap
+from pathlib import Path
 
 import pytest
 
+from tools import interpreter_trace
 from core.autonomy import AutonomyDial, AutonomyLevel, AutonomyViolation
 from core.recovery_authorization import (
     BlastRadius, RecoveryAuthorizer, RecoveryVerdict,
@@ -173,9 +176,31 @@ def test_nested_scope_taint_does_not_leak_to_enclosing_scope(tmp, scope):
             eval(retained)
     """)
     findings, _ = scan_file(p)
-    outer = [f for f in findings if f.function == "outer" and f.sink == "eval"]
-    assert [f.line for f in outer] == [6, 8]
-    assert all("command" in f.tainted_by for f in outer)
+    evals = [f for f in findings if f.sink == "eval"]
+    nested_owner = "outer" if scope.startswith("class ") else "inner"
+    assert [(f.function, f.line) for f in evals] == [(nested_owner, 6), ("outer", 8)]
+    assert all("command" in f.tainted_by for f in evals)
+
+
+def test_nested_definitions_are_traced_once(tmp):
+    path = _write(tmp, "nested.py", """\
+        def outer(payload):
+            retained = payload["path"]
+            class Store:
+                async def inner(filename):
+                    open(payload["path"])
+                    open(retained)
+                    open(filename)
+                    consume(payload["path"])
+
+        def consume(path):
+            open(path, "w")
+    """)
+    findings = scan_repo(tmp)
+    reads = [f for f in findings if f.file == path and f.severity == Severity.MEDIUM.value]
+    assert [f.line for f in reads] == [5, 6, 7]
+    assert {f.function for f in reads} == {"inner"}
+    assert [f.line for f in findings if f.indirect] == [8]
 
 
 def test_parameterized_sql_is_not_flagged(tmp):
@@ -261,6 +286,41 @@ def test_repo_scan_skips_tests_and_sorts_by_severity(tmp):
     findings = scan_repo(tmp)
     assert all("tests" not in f.file for f in findings)
     assert findings[0].severity == Severity.CRITICAL.value
+
+
+def test_repo_scan_prunes_stale_copies_but_honors_explicit_root(tmp_path):
+    source = 'def read(path):\n    open(path)\n'
+    production = {"app/attest_signing.py", "app/archive_20260911/module.py"}
+    tests = {"app/test_read.py", "app/read_test.py", "app/tests/helpers.py"}
+    copies = {".worktrees/branch", ".claude/worktrees/branch", ".review_20260911_baseline",
+              "03-WORKSPACE-AND-SCRATCH/copy", "05-BACKUP-ARCHIVES/copy"}
+    for rel in production | tests | {f"{copy}/stale.py" for copy in copies}:
+        _write(tmp_path, rel, source)
+
+    def paths(findings):
+        return {Path(f.file).relative_to(tmp_path).as_posix() for f in findings}
+
+    assert paths(scan_repo(tmp_path)) == production
+    assert paths(scan_repo(str(tmp_path), skip_tests=False)) == production | tests
+    for copy in copies:
+        assert paths(scan_repo(str(tmp_path / copy))) == {f"{copy}/stale.py"}
+
+
+@pytest.mark.parametrize("read_fails", [False, True])
+def test_scan_file_closes_source(monkeypatch, read_fails):
+    class Source(io.StringIO):
+        def read(self):
+            if read_fails:
+                raise OSError("read failed")
+            return super().read()
+
+    source = Source("def read(path):\n    open(path)\n")
+    monkeypatch.setattr(interpreter_trace, "open", lambda *args, **kwargs: source, raising=False)
+    findings, _ = scan_file("source.py")
+    assert source.closed
+    assert [f.severity for f in findings] == [
+        Severity.INFO.value if read_fails else Severity.MEDIUM.value,
+    ]
 
 
 def test_unparsable_file_is_reported_not_skipped_silently(tmp):

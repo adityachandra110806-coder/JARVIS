@@ -53,7 +53,9 @@ import argparse
 import ast
 import json
 import os
+import re
 import sys
+from collections import deque
 from dataclasses import dataclass, asdict
 from enum import Enum
 from typing import Dict, List, Optional, Sequence, Set, Tuple
@@ -278,7 +280,7 @@ class FunctionTracer(ast.NodeVisitor):
         self.path_values: Dict[str, object] = {}
         self.file_content: Dict[object, str] = {}
         self.findings: List[Finding] = []
-        self.calls_with_taint: List[Tuple[str, str, int]] = []  # (callee, why, line)
+        self.calls_with_taint: Dict[str, List[Tuple[str, str, int]]] = {}
 
         for arg in self._all_args(func):
             if arg.arg.lower() in TAINT_NAMES:
@@ -371,7 +373,24 @@ class FunctionTracer(ast.NodeVisitor):
         for stmt in node.body:
             self.visit(stmt)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        # Headers belong to the enclosing scope. Trace the body with its own parameters.
+        body = set(node.body)
+        for child in ast.iter_child_nodes(node):
+            if child not in body:
+                self.visit(child)
+
+        nested = FunctionTracer(self.path, node, self.lines, node.name,
+                                self.verified_imports, self.builtin_open)
+        nested.tainted = self.tainted | nested.tainted
+        nested.findings = self.findings
+        nested.calls_with_taint = self.calls_with_taint
+        for stmt in node.body:
+            nested.visit(stmt)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node: ast.ClassDef | ast.Lambda) -> None:
         # Nested scopes inherit ordinary taint, but their new facts stay local.
         saved = self.file_handles, self.path_values, self.file_content, self.tainted
         self.file_handles, self.path_values, self.file_content = {}, {}, {}
@@ -379,9 +398,7 @@ class FunctionTracer(ast.NodeVisitor):
         self.generic_visit(node)
         self.file_handles, self.path_values, self.file_content, self.tainted = saved
 
-    visit_AsyncFunctionDef = visit_FunctionDef
-    visit_Lambda = visit_FunctionDef
-    visit_ClassDef = visit_FunctionDef
+    visit_Lambda = visit_ClassDef
 
     def _safe_yaml_loader(self, node: ast.AST) -> bool:
         if isinstance(node, ast.Name):
@@ -488,7 +505,8 @@ class FunctionTracer(ast.NodeVisitor):
             for arg in list(node.args) + [kw.value for kw in node.keywords]:
                 why = self._taint_reason(arg)
                 if why and dotted:
-                    self.calls_with_taint.append((dotted.split(".")[-1], why, node.lineno))
+                    self.calls_with_taint.setdefault(self.qualname, []).append(
+                        (dotted.split(".")[-1], why, node.lineno))
                     break
 
         self.generic_visit(node)
@@ -496,7 +514,8 @@ class FunctionTracer(ast.NodeVisitor):
 
 def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, int]]]]:
     try:
-        src = open(path, "r", encoding="utf-8").read()
+        with open(path, "r", encoding="utf-8") as source:
+            src = source.read()
         tree = ast.parse(src, filename=path)
     except (SyntaxError, UnicodeDecodeError, OSError) as exc:
         return ([Finding(Severity.INFO.value, path, 0, "-", "-", f"unparsed: {exc}", "-", "")], {})
@@ -513,35 +532,52 @@ def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, 
         for n in ast.walk(tree)
     )
 
-    for node in ast.walk(tree):
+    # F-127: the enclosing tracer owns discovery of nested function bodies.
+    pending = deque([tree])
+    while pending:
+        node = pending.popleft()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             tracer = FunctionTracer(path, node, lines, node.name, verified_imports, builtin_open)
             for stmt in node.body:
                 tracer.visit(stmt)
             findings.extend(tracer.findings)
-            if tracer.calls_with_taint:
-                taint_calls.setdefault(node.name, []).extend(tracer.calls_with_taint)
+            for name, calls in tracer.calls_with_taint.items():
+                taint_calls.setdefault(name, []).extend(calls)
+        else:
+            pending.extend(ast.iter_child_nodes(node))
 
     return findings, taint_calls
 
 
+_SCAN_EXCLUDED_DIRS = {
+    ".git", "__pycache__", "node_modules", ".venv", "venv", "build", "dist",
+    ".worktrees", ".claude", "03-WORKSPACE-AND-SCRATCH", "05-BACKUP-ARCHIVES",
+}
+_DATED_SCRATCH_DIR = re.compile(r"\..+_20[0-9]{6}(?:_|$)")
+
+
 def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
+    root = os.fspath(root)
     findings: List[Finding] = []
     sink_functions: Set[str] = set()
     all_taint_calls: List[Tuple[str, str, str, int]] = []  # (file, callee, why, line)
 
     py_files: List[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
+        # F-127: prune stale descendants, while allowing a directly selected root.
         dirnames[:] = [
             d for d in dirnames
-            if d not in {".git", "__pycache__", "node_modules", ".venv", "venv", "build", "dist"}
+            if d not in _SCAN_EXCLUDED_DIRS
+            and not (dirpath == root and _DATED_SCRATCH_DIR.match(d))
         ]
+        if skip_tests and "tests" in os.path.normpath(dirpath).split(os.sep):
+            dirnames.clear()
+            continue
         for fn in filenames:
             if fn.endswith(".py"):
-                full = os.path.join(dirpath, fn)
-                if skip_tests and ("test_" in fn or os.sep + "tests" + os.sep in full):
+                if skip_tests and (fn.startswith("test_") or fn.endswith("_test.py")):
                     continue
-                py_files.append(full)
+                py_files.append(os.path.join(dirpath, fn))
 
     for path in py_files:
         f, taint_calls = scan_file(path)
