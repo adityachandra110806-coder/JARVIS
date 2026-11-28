@@ -33,6 +33,8 @@ STRICT_LEN = re.compile(r"[0-9]{1,7}")
 DRAIN_CAP = 65536
 DRAIN_CHUNK = 4096
 DRAIN_DEADLINE = 1.0
+# Match the default client timeout and allow brief pauses during sync.
+REQUEST_TIMEOUT = 5.0
 
 
 class SyncError(RuntimeError):
@@ -59,6 +61,8 @@ def _make_handler(state: Dict[str, Any], lock: threading.Lock, token=None):
     expected = "Bearer " + _token(token)
     drain_slots = threading.BoundedSemaphore(8)
     class Handler(BaseHTTPRequestHandler):
+        timeout = REQUEST_TIMEOUT
+
         def _authorized(self):
             supplied = self.headers.get("Authorization", "")
             if not hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
