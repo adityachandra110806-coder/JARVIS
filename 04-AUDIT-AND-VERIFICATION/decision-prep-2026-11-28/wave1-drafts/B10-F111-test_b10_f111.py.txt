@@ -1,0 +1,169 @@
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from core.campaign_state import CampaignStateStore
+from core.objection import Objection, ObjectionCategory, ObjectionLog, RecordingResult
+
+MISSION = "mis_0123456789"
+
+
+def objection(number):
+    return Objection(
+        MISSION, f"cor_b10_{number}", ObjectionCategory.SAFETY_RISK,
+        f"synthetic B10 evidence {number}", float(number),
+    )
+
+
+def child(directory, ready, number):
+    log = ObjectionLog(directory)
+    append_checkpoint = log._append_checkpoint
+
+    def publish_then_wait(sequence, row_hash, entries):
+        append_checkpoint(sequence, row_hash, entries)
+        ready.mkdir()
+        threading.Event().wait()
+
+    log._append_checkpoint = publish_then_wait
+    raise AssertionError(log.raise_objection(objection(number)))
+
+
+def kill_after_checkpoint(directory, ready, number):
+    with subprocess.Popen(
+        [sys.executable, "-B", str(Path(__file__).resolve()), "--child",
+         str(directory), str(ready), str(number)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as process:
+        try:
+            deadline = time.monotonic() + 45
+            while not ready.is_dir():
+                if process.poll() is not None:
+                    pytest.fail(f"Child exited before publication: {process.stderr.read()}")
+                if time.monotonic() >= deadline:
+                    pytest.fail("Child did not reach the publication barrier")
+                time.sleep(0.01)
+
+            assert process.poll() is None
+            process.kill()
+            _, stderr = process.communicate(timeout=15)
+            expected = 1 if os.name == "nt" else -signal.SIGKILL
+            assert process.returncode == expected, stderr
+            print(f"checkpoint barrier reached for input {number}, exit={expected}")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=15)
+
+
+def sqlite_state(log):
+    with closing(sqlite3.connect(log.db_path.as_uri() + "?mode=ro", uri=True)) as conn:
+        rows = conn.execute(
+            "SELECT seq, row_hash FROM objections ORDER BY seq"
+        ).fetchall()
+        head = conn.execute(
+            "SELECT rows, tip FROM objection_head WHERE id=1"
+        ).fetchone()
+    with closing(CampaignStateStore.open_readonly(str(log.state_path))) as store:
+        pointer = store.read(MISSION)
+    return rows, head, (pointer.state, pointer.generation, pointer.payload)
+
+
+def witness(log, expected_sequences):
+    raw = log.checkpoint_path.read_bytes()
+    assert raw.endswith(b"\n")
+    entries = [json.loads(line) for line in raw.splitlines()]
+    assert [entry["seq"] for entry in entries] == expected_sequences
+    return raw, entries
+
+
+def seeded_store(tmp_path):
+    log = ObjectionLog(tmp_path / "objections")
+    assert log.raise_objection(objection(1)) == RecordingResult(1, True, None)
+    state = sqlite_state(log)
+    raw, entries = witness(log, [1])
+    tip = entries[0]["row_hash"]
+    assert state[0] == [(1, tip)]
+    assert state[1] == (1, tip)
+    assert state[2][0] == "objection"
+    assert state[2][2] == {"seq": 1, "row_hash": tip}
+    return log, state, raw
+
+
+def assert_read_refusal(log, reason):
+    assert log.verify_chain() == {"intact": False, "reason": reason}
+    with pytest.raises(ValueError, match=reason):
+        log.history()
+    with pytest.raises(ValueError, match=reason):
+        log.current(MISSION)
+
+
+def test_one_kill_leaves_orphan_and_next_append_skips_it(tmp_path):
+    log, original_state, original_witness = seeded_store(tmp_path)
+    directory = log.db_path.parent
+    kill_after_checkpoint(directory, tmp_path / "ready-2", 2)
+
+    log = ObjectionLog(directory)
+    orphan_witness, _ = witness(log, [1, 2])
+    assert orphan_witness.startswith(original_witness)
+    assert sqlite_state(log) == original_state
+    assert_read_refusal(log, "uncommitted checkpoint")
+
+    assert log.raise_objection(objection(3)) == RecordingResult(3, True, None)
+    log = ObjectionLog(directory)
+    final_witness, entries = witness(log, [1, 2, 3])
+    assert final_witness.startswith(orphan_witness)
+    tip = entries[2]["row_hash"]
+    rows, head, pointer = sqlite_state(log)
+    assert rows == [original_state[0][0], (3, tip)]
+    assert head == (2, tip)
+    assert pointer == ("objection", original_state[2][1] + 1,
+                       {"seq": 3, "row_hash": tip})
+    assert log.history() == (objection(1), objection(3))
+    assert log.history(correlation_id="cor_b10_2") == ()
+    assert log.current(MISSION) == objection(3)
+    assert log.verify_chain() == {"intact": True, "rows": 2, "tip": tip}
+
+
+def test_two_consecutive_kills_refuse_further_recording(tmp_path):
+    log, original_state, original_witness = seeded_store(tmp_path)
+    directory = log.db_path.parent
+    kill_after_checkpoint(directory, tmp_path / "ready-2", 2)
+
+    log = ObjectionLog(directory)
+    first_witness, _ = witness(log, [1, 2])
+    assert first_witness.startswith(original_witness)
+    assert sqlite_state(log) == original_state
+    assert_read_refusal(log, "uncommitted checkpoint")
+
+    kill_after_checkpoint(directory, tmp_path / "ready-3", 3)
+    log = ObjectionLog(directory)
+    second_witness, _ = witness(log, [1, 2, 3])
+    assert second_witness.startswith(first_witness)
+    assert sqlite_state(log) == original_state
+
+    reason = "objection rollback detected: multiple uncommitted checkpoints"
+    for number in (4, 5):
+        log = ObjectionLog(directory)
+        assert_read_refusal(log, reason)
+        assert log.raise_objection(objection(number)) == RecordingResult(
+            None, False, "ValueError"
+        )
+        assert log.checkpoint_path.read_bytes() == second_witness
+        assert sqlite_state(log) == original_state
+    assert_read_refusal(ObjectionLog(directory), reason)
+
+
+if __name__ == "__main__":
+    assert sys.argv[1] == "--child"
+    child(Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4]))

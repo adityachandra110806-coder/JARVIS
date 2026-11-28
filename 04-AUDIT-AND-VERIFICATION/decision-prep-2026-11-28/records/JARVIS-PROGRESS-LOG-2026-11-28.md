@@ -447,3 +447,16 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - **PR #19: EDIT then APPROVE.** Claude applied Council's exact locator sentence (c52620f, pushed); Javed may merge after reviewing the head and the delta from d1511e9.
 - **P0/High:** F-002, F-006, F-008, F-010, F-015, F-016, F-017, F-098, F-099, F-132 ALREADY DECIDED. **F-100 APPROVE close** (CP-09 code defect fixed). DEFER: F-018 (host + F-093/F-094), F-030 (CP-04/DEC-45 + protected scope), F-093 (O2 v2 G1 re-review), F-096 (one standalone A4 D-P1 design first), F-102 (DEC-45 approval-channel review), F-103 (CP-11 design continues under staged AuditLog gates), F-105 (credit bindings; target verification), F-107 (B3 evidence route), F-109 (bounded Runtime G0 + protected scope), F-118 (reason binding inside the approval-channel design).
 - **Low/unclassified:** APPROVE fix: **F-119** (full-string ID validation), **F-122** (error wrapping + enable Windows regression), **F-125** (graph validation for raised budgets), **F-127** (scanner coverage + file closure), **F-129** (guard size before conversion, replace deprecated API); EDIT **F-126** (accept frozen-reader risk; fix guard connection closure in infrastructure/guards.py), **F-112** (Low; correct both executor passages, close after merge), **F-032** (Low; clarify runbook, close after merge), **F-029** (accept kill-switch placement risk; defer principal ambiguity), **F-080** (accept residual risk; clarify rejection guarantee), **F-033** (Informational; scope and assign the remaining audit); APPROVE close **F-095** after PR #1 lands, **F-130** after PR #8 lands, **F-113** (Medium) after separate review, **F-086** (Informational) reconcile campaign records; DEFER F-037, F-079, F-087, F-128, F-031 (Low), F-097 (Medium), F-116 (Low, await A2); F-092 and F-115 already decided.
+
+## 2026-11-28 22:36 LOGBOOK pass
+- codex COUNCIL-batchH-medium-r2: running
+- codex W-f119-fix-r1: running
+- codex W-f122-fix-r1: running
+- codex W-f125-fix-r1: running
+- codex W-f127-fix-r1: running
+- Claude: Council batches G+I recorded; PR #19 locator fixed (c52620f) + ready; batch H r1 hung 3h, runner stopped, re-run as r2; W-f129-fix-r1 stopped to keep the 5-Codex ceiling (re-queue); B10 scratch evidence running Win+Linux; small-items sheet agent running.
+- master 87aaf21
+- No merges.
+
+## 2026-11-28 22:36 LOGBOOK: B10 F-111 scratch evidence (Council B10: evidence + plan only)
+- Test from R-b10-f111-evidence-plan-r1 run in scratch (no repo change) at 87aaf21: Windows (Python 3.12.10, SQLite 3.49.1) 2 passed; Linux WSL (3.12.3, 3.45.1) 2 passed. One kill after checkpoint -> orphan, next write skips it, verify intact; two consecutive kills -> verify refuses ('multiple uncommitted checkpoints'), further writes return RecordingResult(None, False, 'ValueError') and nothing is extended. Claude-run, non-independent. Copies in followups\wave1-2026-11-28\B10-F111-*. Plan cross-review pending. No wiring or activation.

@@ -1,0 +1,7 @@
+﻿Windows-11-10.0.26300-SP0 3.12.10 3.49.1 D:\jarvis-work\wave1-research\01-CORE-ENGINE\core\objection.py
+checkpoint barrier reached for input 2, exit=1
+.checkpoint barrier reached for input 2, exit=1
+checkpoint barrier reached for input 3, exit=1
+.
+2 passed in 3.55s
+win exit 0
