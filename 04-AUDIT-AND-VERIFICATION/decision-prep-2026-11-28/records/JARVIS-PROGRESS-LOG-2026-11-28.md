@@ -553,3 +553,31 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - **I4: EDIT option 2.** Verified exports plus conditional removal of empty directory trees at 20 exact Windows paths; both proof distros stay registered; ZERO WSL unregisters. **Destructive execution waits for Aditya's next message after he sees this ruling** (stricter than the G-3 amendment; Claude follows the stricter rule).
 - **C2: DEFER option 1**, F-131 stays OPEN code-read-only via PR #3 (proposed Medium); r4b stays undispatched; reopen before any non-dev use of local_dispatcher.
 
+
+## 2026-11-28 23:15 LOGBOOK pass
+- codex R-f127-fix-r2: running
+- codex W-f6-docs-r1: running
+- f129 linux: 1663 passed, 19 skipped, 21 deselected in 140.15s (0:02:20) | windows: 1668 passed, 14 skipped, 21 deselected in 201.36s (0:03:21)
+- f019 linux: 1664 passed, 19 skipped, 21 deselected, 2 warnings in 112.07s (0:01:52) | windows: 
+- Council K recorded; I4 deletions held for Aditya's next message. master 87aaf21
+- No merges.
+
+## 2026-11-28 23:19 LOGBOOK
+- F-129 review PASS; pushed; PR #24. F-127 review r2 FAIL (root hidden scratch dirs; trailing-separator root) -> Claude fixed (1c159a4; live scan 0 CRIT/10 HIGH/5 MED = clean), review r3 dispatched. F6 docs committed 70584a3 (docstring-only, verified by Claude token check), review R-f6-docs-r1 dispatched.
+
+## 2026-11-28 23:20 LOGBOOK pass
+- codex R-f127-fix-r3: running
+- codex R-f6-docs-r1: running
+- f019 linux: 1664 passed, 19 skipped, 21 deselected, 2 warnings in 112.07s (0:01:52) | windows: 1669 passed, 14 skipped, 21 deselected, 2 warnings in 268.67s (0:04:28)
+- f025 linux: 1674 passed, 19 skipped, 21 deselected, 2 warnings in 121.54s (0:02:01) | windows: 
+- master 87aaf21
+- No merges.
+
+## 2026-11-28 23:23 LOGBOOK
+- F6 review PASS; pushed; PR #25. F-127 review r3 FAIL (only '.' inside .claude) -> fixed 80767d4, review r4 dispatched. F-019 review FAIL (CLAUDE.md claims whole-envelope immutability; allowed_scope/resource_limits still alias) -> Council batch L on scope.
+
+## 2026-11-28 23:24 PUSHED ON REQUEST (Aditya: 'almost out of credits, push everything pending')
+- Pushed WITHOUT PRs (not yet fully verified): fix/f019-freeze-authority-collections f86bf22 exit=0; fix/f025-validate-rendered-lessons 50130ff exit=0; fix/f027-scheduling-disclosure-docstrings 54bf626 exit=0; fix/f124-case-exact-claim-scan 2e6533c exit=0; fix/f028-simulated-scheduling-demo 990ccdc exit=0; fix/f110-bom-and-incomplete-scan-exit 84c6c93 exit=0; fix/f127-scanner-coverage-closure 80767d4 exit=0.
+- Status: F-019 = review FAIL pending Council L (scope); F-127 = review r4 running; F-110 = needs rebase onto F-127 80767d4 + tests + review; F-025/F-027/F-124/F-028 = full suites partly run, reviews not started. Open PRs only after tests + review pass.
+- I4 deletions still held for Aditya's 'go I4'.
+

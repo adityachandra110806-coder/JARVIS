@@ -39,3 +39,9 @@ Merge order for Javed: #3 before #12, #13 before #18, #1 before #11.
 2. **When Codex is back (Council):** PR #19 merge ruling; the F-108 release-contract cutoff for F-132 (review C1.1); findings decision batches (drafts DISPOSITIONS-*-DRAFT.md); small items (A2, F6, H2, H4, I2, I4 cleanup, C2); the race-test follow-up (capture the BLOCKED reason over 100+ runs) if wanted.
 3. **Javed:** accept role; review/merge in the order above; F-107 review (bundle); B1 review (brief); answer the F-132 questions.
 4. **Implementation waiting on rulings/inputs:** B6 KillSwitch implementation (scope approved; needs a disposable VM for proofs; full merge held by G5); B10 F-111 evidence + plan (approved, not started: needs Codex).
+
+## 2026-11-28 23:24 PUSHED ON REQUEST (Aditya: 'almost out of credits, push everything pending')
+- Pushed WITHOUT PRs (not yet fully verified): fix/f019-freeze-authority-collections f86bf22 exit=0; fix/f025-validate-rendered-lessons 50130ff exit=0; fix/f027-scheduling-disclosure-docstrings 54bf626 exit=0; fix/f124-case-exact-claim-scan 2e6533c exit=0; fix/f028-simulated-scheduling-demo 990ccdc exit=0; fix/f110-bom-and-incomplete-scan-exit 84c6c93 exit=0; fix/f127-scanner-coverage-closure 80767d4 exit=0.
+- Status: F-019 = review FAIL pending Council L (scope); F-127 = review r4 running; F-110 = needs rebase onto F-127 80767d4 + tests + review; F-025/F-027/F-124/F-028 = full suites partly run, reviews not started. Open PRs only after tests + review pass.
+- I4 deletions still held for Aditya's 'go I4'.
+
