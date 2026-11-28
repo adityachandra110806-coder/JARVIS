@@ -156,3 +156,27 @@ Auto snapshot every 5 min by D:\jarvis-work\scripts\Log-Progress-5min.ps1 (separ
 - **F8 (retrospective decisions draft): MERGE WITH CORRECTIONS.** Codex corrects it (per-item status; original approvals left open where unknown), then a fresh review, then a PR for the owner's merge decision.
 - **CAND-06 / F-136 (A5_CONTRACT §10 vs §11): option (c) reconcile.** One rule in §11: always RECORD and request ESCALATE; if the handoff is unavailable or fails, record it as pending and surface it for operator review; §26 stop still applies; A2's ValidationOutcome.ESCALATE is only an input. Contract text change via a PR.
 - **Fable squad observations: CLOSE OUT.** Record per-observation dispositions; NC-5 recorded as "reviewed, not registered at 87aaf21" with a cross-reference to F-131 (PR #3).
+
+## 2026-11-28 13:59 LOGBOOK + push pass
+- codex W-fix-medium-draft-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex W-fix-low-draft-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex W-fix-session2-sheet-r1: running
+- codex R-c1-f132-rescope-models-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex R-b6-killswitch-reopen-scope-r1: running
+- unpushed committed work on tracked branches: none
+- master: 87aaf21; PRs #12/#13 decisions recorded + ready; batch 2/3 decisions recorded
+- records sync: 13:59 no changes
+- No merges.
+
+## 2026-11-28 14:00 LOGBOOK
+- Medium + Low drafts corrected by Codex (rev2), Claude fixed the frozen-file wording, copied back.
+- C1 re-scope result saved (C1-F132-RESCOPE-MODELS-DRAFT.md; recommends model 2 single-writer executor); independent Codex review queued (slots full).
+- Dispatched: W-f9-f10-fable-records-r1 (branch docs/f9-f10-fable-records), W-cand06-a5-contract-r1 (branch docs/cand06-a5-contract-escalate), R-f016-fix-design-r1. Queued: F8 corrections, C1 review.
+
+## 2026-11-28 14:04 LOGBOOK pass (rewritten: the first write pulled in a whole run.log by mistake and was removed)
+- codex W-f9-f10-fable-records-r1: DONE (RESULT: DONE)
+- codex W-cand06-a5-contract-r1: DONE (RESULT: DONE)
+- codex R-f016-fix-design-r1: DONE (RESULT: DONE)
+- codex R-b6-killswitch-reopen-scope-r1: running
+- codex W-fix-session2-sheet-r1: still running (its run.log has no line breaks)
+- master 87aaf21. Claude gave Aditya the full status list. No merges, no decisions.

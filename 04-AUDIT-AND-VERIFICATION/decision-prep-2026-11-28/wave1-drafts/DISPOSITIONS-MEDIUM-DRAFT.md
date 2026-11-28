@@ -1,8 +1,8 @@
-# DRAFT — proposals only, not decisions (prepared by a Claude agent 2026-11-28)
+# DRAFT rev2. Proposals only, not decisions. Corrected by Codex (gpt-6.2-sol) after independent review R-xcheck-medium-r1, 2026-11-28.
 
-Complete: all 30 findings checked against code at 87aaf21 (work was paused once and resumed). "Frozen" means the caller's list (core/mission_runner.py, core/bootstrap.py, core/tool_registry.py, security/*, core/safety.py, core/autonomy.py, core/audit_log.py, core/campaign_state.py), which needs owner decision B6/DEC-13 or an explicit unfreeze. The owner unfroze "all work" on 2026-11-28 for this agent pass. I read that as resuming the agents, not as lifting DEC-13 on code; the owner should confirm.
+All 30 open Medium findings were checked at `87aaf21`. Files that need explicit authorization to change: the DEC-13 frozen modules `core/safety.py`, `core/autonomy.py` and `core/audit_log.py`; `core/campaign_state.py` (frozen by A4 G1-review-v6); and the protected files `core/mission_runner.py`, `core/bootstrap.py`, `core/tool_registry.py` and `security/*`. (Claude correction, 2026-11-28.) The November 28 instruction to resume work is treated here as permission to resume the review. A change to a frozen file still needs explicit authorization.
 
-Source: `02-DOCUMENTATION\04-reports-and-reviews\FINDINGS.md` at master 87aaf21 (confirmed with `git rev-parse`). Code paths are relative to `01-CORE-ENGINE\`. Read-only work; nothing in the repo was changed.
+Source: `02-DOCUMENTATION/04-reports-and-reviews/FINDINGS.md` at `87aaf21`. Code paths are relative to `01-CORE-ENGINE/`. PR evidence is from the local refs and review records. The Council and PR-body citations refer to the audit followups.
 
 ## Count
 
@@ -10,8 +10,18 @@ I parsed every `| F-xxx |` table row and every `### F-xxx` heading. **30 finding
 
 F-019, F-020, F-021, F-022, F-023, F-024, F-025, F-026, F-027, F-028, F-035, F-038, F-046, F-049, F-050, F-076, F-090, F-094, F-101, F-104, F-106, F-108, F-110, F-111, F-114, F-117, F-120, F-121, F-123, F-124.
 
-Left out because they are not open: F-034 (ACCEPTED RISK), F-052 (ACKNOWLEDGED, DOCUMENTED), F-036/039/041/042/047/048/051/053/055/059/070-075/089 (FIXED), F-045 (N/A). No Medium-Low or Low-Medium row is still open.
-**F-134 (CAND-03): DECIDED.** The owner ruled it Medium on 2026-11-28, to be handled together with F-132. It is not on master: like F-131 and F-133..F-137, it is registered only on branch docs/register-candidates (PR #3), so it is not counted above.
+Medium rows excluded by status: F-034 (ACCEPTED RISK), F-052 (ACKNOWLEDGED, DOCUMENTED), F-036/039/041/042/047/048/051/053/055/059/070-073/075/089 (FIXED), and F-045 (N/A). F-074 is Medium-Low and FIXED (`FINDINGS.md:257`). No Medium-Low or Low-Medium row is still open.
+**F-134 (CAND-03)** is outside the 30 at `87aaf21`. Approved PR #3 (`c9c8c42`, `FINDINGS.md:317`) carries the candidate row. PR #12 is stacked on #3 and records Aditya's November 28 ruling of Medium severity and handling with F-132 (`90ef598`, `FINDINGS.md:317,351`). The row remains `OPEN candidate` and `REPRODUCED`.
+
+**Owner decisions recorded on 2026-11-28 (all pending Javed's check)**
+
+- PRs #3–#10 APPROVE. For PR #7, F-008 option (b) is default off with explicit operator opt-in.
+- PR #11 APPROVE, merge after #1. PR #1 DEFER until a real Linux Gate B PASS.
+- F-015 sub-claim 2 DEFER to the ObjectionLog wiring work. Resolve it before wiring ObjectionLog into production, alongside F-111.
+- F-016 verify-only. Test PR #13 (`ffeabb9`) records reproduction. F-017 is a Linux-host task in the same Gate B window.
+- CAND-03 is F-134, rated Medium and handled with F-132. PR #12 records the ruling on top of PR #3.
+
+The supplied owner record matches the local decision pack (`0290719`, `JARVIS-DECISION-PACKS-2026-11-27.md:8,13`).
 
 ---
 
@@ -27,9 +37,9 @@ Left out because they are not open: F-034 (ACCEPTED RISK), F-052 (ACKNOWLEDGED, 
 ### F-020 — Raising autonomy needs only `operator=True`; `permits_planning()` is never called
 - **Summary:** Anyone in-process can raise the autonomy level by passing a plain boolean, and OBSERVE and PROPOSE behave the same.
 - **Code at 87aaf21:** Still present. `core/autonomy.py:103` takes `operator: bool = False`, and `:116` gates only on it. `permits_planning()` is defined at `:155` and grep finds no caller in core/, capabilities/ or infrastructure/. The citation moved by one line (102 to 103).
-- **Blocked by:** frozen `core/autonomy.py` (needs B6/DEC-13 unfreeze). The root cause (an authenticated operator) is also tied to the F-049 design and probably to outside review (B3).
-- **Options:** Fix: authenticated raise path plus wiring `permits_planning`, via the F-049 design. Accept risk while autonomy stays operator-local. Defer behind F-049. Close: no.
-- **Recommendation:** Defer and handle together with F-049; a fix needs the same unfreeze and design. **Effort L.**
+- **Blocked by:** The selected controller design is held for external human security review (B3). Wiring in `core/autonomy.py` needs a DEC-13 reopening. See `REMEDIATION_STATE.md:173-176` and `HANDOVER.md:19385`.
+- **Options:** Defer with F-049. After review and authorization, use the selected isolated trusted controller with polkit inside it for dial raises, and address `permits_planning()` wiring.
+- **Recommendation:** Defer with F-049 until the external review and the required code authorization. **Effort L.**
 
 ### F-021 — RecoveryAuthorizer config is re-read on every `/route` step
 - **Summary:** The recovery allow-list comes from the environment each time a fresh `Runtime()` is built, so its lifetime differs between production and injected runtimes.
@@ -61,17 +71,17 @@ Left out because they are not open: F-034 (ACCEPTED RISK), F-052 (ACKNOWLEDGED, 
 
 ### F-025 — RenderedLesson is not validated; a bad `.confidence` can crash `sanitize_lessons()`
 - **Summary:** Lessons are allowlist-only by convention (no checks in the dataclass), and a rule whose `confidence` raises or is not numeric crashes the sanitizer.
-- **Code at 87aaf21:** Partly stale. The `high_risk_actions` sub-claim is already resolved (F-061, noted in the row). Still present: `core/plan_safety.py:182-186` (frozen dataclass, no `__post_init__`), and `:209-210,215` call `conf(now)` and `float(conf)` with no try/except. I checked the confidence crash path now (the row said it was "not re-checked"), and it is real.
+- **Code at 87aaf21:** `f29ae15` made `high_risk_actions` required at both cycle entry points (`core/continuous_cycle.py:252,482`; `:504` passes it through). This resolves the empty-default claim in `FINDINGS.md:136`. The diff changed the signatures, and registry wiring remains unverified. `RenderedLesson` has no validation (`core/plan_safety.py:182-186`). The confidence call and numeric conversion can raise uncaught exceptions (`:201-215`).
 - **Blocked by:** none (plan_safety.py is not on the frozen list. Note that F-038 says it is not even ScopeGuard-protected).
-- **Options:** Fix: `__post_init__` checking that strategy is in `ALLOWED_STRATEGIES` and confidence/observations are finite numbers, plus skip-on-error in `sanitize_lessons`. Accept risk (DoS-shaped, not a bypass). Close the stale sub-claim only.
-- **Recommendation:** Fix, and update the row text to drop the resolved sub-claim. Small, testable, no frozen file. **Effort S.**
+- **Options:** Fix: validate the lesson's field shape and numeric values, and skip malformed rules in `sanitize_lessons()`. Keep strategy membership checks against the caller's `allowed` set there, with `ALLOWED_STRATEGIES` as the default (`core/plan_safety.py:170-215`). Defer the sanitizer change if needed.
+- **Recommendation:** Fix the sanitizer and keep the `allowed=` override working. Update the row to mark the empty-default sub-claim resolved and retain the remaining gaps. **Effort S.**
 
 ### F-026 — Campaign folders lack G0/G1 review pairs
 - **Summary:** Some governance folders have a design (G0) but no independent review (G1), or the other way round.
-- **Code at 87aaf21:** Partly stale, as the row says. `campaigns/B2-tool-registry/` and `campaigns/C4-disagree-loudly/` each hold only `G0-design.md` and `HUMAN-PRINCIPAL-DEC-1.md`, with no G1. `campaigns/A5-event-class-taxonomy/` now has a matched contract pair; only `G1-review-checker-implementation.md` lacks a G0. Not re-checked: the "two dirs with no G0/G1 naming".
-- **Blocked by:** outside reviewer (B3) for a real G1 on B-2/C-4 (Council AI reviews are retired as decisions).
-- **Options:** Fix: get G1 reviews written. Accept: record HUMAN-PRINCIPAL-DEC-1 as the substitute review evidence. Close the A5 part as partly overtaken. Defer to the B3 reviewer's queue.
-- **Recommendation:** Defer to the outside reviewer (B3) and re-scope the row now to B-2/C-4 only. **Effort M.**
+- **Code at 87aaf21:** `campaigns/B2-tool-registry/` and `campaigns/C4-disagree-loudly/` each have `G0-design.md` and no G1 file. `campaigns/A5-event-class-taxonomy/` has a matched contract pair and an unpaired `G1-review-checker-implementation.md:1` (`FINDINGS.md:137`). The two directories named in `HANDOVER.md:10446`, `campaigns/A5-decision4-evidence-closure/` and `campaigns/historical-decisions-retrospective/`, still use neither naming convention.
+- **Blocked by:** Outside reviewer (B3) for independent review artifacts. Open point: confirm whether the G0/G1 pairing requirement applies to the evidence-closure and retrospective folders.
+- **Options:** Get independent G1 artifacts for B-2 and C-4 and locate or document the missing A5 implementation G0. Ask the owner whether existing records satisfy any of the gaps. Defer to the B3 reviewer's queue.
+- **Recommendation:** Defer to the outside reviewer (B3). Retain the B-2 and C-4 gaps, the unpaired A5 implementation G1, and the two naming cases pending a scope check. **Effort M.**
 
 ### F-027 — Five capability modules bypass H0 gates without saying so
 - **Summary:** `deployment`, `voice`, `smart_home`, `cross_device_sync` and `security_assistant` act outside the gate sequence, and their docstrings do not disclose it.
@@ -84,8 +94,8 @@ Left out because they are not open: F-034 (ACCEPTED RISK), F-052 (ACKNOWLEDGED, 
 - **Summary:** Running the demo directly registers a real Windows Scheduled Task with no audit or authorization.
 - **Code at 87aaf21:** Still present. `capabilities/scheduling_demo.py:41` calls `create_one_shot_task` directly. Cleanup (`:53`) is not in try/finally, so an exception or the `assert` at `:42` can leave the task behind. Windows-only, so it does not affect the Ubuntu target.
 - **Blocked by:** none.
-- **Options:** Fix: try/finally cleanup plus a docstring warning, or move it to tools/ or examples/ as manual-only. Accept risk (manual demo, Windows dev box only). Close as a demo.
-- **Recommendation:** Small fix (try/finally and an explicit "bypasses H0, manual only" warning), then close. **Effort S.**
+- **Options:** Add `try/finally` and a manual-use warning to improve cleanup and disclosure. To address direct task creation outside the gates, route it through the gates, replace it with a simulation, or ask the owner to accept the remaining behavior (`capabilities/scheduling_demo.py:1-6,35-54`; `FINDINGS.md:139`).
+- **Recommendation:** Add cleanup and a warning if the real demo is retained. Keep the finding open until direct task creation outside the gates is addressed or the owner explicitly accepts it. **Effort S** for cleanup and disclosure.
 
 ### F-035 — `product_memory.db` is an unregistered persistent store
 - **Summary:** The product-memory database the demo harnesses write is not classified in the protected-state registry.
@@ -102,27 +112,27 @@ Left out because they are not open: F-034 (ACCEPTED RISK), F-052 (ACKNOWLEDGED, 
 - **Recommendation:** Fix in the next approved security/* change. It is a mechanical addition that F-001 already set the pattern for. **Effort S.**
 
 ### F-046 — The recovery executor has no OS privilege grant on the target host
-- **Summary:** The confined `jarvis` user cannot actually run `systemctl restart` until the polkit rule is installed and validated on a real host.
-- **Code at 87aaf21:** The repository-side remedy is present. `campaigns/H0-recovery-privilege/policy/50-jarvis-recovery.rules` exists, and `HARDWARE_RUNBOOK.md` Stage 10 (line ~456) carries the polkit and demo-unit text. `core/recovery_executor.py` now runs via `ExecutableBinding` (`security/exec_verify.py`, fd-bound `/proc/self/fd` exec, from a20f9a1), and `systemctl_bin` is marked "legacy field; never executed". Not stale; only the host part remains.
-- **Blocked by:** needs the Linux target host (B4).
-- **Options:** Fix: install and validate on the host per Stage 10. Keep OPEN/environment-limited. Close: not without host evidence.
-- **Recommendation:** Keep OPEN, mark "repo work done, B4-gated", and do it in the first host session. **Effort M** (on host).
+- **Summary:** The accepted repository remedy provides a polkit grant for `jarvis-recovery-demo.service`. Installation and live validation still need a Linux target host.
+- **Code at 87aaf21:** The opening claim in `FINDINGS.md:179` is stale. The same row records acceptance of the repository remedy. `HARDWARE_RUNBOOK.md:456-535,560-564` contains the Stage 10 practice unit and exact policy. The recovery action uses `ExecutableBinding` (`core/recovery_executor.py:140-166`).
+- **Blocked by:** Linux target host (B4). Host installation, live validation, production activation and finding closure each have separate authorization gates (`HANDOVER.md:12251-12257`). F-093 and F-094 also block end-to-end recovery validation (PR #1 at `370f8c5`, `HARDWARE_RUNBOOK.md:850-860`).
+- **Options:** Keep OPEN as environment-limited. After installation and validation are authorized, verify the practice-unit grant. Run the end-to-end check once F-093 and F-094 are cleared.
+- **Recommendation:** Record the repository remedy as complete and keep the finding OPEN. Seek separate approval for each host step and for activation and closure. **Effort M** on the host.
 
 ---
 
 ### F-049 — Unauthenticated autonomy raise plus unauthenticated handoff could combine
 - **Summary:** An in-process caller could raise the dial with `operator=True` (F-020) and plant a service-bearing Tier-2 step in a handoff (F-050), which might then reach recovery dispatch without an approver.
-- **Code at 87aaf21:** Still present (source-level chain). `core/autonomy.py:103/116` is unchanged. `core/coordinator.py:371-377` `read_handoff()` still documents "NO authorization check and NO plan-safety". `core/continuous_cycle.py:317-330` consumes the handoff. Other gates (eligibility recheck, deny list, ScopeGuard, RecoveryAuthorizer, guards, heartbeat, idempotency) are still in place. Status: WAITING_FOR_COUNCIL, design only.
-- **Blocked by:** frozen core/autonomy.py (and probably campaign_state for producer binding); outside reviewer (B3) for the operator-trust design. Since A1, the "Council" decision this row waits on is the owner's.
-- **Options:** Fix: authenticated raise (operator credential or root-only file) plus producer-bound handoff. Accept risk while A5 is not activated. Defer until A5 activation. Close: no.
-- **Recommendation:** Defer as an explicit precondition for A5 activation (pipeline is inactive, so the risk is latent). Record that the owner, not Council, now makes the call. **Effort L.**
+- **Code at 87aaf21:** The source-level chain remains. `core/autonomy.py:103,116` uses the boolean raise gate. `core/coordinator.py:371-378` reads the handoff without checking producer authority or plan safety, and `core/continuous_cycle.py:330,372-374` reads it, copies the steps and validates the plan graph. Other recovery gates still apply. The register's `WAITING_FOR_COUNCIL` label predates the owner's current decision role.
+- **Blocked by:** The isolated trusted controller design is held for external human security review (B3). Changes to frozen files require authorization (`REMEDIATION_STATE.md:173-176`; `HANDOVER.md:19385`).
+- **Options:** Defer with F-020 and F-050. After review and authorization, pursue the selected controller design: polkit inside the controller for dial raises, and the controller for handoff-producer trust.
+- **Recommendation:** Keep the selected design on hold for external review and carry the finding as an A5 activation precondition for the owner. **Effort L.**
 
 ### F-050 — Coordinator walks any well-formed ACTIVE handoff regardless of who wrote it
 - **Summary:** `_consume_active_handoff()` cannot tell its own earlier handoff from one written by another process with access to the same campaign-state DB, including service-bearing steps.
-- **Code at 87aaf21:** Still present. `core/coordinator.py:24,371-377` docstrings say so. `core/continuous_cycle.py:330` onward copies `snapshot.steps` and runs `validate_plan_graph`, with no rejection of a `service` key. The `continuous_cycle.py:73` claim ("translate_plan_to_steps never sets service") covers only the production side.
-- **Blocked by:** none for a narrow fix in continuous_cycle.py (reject any consumed step carrying `service`). Producer authentication would touch frozen core/campaign_state.py.
-- **Options:** Fix narrow: refuse service-bearing steps on the consume path. Fix full: producer binding/MAC. Accept risk (inactive pipeline; DB is a protected runtime artifact). Defer with F-049.
-- **Recommendation:** Narrow fix (reject `service` on consume). It is cheap, matches the documented invariant, and cuts the F-049 chain without a frozen file. **Effort S.**
+- **Code at 87aaf21:** `core/coordinator.py:371-378` describes a read with no authorization or plan-safety check. `core/continuous_cycle.py:330` reads the handoff and `:372-374` copies and graph-validates the recorded steps without rejecting a `service` key. The `:73` claim about translation covers the production side.
+- **Blocked by:** The F-020/F-049 external security review hold explicitly includes F-050 (`HANDOVER.md:15233-15236,19385`). Changes to frozen files such as `core/campaign_state.py` would also need authorization.
+- **Options:** Defer with the controller design. After review, consider rejecting service-bearing steps on the consume path as a narrow safeguard. Producer trust still needs the selected controller.
+- **Recommendation:** Keep the narrow safeguard within the existing hold and take F-050 through external review with F-020 and F-049. **Effort S** for the narrow safeguard.
 
 ### F-076 — SQLite cold-open retry logic is duplicated
 - **Summary:** The same 6-attempt backoff exists in two places, synced only by convention.
@@ -133,31 +143,31 @@ Left out because they are not open: F-034 (ACCEPTED RISK), F-052 (ACKNOWLEDGED, 
 
 ### F-090 — Runbook ownership lets the jarvis user replace the app root and protected dirs
 - **Summary:** The runbook makes `/srv/jarvis` and `/srv/jarvis/app` jarvis-owned, so protected files can be swapped by renaming their writable parents. Unconfined `sudo -u jarvis` steps run outside systemd hardening. ScopeGuard's report checks only immediate parents.
-- **Code at 87aaf21:** Still present. Citations shifted by about 3 lines: `HARDWARE_RUNBOOK.md:76` `chown -R jarvis:jarvis /srv/jarvis`, `:103` app chown, `:175-179,236,703` sudo -u jarvis. `:179` installs `/srv/jarvis/app/requirements.txt`, but no `01-CORE-ENGINE\requirements.txt` exists (only `capabilities/requirements.txt`). `security/scope_guard.py:282-297` still checks only `dirname(target)`. Memory notes a draft PR #1 with runbook fixes; I did not check whether it covers this.
-- **Blocked by:** Linux host (B4) for replacement/rename checks; outside reviewer (B3) for security/deployment review; frozen security/scope_guard.py for the ancestor-chain part.
-- **Options:** Fix (authorized E1 doc remedy): root-owned app tree, explicit writable dirs, fix the requirements path. Fix code: ancestor-chain check in enforcement_report. Defer to host stage. Close: no.
-- **Recommendation:** Do the runbook correction now (already authorized) and validate it on the first Linux host; leave the ScopeGuard code part for a security/* unfreeze. **Effort M.**
+- **Code at 87aaf21:** `HARDWARE_RUNBOOK.md:76,103,175-179,236,703` still shows broad ownership, unconfined `sudo -u jarvis` steps and a reference to the missing root `requirements.txt`. `security/scope_guard.py:282-297` checks only immediate parents. PR #1 at `370f8c5` already documents the root-owned app and ancestors, explicit writable paths and corrected dependency path (`HARDWARE_RUNBOOK.md:68-83,321-341`).
+- **Blocked by:** Aditya deferred PR #1 until a real Linux Gate B PASS. Javed's check is pending. The F-090 sequence also requires independent security/deployment review and Linux ownership, rename and runtime-write evidence (`FINDINGS.md:273`). Any ancestor-chain preflight change needs separate authorization for frozen `security/scope_guard.py`.
+- **Options:** Use the existing PR #1 runbook remedy after its hold clears. Consider an ancestor-chain preflight change as a separate protected-code proposal.
+- **Recommendation:** Keep F-090 OPEN and use PR #1 for the runbook correction. Review the full command sequence and retain the Linux checks before disposition. **Effort M.**
 
 ### F-094 — Confined sweep fails preflight because the workspace is read-only
 - **Summary:** The Stage 9b sweep unit allows writes only to `/srv/jarvis/data`, but shared preflight requires the workspace to be writable, so the sweep never publishes a heartbeat.
 - **Code at 87aaf21:** Still present. `HARDWARE_RUNBOOK.md:382-384` (`ReadWritePaths=/srv/jarvis/data`). `core/bootstrap.py:110,142-143` (citations moved from 107/130-131). `core/reconciliation_sweep.py:129-131` returns before sweep/heartbeat when preflight fails.
-- **Blocked by:** frozen core/bootstrap.py (if preflight gets a sweep profile); Linux host (B4) to validate; F-090/F-092 ordering (per DEC-09 note).
-- **Options:** Fix A: a sweep-specific preflight profile that does not require the workspace (bootstrap change). Fix B: give the sweep a dedicated workspace path (runbook only; Council said no widening). Defer behind F-090. Close: no.
-- **Recommendation:** Fix A (preflight profile) in the next bootstrap.py unfreeze, since it preserves confinement; validate on the host. **Effort M.**
+- **Blocked by:** The approved P1 design is held behind the F-090 review and commit sequence and F-092's real Linux Gate B PASS, independent security review and separate disposition (`FINDINGS.md:277`). PR #1 explicitly leaves F-094 unresolved (`370f8c5`, `HARDWARE_RUNBOOK.md:592-596`). Follow the approved P1 scope and preserve frozen modules.
+- **Options:** Wait for the F-090/F-092 sequence, then take the approved P1 design through its implementation and review gates. Preserve the sweep's confinement, existing write paths and preflight.
+- **Recommendation:** Keep F-094 OPEN as a deployment blocker. Follow the approved P1 path once the hold clears and validate the confined sweep and heartbeat on Linux. **Effort M.**
 
 ### F-101 — A crash can leave the ledger COMPLETE while audit shows UNKNOWN
 - **Summary:** MissionRunner marks the idempotency ledger complete before writing the audit OUTCOME, so a crash in between makes the two stores disagree, and nothing reports it.
-- **Code at 87aaf21:** Still present. `core/mission_runner.py:1425` `ledger.complete(` comes before `record_outcome` at `:1461`/`:1482` (cited 1417/1474). Grep finds no divergence reporter.
-- **Blocked by:** none for the authorized read-only reconciler (CP-10, a new module, reported in preflight). preflight wiring touches frozen core/bootstrap.py; reordering writes touches frozen core/mission_runner.py.
-- **Options:** Fix: read-only reconciler that lists ledger-COMPLETE/audit-UNKNOWN pairs. Fix deeper: write ordering or atomicity (frozen). Accept risk: UNKNOWN is the conservative reading. Defer.
-- **Recommendation:** Build the read-only CP-10 reconciler as a standalone tool first (no frozen file), and add the preflight wiring at the next bootstrap unfreeze. **Effort M.**
+- **Code at 87aaf21:** `core/mission_runner.py:1425-1430` writes the ledger before the audit outcome at `:1461,1482`. `FINDINGS.md:284` records the source-traced gap. CP-10 v5 already has a reviewed three-path reconciler proposal and Linux evidence (`COUNCIL-B56/RESULT.md:26-30`).
+- **Blocked by:** B56-4 requires a separate implementation decision on CP-10 v5's exact candidate and actual parent, followed by the required review and checks.
+- **Options:** Present the existing CP-10 v5 read-only preflight reporting proposal for that decision, or defer it. Reconciliation writes and retry authority remain outside its scope.
+- **Recommendation:** Use the existing CP-10 v5 proposal for the implementation decision. Keep F-101 OPEN pending that process. **Effort M.**
 
 ### F-104 — Child processes inherit the daemon environment
-- **Summary:** Codex and systemctl children get the full daemon environment (no explicit `env=`), which is a possible secret-leak path (not proven).
-- **Code at 87aaf21:** Still present. The citations are stale since a20f9a1: spawning now goes through `security/exec_verify.py` `ExecutableBinding.run()` (`subprocess.run([... /proc/self/fd/N], pass_fds=..., **kwargs)` with no env from callers) and `core/f108_output.py:26` Popen (no `env`). Also `core/f108_launcher.py:140` starts the worker with no `env`, and `f108_worker.py:72-75` adds variables to `os.environ`.
-- **Blocked by:** frozen security/exec_verify.py (the natural fix point). f108_*.py are not frozen.
-- **Options:** Fix: pass a minimal allowlisted env (PATH, LANG, HOME, plus the needed JARVIS_*) at the spawn boundary. Accept risk: no secrets live in jarvis.env today. Defer (CP-12 packet authorized).
-- **Recommendation:** Fix via the authorized CP-12 packet with an allowlisted env, and update the row's citations to the post-a20f9a1 spawn points. **Effort M.**
+- **Summary:** Recovery, health-probe and Codex child processes inherit their launching process's environment. This can expose credentials, but actual disclosure is unproved.
+- **Code at 87aaf21:** Recovery actions and probes omit `env` (`core/recovery_executor.py:159-166,217-224`), as does ordinary Codex dispatch (`core/codex_cli_dispatcher.py:239-255`). `ExecutableBinding.run()` already forwards keyword arguments (`security/exec_verify.py:101-106`). Managed Codex has its own `Popen` (`core/f108_output.py:23-28`). The separately managed launcher starts the worker with its inherited environment (`core/f108_launcher.py:139-143`), and the worker adds F-108 keys (`core/f108_worker.py:72-75`).
+- **Blocked by:** CP-12 r3 is an accepted six-path proposal and needs a separate implementation decision. Its scope excludes `security/exec_verify.py`. Target-host proof is outstanding for the service account's HOME and credentials, minimal-environment Codex operation, and practice-unit action, probe and polkit behavior (`COUNCIL-B55/RESULT.md:11-17`; `COUNCIL-B58/RESULT.md:25`).
+- **Options:** Use the reviewed target-host proof plan, then bring the exact CP-12 packet back for an implementation decision. Use an explicit minimal environment at the covered spawn sites and review needed keys individually. Track launcher-to-worker inheritance in its own scope.
+- **Recommendation:** Keep F-104 OPEN. Gather the host evidence and use the existing CP-12 packet for the separate implementation decision. **Effort M.**
 
 ### F-106 — Halt, autonomy and sweep state changes bypass the audit log
 - **Summary:** `trip()`, `set_level()` and the reconciliation sweep change safety state without writing audit rows.
@@ -168,52 +178,52 @@ Left out because they are not open: F-034 (ACCEPTED RISK), F-052 (ACKNOWLEDGED, 
 
 ### F-108 — `/route` wall time not bounded by the dispatcher timeout
 - **Summary:** In Windows stub evidence, a route call outlived the 3 s dispatcher timeout until killed at about 120 s, and late writes, grandchildren and orphans survived.
-- **Code at 87aaf21:** **The row is stale relative to the code.** Commit a20f9a1 (2026-10-09, "CP-13 + F-108 reconciled series v3s2, Council B24-1") added `core/f108_supervision.py` (route-parent deadline protocol, `ROUTE_OVERHEAD_SECONDS`), `f108_launcher.py` (process-group kill via `killpg`, `start_new_session=True`), `f108_worker.py` and `f108_output.py`, and `core/route_entrypoint.py:589` calls `supervise()`. The supervision docstring says requests "expire UNCERTAIN" until the separately supervised launcher service is installed, and the Windows Job-object adapter is still gated (`f108_launcher.py:5,134`). The row still says G0 design only, with no implementation authorized.
-- **Blocked by:** Linux host (B4) for real-tool and launcher evidence; B3 for review. Gate-blocked by F-114's test.
-- **Options:** Update the row to record a20f9a1 as a partial remedy (POSIX design implemented, launcher not installed). Keep OPEN until host evidence. Close: not yet.
-- **Recommendation:** Correct the register now (a record fix, no code change), then close only after Linux host evidence of bounded route time. **Effort S** (record) / **M** (host evidence).
+- **Code at 87aaf21:** `FINDINGS.md:291` is stale. `a20f9a1` added parent supervision and the separate launcher, worker and output modules. `core/route_entrypoint.py:589` imports `supervise()` and `:591` calls it. The parent deadline and separate launcher are in `core/f108_supervision.py:1-4,186-226`. The launcher refuses Windows (`core/f108_launcher.py:133-138`), and its production containment verifier always returns `False` (`:177-194`).
+- **Blocked by:** A reviewed production containment verifier tied to the target host's process lifecycle, a real Linux/systemd host (B4), independent review (B3) and separate operational and closure dispositions (`COUNCIL-B24/RULING.md:10-13,24-31`). F-114 remains a separate gate item addressed by PR #5.
+- **Options:** Correct the register to show the partial remedy. Seek review of the target-host verifier and collect real-tool evidence of bounded route time and descendant cleanup on timeout and refusal.
+- **Recommendation:** Keep F-108 OPEN. Record the partial remedy and require the reviewed verifier, target-host cleanup and timing evidence, and a separate disposition before closure. **Effort S** for the record and **M** for host evidence. Verifier work needs its own estimate.
 
 ### F-110 — A UTF-8 BOM hides a file from interpreter_trace
 - **Summary:** The taint scanner reads files as plain `utf-8`, so a BOM file fails to parse and is reported only as INFO "unparsed".
-- **Code at 87aaf21:** Still present. `tools/interpreter_trace.py:499` uses `encoding="utf-8"`, and `:501-502` returns INFO on `SyntaxError`/`UnicodeDecodeError`.
-- **Blocked by:** none (tools/ is not frozen); the row says "no scanner fix authorized", so it needs an owner OK.
-- **Options:** Fix: read with `utf-8-sig` and raise parse failures to HIGH (fail-closed). Accept risk (scanner evidence only). Close: no.
-- **Recommendation:** Fix. It is a one-line encoding change plus making unparsed files a failing finding, so the scanner fails closed. **Effort S.**
+- **Code at 87aaf21:** `tools/interpreter_trace.py:497-502` reads plain UTF-8 and reports syntax, decoding and I/O failures as INFO. The CLI exits 1 only for CRITICAL findings (`:588-613`). PR #10 at `776866f` adds a strict expected-failure BOM test (`tests/test_fable_periph_interpreter_trace.py:480-487`).
+- **Blocked by:** Owner authorization for a production scanner fix. PR #10's test coverage is approved and awaits Javed's check.
+- **Options:** Read source with `utf-8-sig`. Decide whether unreadable or unparseable inputs must fail the gate. If so, use an explicit nonzero exit rule for those scan failures. Update PR #10's BOM test expectation when the behavior is fixed.
+- **Recommendation:** Propose BOM support and an explicit nonzero exit for scan failures, with tests for the CLI contract. Reuse the coverage in PR #10. **Effort S.**
 
 ### F-111 — ObjectionLog jams after two failed appends
-- **Summary:** The checkpoint is fsynced before the SQLite transaction starts; after two such failures, every later objection is refused.
-- **Code at 87aaf21:** Still present. `core/objection.py:301` `_append_checkpoint` comes before `:302` `BEGIN IMMEDIATE`, and `:267` raises "multiple uncommitted checkpoints". ObjectionLog still has no production caller (F-002).
-- **Blocked by:** none (objection.py is not frozen or protected; see F-038); activation itself is gated by F-002.
-- **Options:** Fix: take `BEGIN IMMEDIATE` before writing the checkpoint, or reconcile orphan checkpoints on startup. Accept risk until activation. Defer to C-4 activation work.
-- **Recommendation:** Defer to the C-4 activation package, but list it as a required precondition. No live exposure while unwired. **Effort S-M.**
+- **Summary:** Two consecutive failures after the checkpoint write can cause later objection recordings to be refused. The evidence used injected failures at transaction start.
+- **Code at 87aaf21:** `core/objection.py:289-319` writes the checkpoint before `BEGIN IMMEDIATE` and the commit. `:255-268` refuses multiple uncommitted checkpoints. ObjectionLog has no production caller (F-002; `FINDINGS.md:294`). Approved PR #6 covers F-015 sub-claims 1 and 3. Aditya deferred sub-claim 2 to ObjectionLog wiring and requires it before production wiring.
+- **Blocked by:** F-002's separate activation decision. Before wiring, F-111 and F-015 sub-claim 2 need evidence and review of refusal and recovery authority, including whether the F-107 admission hold applies (`FINDINGS.md:294`).
+- **Options:** Starting the transaction before the checkpoint removes the transaction-start failure window. A crash or other failure before commit can still leave an orphan checkpoint. Review a durability and recovery design that handles that gap and preserves rollback detection.
+- **Recommendation:** Carry both preconditions into the C-4 wiring proposal. Demonstrate the single-orphan behavior after a process is killed following the checkpoint write, and the behavior after two consecutive post-checkpoint failures. Review refusal and recovery authority before wiring. **Effort S-M.**
 
 ### F-114 — `late_spawn` test reads two different clocks
 - **Summary:** The F-108 launcher test sets the admission deadline from the real clock and the launcher's fake clock separately, so a wall-clock step can make it fail falsely. It is gate-blocking.
-- **Code at 87aaf21:** Still present. In `tests/test_f108_proposal.py:244`, `admit(..., time.time() + 5)` uses the real clock, `:246` sets `clock = [time.time()]` separately, and `:267-268` advances only the fake clock. The accepted `TEST-LATE-SPAWN.patch` is not applied.
-- **Blocked by:** none for code (test-only). It needs the owner's per-commit OK plus Windows/Linux gate runs (B4 for the Linux gate).
-- **Options:** Fix: apply the accepted test-only patch (single clock sample). Accept: no (it is a failed gate). Close after the gates pass.
-- **Recommendation:** Apply the accepted patch on a branch/PR (test-only, already reviewed), then run both gates. It unblocks T2/T3. **Effort S.**
+- **Code at 87aaf21:** Admission and the launcher sample separate wall clocks (`tests/test_f108_proposal.py:244-248,267-268`). Approved PR #5 at `4d976b7` uses one test-owned clock (`:244-249`). Its PR record reports 28 passed and 1 skipped on the focused Windows run, and 1,661 passed and 19 skipped on the full WSL Linux run (`PR-BODY-f114.md:6-9`). The historical T2 failure remains recorded and its cause unproven (`FINDINGS.md:297`).
+- **Blocked by:** PR #5 awaits Javed's check. T2/T3 remain held pending their exact-tree gate evidence, independent review and separate disposition (`FINDINGS.md:297`).
+- **Options:** Use the existing test-only PR #5. Review and record its test results separately from the historical failed gate and any T2/T3 disposition.
+- **Recommendation:** Use PR #5 for the fix and keep the separate gate and disposition requirements. **Effort S.**
 
 ### F-117 — Service names folded for authorization but not for leases or claims
 - **Summary:** `svc`, `SVC` and `svc.service` count as one service for authorization but can hold separate guard leases and claims.
-- **Code at 87aaf21:** Still present. `core/recovery_authorization.py:132-136` `_norm` lowercases and strips `.service` (cited `:132`). `infrastructure/guards.py:95-100` keys on raw `service`. `persistent_guards.py:193` builds `recovery_claim:{service}:...` raw. `core/recovery_executor.py:78` regex ends in `$` with `.match()`, which accepts one trailing newline.
-- **Blocked by:** Linux host (B4) to confirm systemd alias/case behavior. recovery_authorization.py is ScopeGuard-protected; infrastructure/ is not frozen.
-- **Options:** Fix: normalize once at the step boundary (validate_step) and reject non-canonical names, and use `fullmatch`/`\Z`. Accept risk (pre-authorized list is root-set). Defer to host confirmation.
-- **Recommendation:** Fix by rejecting non-canonical service names up front (lowercase, no `.service` suffix, `fullmatch`). This also neutralizes F-124 without needing host data. **Effort M.**
+- **Code at 87aaf21:** Authorization lowercases, trims and strips `.service` (`core/recovery_authorization.py:132-137`). Leases and claims key on the raw service (`infrastructure/guards.py:95-102`; `infrastructure/persistent_guards.py:192-193`). The service validator uses `.match()` with a `$` anchor, which can accept a trailing newline (`core/recovery_executor.py:78,112`).
+- **Blocked by:** Linux host (B4) to verify systemd alias and case behavior. The `validate_step()` route touches frozen `core/mission_runner.py:455,507-515`. `core/recovery_authorization.py` is ScopeGuard-protected if a change there is needed.
+- **Options:** After confirming target-host name semantics, require canonical names for new steps at admission and use whole-string validation. Review how to handle existing durable claims, which F-124's exact-prefix scan also needs to cover. Defer until host confirmation and code authorization.
+- **Recommendation:** Confirm host behavior, then seek authorization for admission validation. Keep F-124's scan fix separate so existing claims are covered. **Effort M.**
 
 ### F-120 — Windows trailing-dot/space alias can slip past ScopeGuard
 - **Summary:** On Windows, `configs/services.yaml.` or `"services.yaml "` may not be matched against an absent protected name, while Windows resolves them to the same file.
-- **Code at 87aaf21:** Still present. `security/scope_guard.py` has no trailing dot/space normalization (grep finds none). `configs/services.yaml` is still listed at `:69`. Not re-probed by me.
+- **Code at 87aaf21:** ScopeGuard still lists `configs/services.yaml` at `security/scope_guard.py:69` and lacks trailing dot/space normalization. PR #10 at `776866f` adds Windows coverage, including strict expected failures for the absent-file aliases (`tests/test_fable_periph_scope_guard.py:97-110`). The approved PR changes tests only.
 - **Blocked by:** frozen security/scope_guard.py. Windows-only; the target is Ubuntu.
-- **Options:** Fix: on Windows, strip trailing dots/spaces per path component before comparing, or refuse such names. Accept risk (target is Linux; other boundaries apply). Close as N/A-for-target.
-- **Recommendation:** Accept risk / N/A for the Ubuntu target, recorded as Windows-dev-only. Revisit only if Windows deployment is ever planned. **Effort S** (record).
+- **Options:** Propose Windows path normalization or refusal of aliased names, using the PR #10 tests. Alternatively, propose accepting the Windows development risk for the Ubuntu deployment target.
+- **Recommendation:** Propose accepting the Windows development risk for the Ubuntu deployment target. Leave the finding open pending the owner's disposition. **Effort S** to record.
 
 ### F-121 — ScopeGuard does not protect `.git/config`
 - **Summary:** `.git/hooks/` is blocked, but `.git/config` (which can name hooks paths or fsmonitor commands that Git will execute) is not.
-- **Code at 87aaf21:** Still present. `security/scope_guard.py:103-108` patterns include `\.git/hooks/` only; no `.git/config`.
-- **Blocked by:** frozen security/scope_guard.py (+ protected_state_registry lockstep).
-- **Options:** Fix: add a `\.git/(config|hooks/)` pattern, or block all of `.git/`. Accept risk (no JARVIS write path to .git shown). Defer to the next security/* change.
-- **Recommendation:** Fix in the next security/* unfreeze, preferably blocking all of `.git/`. Cheap, and it closes a known code-execution vector class. **Effort S.**
+- **Code at 87aaf21:** `security/scope_guard.py:66-108` shows the exact paths and the `.git/hooks/` pattern with no `.git/config` coverage. PR #10 at `776866f` adds a strict expected-failure test (`tests/test_fable_periph_scope_guard.py:203-211`) and leaves the guard unchanged.
+- **Blocked by:** Frozen `security/scope_guard.py`. The registry lockstep test compares exact source paths with `FORBIDDEN_RELATIVE` (`tests/test_protected_state_registry.py:39-43`). A pattern-only edit needs no registry sync under that test.
+- **Options:** Add a `FORBIDDEN_PATTERNS` rule covering `.git/config` or propose a broader `.git/` rule. Update PR #10's expected failure when the behavior is fixed. Defer to the next authorized `security/*` change.
+- **Recommendation:** Propose protecting `.git/config` in the next authorized `security/*` change and reuse PR #10's test. **Effort S.**
 
 ### F-123 — Audit append and verify slow down as the log grows, under a lock
 - **Summary:** Each append and each `verify_chain()` reads the whole chain while holding the cross-process lock: about 6.7 s/append at 50k rows, and a writer can hit the 30 s lock timeout.
@@ -224,10 +234,10 @@ Left out because they are not open: F-034 (ACCEPTED RISK), F-052 (ACKNOWLEDGED, 
 
 ### F-124 — Case-insensitive LIKE cross-matches `SVC` and `svc` claims
 - **Summary:** The sweep's claim scan uses SQLite `LIKE`, which ignores ASCII case, so a sweep for one service can pick up and terminate another service's claim.
-- **Code at 87aaf21:** Still present. `infrastructure/persistent_guards.py:200-213` uses `LIKE ? ESCAPE` (escaping handles `%`/`_`, not case), and grep finds no `PRAGMA case_sensitive_like` or `GLOB` in core/ or infrastructure/.
+- **Code at 87aaf21:** The sweep finds services in stored claim payloads (`infrastructure/persistent_guards.py:507-529`) and scans each service's raw claim keys with case-insensitive `LIKE` (`:192-219,548-557`). The escaping handles SQL wildcards. Existing mixed-case claims stay in scope even if F-117 changes future admission (`FINDINGS.md:300,307`).
 - **Blocked by:** none (infrastructure/ is not frozen).
-- **Options:** Fix: add an exact prefix check in Python on returned rows, or use `substr(resource_key,1,n)=?`. Fix indirectly via F-117 canonical names. Accept risk (needs mixed-case pairs).
-- **Recommendation:** Fix with an exact-prefix filter on the returned rows. A two-line change in a non-frozen file with an easy regression test. **Effort S.**
+- **Options:** Require an exact prefix in the scan, either by filtering returned keys or by exact SQL prefix comparison. Cover claims already stored with mixed-case names.
+- **Recommendation:** Add an exact-prefix filter to the scan and verify it against existing mixed-case durable claims. **Effort S.**
 
 ---
 
@@ -236,33 +246,33 @@ Left out because they are not open: F-034 (ACCEPTED RISK), F-052 (ACKNOWLEDGED, 
 | ID | Recommendation | Blocked by | Effort |
 |---|---|---|---|
 | F-019 | Fix (freeze collections in `__post_init__`) | none (needs owner OK; F4 said no change) | S |
-| F-020 | Defer with F-049 | frozen autonomy.py; B3 | L |
+| F-020 | Defer with F-049 under selected controller design | B3 review hold; frozen autonomy.py | L |
 | F-021 | Accept risk + doc note | frozen bootstrap.py if code | S |
 | F-022 | Defer to next bootstrap unfreeze | frozen bootstrap.py | S |
 | F-023 | Accept risk (single writer) | frozen audit_log.py | S |
 | F-024 | Partial fix (identity.py), accept mission_id part | identity.py protected; frozen mission_runner.py | S |
-| F-025 | Fix + trim resolved sub-claim | none | S |
-| F-026 | Defer to outside reviewer; re-scope to B-2/C-4 | B3 | M |
+| F-025 | Fix sanitizer, preserve `allowed=`, mark empty default resolved | none | S |
+| F-026 | Defer to outside review and retain B-2, C-4, A5 and the naming scope question | B3 | M |
 | F-027 | Disclosure-only fix | none | S |
-| F-028 | Small fix (try/finally + warning), then close | none | S |
+| F-028 | Improve cleanup and disclosure, keep open pending disposition of direct task creation | Owner disposition for closure | S |
 | F-035 | Classification design (likely EXEMPT with rationale) | frozen security/* | M |
 | F-038 | Fix (add 3 modules to protected lists) | frozen security/* | S |
-| F-046 | Keep OPEN; host validation (repo work done) | B4 | M |
-| F-049 | Defer as A5-activation precondition | frozen autonomy.py; B3 | L |
-| F-050 | Narrow fix: reject `service` on consume path | none (full fix: campaign_state.py frozen) | S |
+| F-046 | Keep OPEN as environment-limited, repository remedy complete | B4; separate gates; F-093/F-094 for end-to-end validation | M |
+| F-049 | Carry the selected controller design as an A5 activation precondition | B3 review hold; frozen-file authorization | L |
+| F-050 | Defer consume-path safeguard with controller design | B3 review hold; frozen-file authorization if needed | S |
 | F-076 | Accept risk + constants-equal test | none | S |
-| F-090 | Runbook correction now; validate on host | B4 + B3; scope_guard.py frozen for code part | M |
-| F-094 | Sweep preflight profile at next bootstrap unfreeze | frozen bootstrap.py; B4 | M |
-| F-101 | Standalone read-only reconciler first | none (preflight wiring: bootstrap.py frozen) | M |
-| F-104 | Fix via CP-12 (allowlisted child env); fix citations | frozen security/exec_verify.py | M |
+| F-090 | Use existing PR #1 and keep OPEN | Real Linux Gate B PASS, Javed's check, security/deployment review | M |
+| F-094 | Keep OPEN and follow approved P1 design when released | F-090 review and commit, F-092 Gate B and review/disposition, B4 | M |
+| F-101 | Use reviewed CP-10 v5 proposal | Separate decision on exact candidate and parent | M |
+| F-104 | Use CP-12 r3 with per-key review | Target-host proofs and separate implementation decision | M |
 | F-106 | Defer to CP-31 design | frozen safety.py, autonomy.py | M |
-| F-108 | Correct register (a20f9a1 partial remedy); close after host evidence | B4, B3; F-114 | S / M |
-| F-110 | Fix (utf-8-sig + fail-closed on unparsed) | none (needs owner OK) | S |
-| F-111 | Defer to C-4 activation as precondition | none (activation: F-002) | S-M |
-| F-114 | Apply accepted test-only patch; run gates | none (owner per-commit OK; B4 for Linux gate) | S |
-| F-117 | Fix: reject non-canonical service names up front | B4 to confirm; recovery_authorization.py protected | M |
-| F-120 | Accept / N/A for Ubuntu target (Windows-only) | frozen scope_guard.py | S |
-| F-121 | Fix at next security/* unfreeze (block `.git/`) | frozen scope_guard.py | S |
+| F-108 | Record partial remedy, keep OPEN through host proof and separate disposition | Reviewed verifier, B4, B3; PR #5 addresses F-114 | S / M for record and host evidence |
+| F-110 | Propose BOM support and explicit failing exit on scan errors; reuse PR #10 coverage | Owner authorization for production fix | S |
+| F-111 | Carry F-111 and F-015 sub-claim 2 into C-4 wiring | Evidence, authority review and F-002 activation decision | S-M |
+| F-114 | Use approved test-only PR #5; track T2/T3 separately | Javed's check; separate T2/T3 gates and disposition | S |
+| F-117 | Confirm host name semantics, then propose admission validation | B4; frozen mission_runner.py for `validate_step()` | M |
+| F-120 | Propose accepting Windows development risk for Ubuntu target; PR #10 covers it | Owner disposition; frozen scope_guard.py if code changes | S |
+| F-121 | Propose a `.git/config` pattern using PR #10 coverage | Frozen scope_guard.py | S |
 | F-123 | Defer pending host benchmark; then reopen audit_log.py | frozen audit_log.py; B4 | L |
-| F-124 | Fix: exact-prefix filter on scan results | none | S |
-| F-134 | DECIDED (owner, 2026-11-28: Medium, handled with F-132); only on PR #3, not master | — | — |
+| F-124 | Apply an exact-prefix filter to scans of stored claims | none | S |
+| F-134 | Owner ruling: Medium, handle with F-132. PR #12 records it on top of PR #3. Outside the 30 | Javed's check | — |
