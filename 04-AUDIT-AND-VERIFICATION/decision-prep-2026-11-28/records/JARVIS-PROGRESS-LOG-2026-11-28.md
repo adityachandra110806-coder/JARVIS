@@ -536,3 +536,20 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - codex W-fix-small-items-r1: RUNNER: DONE exit=0 :: RESULT: DONE
 - runner 2 (f129,f019,f025,f027,f124,f028,f110) running; PRs #21, #22 pushed. master 87aaf21
 - No merges.
+
+## 2026-11-28 23:10 LOGBOOK pass
+- codex R-f127-fix-r1: RUNNER: DONE exit=0 :: VERDICT: FAIL
+- codex COUNCIL-batchK-small-items-r1: running
+- f129 linux: 1663 passed, 19 skipped, 21 deselected in 140.15s (0:02:20) | windows: 
+- PR #23 (F-125) pushed. master 87aaf21
+- No merges.
+
+## Council rulings recorded 2026-11-28 night (COUNCIL-batchK-small-items-r1). Ruled by: Council (delegated by Aditya, G-3). Second-person check: pending (Javed). Aditya may overrule. Full text: followups\wave1-2026-11-28\RULING-COUNCIL-batchK-small-items-r1.md
+- **A2: EDIT** with a separate disposition per commit (0927faa, 572f4aa, b1e3b9d, b7eebc8, ddc6b30) and for the overnight audit (see full text).
+- **F6: EDIT option 1.** Retire CLAUDE.md v4, C4 v2 and R123 v4 from the backlog (artifacts kept); revive D1D2 + executor-docs v6 together in ONE PR, with a narrow A3-freeze exception for comments/docstrings in 01-CORE-ENGINE/core/executor.py (also covers the F-112 executor-passage correction).
+- **H2: APPROVE option 1**, keep the repo private; any release only as a separately approved reviewed snapshot in a separate repo.
+- **H4: DEFER**, no .gitattributes now; reopen if Javed's clone shows a line-ending-only change in HANDOVER.md.
+- **I2: EDIT option 1**, the letter is still needed: update the redraft for the original package sender; Aditya sends it after confirming the recipient.
+- **I4: EDIT option 2.** Verified exports plus conditional removal of empty directory trees at 20 exact Windows paths; both proof distros stay registered; ZERO WSL unregisters. **Destructive execution waits for Aditya's next message after he sees this ruling** (stricter than the G-3 amendment; Claude follows the stricter rule).
+- **C2: DEFER option 1**, F-131 stays OPEN code-read-only via PR #3 (proposed Medium); r4b stays undispatched; reopen before any non-dev use of local_dispatcher.
+
