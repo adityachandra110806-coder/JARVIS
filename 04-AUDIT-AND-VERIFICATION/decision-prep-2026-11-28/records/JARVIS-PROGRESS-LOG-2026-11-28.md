@@ -313,3 +313,11 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - **B3-a: APPROVE.** Claude refreshes F-107 evidence at 87aaf21: apply only the hash-pinned D1 r2 patch (SHA-256 f0942f4c...5167, 01-CORE-ENGINE prefix) in isolated scratch worktrees, run full hermetic suites patched and unpatched on Windows and Linux, refresh the caller census. Never committed, pushed or PR'd. Evidence is labelled non-independent and submitted for independent verification.
 - **B3-b: EDIT.** Build a new internal bundle for Javed (unpatched audit_log.py, f108_launcher.py, test_f108_proposal.py, test_h0.py, refreshed census, B3-a evidence; bootstrap/route_entrypoint/mission_runner listed by pinned path and hash), a new manifest and SHA256SUMS; the original 38-file archive is preserved.
 
+
+## 2026-11-28 14:51 LOGBOOK pass
+- codex COUNCIL-batchE-g1-g6-r1: running
+- codex R-f132-model5-design-r1: running
+- F-016 fix tests: linux 1664 passed, 19 skipped, 21 deselected, 2 warnings in 173.55s (0:02:53); windows .......................................................... [  8%]
+- Claude: Council batch D recorded (6 rulings); B1 brief annexes A-D added; Claude agent running F-107 scratch evidence + Javed bundle (B3-a/B3-b). PRs #16 and #17 exist (F8, stale rows); #16 ruled APPROVE.
+- master: 87aaf21
+- No merges.

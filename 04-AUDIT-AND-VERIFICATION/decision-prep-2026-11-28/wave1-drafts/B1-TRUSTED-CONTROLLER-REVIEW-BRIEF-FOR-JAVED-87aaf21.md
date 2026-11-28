@@ -242,3 +242,32 @@ If polkit, GDBus or cgroup internals are new to Javed, add 3-5 days. **INSUFFICI
 8. A statement that nothing was implemented, run, installed or shared externally.
 
 The verdict then goes to Aditya for a recorded owner decision. It does not unlock implementation by itself, and F-020/F-049 stay OPEN until that decision is made.
+
+---
+## Annexes added 2026-11-28 per Council ruling COUNCIL-batchD-javed-review-inputs-r1 (G-3)
+
+### Annex A: disposition format (B1-b)
+Report ONE factual verdict and ONE SS183 disposition:
+| Your factual verdict | SS183 disposition |
+|---|---|
+| NO MATERIAL BLOCKER IDENTIFIED | (a) if the integrated design is supportable; (b) if only a bounded design is supportable and Aditya explicitly accepts its residual risks |
+| CORRECTIONS REQUIRED | (b) only if the bounded design meets that standard on its own; (c) if a named correction needs architectural change; otherwise HOLD pending the corrections |
+| FUNDAMENTAL DESIGN ISSUE | (c), naming the blocked security property and the architectural change needed |
+| INSUFFICIENT EVIDENCE | HOLD pending named evidence; (c) only if a separate architectural blocker warrants it |
+State the basis and the evidence that would change the disposition. Experiment proposals stay unexecuted.
+
+### Annex B: F-102 interface question (B1-c)
+Read-only question: do the Trusted Controller's security claims depend on authenticated `/route` Tier-3 consent (F-102, High: the approval channel accepts a caller-asserted approval; `core/route_entrypoint.py` approval path), and does the proposed boundary cover that consent? Record the dependency and any limit it puts on the controller's claim. If it materially undermines the claim, it affects the B1 disposition. The full F-102 assessment stays under DEC-45.
+
+### Annex C: ASTRA attachment pin (B1-d)
+Authoritative historical attachment: `ASTRA-F020-F049-INDEPENDENT-SECURITY-ASSESSMENT.md` blob at commit **cf556b8**, 70,299 bytes. Use the 87aaf21 copy only for current paths. Address ASTRA-03 and ASTRA-10 explicitly (SS190 requests).
+| Copy | Bytes | SHA-256 |
+|---|---:|---|
+| Historical cf556b8 blob (= LF-normalised A2 copy) | 70,299 | 93d0ac016067af6d1187ac552e16e929790348ca1d4c8e3d05871e6751731aab |
+| A2 copy on disk (CRLF) | 70,777 | 901663424c01c44d7f66f1d57cc5ecb0f718777fbb6d9da49dec718efa870a5d |
+| 87aaf21 committed blob | 70,385 | bf11448c0083b0b2e04ff4d0f6ed90ad267339e6cc88146377adffdf11bbb0e8 |
+| 87aaf21 checkout on disk | 70,863 | b4846d8a9a353f73db9a32f6322de31643d6fa7046bdaf72bbd3d5a7d9ba2f45 |
+The 87aaf21 copy differs from the historical one only in line endings and the HANDOVER.md/FINDINGS.md links changed in 7f122ca.
+
+### Annex D: commissioning and recusal (B1-a)
+Before the formal review: Aditya records the SS183 substitution (Javed as the commissioned human reviewer) and its bounds. You accept, record your relevant expertise (Linux/systemd, polkit/GDBus, transactional concurrency), and disclose any role in designing or drafting the reviewed work. You deliver the verdict to Aditya; Aditya decides adoption, with "Second-person check: recused (Javed, report author)".
