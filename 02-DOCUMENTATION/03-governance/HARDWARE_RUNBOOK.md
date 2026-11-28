@@ -1250,8 +1250,8 @@ sudo systemctl stop jarvis.service || stop_rc=$?
 [ "$journal_rc" -eq 0 ] || fail "journal evidence capture failed"
 [ "$stop_rc" -eq 0 ] || fail "systemctl stop failed"
 [ "$start_rc" -ne 0 ] || fail "systemctl start unexpectedly succeeded"
-# The HALT marker and an exact start-pre exit status 3 must share one invocation.
-python3 - /tmp/jarvis-test1-journal.json <<'PY' || fail "no status-3 start-pre exit tied to the HALT marker"
+# The HALT marker and an ExecStartPre normal exit with status 3 must share one invocation.
+python3 - /tmp/jarvis-test1-journal.json <<'PY' || fail "no status-3 ExecStartPre exit tied to the HALT marker"
 import json, sys
 marker, exits = set(), set()
 for line in open(sys.argv[1], encoding="utf-8"):
@@ -1259,7 +1259,8 @@ for line in open(sys.argv[1], encoding="utf-8"):
     msg = e.get("MESSAGE")
     if isinstance(msg, str) and "JARVIS-HALT-REFUSAL" in msg and e.get("_SYSTEMD_INVOCATION_ID"):
         marker.add(e["_SYSTEMD_INVOCATION_ID"])
-    if e.get("EXIT_STATUS") == "3" and e.get("COMMAND") == "start-pre" and e.get("INVOCATION_ID"):
+    if (e.get("EXIT_CODE") == "exited" and e.get("EXIT_STATUS") == "3"
+            and e.get("COMMAND") == "ExecStartPre" and e.get("INVOCATION_ID")):
         exits.add(e["INVOCATION_ID"])
 sys.exit(0 if marker & exits else 1)
 PY
@@ -1277,7 +1278,8 @@ echo "PASS: test 1"
 
 The block itself asserts the refusal evidence for this attempt only: after
 the recorded journal cursor, a `JARVIS-HALT-REFUSAL` line and a manager entry
-with `EXIT_STATUS=3` and `COMMAND=start-pre` for the same invocation ID. It
+with `EXIT_CODE=exited`, `EXIT_STATUS=3` and `COMMAND=ExecStartPre` for the
+same invocation ID (a normal exit with status 3, not signal 3). It
 then asserts a successful, empty job query, `ActiveState=inactive`,
 `SubState=dead`, and HALT still present, and prints `PASS: test 1`. Keep the
 two `/tmp/jarvis-test1-*` captures with the validation record and record
@@ -1293,7 +1295,8 @@ After the reboot, before anything else, require: the marker and all three
 drop-ins present; `sudo journalctl -b -u jarvis.service --no-pager` shows no
 `Started` entry for the current boot; `ActiveState=inactive` for the daemon,
 sweep and timer. For the audit check, record the audit row count and chain tip
-after writing the test records and before the reboot, then compare both after
+after writing the test records and before the reboot (the row count must be
+positive: `verify_chain()` reports an empty chain as intact), then compare both after
 the reboot and require `intact: True` in the verification result. Don't rely
 on the exit code of `core.bootstrap status`: it returns 0 even when it reports
 a broken chain. Leaving this state requires the explicit, separately approved
