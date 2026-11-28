@@ -262,3 +262,18 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - **B13: DEFER option 3**, master audit parked after J6 until A2 rules and the Evidence-to-Certification spec is supplied or restated.
 - **B8: DEFER option 1**, H0 certification frozen, T-1 blocked; rev6 v3 recorded as the historical working baseline (ratified 10-04) together with the current blocked status.
 - **B9: DEFER option 1**, A5 inactive; taxonomy wiring, planner-outcome mapping, M8 and the run_python tier dispute reserved; the return trigger is a bounded activation proposal.
+
+## 2026-11-28 14:36 LOGBOOK
+- Council batch A + B rulings recorded (10 items; B1/B7 reconciled with the B3 amendment). PRs #14 and #15 recorded APPROVE (Council) + ready.
+- C1 review FAIL, so fix worker W-fix-c1-draft-r1 dispatched. F8 (b92b5a5) and stale-rows (f5d015c) committed, reviews dispatched. F-016 fix implementation W-f016-fix-impl-r1 dispatched (branch fix/f016-campaign-state-schema-txn, stacked on PR #13). G1-G6 cross-check dispatched. Claude agent: B1 brief refresh for Javed.
+- Lesson: run.log is UTF-16 (PowerShell *> redirect); status checks must use Get-Content, not a raw byte decode (a false 'stalled' cost ~17 min).
+
+## 2026-11-28 14:37 LOGBOOK pass
+- codex R-f8-retrospective-r1: running
+- codex R-findings-stale-rows-r1: running
+- codex W-f016-fix-impl-r1: running
+- codex W-fix-c1-draft-r1: running
+- codex R-xcheck-g1-g6-sheet-r1: running
+- local branches with commits but no upstream (awaiting review): f8-retro(no upstream), stale-rows(no upstream)
+- master: 87aaf21
+- Claude agent B1 brief refresh running. No merges.
