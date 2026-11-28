@@ -2,7 +2,8 @@
 for paths that had none (F-011 file-content tracking, one-hop indirect
 propagation, yaml import verification, main() exit contract, sink matching
 boundaries), plus xfail(strict=True) pins for taint paths that SHOULD be
-reported and are not (FINDING-CANDIDATE A3-FC-3; BOM case is F-110).
+reported and are not (was FINDING-CANDIDATE A3-FC-3, now linked in the
+register to F-011 and F-070; the BOM case is F-110).
 
 PROPOSAL tests: new file only; no product code changed. Same fixture style as
 tests/test_steps_2_5.py (real files in a temp dir, scanned by the real tool).
@@ -351,7 +352,7 @@ def test_main_json_is_machine_readable(tmp_path, capsys):
 
 # ------------------------------------- A3-FC-3: missed taint paths (xfail)
 
-_FC3 = "A3-FC-3 FINDING-CANDIDATE (undisclosed tracer false negative): "
+_FC3 = "A3-FC-3 tracer false negative (register: linked to F-011/F-070): "
 
 _MISSED = [
     pytest.param("""

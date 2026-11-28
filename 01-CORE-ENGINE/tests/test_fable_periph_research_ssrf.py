@@ -38,6 +38,13 @@ def fake_dns(monkeypatch):
         return [_answer(host, port)]
 
     monkeypatch.setattr(research.socket, "getaddrinfo", resolve)
+    # Resolve synchronously in the calling thread: no resolver worker, no real
+    # deadline wait and no process-wide resolver-cap state, so a slow host
+    # cannot turn a policy rejection into a timeout and no worker can outlive
+    # this fixture. The bounded resolver itself is covered by
+    # tests/test_f113_deadline.py.
+    monkeypatch.setattr(research, "_bounded_getaddrinfo",
+                        lambda host, port, budget: resolve(host, port, type=socket.SOCK_STREAM))
     monkeypatch.setattr(research.socket, "socket",
                         lambda *a, **k: pytest.fail("no socket may be created"))
     return lookups
@@ -124,10 +131,11 @@ def test_public_addresses_are_allowed(address):
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "A3-FC-5 FINDING-CANDIDATE (Low; impact INFERRED): deprecated IPv6 "
-    "site-local fec0::/10 (RFC 3879) reports is_global=True / is_private=False "
-    "on Python 3.12.10, so _is_blocked_ip() lets it through; same class as the "
-    "documented F-040 Python-classification limitation"))
+    "A3-FC-5 (recorded under F-040, which Council closed with no blocklist "
+    "change; this pin is not a policy decision): deprecated IPv6 site-local "
+    "fec0::/10 (RFC 3879) reports is_global=True / is_private=False on "
+    "Python 3.12.10, so _is_blocked_ip() lets it through. It XPASSes only if "
+    "a future, separately decided policy blocks fec0::/10"))
 def test_deprecated_site_local_ipv6_is_blocked():
     assert research._is_blocked_ip(ipaddress.ip_address("fec0::1")) is True
 

@@ -8,7 +8,8 @@ tests/test_h0.py and tests/test_path_containment.py.
 Two Windows-only cases are kept as xfail(strict=True): on NTFS, a trailing
 dot/space or a `::$DATA` stream suffix names the *same* file, but for a
 governance path that does not exist yet `realpath()` leaves the suffix in
-place, so the membership comparison misses it (FINDING-CANDIDATE A3-FC-1).
+place, so the membership comparison misses it (was FINDING-CANDIDATE
+A3-FC-1, now registered as F-120; the `.git/config` case is F-121).
 """
 import os
 import sys
@@ -90,7 +91,7 @@ def test_windows_ntfs_aliases_of_existing_entry_are_blocked(repo, suffix):
 @pytest.mark.parametrize("suffix", [".", " ", "::$DATA"],
                          ids=["dot", "space", "data-stream"])
 @pytest.mark.xfail(strict=True, reason=(
-    "A3-FC-1 FINDING-CANDIDATE: for an ABSENT governance path, realpath() keeps "
+    "F-120 (registered OPEN candidate; was A3-FC-1): for an ABSENT governance path, realpath() keeps "
     "the NTFS alias suffix, so check_path() allows e.g. 'configs/services.yaml.' "
     "although writing it creates configs/services.yaml (Windows dev host only)"))
 def test_windows_ntfs_alias_of_absent_entry_is_blocked(repo, suffix):
@@ -190,10 +191,10 @@ def test_patterns_are_case_insensitive_and_match_anywhere_in_the_relative_path(r
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "A3-FC-2 FINDING-CANDIDATE: .git/hooks/ is pattern-protected because hooks "
-    "execute on commit, but .git/config is not, and core.hooksPath / "
-    "core.fsmonitor in it redirect git to execute an arbitrary in-workspace "
-    "program on the next git command"))
+    "F-121 (registered OPEN candidate; was A3-FC-2): .git/hooks/ is "
+    "pattern-protected because hooks execute on commit, but .git/config is "
+    "not; its core.hooksPath / core.fsmonitor settings can select a program "
+    "that a later git operation using that facility executes"))
 def test_git_config_is_protected_like_git_hooks(repo):
     g = ScopeGuard(str(repo))
     with pytest.raises(ScopeViolation):

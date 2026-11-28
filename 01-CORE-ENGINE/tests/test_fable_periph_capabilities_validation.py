@@ -3,7 +3,7 @@ scheduling.py length/type/format gates (exact boundaries, OS never reached on
 rejection), task_exists() error classification, documents._pdf_escape()
 literal-string breakout, ProductMemory forget/all_for scoping, and one
 LocalDispatcher error-contract gap kept as xfail(strict=True)
-(FINDING-CANDIDATE A3-FC-4).
+(was FINDING-CANDIDATE A3-FC-4; now registered as F-122).
 
 PROPOSAL tests: new file only; no product code changed. No wall clock: the
 scheduling module's datetime is replaced by a fixed clock, and
@@ -158,9 +158,13 @@ def _unescaped_parens(s):
 def test_pdf_text_cannot_break_out_of_its_literal_string(payload):
     pdf = generate_pdf("t", [payload]).decode("latin-1")
     line = [ln for ln in pdf.splitlines() if ln.startswith("BT /F1 11 Tf")][0]
+    assert line.endswith(") Tj ET")
     inner = line[line.index("(") + 1:line.rindex(")")]
     assert _unescaped_parens(inner) == 0, line
-    assert line.endswith(") Tj ET")
+    # The closing delimiter itself must be unescaped: an odd run of trailing
+    # backslashes in `inner` would escape the final ")" and break out.
+    trailing = len(inner) - len(inner.rstrip("\\"))
+    assert trailing % 2 == 0, line
 
 
 # ------------------------------------------------------------- product memory
@@ -214,7 +218,7 @@ def dispatcher(tmp_path):
 @pytest.mark.skipif(os.name != "nt", reason="Windows device-name syntax")
 @pytest.mark.parametrize("path", ["AUX:", "sub/AUX:"])
 @pytest.mark.xfail(strict=True, raises=OSError, reason=(
-    "A3-FC-4 FINDING-CANDIDATE: write_file's pre-existing-destination stat "
+    "F-122 (registered OPEN candidate; was A3-FC-4): write_file's pre-existing-destination stat "
     "(local_dispatcher.py:839-842) catches only FileNotFoundError, so other "
     "OSErrors (here WinError 123 for 'AUX:') leak raw instead of "
     "LocalDispatchError, against the module's error contract"))
@@ -230,22 +234,33 @@ def test_other_file_actions_wrap_the_same_os_error(dispatcher, action):
         dispatcher({"action": action, "args": {"path": "AUX:"}})
 
 
-def test_write_file_refuses_a_path_through_an_existing_regular_file(dispatcher):
-    # "plain.txt/child.txt" cannot be created; whatever the platform's errno,
-    # the dispatcher must answer with its own error type and leave plain.txt.
+def _write_through_regular_file(dispatcher):
+    """Try to write "plain.txt/child.txt" through an existing regular file.
+    Returns (exception or None, plain.txt content afterwards)."""
     plain = os.path.join(dispatcher.workdir, "plain.txt")
     with open(plain, "w") as f:
         f.write("keep")
+    error = None
     try:
         dispatcher({"action": "write_file",
                     "args": {"path": "plain.txt/child.txt", "content": "x"}})
-    except LocalDispatchError:
-        pass
-    except OSError as exc:  # pragma: no cover - platform-dependent leak
-        if sys.platform == "win32":
-            raise
-        pytest.xfail(f"A3-FC-4 (POSIX variant, INFERRED): raw {type(exc).__name__} leaked")
-    else:
-        pytest.fail("write through a regular file unexpectedly succeeded")
+    except (LocalDispatchError, OSError) as exc:
+        error = exc
     with open(plain) as f:
-        assert f.read() == "keep"
+        return error, f.read()
+
+
+def test_write_file_through_a_regular_file_fails_and_keeps_the_file(dispatcher):
+    # Asserted on every platform, independent of which error type is raised.
+    error, content = _write_through_regular_file(dispatcher)
+    assert error is not None, "write through a regular file unexpectedly succeeded"
+    assert content == "keep"
+
+
+@pytest.mark.xfail(sys.platform != "win32", strict=True, reason=(
+    "F-122 POSIX variant (unverified in the register): the stat pre-check "
+    "(local_dispatcher.py:839-842) catches only FileNotFoundError, so a raw "
+    "NotADirectoryError escapes instead of LocalDispatchError"))
+def test_write_file_through_a_regular_file_raises_the_dispatcher_error(dispatcher):
+    error, _ = _write_through_regular_file(dispatcher)
+    assert isinstance(error, LocalDispatchError), repr(error)
