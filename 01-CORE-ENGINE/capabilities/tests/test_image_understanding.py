@@ -45,6 +45,27 @@ def test_dominant_colors_includes_background(tmp_path):
     assert top[0][0] == (255, 255, 255)  # white background dominates by area
 
 
+def test_dominant_colors_rejects_oversized_image_before_conversion():
+    class OversizedImage:
+        size = (10_001, 5_000)
+
+        def convert(self, mode):
+            pytest.fail("oversized image reached RGB conversion")
+
+    with pytest.raises(ImageUnderstandingError, match="exceeds max_pixels=50000000"):
+        dominant_colors(OversizedImage())
+
+
+def test_dominant_colors_preserves_counts_and_first_seen_order_for_ties():
+    with Image.new("L", (5, 1)) as img:
+        img.putdata([200, 100, 0, 100, 100])
+        assert dominant_colors(img) == [
+            ((100, 100, 100), 3),
+            ((200, 200, 200), 1),
+            ((0, 0, 0), 1),
+        ]
+
+
 def test_describe_image_end_to_end(tmp_path):
     path = str(tmp_path / "test.png")
     synthesize_test_image(path)
