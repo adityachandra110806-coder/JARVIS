@@ -551,7 +551,7 @@ def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, 
 
 _SCAN_EXCLUDED_DIRS = {
     ".git", "__pycache__", "node_modules", ".venv", "venv", "build", "dist",
-    ".worktrees", ".claude", "03-WORKSPACE-AND-SCRATCH", "05-BACKUP-ARCHIVES",
+    ".worktrees", "03-WORKSPACE-AND-SCRATCH", "05-BACKUP-ARCHIVES",
 }
 _DATED_SCRATCH_DIR = re.compile(r"\..+_20[0-9]{6}(?:_|$)")
 
@@ -569,6 +569,9 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
             d for d in dirnames
             if d not in _SCAN_EXCLUDED_DIRS
             and not (dirpath == root and _DATED_SCRATCH_DIR.match(d))
+            # .claude/hooks hold active guard scripts and must stay in scope;
+            # only .claude/worktrees (agent scratch checkouts) is pruned.
+            and not (d == "worktrees" and os.path.basename(dirpath) == ".claude")
         ]
         if skip_tests and "tests" in os.path.normpath(dirpath).split(os.sep):
             dirnames.clear()

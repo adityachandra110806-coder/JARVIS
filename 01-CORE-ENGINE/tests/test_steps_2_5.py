@@ -290,7 +290,9 @@ def test_repo_scan_skips_tests_and_sorts_by_severity(tmp):
 
 def test_repo_scan_prunes_stale_copies_but_honors_explicit_root(tmp_path):
     source = 'def read(path):\n    open(path)\n'
-    production = {"app/attest_signing.py", "app/archive_20260911/module.py"}
+    # .claude/hooks hold active guard scripts and stay in scope (review R-f127-fix-r1).
+    production = {"app/attest_signing.py", "app/archive_20260911/module.py",
+                  ".claude/hooks/guard_commands.py"}
     tests = {"app/test_read.py", "app/read_test.py", "app/tests/helpers.py"}
     copies = {".worktrees/branch", ".claude/worktrees/branch", ".review_20260911_baseline",
               "03-WORKSPACE-AND-SCRATCH/copy", "05-BACKUP-ARCHIVES/copy"}
