@@ -180,3 +180,9 @@ Auto snapshot every 5 min by D:\jarvis-work\scripts\Log-Progress-5min.ps1 (separ
 - codex R-b6-killswitch-reopen-scope-r1: running
 - codex W-fix-session2-sheet-r1: still running (its run.log has no line breaks)
 - master 87aaf21. Claude gave Aditya the full status list. No merges, no decisions.
+
+## G-3 ✅ DECIDED 2026-11-28: Council decides (amends A1 point 4 and A3 point 5; earlier text left unedited)
+Aditya (chat, 2026-11-28): "I want you to use council. ChatGPT council. And take its decision as rulings." Scope answers: **everything still pending** (including unfreezing code, activation, hiring, deletions); recorded as "Ruled by: Council (delegated by Aditya, 2026-11-28). Second-person check: pending (Javed)"; Javed still reviews and merges; Aditya can overrule any ruling; decisions Aditya already made today stand and are not re-ruled.
+How it works: Council = a separate read-only Codex session (gpt-6.2-sol), key COUNCIL-<item>-rN, never the worker or reviewer of the same item. Input: checked sheet/pack + evidence + options. Output: RULING + reasons, conditions, dissent. Claude records rulings verbatim and reports each one to Aditya.
+Kept limits: Council never merges or pushes; master is never touched; money, accounts, the server and physical drives still need Aditya's hands; irreversible actions (deleting data, unregistering distros) wait for Aditya's next message after the ruling is shown to him.
+**Decided by: Aditya (owner), 2026-11-28. Second-person check: pending (Javed).**
