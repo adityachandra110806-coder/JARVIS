@@ -320,6 +320,10 @@ def test_a1_framing_and_exact_byte_accounting(headers, body, expected, parsed, e
         if expected == 0:
             assert record.read_apis == []
         else:
+            # Positive cases must drain through read1 only: an extra read(),
+            # readline() or readinto() on the body would bypass byte accounting.
+            assert record.read_apis
+            assert set(record.read_apis) == {"read1"}
             assert all(0 < size <= 4096 for size in record.sizes)
 
 
