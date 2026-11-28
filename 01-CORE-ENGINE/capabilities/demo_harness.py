@@ -69,6 +69,7 @@ def build_throwaway_runtime(root: str) -> Runtime:
     os.environ["JARVIS_AUTONOMY_DB"] = os.path.join(data, "jarvis_safety.db")
     os.environ["JARVIS_AUDIT_DB"] = os.path.join(data, "jarvis_audit.db")
     os.environ["JARVIS_AUTORECOVER_SERVICES"] = ""
+    os.environ["JARVIS_ENABLE_LOCAL_EXECUTION"] = "1"
     return Runtime()
 
 

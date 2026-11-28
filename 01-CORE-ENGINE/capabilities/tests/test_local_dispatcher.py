@@ -2,15 +2,18 @@ import os
 import hashlib
 import sys
 from dataclasses import FrozenInstanceError
+from unittest.mock import Mock
 
 import pytest
 
+from capabilities import local_dispatcher
 from capabilities.documents import generate_pdf, validate_pdf
 from capabilities.local_dispatcher import LocalDispatchError, LocalDispatcher
 
 
 @pytest.fixture
-def dispatcher(tmp_path):
+def dispatcher(tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_ENABLE_LOCAL_EXECUTION", "1")
     app = tmp_path / "app"
     app.mkdir()
     workdir = tmp_path / "app" / "workspace"
@@ -44,6 +47,61 @@ def test_rejects_workdir_containing_app_root(tmp_path):
             db_path=str(tmp_path / "product_memory.db"),
             memory_namespace="mission-a",
         )
+
+
+@pytest.mark.parametrize(
+    ("initial_value", "later_value", "allowed"),
+    [
+        pytest.param(None, None, False, id="default-off"),
+        pytest.param("1", "1", True, id="enabled"),
+        pytest.param(None, "1", False, id="late-opt-in"),
+        pytest.param("1", None, True, id="late-opt-out"),
+    ],
+)
+def test_local_execution_gate(tmp_path, monkeypatch, initial_value, later_value, allowed):
+    env_var = "JARVIS_ENABLE_LOCAL_EXECUTION"
+    if initial_value is None:
+        monkeypatch.delenv(env_var, raising=False)
+    else:
+        monkeypatch.setenv(env_var, initial_value)
+    workdir = tmp_path / "app" / "workspace"
+    workdir.mkdir(parents=True)
+    dispatcher = LocalDispatcher(
+        str(workdir), str(workdir.parent), str(tmp_path / "product_memory.db"), "test",
+    )
+    if later_value is None:
+        monkeypatch.delenv(env_var, raising=False)
+    else:
+        monkeypatch.setenv(env_var, later_value)
+
+    run = Mock(return_value=Mock(stdout="hi\n", returncode=0))
+    task_exists = Mock(return_value=False)
+    create_task = Mock()
+    monkeypatch.setattr(local_dispatcher.subprocess, "run", run)
+    monkeypatch.setattr(local_dispatcher, "task_exists", task_exists)
+    monkeypatch.setattr(local_dispatcher, "create_one_shot_task", create_task)
+
+    python_step = {"action": "run_python", "args": {"code": "print('hi')"}}
+    schedule_step = {
+        "action": "schedule_task",
+        "args": {"task_name": "example", "command": "cmd.exe /c exit", "start_time_hhmm": "23:59"},
+    }
+    if allowed:
+        assert dispatcher(python_step) == {"stdout": "hi\n", "returncode": 0}
+        run.assert_called_once()
+        assert dispatcher(schedule_step) == {"task_name": "example", "scheduled": True}
+        task_exists.assert_called_once_with("example")
+        create_task.assert_called_once_with("example", "cmd.exe /c exit", "23:59")
+    else:
+        for step in (python_step, schedule_step):
+            with pytest.raises(
+                LocalDispatchError, match=rf"{step['action']} is disabled.*{env_var}=1",
+            ):
+                dispatcher(step)
+        run.assert_not_called()
+        task_exists.assert_not_called()
+        create_task.assert_not_called()
+        assert list(workdir.iterdir()) == []
 
 
 def test_run_python_success(dispatcher):
@@ -98,7 +156,8 @@ def test_run_python_rejects_empty_code(dispatcher):
 # ---------------------------------------------------------------------------
 
 
-def test_run_python_timeout_raises_localdispatcherror_not_raw_timeoutexpired(tmp_path):
+def test_run_python_timeout_raises_localdispatcherror_not_raw_timeoutexpired(tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_ENABLE_LOCAL_EXECUTION", "1")
     app = tmp_path / "app"
     app.mkdir()
     workdir = tmp_path / "app" / "workspace"
