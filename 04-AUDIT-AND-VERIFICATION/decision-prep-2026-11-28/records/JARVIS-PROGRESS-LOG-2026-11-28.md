@@ -595,3 +595,6 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 ## 2026-11-28 23:41 LOGBOOK
 - F-127 review r4 FAIL (flattened pytest temp trees; .CLAUDE case) -> fixed a7c2559 (pushed), review r5 dispatched. Live scan 0/10/5. F-110 must be rebased onto F-127 after PASS (the r4 review notes 84c6c93 restores the old blanket .claude exclusion).
 - Council L (F-019 scope: option b, CLAUDE.md wording fix in same PR) recorded.
+
+## 2026-11-28 23:43 LOGBOOK
+- F-019: Council L wording applied verbatim (CLAUDE.md:137 + AuthorityEnvelope docstring), a0eb895 pushed, A2 tests 39 passed, review r2 dispatched. F-127 r5 review running. Everything committed is pushed.
