@@ -421,3 +421,16 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - Idle; waiting on Codex credits / Javed / Aditya. master 87aaf21. No merges.
 - 19:00 LOGBOOK: idle; master 87aaf21.
 - 19:05 LOGBOOK: idle; master 87aaf21.
+- 19:09 LOGBOOK: idle; master 87aaf21.
+- 19:14 LOGBOOK: idle; Codex credits AVAILABLE; master 87aaf21.
+
+## 2026-11-28 19:15 CODEX CREDITS BACK
+- Probe returned OK. CODEX-HOLD-UNTIL reset to a past date. Dispatched: COUNCIL-batchG-pr19-p0-high-r1, COUNCIL-batchH-medium-r1, COUNCIL-batchI-low-unclassified-r1, R-b10-f111-evidence-plan-r1.
+
+## 2026-11-28 19:19 LOGBOOK pass
+- codex COUNCIL-batchG-pr19-p0-high-r1: running
+- codex COUNCIL-batchH-medium-r1: running
+- codex COUNCIL-batchI-low-unclassified-r1: running
+- codex R-b10-f111-evidence-plan-r1: running
+- Claude agent: small-items sheet running. master 87aaf21
+- No merges.
