@@ -45,3 +45,7 @@ Merge order for Javed: #3 before #12, #13 before #18, #1 before #11.
 - Status: F-019 = review FAIL pending Council L (scope); F-127 = review r4 running; F-110 = needs rebase onto F-127 80767d4 + tests + review; F-025/F-027/F-124/F-028 = full suites partly run, reviews not started. Open PRs only after tests + review pass.
 - I4 deletions still held for Aditya's 'go I4'.
 
+
+## Council ruling recorded 2026-11-28 23:26 (COUNCIL-batchL-f019-scope-r1). Ruled by: Council (delegated by Aditya, G-3). Second-person check: pending (Javed).
+- **F-019-scope: EDIT option (b).** Keep the runtime change limited to snapshotting allowed_means and high_risk_means as frozenset; correct both immutability claims (CLAUDE.md wording) in the same PR. Full text + exact file scope: followups\wave1-2026-11-28\RULING-COUNCIL-batchL-f019-scope-r1.md. Next: apply the wording fix on branch fix/f019-freeze-authority-collections, re-review, then PR.
+

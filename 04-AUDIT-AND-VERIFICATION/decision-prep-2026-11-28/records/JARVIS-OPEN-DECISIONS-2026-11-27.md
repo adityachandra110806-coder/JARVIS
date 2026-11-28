@@ -244,3 +244,7 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - **I4: EDIT option 2.** Verified exports plus conditional removal of empty directory trees at 20 exact Windows paths; both proof distros stay registered; ZERO WSL unregisters. **Destructive execution waits for Aditya's next message after he sees this ruling** (stricter than the G-3 amendment; Claude follows the stricter rule).
 - **C2: DEFER option 1**, F-131 stays OPEN code-read-only via PR #3 (proposed Medium); r4b stays undispatched; reopen before any non-dev use of local_dispatcher.
 
+
+## Council ruling recorded 2026-11-28 23:26 (COUNCIL-batchL-f019-scope-r1). Ruled by: Council (delegated by Aditya, G-3). Second-person check: pending (Javed).
+- **F-019-scope: EDIT option (b).** Keep the runtime change limited to snapshotting allowed_means and high_risk_means as frozenset; correct both immutability claims (CLAUDE.md wording) in the same PR. Full text + exact file scope: followups\wave1-2026-11-28\RULING-COUNCIL-batchL-f019-scope-r1.md. Next: apply the wording fix on branch fix/f019-freeze-authority-collections, re-review, then PR.
+
