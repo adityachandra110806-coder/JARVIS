@@ -75,7 +75,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence, Union
 
-SCHEMA = """
+SCHEMA = (
+    """
 CREATE TABLE IF NOT EXISTS resource_state (
     resource_key   TEXT PRIMARY KEY,
     state          TEXT NOT NULL,
@@ -83,12 +84,15 @@ CREATE TABLE IF NOT EXISTS resource_state (
     generation     INTEGER NOT NULL,
     updated_at     REAL NOT NULL
 );
+""",
+    """
 CREATE TRIGGER IF NOT EXISTS forbid_resource_state_delete
 BEFORE DELETE ON resource_state
 BEGIN
     SELECT RAISE(ABORT, 'resource_state rows are never deleted (ABA prevention)');
 END;
-"""
+""",
+)
 
 
 class UnrecoverableCampaignState(Exception):
@@ -118,7 +122,11 @@ class CampaignStateStore:
             try:
                 conn = sqlite3.connect(db_path, isolation_level=None, timeout=30.0)
                 conn.execute("PRAGMA journal_mode=WAL")
-                conn.executescript(SCHEMA)
+                # F-016 (Council G-3 ruling, 2026-11-28): commit both schema objects together.
+                conn.execute("BEGIN IMMEDIATE")
+                for statement in SCHEMA:
+                    conn.execute(statement)
+                conn.execute("COMMIT")
             except BaseException as exc:
                 if conn is not None:
                     conn.close()
