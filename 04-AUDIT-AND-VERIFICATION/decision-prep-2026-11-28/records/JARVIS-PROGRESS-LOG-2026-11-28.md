@@ -339,3 +339,42 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - **G5: EDIT option 2 + conditional design.** Keep PR #1's interim runbook fixes; the systemd unit stays disabled and unstarted; commission a daemon entry-point design only when an F-093/F-094 remedy design is accepted or B6 reaches its integration-merge gate; daemon-entry edits and the B6 full merge stay held.
 - **G6: EDIT option 2.** Back up and correct ~/.claude/skills/route/SKILL.md (verify original SHA-256 484E7798...8A5B): prohibit recovery planning/dispatch (stop if any step has 'service'), approval object with step_id + content_digest, mission_id top-level, gpt-6.2-sol for all Codex calls (stop on rejection), BOM-free stdin via cmd.exe, full exit-code table (2-9, legacy). Verify with a failing-preflight scratch payload (exit 2). Show Aditya the diff and hashes; close DEC-42/WP-12a only after verification.
 
+
+## 2026-11-28 14:58 LOGBOOK
+- F-016 fix: Codex review PASS; pushed; draft PR #18 (base = PR #13 branch). Council batch E (G1-G6) recorded.
+- G6: original /route SKILL.md backed up to D:\jarvis-bundles\route-skill-backup-2026-11-28 (SHA-256 484E7798...8A5B verified, live = backup).
+- Dispatched: W-g-records-r1 (G1/G2/G4/G3/G5 records PR), W-g6-skill-draft-r1, R-f132-model5-review-r1, COUNCIL-batchF-pr17-pr18-r1. Claude agent F-107 evidence still running.
+
+## 2026-11-28 15:01 LOGBOOK pass
+- codex W-g-records-r1: running
+- codex W-g6-skill-draft-r1: running
+- codex R-f132-model5-review-r1: running
+- codex COUNCIL-batchF-pr17-pr18-r1: running
+- Claude agent F-107 evidence + Javed bundle: running.
+- master: 87aaf21
+- No merges.
+
+## 2026-11-28 15:04 LOGBOOK
+- B3-a/B3-b done by Claude agent (scratch only; live repo untouched): patch applies clean; Win unpatched 1666/0, patched 1698/0; Linux unpatched 1661/0, patched 1692/1 (race test also flaky unpatched 1/20); trace identical; census 9 modules + 13 tests; Javed bundle 30 files at D:\jarvis-work\f107-evidence\JAVED-F107-BUNDLE-87aaf21 (SHA256SUMS a076ede9...). Independent verification R-f107-evidence-verify-r1 dispatched.
+
+## 2026-11-28 15:05 LOGBOOK pass
+- codex W-g-records-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex W-g6-skill-draft-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex R-f132-model5-review-r1: RUNNER: DONE exit=0 :: VERDICT: FAIL
+- codex COUNCIL-batchF-pr17-pr18-r1: RUNNER: DONE exit=0 :: COUNCIL: DONE
+- codex R-f107-evidence-verify-r1: running
+- master: 87aaf21
+- No merges.
+
+## Council rulings recorded 2026-11-28 (COUNCIL-batchF-pr17-pr18-r1). Ruled by: Council (delegated by Aditya, G-3). Second-person check: pending (Javed). Aditya may overrule.
+- **PR #17 (stale-row correction notes): APPROVE** 5f80115 for Javed to merge after review.
+- **PR #18 (F-016 fix): APPROVE** 4614fe1 as the batch A protected durable-state disposition; Javed merges after PR #13 lands, he verifies its evidence and approves PR #18. Evidence record completed: Windows Python 3.12.10 / SQLite 3.49.1; Linux (WSL Ubuntu 24.04 jv_venv) 3.12.3 3.45.1; Director (Claude) verification: diff limited to the three ruled files, SQL text byte-identical, Win full 1669 passed / Linux full 1664 passed, focused 22 passed x3 both; independent review R-f016-fix-r1 PASS.
+
+
+## 2026-11-28 15:07 LOGBOOK
+- Council batch F recorded: PR #17 APPROVE, PR #18 APPROVE (evidence record completed, Linux Python 3.12.3 / SQLite 3.45.1). Both marked ready.
+- G records committed d1511e9, review R-g-records-r1 dispatched. G6 skill draft done, independent review R-g6-skill-draft-r1 dispatched (the live skill is not changed until PASS).
+- F-132 Model 5 design: review FAIL (C1.1 needs a separate F-108 release-contract ruling; C1.5 host touch set incomplete). Per C1, Claude prepares the questions for Javed; no new revision yet.
+
+## 2026-11-28 15:08 CODEX CREDITS OUT
+- R-f107-evidence-verify-r1 failed: 'Your workspace is out of credits'. CODEX-HOLD-UNTIL set to 2099 so Dispatch-Codex refuses new jobs. Continuing Claude-only (standing rule): reviews by independent Claude agents, labelled as such. Council (G-3 = Codex session) rulings PAUSED until credits are refilled or Aditya decides.
