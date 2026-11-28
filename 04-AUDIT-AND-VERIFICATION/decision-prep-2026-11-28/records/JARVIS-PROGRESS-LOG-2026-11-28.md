@@ -378,3 +378,13 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 
 ## 2026-11-28 15:08 CODEX CREDITS OUT
 - R-f107-evidence-verify-r1 failed: 'Your workspace is out of credits'. CODEX-HOLD-UNTIL set to 2099 so Dispatch-Codex refuses new jobs. Continuing Claude-only (standing rule): reviews by independent Claude agents, labelled as such. Council (G-3 = Codex session) rulings PAUSED until credits are refilled or Aditya decides.
+
+## 2026-11-28 15:10 LOGBOOK pass
+- Codex: OUT OF CREDITS since 15:07 (hold set); last three jobs failed on credits (R-f107-evidence-verify-r1, R-g-records-r1, R-g6-skill-draft-r1).
+- Claude agents running: F-107 evidence independent review, G records review, G6 skill draft review, F-132 questions for Javed.
+- Council rulings paused (G-3 Council = Codex).
+- master: 87aaf21; records branch pushed eef9398.
+- No merges.
+
+## 2026-11-28 15:12 LOGBOOK (usage limit reached; pausing)
+- PR #19 opened (G1-G5 records; Claude review PASS). G6 skill draft review FAIL (C-1 legacy_exception, C-2 Tier-3 model-consent safeguard, S-1..S-3); Claude applied fixes to _drafts\SKILL.route.NEW.md; needs one more independent review before applying to the live skill (live skill untouched, backup at D:\jarvis-bundles\route-skill-backup-2026-11-28). F-132 questions for Javed written. F-107 independent Claude review still running. Codex out of credits; Council paused.
