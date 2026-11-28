@@ -1,5 +1,10 @@
 """Cross-device synchronization — Capability #14 MMI.
 
+The HTTP listener and direct state reads and updates run outside the H0
+gate sequence. The H0 kill switch does not govern these operations, and H0
+writes no audit rows for them. Use this module only for isolated demo/dev
+testing with test data.
+
 Explicitly NOT local persistence: the server here runs as an independent
 OS process, and per the campaign directive's evidence for this capability
 (`capabilities/CROSS_DEVICE_EVIDENCE` in the campaign report) it is

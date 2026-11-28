@@ -11,6 +11,11 @@ action) so a future session has a real target to integrate against, never
 a synthetic one. If nothing answers within the timeout, that is itself the
 recorded real-environment finding: no discoverable smart-home hub/device on
 this network, which is the actual missing dependency for this capability.
+
+Direct SSDP scans run outside the H0 gate sequence. The H0 kill switch does
+not govern these scans, and H0 writes no audit rows for them. This module is
+for discovery-only demo/dev use in an isolated environment. Device control
+requires a separate scope decision and S review.
 """
 
 from __future__ import annotations
