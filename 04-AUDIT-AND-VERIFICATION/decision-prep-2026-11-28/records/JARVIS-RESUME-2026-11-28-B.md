@@ -56,3 +56,10 @@ Merge order for Javed: #3 before #12, #13 before #18, #1 before #11.
 - **F-110** (84c6c93, pushed, no PR): must be rebased onto the final F-127 (its base restores the old blanket .claude exclusion), then tests and review.
 - I4 cleanup still held for Aditya's 'go I4'. Everything committed is pushed; master 87aaf21.
 
+
+## 2026-11-28 23:58 ALL TASKS STOPPED (Aditya: Codex almost out of credits; stop everything, record first)
+- Codex: no job of ours running; the last 12 jobs all finished, every RESULT.md is saved in followups\codex-2026-11\<KEY>\ (nothing lost). Older registry rows still saying RUNNING are stale (finished before the watcher fix). CODEX-HOLD-UNTIL set to 2099 (no new Codex jobs). Two codex.exe processes from 2026-11-26 are not ours and were left alone.
+- Claude: no agents running.
+- Logbook loop, records-push loop and the 5-min logger are being stopped now.
+- Final state: PRs #1-#19, #21-#30 open (no merges; master 87aaf21). Pushed without PR: F-127 (66abbca, review r6 FAIL incl. one real regression), F-110 (84c6c93, needs rebase onto final F-127). I4 cleanup held for 'go I4'.
+
