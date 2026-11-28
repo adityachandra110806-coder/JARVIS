@@ -211,3 +211,23 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - Claude's B3 prep (bundle manifest at 87aaf21) is redirected to Javed as reviewer input. Council rulings that assumed an external reviewer are reconciled to this decision; Aditya's decision prevails.
 **Decided by: Aditya (owner), 2026-11-28. Second-person check: pending (Javed); Javed's acceptance of the reviewer role pending.**
 
+
+## 2026-11-28 14:18 LOGBOOK pass
+- codex COUNCIL-batchA-f016-b6-pr14-pr15-r1: running
+- codex COUNCIL-batchB-session2-r1: running
+- codex R-c1-f132-rescope-review-r1: running
+- codex W-f8-retrospective-r1: running
+- codex W-findings-stale-rows-r1: running
+- Claude agents running: B3 bundle manifest (redirected to Javed as reviewer), G1-G6 sheet. B3 amended by Aditya: Javed does all review work.
+- master: 87aaf21
+- No merges.
+
+## 2026-11-28 14:23 LOGBOOK pass
+- codex COUNCIL-batchA-f016-b6-pr14-pr15-r1: running
+- codex COUNCIL-batchB-session2-r1: running
+- codex R-c1-f132-rescope-review-r1: running
+- codex W-f8-retrospective-r1: running
+- codex W-findings-stale-rows-r1: running
+- Claude: B3 manifest finished (38 files unchanged, all hashes match; redirected to Javed as reviewer); G1-G6 sheet agent running.
+- master: 87aaf21
+- No merges.
