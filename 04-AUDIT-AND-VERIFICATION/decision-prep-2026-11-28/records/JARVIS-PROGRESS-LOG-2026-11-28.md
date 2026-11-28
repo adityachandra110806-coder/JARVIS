@@ -636,3 +636,12 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - Logbook loop, records-push loop and the 5-min logger are being stopped now.
 - Final state: PRs #1-#19, #21-#30 open (no merges; master 87aaf21). Pushed without PR: F-127 (66abbca, review r6 FAIL incl. one real regression), F-110 (84c6c93, needs rebase onto final F-127). I4 cleanup held for 'go I4'.
 
+
+## 2026-11-29 00:11 ALERT: master moved (merged by Javed)
+- PR #1 (F-092 drain + runbook) merged by Javed2104 at 2026-11-28T18:37:05Z (00:07 IST 11-29); PR #11 (F-010) merged at 18:37:24Z. origin/master is now 0e4e50a (was 87aaf21).
+- This conflicts with the recorded owner decision: PR #1 DEFER until a real Linux Gate B PASS (G-1(b); 2026-11-28 decision). Gate B has not run (B4 deferred). PR #11 was ruled 'merge after #1' (consistent ordering). Claude did not merge anything and has not touched master. **Needs Aditya's attention** (accept as Javed's merge decision, or ask Javed to revert via a PR).
+- Remaining open PRs are based on 87aaf21; the merge guide is computed against the new master 0e4e50a.
+
+
+## 2026-11-29 00:17 STEP 1 DONE: merge guide
+- Downloads\JARVIS-MERGE-GUIDE-FOR-JAVED-2026-11-29.md: 27 open PRs in safe order; merge simulation on master 0e4e50a: 25 clean, 2 FINDINGS.md conflicts (#14 change-log append; #17 row notes vs #4); combined tree 2023 passed / 2 failed (PR #10 strict xfail for F-122, fixed by #22 -> one-line follow-up after both merge). Scratch simulation worktree removed.

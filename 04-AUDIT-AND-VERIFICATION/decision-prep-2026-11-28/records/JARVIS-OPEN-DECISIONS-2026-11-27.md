@@ -248,3 +248,9 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 ## Council ruling recorded 2026-11-28 23:26 (COUNCIL-batchL-f019-scope-r1). Ruled by: Council (delegated by Aditya, G-3). Second-person check: pending (Javed).
 - **F-019-scope: EDIT option (b).** Keep the runtime change limited to snapshotting allowed_means and high_risk_means as frozenset; correct both immutability claims (CLAUDE.md wording) in the same PR. Full text + exact file scope: followups\wave1-2026-11-28\RULING-COUNCIL-batchL-f019-scope-r1.md. Next: apply the wording fix on branch fix/f019-freeze-authority-collections, re-review, then PR.
 
+
+## 2026-11-29 00:11 ALERT: master moved (merged by Javed)
+- PR #1 (F-092 drain + runbook) merged by Javed2104 at 2026-11-28T18:37:05Z (00:07 IST 11-29); PR #11 (F-010) merged at 18:37:24Z. origin/master is now 0e4e50a (was 87aaf21).
+- This conflicts with the recorded owner decision: PR #1 DEFER until a real Linux Gate B PASS (G-1(b); 2026-11-28 decision). Gate B has not run (B4 deferred). PR #11 was ruled 'merge after #1' (consistent ordering). Claude did not merge anything and has not touched master. **Needs Aditya's attention** (accept as Javed's merge decision, or ask Javed to revert via a PR).
+- Remaining open PRs are based on 87aaf21; the merge guide is computed against the new master 0e4e50a.
+
