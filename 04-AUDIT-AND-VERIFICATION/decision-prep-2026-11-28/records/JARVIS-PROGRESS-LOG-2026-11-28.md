@@ -277,3 +277,15 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - local branches with commits but no upstream (awaiting review): f8-retro(no upstream), stale-rows(no upstream)
 - master: 87aaf21
 - Claude agent B1 brief refresh running. No merges.
+
+## 2026-11-28 14:42 LOGBOOK pass
+- codex R-f8-retrospective-r1: RUNNER: DONE exit=0 :: VERDICT: PASS
+- codex R-findings-stale-rows-r1: RUNNER: DONE exit=0 :: VERDICT: FAIL
+- codex W-f016-fix-impl-r1: running
+- codex W-fix-c1-draft-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex R-xcheck-g1-g6-sheet-r1: RUNNER: DONE exit=0 :: VERDICT: FAIL
+- master: 87aaf21
+- No new Claude actions. No merges.
+
+## 2026-11-28 14:43 LOGBOOK
+- F8 review PASS; pushed; draft PR #16. Stale-rows review FAIL (F-116 disposition note, F-100 wording); Claude fixed (5f80115), review r2 dispatched. C1 draft rev2 copied back. G1-G6 cross-check FAIL; fix worker dispatched. Council batch C (C1 model choice + PR #16) dispatched. F-016 fix implementation still running.
