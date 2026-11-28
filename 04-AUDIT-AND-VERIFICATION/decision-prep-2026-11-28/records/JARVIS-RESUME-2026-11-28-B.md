@@ -79,3 +79,9 @@ Merge order for Javed: #3 before #12, #13 before #18, #1 before #11.
 ## 2026-11-29 01:30 SESSION CLOSED BY ADITYA
 - Final state verified: master 0e4e50a; 30 open PRs (#2-#10, #12-#19, #21-#33); nothing unpushed; no loops; Codex hold 2099; logger stopped. Message to Javed drafted (Downloads\JARVIS-MESSAGE-TO-JAVED-2026-11-29.md). Next session: start here; first check whether Javed merged PRs, settle the PR #1 DEFER question, then (when Codex returns) clear the hold and resume per 'Next' above.
 
+
+## 2026-11-29 01:36 PR #1 / Gate B: statement received in Aditya's session, from a person identifying as Javed
+- Stated: 'i am javed have been using arch linux hyperland with end 4 dots i have done this testing it is working properly'.
+- Claude's note: identity not verifiable from inside the session. Arch Linux (Hyprland/end-4) is not the Gate B target (Ubuntu 24.04 LTS, systemd service layout, runbook stages incl. HALT refusal + reboot tests, F-092 A1-A10 on that host). Recorded as supplementary functional evidence only. Details requested: distro/kernel/Python/SQLite versions, tested commit, pytest output for tests/test_f092_unauth_drain.py (several runs) and the full suite, any runbook stages run.
+- Decision on whether this satisfies G-1(b) Gate B, or whether to keep or revert the PR #1 merge: Aditya (owner). Second-person check: n/a (Javed is the merger).
+

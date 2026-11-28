@@ -254,3 +254,9 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - This conflicts with the recorded owner decision: PR #1 DEFER until a real Linux Gate B PASS (G-1(b); 2026-11-28 decision). Gate B has not run (B4 deferred). PR #11 was ruled 'merge after #1' (consistent ordering). Claude did not merge anything and has not touched master. **Needs Aditya's attention** (accept as Javed's merge decision, or ask Javed to revert via a PR).
 - Remaining open PRs are based on 87aaf21; the merge guide is computed against the new master 0e4e50a.
 
+
+## 2026-11-29 01:36 PR #1 / Gate B: statement received in Aditya's session, from a person identifying as Javed
+- Stated: 'i am javed have been using arch linux hyperland with end 4 dots i have done this testing it is working properly'.
+- Claude's note: identity not verifiable from inside the session. Arch Linux (Hyprland/end-4) is not the Gate B target (Ubuntu 24.04 LTS, systemd service layout, runbook stages incl. HALT refusal + reboot tests, F-092 A1-A10 on that host). Recorded as supplementary functional evidence only. Details requested: distro/kernel/Python/SQLite versions, tested commit, pytest output for tests/test_f092_unauth_drain.py (several runs) and the full suite, any runbook stages run.
+- Decision on whether this satisfies G-1(b) Gate B, or whether to keep or revert the PR #1 merge: Aditya (owner). Second-person check: n/a (Javed is the merger).
+
