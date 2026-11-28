@@ -127,3 +127,32 @@ Auto snapshot every 5 min by D:\jarvis-work\scripts\Log-Progress-5min.ps1 (separ
 - master: 87aaf21; worktrees clean: f016 0 dirty, f134 0 dirty
 - Claude: all 5 agents finished; Medium draft complete (30); decision packs got a dated corrections block (backup .bak-2026-11-28); new memory rule 'fire at will'.
 - No merges, no decisions.
+
+## 2026-11-28 13:52 LOGBOOK pass
+- codex W-fix-medium-draft-r1: running
+- codex W-fix-low-draft-r1: running
+- codex W-fix-session2-sheet-r1: running
+- cross-checks done: session1 FAIL (Claude fixed, rev2), medium FAIL, low FAIL, session2 FAIL (fix workers above)
+- records branch: 0290719 records: refresh 2026-11-28 decision prep snapshot (13:48) ; pushed; master 87aaf21
+- Claude: Sync-RecordsBranch.ps1 + 15-min push loop created (Aditya: push everything to branches, never main); memory rule saved; decision session 1 presented to Aditya, awaiting answers.
+- No merges, no decisions.
+
+## Owner decisions recorded 2026-11-28, decision session 1 (Aditya answered in chat; recorded by Claude under A3/A3a; second-person check: pending, Javed)
+- **B4 (target host): DEFER.** Aditya: "lets decide on a later time about the server". PR #1 Gate B, PR #11's merge, F-017, F-006 and the target-host B5 gates stay blocked.
+- **B3 (F-107 external reviewer): APPROVE option 2, find candidates first.** Private outreach or one channel; no files before NDA+SOW; no repository access, no production data. The hire itself is a later, separate B3 decision. Fee range not yet given.
+- **C1 (F-132 route): APPROVE option 2, re-scope.** Design only, no code: compare other recovery models, including F-134 (CAND-03) and existing ledger rows; human reviewer as the fallback. Using the overnight r5-r7 material as evidence still waits on A2.
+- **B6 (DEC-13): APPROVE option 2, staged.** A bounded KillSwitch reopening for the reviewed CP-07/08 design (r5, accepted by B60) and F-098/F-099; Codex drafts the exact scope (files, findings, proofs) for Aditya's approval before any implementation edit. AuditLog only after the B3 report and B7.
+- **B2 (SS183 scope for F-132): DEFER until the C1 re-scope gives a design and its exact files.**
+
+## Owner decisions recorded 2026-11-28, batch 2 (Aditya answered in chat; recorded by Claude under A3; second-person check: pending, Javed)
+- **PR #12 (F-134 ruling record): APPROVE**, merge after PR #3.
+- **PR #13 (F-016 reproduction test): APPROVE.**
+- **F-016 next step: design a fix.** Codex drafts a minimal one-transaction schema fix and the exact unfreeze scope for core/campaign_state.py (frozen, A4 G1-review-v6) for Aditya's approval. No edit to the frozen file before that approval.
+- **B12 (eight October queued Codex jobs): drop 7** (COUNCIL-B58, R-cp09-concrete-r3, R-cp0708-integrated-r3, COUNCIL-B59, COUNCIL-B63, R-f130-doc-candidate-r1, R-f132-fence-design-r4; artifacts kept as history); **keep W-f131-containment-design-r4b** for re-pinning only if F-131 design work is chosen (C2).
+
+## Owner decisions recorded 2026-11-28, batch 3 (Aditya answered in chat; recorded by Claude under A3; second-person check: pending, Javed)
+- **F9 (CR-002-DEC-1 two texts): Text B** is the operative historical text (the version the campaign cited and acted on). Text A is kept verbatim as the other recovered original. Disambiguation dated 2026-11-28.
+- **F10 (Tranche 1): CLOSE WITH EXCEPTIONS.** Open exceptions listed: F-002, F-006, F-035, F-037, F-038; F-034 accepted risk. The closure record's commit count and review-coverage wording (T1-A had no dedicated review) to be corrected. Linux evidence stays a prerequisite for any production-enforcement claim.
+- **F8 (retrospective decisions draft): MERGE WITH CORRECTIONS.** Codex corrects it (per-item status; original approvals left open where unknown), then a fresh review, then a PR for the owner's merge decision.
+- **CAND-06 / F-136 (A5_CONTRACT §10 vs §11): option (c) reconcile.** One rule in §11: always RECORD and request ESCALATE; if the handoff is unavailable or fails, record it as pending and surface it for operator review; §26 stop still applies; A2's ValidationOutcome.ESCALATE is only an input. Contract text change via a PR.
+- **Fable squad observations: CLOSE OUT.** Record per-observation dispositions; NC-5 recorded as "reviewed, not registered at 87aaf21" with a cross-reference to F-131 (PR #3).
