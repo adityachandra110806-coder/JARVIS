@@ -802,7 +802,7 @@ frozen fingerprints are intact; no safety invariant has been weakened;
 residual limitations are explicitly documented.
 
 Report `ORCHESTRATION: READY TO BEGIN INTEGRATION (candidate)` (branch
-level, before any merge) when the branch evidence shows the H0 certification
+level, before the H0 certification pull request is merged) when the branch evidence shows the H0 certification
 criteria above are met and the foundation supports the existing orchestration
 boundary. The official `ORCHESTRATION: READY TO BEGIN INTEGRATION` additionally
 requires official H0 certification (owner decision, confirmed by Javed, merged
@@ -810,7 +810,7 @@ pull request).
 
 Report `TIER 1 READY: CANDIDATE` (branch level) when the branch evidence
 shows no remaining foundation blocker prevents Tier-1 integration; this is
-reported, and section 24's stop applies, **before** any merge, so the owner can
+reported, and section 24's stop applies, **before** the H0 certification pull request is merged, so the owner can
 review it. `TIER 1 READY: YES` (official) requires, in addition, that H0
 certification is official (owner decision, confirmed by Javed, merged pull
 request). Readiness is not authorization: Tier-1 construction starts only
