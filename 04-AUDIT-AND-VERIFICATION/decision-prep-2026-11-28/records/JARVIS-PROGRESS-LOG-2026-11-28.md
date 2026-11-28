@@ -231,3 +231,34 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - Claude: B3 manifest finished (38 files unchanged, all hashes match; redirected to Javed as reviewer); G1-G6 sheet agent running.
 - master: 87aaf21
 - No merges.
+
+## 2026-11-28 14:27 LOGBOOK pass
+- codex COUNCIL-batchA-f016-b6-pr14-pr15-r1: running
+- codex COUNCIL-batchB-session2-r1: running
+- codex R-c1-f132-rescope-review-r1: running
+- codex W-f8-retrospective-r1: running
+- codex W-findings-stale-rows-r1: running
+- Claude: G1-G6 sheet finished (DECISION-SESSION-G1-G6.md); Codex cross-check queued (slots full). F-107 fresh-evidence question queued for Council.
+- master: 87aaf21
+- No merges.
+
+## 2026-11-28 14:32 LOGBOOK pass
+- codex COUNCIL-batchA-f016-b6-pr14-pr15-r1: running
+- codex COUNCIL-batchB-session2-r1: running
+- codex R-c1-f132-rescope-review-r1: running
+- codex W-f8-retrospective-r1: running
+- codex W-findings-stale-rows-r1: running
+- master: 87aaf21
+- No new Claude actions. No merges.
+
+## Council rulings recorded 2026-11-28 (COUNCIL-batchA-f016-b6-pr14-pr15-r1, COUNCIL-batchB-session2-r1). Ruled by: Council (delegated by Aditya, 2026-11-28, G-3). Second-person check: pending (Javed). Aditya may overrule.
+- **F-016-scope: APPROVE** unfreeze of 01-CORE-ENGINE/core/campaign_state.py limited to SCHEMA + the schema bootstrap in CampaignStateStore.__init__ (single BEGIN IMMEDIATE/COMMIT after WAL setup); tests only in tests/test_f016_bootstrap_repro.py and tests/test_campaign_state.py. Conditions: keep signature, SQL, trigger behavior, WAL, timeout, retry; Win+Linux tests with Python/SQLite versions; rollback-on-interrupt + repair-with-data evidence; independent review; Council disposition; Javed reviews and approves before merge.
+- **B6-scope: EDIT.** KillSwitch only, parent 87aaf21, CP-07/08 + F-098/F-099. (a) APPROVE core/safety.py, new core/safety_binding.py and the named tests; (b) APPROVE core/bootstrap.py, security/protected_state_registry.py, security/scope_guard.py for the stated purposes only; (c) deploy/cp0708/* DRAFT-ONLY, with no privileged install or execution until exact bytes/paths/owners/modes are separately approved; (d) APPROVE a disposable Linux VM with systemd for enforcement proofs (a WSL distro qualifies only for functional checks), B4 stays deferred; (e) DEFER daemon-entry edits and the full integration merge until a named real entry point + shutdown hook is approved (G5). AuditLog stays staged; AutonomyDial frozen.
+- **PR #14 (F9/F10/Fable records) merge-readiness: APPROVE** for Javed at a8619d1.
+- **PR #15 (CAND-06 contract) merge-readiness: APPROVE** for Javed at 12f1a5d.
+- **B10: APPROVE option 2**, F-111 durability evidence plus a proposed Runtime integration and operator plan only; no wiring or activation; F-002 open; F-015 sub-claim 2 fix still required before wiring.
+- **B1: APPROVE option 2, scoping only.** *Reconciled with Aditya's later B3 amendment (Javed does all review work): no external quotes or outreach; Claude refreshes the Trusted Controller brief and checklist at 87aaf21 as review input for Javed; any commissioning or disclosure needs a separate ruling.*
+- **B7: DEFER option 3.** Keep October's D2-a single-person enrollment, with Aditya as sole recovery signer under B32-2 bounds; CP-11 anchor design may continue; revisit D2-b when a named second participant (e.g. Javed) consents and host, custody and roles are specified. *Reconciled: the "external review" for CP-11 implementation is Javed's review under the B3 amendment.* Open point: locate the standalone B32-2 ruling text.
+- **B13: DEFER option 3**, master audit parked after J6 until A2 rules and the Evidence-to-Certification spec is supplied or restated.
+- **B8: DEFER option 1**, H0 certification frozen, T-1 blocked; rev6 v3 recorded as the historical working baseline (ratified 10-04) together with the current blocked status.
+- **B9: DEFER option 1**, A5 inactive; taxonomy wiring, planner-outcome mapping, M8 and the run_python tier dispute reserved; the return trigger is a bounded activation proposal.
