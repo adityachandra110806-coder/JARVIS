@@ -559,7 +559,7 @@ _DATED_SCRATCH_DIR = re.compile(r"\..+_20[0-9]{6}(?:_|$)")
 
 def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
     root = os.fspath(root)
-    root_norm = os.path.normpath(root)
+    root_norm = os.path.normpath(os.path.abspath(root))
     findings: List[Finding] = []
     sink_functions: Set[str] = set()
     all_taint_calls: List[Tuple[str, str, str, int]] = []  # (file, callee, why, line)
@@ -568,7 +568,8 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
     for dirpath, dirnames, filenames in os.walk(root):
         # F-127: prune stale descendants, while allowing a directly selected root.
         # Compare normalized paths so a trailing separator in `root` still works.
-        at_root = os.path.normpath(dirpath) == root_norm
+        dir_abs = os.path.normpath(os.path.abspath(dirpath))
+        at_root = dir_abs == root_norm
         dirnames[:] = [
             d for d in dirnames
             if d not in _SCAN_EXCLUDED_DIRS
@@ -579,7 +580,7 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
             # .claude/hooks hold active guard scripts and must stay in scope;
             # only .claude/worktrees (agent scratch checkouts) is pruned.
             and not (d == "worktrees"
-                     and os.path.basename(os.path.normpath(dirpath)) == ".claude")
+                     and os.path.basename(dir_abs) == ".claude")
         ]
         if skip_tests and "tests" in os.path.normpath(dirpath).split(os.sep):
             dirnames.clear()

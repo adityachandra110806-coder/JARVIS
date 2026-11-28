@@ -311,6 +311,14 @@ def test_repo_scan_prunes_stale_copies_but_honors_explicit_root(tmp_path):
     # A trailing separator on the root must not change pruning (review R-f127-fix-r2).
     assert paths(scan_repo(str(tmp_path) + os.sep)) == production
     assert paths(scan_repo(str(tmp_path / ".claude") + os.sep)) == {".claude/hooks/guard_commands.py"}
+    # Scanning "." from inside .claude must still prune its worktrees (review R-f127-fix-r3).
+    old_cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path / ".claude")
+        found = {Path(f.file).as_posix() for f in scan_repo(".")}
+    finally:
+        os.chdir(old_cwd)
+    assert found == {"hooks/guard_commands.py"}
 
 
 @pytest.mark.parametrize("read_fails", [False, True])
