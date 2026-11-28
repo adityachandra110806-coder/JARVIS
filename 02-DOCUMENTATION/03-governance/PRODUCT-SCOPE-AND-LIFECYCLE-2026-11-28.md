@@ -1,6 +1,6 @@
 # Product scope and lifecycle rulings — 2026-11-28
 
-Council ruling under G-3. Aditya may overrule these rulings. Javed retains human PR review and merge. Numbered evidence references use repository-relative paths at `87aaf21`.
+A faithful restatement (not verbatim) of Council ruling `COUNCIL-batchE-g1-g6-r1`, issued under the owner's delegation decision **G-3** of 2026-11-28 (Council rules on pending decisions; G-3 is that delegation, not section G3 below). The verbatim ruling and the references this file cannot locate in the repo (B4, B6, B9, B11, PR #7, PR #16, F8, F-134, the October reconciliation) are in `JARVIS-OPEN-DECISIONS-2026-11-27.md` and on branch `records/decision-prep-2026-11-28` (`04-AUDIT-AND-VERIFICATION/decision-prep-2026-11-28/`). Aditya may overrule these rulings. Javed retains human PR review and merge. Numbered evidence references use repository-relative paths at `87aaf21`.
 
 ## G3 — Initial production scope
 
