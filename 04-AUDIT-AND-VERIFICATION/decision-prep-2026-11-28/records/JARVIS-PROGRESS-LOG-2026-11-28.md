@@ -466,3 +466,38 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 - Accept risk: **F-021** (document per-step lifetime), **F-023** (current MissionRunner write scope), **F-076** (EDIT: accept, pair-review retry policies), **F-120** (EDIT: accept for isolated Windows dev/demos).
 - DEFER with triggers: F-020, F-022, F-024 (residual; F-119 decided), F-026 (Javed's governance inventory review), F-035, F-038, F-046, F-049 (SS183), F-050 (controller hold), F-094, F-101 (CP-10 v5 candidate), F-104 (CP-12), F-106 (CP-31), F-108 (verifier + host), F-117, F-121, F-123. Already decided: F-090, F-111, F-114.
 
+
+## 2026-11-28 22:41 LOGBOOK pass
+- codex W-f119-fix-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex W-f122-fix-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex W-f125-fix-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex W-f127-fix-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex W-f129-fix-r2: running
+- master 87aaf21
+- No merges.
+
+## 2026-11-28 22:43 LOGBOOK
+- Fixes committed: F-119 8e574eb, F-122 9d7a781, F-125 d20ba9f, F-127 913d8c0, F-129 (see branch). Full Win+Linux suites running for 4 (Run-FixSuites.ps1); F-129 suites next. Note: PR #10 holds a strict-xfail test for F-122 (tests/test_fable_periph_capabilities_validation.py:218-227); whichever merges second must drop that marker.
+- Dispatched Medium-fix workers: F-019, F-025, F-027, F-124.
+
+## 2026-11-28 22:46 LOGBOOK pass
+- codex W-f019-fix-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex W-f025-fix-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex W-f027-fix-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex W-f124-fix-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- fix suites (f119/f122/f125/f127) running; master 87aaf21
+- No merges.
+
+## 2026-11-28 22:50 LOGBOOK pass
+- codex W-f028-fix-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex W-f110-fix-r1: RUNNER: DONE exit=0 :: RESULT: DONE
+- codex R-xcheck-small-items-r1: running
+- f119 linux: 1678 passed, 19 skipped, 21 deselected, 2 warnings in 138.74s (0:02:18) | windows: 1683 passed, 14 skipped, 21 deselected, 2 warnings in 218.12s (0:03:38)
+- f122 linux: 1661 passed, 21 skipped, 21 deselected, 2 warnings in 118.86s (0:01:58) | windows: ..............randomized temp-name polling race wins: 25/25, fail-closed rejections: 0/25
+- f125 linux:  | windows: 
+- f127 linux:  | windows: 
+- 9 fix commits local pending tests/review (Aditya asked about pushing; answered). master 87aaf21
+- No merges.
+
+## 2026-11-28 22:54 LOGBOOK
+- F-119 review: code CONFIRMED correct, but FAIL because core/identity.py is classified PROTECTED (protected_state_registry.py:94). Council batch J dispatched to rule on the protected-file authorization for F-119 and to check every other approved fix's files against the registry. F-028 990ccdc, F-110 84c6c93 committed.
