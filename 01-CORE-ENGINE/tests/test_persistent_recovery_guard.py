@@ -212,6 +212,36 @@ def test_crash_before_phase0_nothing_persisted(paths):
     assert rows == []
 
 
+@pytest.mark.parametrize(
+    ("service", "neighbors"),
+    [
+        ("svc", ["svc-extra"]),
+        (r"svc_%\unit", [r"svcX%\unit", r"svc_many\unit", "svc_%unit"]),
+    ],
+)
+def test_claim_scan_selects_only_exact_service_prefix(paths, service, neighbors):
+    cs = CampaignStateStore(paths["cs"])
+    for name in [service, service.upper(), *neighbors]:
+        cs.create(f"recovery_claim:{name}:claim", "pending", {"service": name})
+    cs.close()
+
+    for name in (service, service.upper()):
+        rows = _scan_claim_rows(paths["cs"], name)
+        assert [row.resource_key for row in rows] == [f"recovery_claim:{name}:claim"]
+
+
+def test_claim_scan_ignores_wrong_case_payload_before_decoding(paths):
+    cs = CampaignStateStore(paths["cs"])
+    cs.create("recovery_claim:svc:claim", "pending", {"service": "svc"})
+    cs.conn.execute(
+        "UPDATE resource_state SET state_payload = ? WHERE resource_key = ?",
+        ("invalid JSON", "recovery_claim:svc:claim"),
+    )
+    cs.close()
+
+    assert _scan_claim_rows(paths["cs"], "SVC") == []
+
+
 def test_crash_between_phase0_and_phase1_reconciled_as_abandoned(paths):
     cs = CampaignStateStore(paths["cs"])
     claim_id = "deadbeef"
