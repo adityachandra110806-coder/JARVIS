@@ -26,8 +26,14 @@ def _answer(ip, port):
 @pytest.fixture
 def fake_dns(monkeypatch):
     """Resolve every host literally (an IP literal resolves to itself);
-    record lookups; forbid sockets."""
-    lookups = []
+    record lookups; forbid sockets. `lookups.bounded` records the budget each
+    bounded (fetch-path) lookup received."""
+
+    class Lookups(list):
+        pass
+
+    lookups = Lookups()
+    lookups.bounded = []
 
     def resolve(host, port, **kwargs):
         lookups.append((host, port))
@@ -43,8 +49,14 @@ def fake_dns(monkeypatch):
     # cannot turn a policy rejection into a timeout and no worker can outlive
     # this fixture. The bounded resolver itself is covered by
     # tests/test_f113_deadline.py.
-    monkeypatch.setattr(research, "_bounded_getaddrinfo",
-                        lambda host, port, budget: resolve(host, port, type=socket.SOCK_STREAM))
+    def bounded(host, port, budget):
+        lookups.bounded.append(budget)
+        return resolve(host, port, type=socket.SOCK_STREAM)
+
+    monkeypatch.setattr(research, "_bounded_getaddrinfo", bounded)
+    # Fixed monotonic clock: the fetch deadline can never expire mid-test, so
+    # a paused process cannot turn the expected policy rejection into a timeout.
+    monkeypatch.setattr(research, "_monotonic", lambda: 1000.0)
     monkeypatch.setattr(research.socket, "socket",
                         lambda *a, **k: pytest.fail("no socket may be created"))
     return lookups
@@ -92,6 +104,8 @@ def test_userinfo_and_fragment_confusion_cannot_launder_a_private_target(fake_dn
     with pytest.raises(ResearchError, match="SSRF protection"):
         research.fetch_and_extract(url)
     assert fake_dns == [(resolved_host, 80)]
+    # The fetch path used the bounded resolver with a real budget object.
+    assert len(fake_dns.bounded) == 1 and fake_dns.bounded[0] is not None
 
 
 def test_opt_out_returns_the_pin_for_the_resolved_answer(fake_dns):
@@ -134,8 +148,9 @@ def test_public_addresses_are_allowed(address):
     "A3-FC-5 (recorded under F-040, which Council closed with no blocklist "
     "change; this pin is not a policy decision): deprecated IPv6 site-local "
     "fec0::/10 (RFC 3879) reports is_global=True / is_private=False on "
-    "Python 3.12.10, so _is_blocked_ip() lets it through. It XPASSes only if "
-    "a future, separately decided policy blocks fec0::/10"))
+    "Python 3.12.10, so _is_blocked_ip() lets fec0::1 through. It XPASSes if "
+    "fec0::1 becomes blocked, by a separately decided policy change or by a "
+    "change in Python's address classification"))
 def test_deprecated_site_local_ipv6_is_blocked():
     assert research._is_blocked_ip(ipaddress.ip_address("fec0::1")) is True
 

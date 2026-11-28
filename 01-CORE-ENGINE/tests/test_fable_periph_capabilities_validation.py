@@ -257,10 +257,16 @@ def test_write_file_through_a_regular_file_fails_and_keeps_the_file(dispatcher):
     assert content == "keep"
 
 
-@pytest.mark.xfail(sys.platform != "win32", strict=True, reason=(
+@pytest.mark.xfail(sys.platform != "win32", strict=True, raises=NotADirectoryError, reason=(
     "F-122 POSIX variant (unverified in the register): the stat pre-check "
     "(local_dispatcher.py:839-842) catches only FileNotFoundError, so a raw "
     "NotADirectoryError escapes instead of LocalDispatchError"))
 def test_write_file_through_a_regular_file_raises_the_dispatcher_error(dispatcher):
-    error, _ = _write_through_regular_file(dispatcher)
-    assert isinstance(error, LocalDispatchError), repr(error)
+    # Called directly (not via the helper) so that only a raw
+    # NotADirectoryError satisfies the POSIX xfail; any other wrong exception
+    # fails the test. File preservation is asserted in the test above.
+    with open(os.path.join(dispatcher.workdir, "plain.txt"), "w") as f:
+        f.write("keep")
+    with pytest.raises(LocalDispatchError):
+        dispatcher({"action": "write_file",
+                    "args": {"path": "plain.txt/child.txt", "content": "x"}})

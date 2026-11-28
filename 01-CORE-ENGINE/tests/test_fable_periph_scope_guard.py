@@ -75,6 +75,13 @@ def test_windows_case_variants_of_every_entry_are_blocked(repo, rel, exists):
             g.check_path(spelling)
 
 
+_F120_REASON = (
+    "F-120 (registered OPEN candidate; was A3-FC-1): for an ABSENT governance path, "
+    "realpath() keeps a trailing dot or space, so check_path() allows e.g. "
+    "'configs/services.yaml.' although writing it creates configs/services.yaml "
+    "(Windows dev host only)")
+
+
 @pytest.mark.skipif(not WINDOWS, reason="NTFS name normalisation")
 @pytest.mark.parametrize("suffix", [".", " ", ". .", "::$DATA"],
                          ids=["dot", "space", "dot-space-dot", "data-stream"])
@@ -88,12 +95,15 @@ def test_windows_ntfs_aliases_of_existing_entry_are_blocked(repo, suffix):
 
 
 @pytest.mark.skipif(not WINDOWS, reason="NTFS name normalisation")
-@pytest.mark.parametrize("suffix", [".", " ", "::$DATA"],
-                         ids=["dot", "space", "data-stream"])
-@pytest.mark.xfail(strict=True, reason=(
-    "F-120 (registered OPEN candidate; was A3-FC-1): for an ABSENT governance path, realpath() keeps "
-    "the NTFS alias suffix, so check_path() allows e.g. 'configs/services.yaml.' "
-    "although writing it creates configs/services.yaml (Windows dev host only)"))
+@pytest.mark.parametrize("suffix", [
+    pytest.param(".", id="dot", marks=pytest.mark.xfail(strict=True, reason=_F120_REASON)),
+    pytest.param(" ", id="space", marks=pytest.mark.xfail(strict=True, reason=_F120_REASON)),
+    pytest.param("::$DATA", id="data-stream", marks=pytest.mark.xfail(strict=True, reason=(
+        "A3-FC-1 stream variant (NOT part of registered F-120, which records only the "
+        "trailing dot/space cases): for an ABSENT governance path, realpath() keeps a "
+        "'::$DATA' suffix, so check_path() allows 'configs/services.yaml::$DATA'; that "
+        "it names the same file on NTFS is not separately established here"))),
+])
 def test_windows_ntfs_alias_of_absent_entry_is_blocked(repo, suffix):
     g = ScopeGuard(str(repo))
     with pytest.raises(ScopeViolation):
