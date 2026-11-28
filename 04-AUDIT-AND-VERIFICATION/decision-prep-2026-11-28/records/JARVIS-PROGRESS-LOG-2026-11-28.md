@@ -460,3 +460,9 @@ Kept limits: Council never merges or pushes; master is never touched; money, acc
 
 ## 2026-11-28 22:36 LOGBOOK: B10 F-111 scratch evidence (Council B10: evidence + plan only)
 - Test from R-b10-f111-evidence-plan-r1 run in scratch (no repo change) at 87aaf21: Windows (Python 3.12.10, SQLite 3.49.1) 2 passed; Linux WSL (3.12.3, 3.45.1) 2 passed. One kill after checkpoint -> orphan, next write skips it, verify intact; two consecutive kills -> verify refuses ('multiple uncommitted checkpoints'), further writes return RecordingResult(None, False, 'ValueError') and nothing is extended. Claude-run, non-independent. Copies in followups\wave1-2026-11-28\B10-F111-*. Plan cross-review pending. No wiring or activation.
+
+## Council rulings recorded 2026-11-28 night (COUNCIL-batchH-medium-r2; r1 hung and was abandoned). Ruled by: Council (delegated by Aditya, G-3). Second-person check: pending (Javed). Aditya may overrule. Full text: followups\wave1-2026-11-28\RULING-COUNCIL-batchH-medium-r2.md
+- APPROVE fix: **F-019** (freeze the two authority collections), **F-027** (disclosure in five docstrings), **F-124** (case-exact durable claim scan). EDIT fix: **F-025** (validate lessons, preserve allowed=), **F-028** (replace the live scheduling demo with simulation), **F-110** (BOM support + explicit incomplete-scan exit).
+- Accept risk: **F-021** (document per-step lifetime), **F-023** (current MissionRunner write scope), **F-076** (EDIT: accept, pair-review retry policies), **F-120** (EDIT: accept for isolated Windows dev/demos).
+- DEFER with triggers: F-020, F-022, F-024 (residual; F-119 decided), F-026 (Javed's governance inventory review), F-035, F-038, F-046, F-049 (SS183), F-050 (controller hold), F-094, F-101 (CP-10 v5 candidate), F-104 (CP-12), F-106 (CP-31), F-108 (verifier + host), F-117, F-121, F-123. Already decided: F-090, F-111, F-114.
+
