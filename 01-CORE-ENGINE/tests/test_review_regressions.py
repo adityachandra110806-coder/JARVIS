@@ -284,6 +284,7 @@ def test_audit_verification_waits_for_checkpoint_and_database_commit(tmp_path):
 
 def test_unschedule_only_accepts_tasks_created_by_this_dispatcher(tmp_path, monkeypatch):
     from capabilities import local_dispatcher as module
+    monkeypatch.setenv("JARVIS_ENABLE_LOCAL_EXECUTION", "1")
     app = tmp_path / "app"
     work = app / "workspace"
     work.mkdir(parents=True)
