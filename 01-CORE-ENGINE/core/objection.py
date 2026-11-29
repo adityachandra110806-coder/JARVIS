@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import sqlite3
@@ -47,8 +48,11 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from core.campaign_state import CampaignStateStore
+from core.campaign_state import CampaignStateStore, UnrecoverableCampaignState
 from core.identity import EntityType, IdMode, entity_of, validate
+
+
+logger = logging.getLogger(__name__)
 
 
 class ObjectionCategory(str, Enum):
@@ -319,22 +323,30 @@ class ObjectionLog:
             return seq, row_hash
 
     def _publish_current(self, mission_id, seq, row_hash):
-        """CAS retries never replace a newer committed sequence with an older one."""
+        """Publish monotonically; raise ValueError for an invalid pointer state or sequence."""
         with closing(CampaignStateStore(str(self.state_path))) as store:
             payload = {"seq": seq, "row_hash": row_hash}
             if store.create(mission_id, "objection", payload) is not None:
                 return
             for _ in range(32):
                 current = store.read(mission_id)
-                if current.state != "objection":
+                if current is None or current.state != "objection":
                     raise ValueError("unexpected pointer state")
-                if current.payload["seq"] >= seq:
-                    if current.payload["seq"] == seq and current.payload != payload:
+                current_seq = current.payload.get("seq") if isinstance(current.payload, dict) else None
+                if type(current_seq) is not int:
+                    raise ValueError("invalid pointer sequence")
+                if current_seq >= seq:
+                    if current_seq == seq and current.payload != payload:
                         raise ValueError("pointer hash mismatch")
                     return
                 if store.transition(mission_id, current.generation, "objection",
                                     "objection", payload) is not None:
                     return
+            try:
+                logger.error("Objection pointer CAS retries exhausted for sequence %d; "
+                             "durable history retained", seq)
+            except Exception:
+                pass  # A failing log handler must not mask the CAS diagnostic below.
             raise RuntimeError("pointer CAS contention; durable history retained")
 
     def raise_objection(self, objection: Objection) -> RecordingResult:
@@ -353,8 +365,14 @@ class ObjectionLog:
 
     @staticmethod
     def _record(row):
-        return Objection(row["mission_id"], row["correlation_id"],
-                         ObjectionCategory[row["primary_category"]],
+        try:
+            category = ObjectionCategory[row["primary_category"]]
+        except KeyError as exc:
+            # A hash-consistent row with an unknown category (coordinated
+            # forgery, which hashing alone cannot catch) is reported with the
+            # module's documented ValueError, not a raw KeyError.
+            raise ValueError("invalid objection category in verified history") from exc
+        return Objection(row["mission_id"], row["correlation_id"], category,
                          row["evidence"], row["raised_at"])
 
     def history(self, *, mission_id=None, correlation_id=None) -> tuple[Objection, ...]:
@@ -366,16 +384,23 @@ class ObjectionLog:
                          and (correlation_id is None or row["correlation_id"] == correlation_id))
 
     def current(self, mission_id: str) -> Objection | None:
-        """Read through the CAS pointer, refusing a missing/stale/invalid pointer."""
+        """Read through the CAS pointer; raise ValueError for a missing, stale or invalid pointer."""
         with self._append_lock, self._checkpoint_lock(), closing(self._connect(True)) as conn:
             rows, _ = self._verified_rows(conn)
             with closing(CampaignStateStore.open_readonly(str(self.state_path))) as store:
-                pointer = store.read(mission_id)
+                try:
+                    pointer = store.read(mission_id)
+                except UnrecoverableCampaignState as exc:
+                    raise ValueError("invalid current objection pointer payload") from exc
             matching = [row for row in rows if row["mission_id"] == mission_id]
             if not matching and pointer is None:
                 return None
             latest = matching[-1] if matching else None
+            # type() check: 1.0 or True would compare equal to seq 1 in the dict
+            # comparison; publication accepts only int, so reading does too.
             if (latest is None or pointer is None or pointer.state != "objection"
+                    or not isinstance(pointer.payload, dict)
+                    or type(pointer.payload.get("seq")) is not int
                     or pointer.payload != {"seq": latest["seq"], "row_hash": latest["row_hash"]}):
                 raise ValueError("current objection pointer stale or invalid; inspect history")
             return self._record(latest)
