@@ -10,12 +10,17 @@ Real-environment finding (2026-08-21, `capabilities/scheduling_demo.py` run
 three times, root-caused, not assumed): task creation, `/query` persistence,
 and `/delete` cleanup all genuinely execute against the real Windows Task
 Scheduler (`schtasks.exe`) — verified with `/query /v /fo list` showing the
-task's actual stored config. The first diagnostic pass also found and fixed
-a real quoting bug: `schtasks /tr` re-quotes its argument when storing the
-task, corrupting nested quotes inside an inline `python -c "..."` payload
-(the inner `'`s were rewritten to `"`s, breaking argv parsing) — fixed here
-by writing the trigger action to a real script file instead, so `/tr` never
-contains nested quotes. Even after that fix, the task did not fire: a third
+task's actual stored config. The first diagnostic pass also found a real
+quoting bug: `schtasks /tr` re-quotes its argument when storing the task,
+corrupting nested quotes inside an inline `python -c "..."` payload (the
+inner `'`s were rewritten to `"`s, breaking argv parsing). The demo
+(`capabilities/scheduling_demo.py`) works around it by writing its trigger
+action to a real script file, so the demo's `/tr` never contains nested
+quotes. This module does NOT apply that workaround: `create_one_shot_task()`
+passes the caller's `command` to `/tr` unchanged, so a command containing
+nested quotes is not protected from the re-quoting (F-130, documentation
+corrected; any behavior change needs a separate reviewed proposal). Even
+with the demo's workaround, the task did not fire: a third
 diagnostic run waited past the scheduled time and queried again, finding
 `Last Run Time: 30-11-1999 00:00:00` (Windows's "never ran" sentinel),
 `Last Result: 267011`, and `Next Run Time: N/A` — the task's own
