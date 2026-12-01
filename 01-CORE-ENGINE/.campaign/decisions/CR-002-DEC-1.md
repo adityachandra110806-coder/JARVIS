@@ -8,6 +8,13 @@
 > decision and does not independently establish the authenticity or
 > independence of the original Council process. See PROVENANCE below.
 
+**2026-11-28 owner disambiguation:** Text B is the operative historical
+text of CR-002-DEC-1. The campaign quoted it in `HANDOVER.md` §54.3
+and acted on it. Text A is preserved verbatim as the other recovered
+original. Recorded by Claude under A3. Evidence:
+`04-AUDIT-AND-VERIFICATION/decision-prep-2026-11-28/wave1-drafts/SHEETS-F8-F9-F10-B12-DRAFT.md` (branch `records/decision-prep-2026-11-28`), F9.
+Decided by: Aditya (owner), 2026-11-28. Second-person check: pending (Javed).
+
 ## ANOMALY FOUND DURING ARCHIVAL — READ BEFORE USING THIS RECORD
 
 **This decision has two distinct, complete, differently-worded
