@@ -83,6 +83,18 @@ dependency/package restrictions, escape resistance, auditability, approval
 semantics, failure/recovery behavior — all independently addressed) is
 separately implemented, tested, adversarially reviewed, and accepted. That
 milestone is not authorized by this note and was not attempted here.
+
+Note (2026-11-28): the "no planner exists" sentence above is out of date.
+`core/planner.py` (A2 bounded planning) now exists as reviewed code that is
+not activated, and it does not reference this dispatcher. The boundary
+above still applies.
+
+`run_python` and `schedule_task` are disabled by default (F-008). To enable
+them, set `JARVIS_ENABLE_LOCAL_EXECUTION=1` in the operator-controlled
+environment before constructing this dispatcher. The opt-in is fixed for
+that instance. `capabilities/demo_harness.py` opts in only while building
+its own throwaway demo dispatcher and then restores the environment.
+MissionRunner still requires Tier 3 approval for each step.
 """
 
 from __future__ import annotations
@@ -272,6 +284,10 @@ class LocalDispatcher:
     max_file_bytes: int = _DEFAULT_MAX_FILE_BYTES
     _owned_tasks: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
     _task_lock: Any = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
+    _local_execution_enabled: bool = field(
+        default_factory=lambda: os.environ.get("JARVIS_ENABLE_LOCAL_EXECUTION") == "1",
+        init=False, repr=False, compare=False,
+    )
 
     def __post_init__(self) -> None:
         if self.max_file_bytes is None or self.max_file_bytes <= 0:
@@ -463,6 +479,11 @@ class LocalDispatcher:
             raise LocalDispatchError(
                 f"LocalDispatcher: unsupported action {action!r}; allowed: "
                 f"{_ALLOWED_ACTIONS}"
+            )
+        if action in ("run_python", "schedule_task") and not self._local_execution_enabled:
+            raise LocalDispatchError(
+                f"LocalDispatcher: {action} is disabled. Set "
+                "JARVIS_ENABLE_LOCAL_EXECUTION=1 before constructing the dispatcher to enable it."
             )
         args = step.get("args") or {}
         if not isinstance(args, Mapping):
