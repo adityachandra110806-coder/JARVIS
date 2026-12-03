@@ -4,8 +4,7 @@ rejection), task_exists() error classification, documents._pdf_escape()
 literal-string breakout, ProductMemory forget/all_for scoping, and one
 LocalDispatcher error-contract gap (was FINDING-CANDIDATE A3-FC-4, registered
 as F-122). Its Windows tests were xfail(strict=True) until PR #22 fixed
-F-122 and are now ordinary regression tests. The POSIX variant keeps its
-strict xfail until it gets its own disposition.
+F-122 and are now ordinary regression tests; the POSIX variant is too.
 
 PROPOSAL tests: new file only; no product code changed. No wall clock: the
 scheduling module's datetime is replaced by a fixed clock, and
@@ -13,7 +12,6 @@ subprocess.run is replaced by a recorder, so no real task is ever created.
 """
 import datetime as real_datetime
 import os
-import sys
 import types
 
 import pytest
@@ -257,14 +255,12 @@ def test_write_file_through_a_regular_file_fails_and_keeps_the_file(dispatcher):
     assert content == "keep"
 
 
-@pytest.mark.xfail(sys.platform != "win32", strict=True, raises=NotADirectoryError, reason=(
-    "F-122 POSIX variant (unverified in the register): the stat pre-check "
-    "(local_dispatcher.py:839-842) catches only FileNotFoundError, so a raw "
-    "NotADirectoryError escapes instead of LocalDispatchError"))
 def test_write_file_through_a_regular_file_raises_the_dispatcher_error(dispatcher):
-    # Called directly (not via the helper) so that only a raw
-    # NotADirectoryError satisfies the POSIX xfail; any other wrong exception
-    # fails the test. File preservation is asserted in the test above.
+    # F-122 POSIX regression: this was xfail(strict=True) on POSIX while a raw
+    # NotADirectoryError escaped the destination stat. After PR #22 (c588ea9)
+    # it raises LocalDispatchError on Linux too (strict XPASS observed on WSL
+    # Ubuntu 24.04, Python 3.12.3, at b42e31e). File preservation is asserted
+    # in the test above.
     with open(os.path.join(dispatcher.workdir, "plain.txt"), "w") as f:
         f.write("keep")
     with pytest.raises(LocalDispatchError):
