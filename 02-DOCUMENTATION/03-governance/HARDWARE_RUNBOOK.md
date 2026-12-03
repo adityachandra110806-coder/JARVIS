@@ -409,8 +409,10 @@ and a fresh runtime reads the **current process environment** when it is constru
 injected or reused (as tests do) keeps the configuration it was constructed with. So the
 recovery policy is trusted only because this file is root-owned and sourced by the
 documented root-managed launch path; do not launch JARVIS from an environment that an
-untrusted user can change. Changing this file affects steps started after the change, not a
-runtime that already exists. Reopen F-021 if a launch path accepts recovery policy from an
+untrusted user can change. An edit to this file takes effect only for processes launched
+after the edit that source or load the updated file (as the launch examples below do); a
+process that is already running keeps its inherited environment, even when it builds a fresh
+runtime, and an existing runtime keeps its constructed configuration. Reopen F-021 if a launch path accepts recovery policy from an
 untrusted environment or needs one policy snapshot held stable across steps.
 
 **Variables I know from your Phase 4 report but am deliberately leaving unset:**
