@@ -215,6 +215,9 @@ def _scan_claim_rows(db_path: str, service: str) -> List[ResourceRecord]:
         conn.close()
     result = []
     for resource_key, state, payload_raw, generation, updated_at in rows:
+        # F-124: SQLite LIKE can match service names with different ASCII case.
+        if not resource_key.startswith(prefix):
+            continue
         payload = json.loads(payload_raw) if payload_raw else {}
         result.append(ResourceRecord(resource_key, state, payload, generation, updated_at))
     return result
