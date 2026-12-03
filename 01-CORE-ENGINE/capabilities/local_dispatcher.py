@@ -858,23 +858,24 @@ class LocalDispatcher:
                 # from being indistinguishable from an anomaly-free one, not
                 # because the replace itself is unsafe.
                 try:
-                    existing_nlink = os.stat(target).st_nlink
-                except FileNotFoundError:
-                    pass  # no pre-existing object at `target` -- an ordinary new-file write
-                else:
-                    if existing_nlink != 1:
-                        raise LocalDispatchError(
-                            f"LocalDispatcher: write_file target {path!r} is "
-                            f"REJECTED: pre-existing multiply-linked "
-                            f"destination (st_nlink={existing_nlink}) — "
-                            f"refusing (fail-closed). A multiply-linked "
-                            f"object at this path may alias a file outside "
-                            f"workdir that pathname/realpath containment "
-                            f"cannot detect; this precondition rejects the "
-                            f"write rather than silently detaching the alias "
-                            f"and reporting ordinary success."
-                        )
-                try:
+                    # F-122: Wrap destination stat failures as write_file errors.
+                    try:
+                        existing_nlink = os.stat(target).st_nlink
+                    except FileNotFoundError:
+                        pass  # no pre-existing object at `target` -- an ordinary new-file write
+                    else:
+                        if existing_nlink != 1:
+                            raise LocalDispatchError(
+                                f"LocalDispatcher: write_file target {path!r} is "
+                                f"REJECTED: pre-existing multiply-linked "
+                                f"destination (st_nlink={existing_nlink}) — "
+                                f"refusing (fail-closed). A multiply-linked "
+                                f"object at this path may alias a file outside "
+                                f"workdir that pathname/realpath containment "
+                                f"cannot detect; this precondition rejects the "
+                                f"write rather than silently detaching the alias "
+                                f"and reporting ordinary success."
+                            )
                     dir_ = os.path.dirname(target)
                     os.makedirs(dir_, exist_ok=True)
                     # Task D (crash-mid-write hardening): write to a sibling

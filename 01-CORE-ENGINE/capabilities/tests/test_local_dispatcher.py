@@ -704,6 +704,15 @@ def test_write_file_rejects_reserved_windows_device_name(dispatcher, path):
         dispatcher({"action": "write_file", "args": {"path": path, "content": "x"}})
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows-only device-name syntax")
+@pytest.mark.parametrize("path", ["AUX:", "sub/AUX:"])
+def test_write_file_wraps_windows_destination_stat_error(dispatcher, path):
+    with pytest.raises(LocalDispatchError, match="write_file failed") as exc:
+        dispatcher({"action": "write_file", "args": {"path": path, "content": "x"}})
+
+    assert isinstance(exc.value.__cause__, OSError)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows-only reserved device names")
 def test_read_file_rejects_reserved_windows_device_name(dispatcher):
     with pytest.raises(LocalDispatchError):
