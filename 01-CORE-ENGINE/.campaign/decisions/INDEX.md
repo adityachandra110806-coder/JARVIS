@@ -87,6 +87,13 @@ same substantive conclusion, different exact wording, ~1 minute apart
 in `ISSUED_AT`. Both are preserved verbatim in that record. Not
 resolved by this archival operation; requires human disambiguation.
 
+**2026-11-28 owner disambiguation:** Text B is the operative historical
+text of CR-002-DEC-1. The campaign quoted it in `HANDOVER.md` §54.3
+and acted on it. Text A is preserved verbatim as the other recovered
+original. Recorded by Claude under A3. Evidence:
+`04-AUDIT-AND-VERIFICATION/decision-prep-2026-11-28/wave1-drafts/SHEETS-F8-F9-F10-B12-DRAFT.md` (branch `records/decision-prep-2026-11-28`), F9.
+Decided by: Aditya (owner), 2026-11-28. Second-person check: pending (Javed).
+
 ## What this index is, and is not
 
 This is a durability fix, not a re-authorization and not a new

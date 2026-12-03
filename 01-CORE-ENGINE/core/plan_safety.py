@@ -25,10 +25,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 # --------------------------------------------------------------------------
 # A. Plan graph validation
@@ -110,27 +111,30 @@ def _assert_acyclic_and_bounded(edges: Dict[int, List[int]], n: int, max_depth: 
     colour = [WHITE] * n
     depth_cache: Dict[int, int] = {}
 
-    def visit(node: int, stack: List[int]) -> int:
-        if colour[node] == GREY:
-            cycle = " -> ".join(str(x) for x in stack[stack.index(node):] + [node])
-            raise PlanRejected(f"plan contains a cycle: {cycle}")
-        if colour[node] == BLACK:
-            return depth_cache[node]
-        colour[node] = GREY
-        stack.append(node)
-        best = 0
-        for nxt in edges[node]:
-            best = max(best, 1 + visit(nxt, stack))
-        stack.pop()
-        colour[node] = BLACK
-        depth_cache[node] = best
-        if best + 1 > max_depth:
-            raise PlanRejected(f"plan depth {best + 1} exceeds budget {max_depth}")
-        return best
-
-    for i in range(n):
-        if colour[i] == WHITE:
-            visit(i, [])
+    # F-125: keep DFS frames off the Python call stack when budgets are raised.
+    for root in range(n):
+        if colour[root] != WHITE:
+            continue
+        colour[root] = GREY
+        stack: List[Tuple[int, Iterator[int]]] = [(root, iter(edges[root]))]
+        while stack:
+            node, successors = stack[-1]
+            nxt = next(successors, None)
+            if nxt is None:
+                # All successors have a cached depth, including shared successors.
+                depth = 1 + max((depth_cache[child] for child in edges[node]), default=0)
+                if depth > max_depth:
+                    raise PlanRejected(f"plan depth {depth} exceeds budget {max_depth}")
+                depth_cache[node] = depth
+                colour[node] = BLACK
+                stack.pop()
+            elif colour[nxt] == GREY:
+                path = [ancestor for ancestor, _ in stack]
+                cycle = " -> ".join(str(x) for x in path[path.index(nxt):] + [nxt])
+                raise PlanRejected(f"plan contains a cycle: {cycle}")
+            elif colour[nxt] == WHITE:
+                colour[nxt] = GREY
+                stack.append((nxt, iter(edges[nxt])))
 
 
 def _assert_reachable(edges: Dict[int, List[int]], n: int,
@@ -185,6 +189,18 @@ class RenderedLesson:
     confidence: float
     observations: int
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.strategy, str) or not _STRATEGY_ID.fullmatch(self.strategy):
+            raise ValueError("strategy must be a valid strategy ID")
+        if (
+            isinstance(self.confidence, bool)
+            or not isinstance(self.confidence, (int, float))
+            or not math.isfinite(self.confidence)
+        ):
+            raise ValueError("confidence must be a finite number")
+        if not isinstance(self.observations, int) or isinstance(self.observations, bool):
+            raise ValueError("observations must be an integer")
+
 
 def sanitize_lessons(
     rules: Iterable[Any],
@@ -201,18 +217,23 @@ def sanitize_lessons(
     allowed = allowed if allowed is not None else ALLOWED_STRATEGIES
     out: List[RenderedLesson] = []
     for rule in rules:
-        strategy = getattr(rule, "strategy", None)
-        if not isinstance(strategy, str) or not _STRATEGY_ID.match(strategy):
+        try:
+            strategy = getattr(rule, "strategy", None)
+            if not isinstance(strategy, str) or not _STRATEGY_ID.fullmatch(strategy):
+                continue
+            if strategy not in allowed:
+                continue
+            conf = getattr(rule, "confidence", 0.0)
+            conf = conf(now) if callable(conf) else conf
+            applied = getattr(rule, "applied", None)
+            obs = 0
+            if applied is not None and hasattr(applied, "view"):
+                obs = round(applied.view(now)[1])
+            lesson = RenderedLesson(strategy, round(float(conf), 2), obs)
+        except Exception:
+            # F-025: a malformed rule must not prevent valid peers from rendering.
             continue
-        if strategy not in allowed:
-            continue
-        conf = getattr(rule, "confidence", 0.0)
-        conf = conf(now) if callable(conf) else conf
-        obs = 0
-        applied = getattr(rule, "applied", None)
-        if applied is not None and hasattr(applied, "view"):
-            obs = round(applied.view(now)[1])
-        out.append(RenderedLesson(strategy, round(float(conf), 2), obs))
+        out.append(lesson)
         if len(out) >= limit:
             break
     return out

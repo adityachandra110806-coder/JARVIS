@@ -12,14 +12,21 @@ the rule against accidental self-authorization).
 ## 0. Mission
 
 The sole objective of this session is to take the existing JARVIS H0
-foundation from its current verified state to:
+foundation from its current verified state to a branch that is ready for the
+owner's certification decision:
 
 ```
-FOUNDATION: GREEN
-H0: CERTIFIED
-ORCHESTRATION: READY TO BEGIN INTEGRATION
-TIER 1 READY: YES
+BRANCH READY FOR OWNER DECISION (branch-level, owner decision A10):
+  FOUNDATION: GREEN (candidate)
+  H0: CERTIFICATION CANDIDATE
+  ORCHESTRATION: READY TO BEGIN INTEGRATION (candidate)
+  TIER 1 READY: CANDIDATE
 ```
+
+These are branch-level labels. `H0: CERTIFIED` becomes official only by the
+owner's (Aditya's) decision, confirmed by Javed, through a merged pull request;
+starting Tier-1 construction needs a further, separate owner authorization
+(section 24).
 
 This is a **certification and hardening phase**, not a feature-development
 phase.
@@ -48,7 +55,7 @@ satisfied.**
 
 ```
 Claude Code
-  Director / Architect / Final Architectural Judge
+  Director / Architect (branch-level judgment; final decisions are the owner's)
         |
         v
 Codex
@@ -60,7 +67,11 @@ Fable
         |
         v
 Claude Code
-  Final Adjudication + Milestone Freeze
+  Branch-level adjudication (branch ready for human review)
+        |
+        v
+Owner (Aditya) decision + second-person check (Javed)
+  Final acceptance, Milestone Freeze, H0 certification — via a merged pull request
 ```
 
 ### 1.1 Claude Code — Director / Architect
@@ -69,12 +80,11 @@ Claude is responsible for:
 
 - milestone scope
 - architectural judgment
-- preparing requests to reopen frozen milestones (authorization is by Council ruling, section 5)
-- authorization of genuinely new architectural decisions
+- preparing requests to reopen frozen milestones (authorization is by an explicit human decision of the owner, section 5; Council/Codex rulings are advisory only — owner decision A3, 2026-11-27)
 - adjudication of Codex and Fable evidence
-- final milestone acceptance
-- final milestone freeze
-- final H0 certification
+- BRANCH-LEVEL acceptance/certification only (owner decision A10, 2026-11-27): a recorded statement, with evidence (tests on Windows+Linux, independent review verdict), that a branch is ready for human review. The statement may be kept as evidence in the pull request or the repository, but it never makes anything official and confers no master-level authority.
+
+Final milestone acceptance, milestone freeze, H0 certification and authorization of genuinely new architectural decisions on master are the owner's (Aditya's) decisions, confirmed by Javed (second-person check), and happen only through a merged pull request (owner decisions A1, A3, A10, 2026-11-27).
 
 Claude must not confuse:
 
@@ -119,8 +129,11 @@ the permanent review model.**
 ### 1.4 Final Authority
 
 No milestone is frozen until Claude has reviewed the combined evidence and
-explicitly accepts it. No worker may convert "tests pass" into "certified"
-without the complete lifecycle and final adjudication.
+given branch-level acceptance, **and** the owner (Aditya) has decided to
+accept and freeze it, confirmed by Javed, through a merged pull request (owner
+decisions A1, A3, A10, 2026-11-27). Claude's acceptance is necessary but never
+sufficient. No worker may convert "tests pass" into "certified" without the
+complete lifecycle, Claude's branch-level adjudication and the owner's decision.
 
 ---
 
@@ -197,7 +210,7 @@ must be reconciled against the repository.
 
 ## 3. Frozen T1 Decision
 
-**T1 IS ACCEPTED AND FROZEN.** This decision is final for this directive.
+**T1 IS ACCEPTED AND FROZEN.** This records the historical freeze (`HANDOVER.md`); it is final for this directive. Any future reopening of T1 follows section 5 (an owner APPROVE of the exact scope).
 
 ### T1 requirements
 
@@ -210,7 +223,8 @@ must be reconciled against the repository.
 - Preserve its tests.
 - Preserve its architectural meaning.
 
-Certification/design/handover records must continue to state:
+While the T1 freeze is in force (unless reopened under section 5),
+certification/design/handover records must continue to state:
 
 ```
 T1 = ACCEPTED
@@ -274,15 +288,15 @@ modifying a frozen milestone:
 
 1. identify the milestone
 2. explain why reopening is necessary
-3. obtain explicit authorization by Council ruling (Claude prepares the request and does not authorize its own reopening)
+3. obtain an explicit human decision by the owner, recorded with "Decided by / date / second-person check" (owner decision A3, 2026-11-27). Only an **APPROVE of the exact scope** permits steps 4–11; a REJECT or DEFER stops here, and an EDIT returns to step 2 with the edited scope. Claude prepares the request and does not authorize its own reopening; a Council/Codex ruling is advisory input only
 4. record the authorization
 5. record the pre-change fingerprint
-6. make the minimum necessary change
-7. run the complete verification lifecycle
+6. make the minimum necessary change (on a feature branch, never on master)
+7. run the pre-freeze verification stages of section 9 (targeted tests through adversarial verification)
 8. obtain Fable review
-9. obtain Claude adjudication
+9. obtain Claude branch-level adjudication (owner decision A10)
 10. record the post-change fingerprint
-11. refreeze the milestone
+11. refreeze the milestone — an owner decision, confirmed by Javed, taking effect when the pull request is merged
 
 No other frozen milestone may be reopened for convenience.
 
@@ -293,7 +307,9 @@ No other frozen milestone may be reopened for convenience.
 Blocker 1 requires modification to the frozen M1/M1b area because the
 relevant method is `IdempotencyLedger.begin()`.
 
-**Explicit authorization is required before changing `core/idempotency.py`.**
+**Explicit authorization is required before changing `core/idempotency.py`:**
+an owner APPROVE of this exact scope, recorded per section 5 (owner decision
+A3, 2026-11-27).
 
 The authorization is limited to: `IdempotencyLedger.begin()` concurrent
 atomicity correction.
@@ -357,7 +373,8 @@ The required invariant is:
 - update evidence records
 - re-check frozen fingerprints
 - re-check the regression baseline
-- freeze only after Claude accepts the evidence
+- freeze only after Claude gives branch-level acceptance and the owner
+  decides to freeze, confirmed by Javed, via a merged pull request (A10)
 
 ---
 
@@ -387,7 +404,7 @@ Report:
 4. consequences
 5. recommendation
 
-Wait for explicit Claude authorization.
+Wait for an explicit owner decision (APPROVE of the exact scope; owner decisions A3/A10, 2026-11-27). Claude prepares the options and recommendation but does not authorize.
 
 ### Important distinction
 
@@ -416,8 +433,9 @@ INSPECT
   -> FULL TEST SUITE
   -> INDEPENDENT ADVERSARIAL VERIFICATION
   -> FABLE REVIEW
-  -> CLAUDE ADJUDICATION
-  -> FREEZE
+  -> CLAUDE BRANCH-LEVEL ADJUDICATION
+  -> OWNER DECISION (Aditya) + SECOND-PERSON CHECK (Javed)
+  -> MERGED PULL REQUEST = FREEZE
   -> FINGERPRINT + BASELINE RECHECK
 ```
 
@@ -553,7 +571,7 @@ this prompt.
 **Required invariant:** for concurrent attempts representing the same
 idempotency admission — `DUPLICATE ADMISSION = IMPOSSIBLE`.
 
-**Authorization:** explicitly reopen the frozen M1/M1b area. Before
+**Authorization:** explicitly reopen the frozen M1/M1b area, by owner APPROVE per section 5. Before
 implementation, record: M1 fingerprint; M1b fingerprint; baseline;
 authorization; exact reason.
 
@@ -573,7 +591,7 @@ authorization; exact reason.
 - repeated execution
 - failure/retry behavior where relevant
 
-Then: `FULL SUITE -> ADVERSARIAL -> FABLE -> CLAUDE -> REFREEZE M1/M1b`.
+Then: `FULL SUITE -> ADVERSARIAL -> FABLE -> CLAUDE (branch-level) -> OWNER DECISION + JAVED -> MERGED PR = REFREEZE M1/M1b`.
 Record new fingerprints.
 
 ---
@@ -699,9 +717,10 @@ BEFORE
   -> FULL REGRESSION
   -> ADVERSARIAL VERIFICATION
   -> FABLE
-  -> CLAUDE
+  -> CLAUDE (branch-level)
   -> AFTER
-  -> FREEZE
+  -> OWNER DECISION + JAVED
+  -> MERGED PR = FREEZE
 ```
 
 ---
@@ -764,32 +783,50 @@ the evidence supports `H0 CERTIFIED`.
 
 ## 23. Certification Criteria
 
+In this section and section 24, "declare" means: Claude reports, with
+evidence, that a branch meets the criterion and is ready for human review
+(branch-level, owner decision A10). The official declaration on master is the
+owner's (Aditya's) decision, confirmed by Javed, through a merged pull request.
+Claude's reports use the branch-level labels of section 0 (`FOUNDATION: GREEN
+(candidate)`, `H0: CERTIFICATION CANDIDATE`, `ORCHESTRATION: READY TO BEGIN
+INTEGRATION (candidate)`, `TIER 1 READY: CANDIDATE`); the unqualified labels
+below name the criteria the owner decides on.
+
 Declare `FOUNDATION: GREEN` only when every load-bearing H0 blocker has
 executable evidence of closure.
 
-Declare `H0: CERTIFIED` only when: all five blockers are closed; required
+Declare `H0: CERTIFIED` (branch report: `H0: CERTIFICATION CANDIDATE`) only when: all five blockers are closed; required
 architectural decisions are resolved; targeted tests pass; full regression
 is understood; adversarial verification passes; Fable accepts the evidence;
 frozen fingerprints are intact; no safety invariant has been weakened;
 residual limitations are explicitly documented.
 
-Declare `ORCHESTRATION: READY TO BEGIN INTEGRATION` only when the certified
-foundation supports the existing orchestration boundary.
+Report `ORCHESTRATION: READY TO BEGIN INTEGRATION (candidate)` (branch
+level, before the H0 certification pull request is merged) when the branch evidence shows the H0 certification
+criteria above are met and the foundation supports the existing orchestration
+boundary. The official `ORCHESTRATION: READY TO BEGIN INTEGRATION` additionally
+requires official H0 certification (owner decision, confirmed by Javed, merged
+pull request).
 
-Declare `TIER 1 READY: YES` only when H0 certification is complete and no
-remaining foundation blocker prevents Tier-1 integration.
+Report `TIER 1 READY: CANDIDATE` (branch level) when the branch evidence
+shows no remaining foundation blocker prevents Tier-1 integration; this is
+reported, and section 24's stop applies, **before** the H0 certification pull request is merged, so the owner can
+review it. `TIER 1 READY: YES` (official) requires, in addition, that H0
+certification is official (owner decision, confirmed by Javed, merged pull
+request). Readiness is not authorization: Tier-1 construction starts only
+after a separate owner authorization (section 24).
 
 ---
 
 ## 24. Mandatory Stop Condition
 
-The moment evidence honestly supports:
+The moment evidence honestly supports the branch-level report:
 
 ```
-FOUNDATION: GREEN
-H0: CERTIFIED
-ORCHESTRATION: READY TO BEGIN INTEGRATION
-TIER 1 READY: YES
+FOUNDATION: GREEN (candidate)
+H0: CERTIFICATION CANDIDATE
+ORCHESTRATION: READY TO BEGIN INTEGRATION (candidate)
+TIER 1 READY: CANDIDATE
 ```
 
 **STOP.** Do not continue engineering. Do not begin: O1–O10; Tier-1 feature
@@ -798,7 +835,7 @@ hardening; cleanup; refactoring.
 
 **Report:**
 
-1. final certification result
+1. branch-level certification result (ready for the owner's decision; not official until merged)
 2. exact evidence
 3. final regression baseline
 4. final frozen fingerprints
@@ -807,7 +844,8 @@ hardening; cleanup; refactoring.
 7. environmental limitations
 
 Then: **WAIT FOR EXPLICIT AUTHORIZATION BEFORE BEGINNING TIER-1
-CONSTRUCTION.**
+CONSTRUCTION** — an owner decision (Aditya), confirmed by Javed, separate from
+and after the merged certification pull request.
 
 ---
 
@@ -843,7 +881,9 @@ the author, can conclude:
 > The H0 foundation satisfies its required safety and orchestration
 > invariants; the known load-bearing blockers have been closed; the changes
 > survived regression and independent adversarial review; the frozen
-> decisions remain intact; and Tier 1 can now safely begin.
+> decisions remain intact; and Tier 1 could safely begin once the owner
+> certifies H0 through a merged pull request and separately authorizes
+> Tier-1 construction.
 
 Therefore:
 
@@ -853,11 +893,13 @@ NO ADVERSARIAL PROOF               -> NO SECURITY CLOSURE
 NO FABLE ACCEPTANCE                -> NO FREEZE
 NO ARCHITECTURAL AUTHORIZATION     -> NO ARCHITECTURAL CHANGE
 NO FROZEN-STATE AUTHORIZATION      -> NO REOPENING
+NO OWNER DECISION + MERGED PR      -> NO FREEZE / NO CERTIFICATION
 NO H0 CERTIFICATION                -> NO TIER 1
 
-H0 -> CERTIFIED -> TIER-1 GO
+H0 -> CLAUDE BRANCH-LEVEL -> OWNER DECISION + JAVED -> MERGED PR = CERTIFIED
+   -> SEPARATE OWNER AUTHORIZATION (+ JAVED) -> TIER-1 GO
 ```
 
 **Begin with repository reconciliation. Do not implement Blocker 1 until
 reconciliation is complete and the required M1/M1b reopening authorization
-has been explicitly recorded.**
+(an owner APPROVE per section 5) has been explicitly recorded.**

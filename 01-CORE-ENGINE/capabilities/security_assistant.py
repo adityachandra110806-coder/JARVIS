@@ -11,6 +11,11 @@ Two real tools:
      "...token/secret/password = '...'" assignments). Defensive only:
      it finds and reports, it does not exfiltrate, transmit, or act on
      anything it finds.
+
+Direct secret scans and interpreter trace runs execute outside the H0 gate
+sequence. The H0 kill switch does not govern these operations, and H0
+writes no audit rows for them. This tool is for defensive repository
+development only. Keep it out of daemon workflows.
 """
 
 from __future__ import annotations

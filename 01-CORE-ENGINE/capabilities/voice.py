@@ -15,6 +15,11 @@ invoked with `-File`, never `-Command` with interpolated strings — the
 scheduling-capability quoting bug this campaign already hit once is not
 worth risking twice) so both directions are genuine OS API calls, not
 Python-side simulation.
+
+Direct speech synthesis and recognition calls run outside the H0 gate
+sequence. The H0 kill switch does not govern the PowerShell subprocesses,
+and H0 writes no audit rows for these calls. This speech prototype is for
+Windows demo/dev use in an isolated environment.
 """
 
 from __future__ import annotations
