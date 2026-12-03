@@ -73,13 +73,19 @@ def _classify_shape(fill_ratio: float) -> str:
     return "triangle-like"
 
 
-def dominant_colors(img: Image.Image, n: int = 5) -> List[Tuple[Tuple[int, int, int], int]]:
-    rgb = img.convert("RGB")
-    counts = Counter(rgb.getdata())
-    return counts.most_common(n)
-
-
 _DEFAULT_MAX_PIXELS = 50_000_000  # 50 megapixels
+
+
+def dominant_colors(img: Image.Image, n: int = 5) -> List[Tuple[Tuple[int, int, int], int]]:
+    # F-129: Check original dimensions before converting or materializing pixels.
+    w, h = img.size
+    if w * h > _DEFAULT_MAX_PIXELS:
+        raise ImageUnderstandingError(
+            f"image is {w}x{h} ({w * h} pixels), exceeds max_pixels={_DEFAULT_MAX_PIXELS}"
+        )
+    rgb = img.convert("RGB")
+    counts = Counter(rgb.get_flattened_data())
+    return counts.most_common(n)
 
 
 def find_regions(
