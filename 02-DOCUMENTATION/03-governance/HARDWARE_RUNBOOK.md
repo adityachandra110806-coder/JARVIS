@@ -404,7 +404,7 @@ automatic export, and pass command arguments using `"$@"`. Never parse it with
 
 **Variables I know from your Phase 4 report but am deliberately leaving unset:**
 `JARVIS_OLLAMA_MODEL`, `JARVIS_PLANNER_ENDPOINT`, `JARVIS_PLANNER_MODEL`. Those
-belong to Stage 14.
+belong to Stage 14. This repository does not read `JARVIS_PLANNER_PROVIDER`, `JARVIS_PLANNER_ENDPOINT`, `JARVIS_PLANNER_MODEL`, or `JARVIS_OLLAMA_MODEL`. These settings belong to the separate Phase 4 build. (F-032)
 
 **Check your own repo** for any other `os.environ` reads I have not seen:
 
@@ -1417,6 +1417,8 @@ ollama pull llama3.1:8b
 ```
 
 Then set `JARVIS_PLANNER_PROVIDER=ollama` and `JARVIS_OLLAMA_MODEL=llama3.1:8b`.
+
+**F-032:** This repository does not read `JARVIS_PLANNER_PROVIDER`, `JARVIS_PLANNER_ENDPOINT`, `JARVIS_PLANNER_MODEL`, or `JARVIS_OLLAMA_MODEL`. These settings belong to the separate Phase 4 build.
 
 **But build the evaluation harness first.** Without a benchmark and a scorer you
 will have a different planner and no way to tell whether it is a better one —
