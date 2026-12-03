@@ -2,8 +2,9 @@
 scheduling.py length/type/format gates (exact boundaries, OS never reached on
 rejection), task_exists() error classification, documents._pdf_escape()
 literal-string breakout, ProductMemory forget/all_for scoping, and one
-LocalDispatcher error-contract gap kept as xfail(strict=True)
-(was FINDING-CANDIDATE A3-FC-4; now registered as F-122).
+LocalDispatcher error-contract gap (was FINDING-CANDIDATE A3-FC-4, registered
+as F-122). Its tests were xfail(strict=True) until PR #22 fixed F-122; they
+are now ordinary regression tests.
 
 PROPOSAL tests: new file only; no product code changed. No wall clock: the
 scheduling module's datetime is replaced by a fixed clock, and
@@ -11,7 +12,6 @@ subprocess.run is replaced by a recorder, so no real task is ever created.
 """
 import datetime as real_datetime
 import os
-import sys
 import types
 
 import pytest
@@ -217,11 +217,9 @@ def dispatcher(tmp_path):
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows device-name syntax")
 @pytest.mark.parametrize("path", ["AUX:", "sub/AUX:"])
-@pytest.mark.xfail(strict=True, raises=OSError, reason=(
-    "F-122 (registered OPEN candidate; was A3-FC-4): write_file's pre-existing-destination stat "
-    "(local_dispatcher.py:839-842) catches only FileNotFoundError, so other "
-    "OSErrors (here WinError 123 for 'AUX:') leak raw instead of "
-    "LocalDispatchError, against the module's error contract"))
+# F-122 regression (fixed by PR #22, c588ea9): this was xfail(strict=True)
+# while write_file's destination stat let raw OSErrors (WinError 123 for
+# 'AUX:') escape. It now passes and must keep passing.
 def test_write_file_wraps_every_os_error(dispatcher, path):
     with pytest.raises(LocalDispatchError):
         dispatcher({"action": "write_file", "args": {"path": path, "content": "x"}})
@@ -257,14 +255,11 @@ def test_write_file_through_a_regular_file_fails_and_keeps_the_file(dispatcher):
     assert content == "keep"
 
 
-@pytest.mark.xfail(sys.platform != "win32", strict=True, raises=NotADirectoryError, reason=(
-    "F-122 POSIX variant (unverified in the register): the stat pre-check "
-    "(local_dispatcher.py:839-842) catches only FileNotFoundError, so a raw "
-    "NotADirectoryError escapes instead of LocalDispatchError"))
 def test_write_file_through_a_regular_file_raises_the_dispatcher_error(dispatcher):
-    # Called directly (not via the helper) so that only a raw
-    # NotADirectoryError satisfies the POSIX xfail; any other wrong exception
-    # fails the test. File preservation is asserted in the test above.
+    # F-122 POSIX regression (fixed by PR #22, c588ea9): this was
+    # xfail(strict=True) on POSIX while a raw NotADirectoryError escaped the
+    # destination stat. It now raises LocalDispatchError on every platform.
+    # File preservation is asserted in the test above.
     with open(os.path.join(dispatcher.workdir, "plain.txt"), "w") as f:
         f.write("keep")
     with pytest.raises(LocalDispatchError):
