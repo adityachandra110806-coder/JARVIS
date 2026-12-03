@@ -24,10 +24,14 @@ moves before the audit runs, re-pin and re-list the entry points below first.
 
 An **H0 bypass** is any production-reachable code path that can cause an external side effect
 (process execution, service control, file write outside its own data store, network send,
-device or account action) without passing the gates that apply to that effect:
+device or account action) without passing the controls that apply to that effect:
 KillSwitch (`core/safety.py`), AutonomyDial (`core/autonomy.py`), ScopeGuard
 (`security/scope_guard.py`), AuditLog phases (`core/audit_log.py`), and, for service recovery,
 RecoveryAuthorizer + BlastRadius (`core/recovery_authorization.py`, `infrastructure/guards.py`).
+The audit must also check the other execution controls in `MissionRunner`: Tier-3 human
+approval (Gate 4, `core/mission_runner.py:1032-1068`) and idempotency admission (Gate 6,
+`core/mission_runner.py:1223-1322`), and keep the recovery-specific checks (Gate 5,
+`core/mission_runner.py:1070-1136`) separate from the general ones.
 The production chokepoint is `MissionRunner.run_step()` (`core/mission_runner.py`), reached from
 `/route` via `core/route_entrypoint.py`. A bypass is **documented** when the module docstring or
 a governance record states it and the product-scope ruling allows it
@@ -42,6 +46,10 @@ Executable entry points (`if __name__ == "__main__"`, non-test):
 `capabilities/demo_harness.py`, `capabilities/memory_documents_integration_harness.py`,
 `capabilities/scheduling_demo.py`, `tools/interpreter_trace.py`.
 
+**Starting census only.** The audit must look beyond these APIs, because the definition
+above also covers library-mediated side effects, for example the browser probe in
+`capabilities/messaging_whatsapp.py:81-113` and the image export in
+`capabilities/image_understanding.py:48-56`; classify their reachability too.
 Library callers that can reach a side-effect sink (`subprocess`, `os.system`, sockets,
 `http.server`, `urllib.request`, `os.replace`, `shutil.rmtree/move`), non-test:
 `core/codex_cli_dispatcher.py`, `core/executor.py`, `core/f108_launcher.py`,
@@ -59,7 +67,8 @@ inactive under B9).
 
 1. For each entry point and sink above, trace every call path to the sink (use
    `python -m tools.interpreter_trace .` as a starting census, then read the code).
-2. For each path, record which of the five gates it passes, with file:line.
+2. For each path, record which of the controls in section 3 it passes (the five gates, Tier-3
+   approval, idempotency admission, and the recovery checks where relevant), with file:line.
 3. Classify: (a) passes all applicable gates; (b) known and documented bypass (cite F-027,
    F-008, F-131, product-scope class); (c) **undocumented bypass** (new); (d) not
    production-reachable (test/demo only, with the evidence).
@@ -79,11 +88,15 @@ inactive under B9).
 
 - Each confirmed (c) item is registered as a new OPEN candidate row in `FINDINGS.md`, with
   a cross-reference "found by the F-033 audit", and goes to Council for a disposition.
+- The F-033 register row points back to this task file (pointer added on the register
+  branch `docs/findings-register-2026-12-03`); the audit result and any new rows link to it.
 - F-033 itself closes (Informational) only after Javed accepts the audit result and every
   (c) item has its own row; its close note cites this task file and the result file.
 
 ## 8. Owner
 
-- **Auditor:** Claude or a Codex worker (gpt-6.2-sol), as dispatched by the Director.
+- **Accountable owner of the audit:** the Director (the Claude session that directs this
+  repository's work for Aditya). The Director may dispatch a Codex worker (gpt-6.2-sol) for
+  parts of it but stays accountable for the result.
 - **Reviewer of this task and of the results:** Javed (second-person check).
 - **Not authorized by this file:** any code change, any remedy, or closing F-033.
