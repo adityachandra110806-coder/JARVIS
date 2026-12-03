@@ -63,6 +63,36 @@ def test_main_completes_and_cleans_up_its_own_temp_root(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("prior", [None, "0"], ids=["unset", "explicitly-off"])
+def test_demo_opt_in_does_not_leak_into_the_process_environment(monkeypatch, prior):
+    """F-008 (Codex review r1): the demo's local-execution opt-in must apply
+    only to its own dispatcher; the caller's environment is restored and a
+    dispatcher built afterwards stays disabled."""
+    from capabilities import demo_harness
+    from capabilities.local_dispatcher import LocalDispatchError, LocalDispatcher
+
+    if prior is None:
+        monkeypatch.delenv("JARVIS_ENABLE_LOCAL_EXECUTION", raising=False)
+    else:
+        monkeypatch.setenv("JARVIS_ENABLE_LOCAL_EXECUTION", prior)
+    root = tempfile.mkdtemp(prefix="jarvis_tier1_optin_test_")
+    try:
+        rt = build_throwaway_runtime(root)
+        assert os.environ.get("JARVIS_ENABLE_LOCAL_EXECUTION") == prior
+        demo = demo_harness._demo_dispatcher(rt)
+        assert demo._local_execution_enabled is True
+        assert os.environ.get("JARVIS_ENABLE_LOCAL_EXECUTION") == prior
+        later = LocalDispatcher(rt.workspace, rt.app, os.path.join(rt.data, "pm.db"), "later")
+        with pytest.raises(LocalDispatchError, match="run_python is disabled"):
+            later({"action": "run_python", "args": {"code": "print(1)"}})
+    finally:
+        try:
+            rt.audit.close()
+        except Exception:
+            pass
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_autonomous_project_composition_stops_at_the_failing_step():
     root = tempfile.mkdtemp(prefix="jarvis_tier1_contract_test_")
     try:
@@ -99,6 +129,10 @@ def test_autonomous_project_composition_stops_at_the_failing_step():
         )
         assert report.outcomes[0].status.value == "dispatched"
         assert report.outcomes[1].status.value == "failed"
+        # The failure must come from the deliberate Python exception, not
+        # from a dispatcher refusal (F-008 local-execution gate).
+        assert "deliberate failure" in (report.outcomes[1].error or "")
+        assert "is disabled" not in (report.outcomes[1].error or "")
     finally:
         try:
             rt.audit.close()

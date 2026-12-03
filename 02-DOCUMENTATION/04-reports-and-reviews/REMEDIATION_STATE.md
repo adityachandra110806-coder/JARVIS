@@ -372,6 +372,13 @@ fresh starting point, not a rushed continuation.
 - **Authority-model question** (recorded in the original checkpoint below): resolved in practice, not in principle — the Human Principal explicitly directed "use the council and /loop all decisions" during this tranche, and Council itself, when asked, confirmed its rulings are "bounded" and delegated, not a claim of permanent supremacy over the Human Principal. No unresolved conflict remains blocking work.
 - **Next exact resumable action:** none pending within Tranche 1 — it is complete pending the Human Principal's own closure decision on the corrected record. A resuming session should read `TRANCHE_1_REPORT.md` and `FINDINGS.md` in full, confirm `git log` matches what's described, and await either Tranche 2 scoping (per Council's ruling above) or further Human Principal instruction.
 
+- **2026-11-28 owner closure — Tranche 1 CLOSED WITH EXCEPTIONS.**
+  - **Open exceptions:** F-002 remains `WAITING_FOR_COUNCIL` for C-4 production activation. F-006 remains `OPEN` with `INCOMPLETE-AUDIT` evidence pending Linux verification. F-035 (product memory DB classification and protection), F-037 (checkpoint-path override hardening), and F-038 (unprotected source modules) remain `OPEN`. F-034 is carried as `ACCEPTED RISK` for the restart-only fail-closed latch.
+  - **Record corrections:** The independent-review claim in the checkpoint above overstates coverage. T1-A was documentation-only state establishment and had no dedicated adversarial review. Git counts from `edd27fc` are 13 commits through `55a819c`, 14 through `16472ed` (first report), and 15 through `56cfc94` (Council record corrections).
+  - **Evidence boundary:** Linux evidence remains a prerequisite for any production-enforcement claim.
+  - Recorded by Claude under A3. Evidence: `04-AUDIT-AND-VERIFICATION/decision-prep-2026-11-28/wave1-drafts/SHEETS-F8-F9-F10-B12-DRAFT.md` (branch `records/decision-prep-2026-11-28`), F10.
+    Decided by: Aditya (owner), 2026-11-28. Second-person check: pending (Javed).
+
 ---
 
 ## Campaign identity
