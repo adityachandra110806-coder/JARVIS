@@ -1,0 +1,97 @@
+........................................................................ [  3%]
+..............F..randomized temp-name polling race wins: 24/25, fail-closed rejections: 1/25
+....................................................... [  6%]
+........................................................................ [ 10%]
+........................................................................ [ 13%]
+........................................................................ [ 17%]
+........................................................................ [ 20%]
+........................................................................ [ 24%]
+........................................................................ [ 27%]
+........................................sssss.F......................... [ 31%]
+...............xxxxxxxxxxxxxxxxxxxxx.....ss...s......................... [ 34%]
+..........................x............................................. [ 38%]
+.....ssssssssssssssssssssssssssssssssssssssssssssss.........x........... [ 41%]
+........................................................................ [ 45%]
+........................................................................ [ 48%]
+........................................................................ [ 52%]
+........................................................................ [ 55%]
+........................................................................ [ 59%]
+........................................................................ [ 62%]
+........................................................................ [ 66%]
+....................................................................ss.s [ 69%]
+...sss..ss.............................................................. [ 73%]
+........................................................................ [ 76%]
+........................................................................ [ 80%]
+........................................................................ [ 83%]
+.......................................s................................ [ 87%]
+..........................ssssssssss.ss................................. [ 90%]
+........................................................................ [ 94%]
+........................................................................ [ 97%]
+...............s.......................F...........                      [100%]
+=================================== FAILURES ===================================
+__________ test_temp_descriptor_hardlink_check_rejects_and_cleans_up ___________
+
+self = <contextlib._GeneratorContextManager object at 0x7fa961851730>
+typ = None, value = None, traceback = None
+
+    def __exit__(self, typ, value, traceback):
+        if typ is None:
+            try:
+>               next(self.gen)
+E               AttributeError: 'UnexpectedMultipleLinks' object has no attribute 'st_size'
+
+/usr/lib/python3.12/contextlib.py:144: AttributeError
+______ test_write_file_through_a_regular_file_raises_the_dispatcher_error ______
+[XPASS(strict)] F-122 POSIX variant (unverified in the register): the stat pre-check (local_dispatcher.py:839-842) catches only FileNotFoundError, so a raw NotADirectoryError escapes instead of LocalDispatchError
+_____________ test_scan_completes_without_error_and_returns_a_list _____________
+
+    def test_scan_completes_without_error_and_returns_a_list():
+        """Does not assert any devices are found — this environment genuinely
+        has none reachable (verified live, see CAMPAIGN_REPORT). Asserts only
+        that the real socket/multicast code path runs and returns cleanly."""
+>       result = scan_for_devices(timeout=1.5)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+capabilities/tests/test_smart_home.py:8: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+timeout = 1.5
+
+    def scan_for_devices(timeout: float = 3.0) -> List[DiscoveredDevice]:
+        """A real, bounded, read-only UDP multicast discovery scan. No control
+        action is ever sent to anything this finds."""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sock.settimeout(timeout)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+        found: List[DiscoveredDevice] = []
+        try:
+>           sock.sendto(_SSDP_MSEARCH, (_SSDP_ADDR, _SSDP_PORT))
+E           PermissionError: [Errno 1] Operation not permitted
+
+capabilities/smart_home.py:53: PermissionError
+=========================== short test summary info ============================
+SKIPPED [2] tests/test_fable_periph_capabilities_validation.py:218: Windows device-name syntax
+SKIPPED [3] tests/test_fable_periph_capabilities_validation.py:230: Windows device-name syntax
+SKIPPED [1] tests/test_fable_periph_path_containment.py:69: Windows separator normalisation
+SKIPPED [1] tests/test_fable_periph_path_containment.py:76: UNC semantics are Windows-only
+SKIPPED [1] tests/test_fable_periph_path_containment.py:115: directory junctions are Windows-only
+SKIPPED [38] tests/test_fable_periph_scope_guard.py:66: NTFS is case-insensitive; ext4 is not
+SKIPPED [4] tests/test_fable_periph_scope_guard.py:85: NTFS name normalisation
+SKIPPED [3] tests/test_fable_periph_scope_guard.py:97: NTFS name normalisation
+SKIPPED [1] tests/test_fable_periph_scope_guard.py:113: NTFS name normalisation
+SKIPPED [1] tests/test_path_containment.py:55: Windows drive semantics
+SKIPPED [1] tests/test_path_containment.py:61: normcase is identity on POSIX
+SKIPPED [1] tests/test_path_containment.py:75: UNC semantics are Windows-only
+SKIPPED [1] tests/test_path_containment.py:118: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:130: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:139: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:169: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:180: extended-length prefix is Windows-only
+SKIPPED [1] capabilities/tests/test_documents.py:29: pdftotext not installed
+SKIPPED [7] capabilities/tests/test_local_dispatcher.py:700: Windows-only reserved device names
+SKIPPED [2] capabilities/tests/test_local_dispatcher.py:707: Windows-only device-name syntax
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:716: Windows-only reserved device names
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:742: "\\?\" is a Windows-only path convention
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:751: "\\?\" is a Windows-only path convention
+SKIPPED [1] capabilities/tests/test_research.py:627: host resolver rejects 'fe80::1%eth0': [Errno -2] Name or service not known; resolved-address SSRF coverage remains unverified here; rerun on Ubuntu/glibc
+3 failed, 1965 passed, 76 skipped, 21 deselected, 23 xfailed in 269.94s (0:04:29)

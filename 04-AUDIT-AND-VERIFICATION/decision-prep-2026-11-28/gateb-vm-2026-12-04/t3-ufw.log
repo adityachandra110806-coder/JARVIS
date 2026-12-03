@@ -1,0 +1,34 @@
+Running timer as unit: gateb-ufw-safety.timer
+Will run service as unit: gateb-ufw-safety.service
+Default incoming policy changed to 'deny'
+(be sure to update your rules accordingly)
+Default outgoing policy changed to 'deny'
+(be sure to update your rules accordingly)
+Rules updated
+Rules updated
+Rules updated
+Rules updated (v6)
+Rules updated
+Rules updated (v6)
+Rules updated
+Rules updated (v6)
+Logging enabled
+Firewall is active and enabled on system startup
+Status: active
+Logging: on (low)
+Default: deny (incoming), deny (outgoing), disabled (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+22                         ALLOW IN    192.168.0.0/16            
+22                         ALLOW IN    10.0.2.2                  
+
+53                         ALLOW OUT   Anywhere                  
+80                         ALLOW OUT   Anywhere                  
+443                        ALLOW OUT   Anywhere                  
+53 (v6)                    ALLOW OUT   Anywhere (v6)             
+80 (v6)                    ALLOW OUT   Anywhere (v6)             
+443 (v6)                   ALLOW OUT   Anywhere (v6)             
+
+T3-DONE

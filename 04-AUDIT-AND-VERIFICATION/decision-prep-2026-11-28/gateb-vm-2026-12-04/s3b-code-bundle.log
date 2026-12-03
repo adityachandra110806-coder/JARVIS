@@ -1,0 +1,11 @@
+== clone ==
+9e598af4d6465fe4215cfb7af5a47b287120b39537206659f8c6b91a3275c477  /home/jarvisadmin/gateb/jarvis-56ab895.bundle
+warning: remote HEAD refers to nonexistent ref, unable to checkout
+commit
+== STAGE 3 ==
+Install staging directory: /srv/jarvis/.app-install.VxdEiyjI
+skip: agents (not present)
+stage3-exit=0
+56ab8956bf7603c4418834d53c4ff26040dbd044
+root:root 755 /srv/jarvis/app
+jarvis:jarvis 750 /srv/jarvis/app/workspace

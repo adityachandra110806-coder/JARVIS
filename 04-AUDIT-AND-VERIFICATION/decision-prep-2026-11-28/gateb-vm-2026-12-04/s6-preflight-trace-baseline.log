@@ -1,0 +1,93 @@
+== STAGE 6 preflight (EXPECTED FAIL: F-093) ==
+halted:   True
+autonomy: OBSERVE
+
+  [ok  ] kill_switch_os_enforced = True
+  [FAIL] scope_guard_os_enforced = False
+  [ok  ] audit_chain_intact = True
+  [ok  ] autonomy_is_observe = True
+  [ok  ] workspace_nested_under_app = True
+  [ok  ] workspace_writable = True
+  [ok  ] data_writable = True
+  [ok  ] running_as_root = False
+  [FAIL] executable_identity_bound = False
+
+BLOCKERS:
+  - executable configuration: INVALID_EXECUTABLE_CONFIG
+  - kill switch halted: halt file present: /etc/jarvis/HALT
+  - scope guard is advisory: ADVISORY ONLY: known protected paths are writable or their write-protection could not be verified. ScopeGuard is a tripwire, not a boundary, until these are chowned to an account JARVIS does not run as.
+
+Do not start the daemon until these are resolved.
+stage6-exit=1
+== STAGE 7 interpreter trace ==
+exit: 0
+    sink:     open  (file read with model-influenced path)
+    tainted:  parameter 'path'
+    source:   with open(path, encoding="utf-8") as stream:
+
+[MEDIUM] ./tools/interpreter_trace.py:499 in scan_file()
+    sink:     open  (file read with model-influenced path)
+    tainted:  parameter 'path'
+    source:   src = open(path, "r", encoding="utf-8").read()
+
+--------------------------------------------------------------------
+CRITICAL: 0   HIGH: 10   total: 15
+
+No CRITICAL findings. This is EVIDENCE, NOT PROOF: the tracer
+cannot follow dynamic dispatch, taint through self attributes, or
+values resolved from config at runtime. Read the executor by hand.
+== STAGE 8 baseline ==
+........................................................................ [  3%]
+...........F..randomized temp-name polling race wins: 24/25, fail-closed rejections: 1/25
+.......................................................... [  7%]
+........................................................................ [ 10%]
+........................................................................ [ 14%]
+........................................................................ [ 17%]
+........................................................................ [ 21%]
+........................................................................ [ 25%]
+........................................................................ [ 28%]
+..................................sssss.x............................... [ 32%]
+.........xxxxxxxxxxxxxxxxxxxxx.....ss...s............................... [ 35%]
+....................x..................................................s [ 39%]
+sssssssssssssssssssssssssssssssssssssssssssss.........x................. [ 42%]
+........................................................................ [ 46%]
+........................................................................ [ 50%]
+........................................................................ [ 53%]
+........................................................................ [ 57%]
+........................................................................ [ 60%]
+........................................................................ [ 64%]
+........................................................................ [ 67%]
+...........................................ss.s...sss..ss............... [ 71%]
+........................................................................ [ 75%]
+........................................................................ [ 78%]
+........................................................................ [ 82%]
+.................................................................s...... [ 85%]
+..................................................ssssssss.ss........... [ 89%]
+........................................................................ [ 92%]
+........................................................................ [ 96%]
+.....................................s.................................. [100%]
+=================================== FAILURES ===================================
+__________ test_temp_descriptor_hardlink_check_rejects_and_cleans_up ___________
+
+self = <contextlib._GeneratorContextManager object at 0x7b3bb52d0a70>
+typ = None, value = None, traceback = None
+
+    def __exit__(self, typ, value, traceback):
+        if typ is None:
+            try:
+>               next(self.gen)
+E               AttributeError: 'UnexpectedMultipleLinks' object has no attribute 'st_size'
+
+/usr/lib/python3.12/contextlib.py:144: AttributeError
+=============================== warnings summary ===============================
+capabilities/tests/test_image_understanding.py::test_dominant_colors_includes_background
+capabilities/tests/test_image_understanding.py::test_dominant_colors_n_larger_than_actual_distinct_colors
+  /srv/jarvis/app/capabilities/image_understanding.py:78: DeprecationWarning: Image.Image.getdata is deprecated and will be removed in Pillow 14 (2027-10-15). Use get_flattened_data instead.
+    counts = Counter(rgb.getdata())
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_a3_bounded_execution.py::test_temp_descriptor_hardlink_check_rejects_and_cleans_up
+1 failed, 1917 passed, 74 skipped, 21 deselected, 24 xfailed, 2 warnings in 245.15s (0:04:05)
+stage8-exit=1
+S6-8-DONE

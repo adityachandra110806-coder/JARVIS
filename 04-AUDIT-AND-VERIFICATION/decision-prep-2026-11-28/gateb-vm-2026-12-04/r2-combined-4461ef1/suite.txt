@@ -1,0 +1,112 @@
+........................................................................ [  3%]
+.................randomized temp-name polling race wins: 23/25, fail-closed rejections: 2/25
+....................................................... [  6%]
+........................................................................ [ 10%]
+........................................................................ [ 13%]
+........................................................................ [ 17%]
+........................................................................ [ 20%]
+........................................................................ [ 24%]
+........................................F............................... [ 27%]
+............................................sssss....................... [ 31%]
+...................xxxxxxxxxxxxxxxxxFFFF.....ss...s..................... [ 34%]
+..............................x......................................... [ 38%]
+.........ssssssssssssssssssssssssssssssssssssssssssssss.........x....... [ 41%]
+........................................................................ [ 44%]
+........................................................................ [ 48%]
+........................................................................ [ 51%]
+........................................................................ [ 55%]
+........................................................................ [ 58%]
+........................................................................ [ 62%]
+........................................................................ [ 65%]
+........................................................................ [ 69%]
+.......ss.s...sss..ss................................................... [ 72%]
+........................................................................ [ 76%]
+........................................................................ [ 79%]
+........................................................................ [ 82%]
+.......................................................s................ [ 86%]
+..........................................ssssssssss.ss................. [ 89%]
+........................................................................ [ 93%]
+........................................................................ [ 96%]
+.......................................................F...........      [100%]
+=================================== FAILURES ===================================
+____________ test_parent_deadline_with_independent_blocked_process _____________
+
+tmp_path = PosixPath('/tmp/pytest-of-jarvis/pytest-1/test_parent_deadline_with_inde0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x72331dd646b0>
+
+    def test_parent_deadline_with_independent_blocked_process(tmp_path, monkeypatch):
+        """Stand-in: a separate sleeper, not a blocked real launcher spawn."""
+        short_deadline(monkeypatch)
+        rt = FakeRuntime(tmp_path)
+        f108.initialize_store(rt.data)
+        blocker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1)"],
+                                   cwd=Path(__file__).resolve().parents[1])
+        request = payload()
+        request["dispatcher"]["timeout_seconds"] = 0.2
+        start = time.monotonic()
+        result = f108.supervise(request, rt)
+>       assert time.monotonic() - start < 0.5
+E       assert (980.185308199 - 979.242321094) < 0.5
+E        +  where 980.185308199 = <built-in function monotonic>()
+E        +    where <built-in function monotonic> = time.monotonic
+
+tests/test_f108_proposal.py:118: AssertionError
+____ test_production_file_with_test_substring_is_scanned[latest_release.py] ____
+[XPASS(strict)] A3-FC-3 tracer false negative (register: linked to F-011/F-070): scan_repo(skip_tests=True) skips any file whose NAME CONTAINS 'test_' (interpreter_trace.py:542), so production modules like attest_signing.py are never scanned
+____ test_production_file_with_test_substring_is_scanned[attest_signing.py] ____
+[XPASS(strict)] A3-FC-3 tracer false negative (register: linked to F-011/F-070): scan_repo(skip_tests=True) skips any file whose NAME CONTAINS 'test_' (interpreter_trace.py:542), so production modules like attest_signing.py are never scanned
+____ test_production_file_with_test_substring_is_scanned[contest_rules.py] _____
+[XPASS(strict)] A3-FC-3 tracer false negative (register: linked to F-011/F-070): scan_repo(skip_tests=True) skips any file whose NAME CONTAINS 'test_' (interpreter_trace.py:542), so production modules like attest_signing.py are never scanned
+___________________ test_bom_prefixed_file_is_still_analysed ___________________
+[XPASS(strict)] F-110 (registered, OPEN): a UTF-8 BOM makes scan_file return only INFO 'unparsed', so the sink in the file is never analysed
+_____________ test_scan_completes_without_error_and_returns_a_list _____________
+
+    def test_scan_completes_without_error_and_returns_a_list():
+        """Does not assert any devices are found — this environment genuinely
+        has none reachable (verified live, see CAMPAIGN_REPORT). Asserts only
+        that the real socket/multicast code path runs and returns cleanly."""
+>       result = scan_for_devices(timeout=1.5)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+capabilities/tests/test_smart_home.py:8: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+timeout = 1.5
+
+    def scan_for_devices(timeout: float = 3.0) -> List[DiscoveredDevice]:
+        """A real, bounded, read-only UDP multicast discovery scan. No control
+        action is ever sent to anything this finds."""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sock.settimeout(timeout)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+        found: List[DiscoveredDevice] = []
+        try:
+>           sock.sendto(_SSDP_MSEARCH, (_SSDP_ADDR, _SSDP_PORT))
+E           PermissionError: [Errno 1] Operation not permitted
+
+capabilities/smart_home.py:53: PermissionError
+=========================== short test summary info ============================
+SKIPPED [2] tests/test_fable_periph_capabilities_validation.py:218: Windows device-name syntax
+SKIPPED [3] tests/test_fable_periph_capabilities_validation.py:228: Windows device-name syntax
+SKIPPED [1] tests/test_fable_periph_path_containment.py:69: Windows separator normalisation
+SKIPPED [1] tests/test_fable_periph_path_containment.py:76: UNC semantics are Windows-only
+SKIPPED [1] tests/test_fable_periph_path_containment.py:115: directory junctions are Windows-only
+SKIPPED [38] tests/test_fable_periph_scope_guard.py:66: NTFS is case-insensitive; ext4 is not
+SKIPPED [4] tests/test_fable_periph_scope_guard.py:85: NTFS name normalisation
+SKIPPED [3] tests/test_fable_periph_scope_guard.py:97: NTFS name normalisation
+SKIPPED [1] tests/test_fable_periph_scope_guard.py:113: NTFS name normalisation
+SKIPPED [1] tests/test_path_containment.py:55: Windows drive semantics
+SKIPPED [1] tests/test_path_containment.py:61: normcase is identity on POSIX
+SKIPPED [1] tests/test_path_containment.py:75: UNC semantics are Windows-only
+SKIPPED [1] tests/test_path_containment.py:118: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:130: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:139: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:169: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:180: extended-length prefix is Windows-only
+SKIPPED [1] capabilities/tests/test_documents.py:29: pdftotext not installed
+SKIPPED [7] capabilities/tests/test_local_dispatcher.py:700: Windows-only reserved device names
+SKIPPED [2] capabilities/tests/test_local_dispatcher.py:707: Windows-only device-name syntax
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:716: Windows-only reserved device names
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:742: "\\?\" is a Windows-only path convention
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:751: "\\?\" is a Windows-only path convention
+6 failed, 1983 passed, 75 skipped, 21 deselected, 19 xfailed in 257.26s (0:04:17)

@@ -1,0 +1,132 @@
+﻿........................................................................ [  3%]
+...........F..randomized temp-name polling race wins: 24/25, fail-closed rejections: 1/25
+.......................................................... [  7%]
+........................................................................ [ 10%]
+........................................................................ [ 14%]
+........................................................................ [ 17%]
+........................................................................ [ 21%]
+........................................................................ [ 25%]
+........................................................................ [ 28%]
+..................................sssss.x............................... [ 32%]
+.........xxxxxxxxxxxxxxxxxxxxx.....ss...s............................... [ 35%]
+....................x..................................................s [ 39%]
+sssssssssssssssssssssssssssssssssssssssssssss.........x................. [ 42%]
+........................................................................ [ 46%]
+........................................................................ [ 50%]
+........................................................................ [ 53%]
+........................................................................ [ 57%]
+........................................................................ [ 60%]
+........................................................................ [ 64%]
+........................................................................ [ 67%]
+...........................................ss.s...sss..ss............... [ 71%]
+........................................................................ [ 75%]
+........................................................................ [ 78%]
+........................................................................ [ 82%]
+.................................................................s...... [ 85%]
+..................................................ssssssss.ss........... [ 89%]
+........................................................................ [ 92%]
+........................................................................ [ 96%]
+.....................................s.................................. [100%]
+=================================== FAILURES ===================================
+__________ test_temp_descriptor_hardlink_check_rejects_and_cleans_up ___________
+
+self = <contextlib._GeneratorContextManager object at 0x7b3bb52d0a70>
+typ = None, value = None, traceback = None
+
+    def __exit__(self, typ, value, traceback):
+        if typ is None:
+            try:
+>               next(self.gen)
+E               AttributeError: 'UnexpectedMultipleLinks' object has no attribute 'st_size'
+
+/usr/lib/python3.12/contextlib.py:144: AttributeError
+=============================== warnings summary ===============================
+capabilities/tests/test_image_understanding.py::test_dominant_colors_includes_background
+capabilities/tests/test_image_understanding.py::test_dominant_colors_n_larger_than_actual_distinct_colors
+  /srv/jarvis/app/capabilities/image_understanding.py:78: DeprecationWarning: Image.Image.getdata is deprecated and will be removed in Pillow 14 (2027-10-15). Use get_flattened_data instead.
+    counts = Counter(rgb.getdata())
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_a3_bounded_execution.py::test_temp_descriptor_hardlink_check_rejects_and_cleans_up
+1 failed, 1917 passed, 74 skipped, 21 deselected, 24 xfailed, 2 warnings in 245.15s (0:04:05)
+[HIGH] ./capabilities/local_dispatcher.py:788 in __call__()
+    sink:     subprocess.run  (subprocess (CRITICAL if shell=True))
+    tainted:  written content from args.get('code') via f.write at line 786 -> path script_path -> path script_path -> this call
+    source:   proc = subprocess.run(
+
+[HIGH] ./capabilities/local_dispatcher.py:812 in __call__()
+    sink:     os.remove  (arbitrary delete)
+    tainted:  written content from args.get('code') via f.write at line 786 -> path script_path -> path script_path -> this call
+    source:   os.remove(script_path)
+
+[HIGH] ./capabilities/local_dispatcher.py:900 in __call__()
+    sink:     unlink  (arbitrary delete)
+    tainted:  args.get('path')
+    source:   os.unlink(tmp_path)
+
+[HIGH] ./capabilities/local_dispatcher.py:929 in __call__()
+    sink:     open  (arbitrary file access)
+    tainted:  args.get('path')
+    source:   fd = os.open(target, os.O_RDONLY)
+
+[HIGH] ./capabilities/local_dispatcher.py:1005 in __call__()
+    sink:     os.remove  (arbitrary delete)
+    tainted:  args.get('path')
+    source:   os.remove(target)
+
+[HIGH] ./capabilities/scheduling.py:128 in create_one_shot_task()
+    sink:     subprocess.run  (subprocess (CRITICAL if shell=True))
+    tainted:  parameter 'command'
+    source:   proc = subprocess.run(
+
+[HIGH] ./capabilities/voice.py:61 in _run_ps1()
+    sink:     subprocess.run  (subprocess (CRITICAL if shell=True))
+    tainted:  parameter 'args'
+    source:   proc = subprocess.run(
+
+[HIGH] ./core/executor.py:158 in _write_chunks()
+    sink:     open  (arbitrary file access)
+    tainted:  parameter 'path'
+    source:   fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+
+[HIGH] ./core/executor.py:195 in _write_chunks()
+    sink:     unlink  (arbitrary delete)
+    tainted:  parameter 'path'
+    source:   os.unlink(temp_path)
+
+[HIGH] (indirect) ./core/executor.py:300 in (caller)()
+    sink:     -> _write_chunks()  (tainted value passed to a function that reaches a sink)
+    tainted:  plan['0']
+
+[MEDIUM] ./capabilities/image_understanding.py:154 in describe_image()
+    sink:     open  (file read with model-influenced path)
+    tainted:  parameter 'path'
+    source:   img = Image.open(path)
+
+[MEDIUM] ./capabilities/research.py:521 in fetch_and_extract()
+    sink:     open  (file read with model-influenced path)
+    tainted:  parameter 'url'
+    source:   with budget, opener.open(req, timeout=budget.remaining()) as resp:
+
+[MEDIUM] ./core/executor.py:203 in _verify_sandbox_write()
+    sink:     open  (file read with model-influenced path)
+    tainted:  parameter 'path'
+    source:   with open(path, "rb") as f:
+
+[MEDIUM] ./core/objective_selector.py:47 in load_objectives()
+    sink:     open  (file read with model-influenced path)
+    tainted:  parameter 'path'
+    source:   with open(path, encoding="utf-8") as stream:
+
+[MEDIUM] ./tools/interpreter_trace.py:499 in scan_file()
+    sink:     open  (file read with model-influenced path)
+    tainted:  parameter 'path'
+    source:   src = open(path, "r", encoding="utf-8").read()
+
+--------------------------------------------------------------------
+CRITICAL: 0   HIGH: 10   total: 15
+
+No CRITICAL findings. This is EVIDENCE, NOT PROOF: the tracer
+cannot follow dynamic dispatch, taint through self attributes, or
+values resolved from config at runtime. Read the executor by hand.

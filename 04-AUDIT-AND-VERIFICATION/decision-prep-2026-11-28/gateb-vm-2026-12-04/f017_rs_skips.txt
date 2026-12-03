@@ -1,0 +1,74 @@
+﻿........................................................................ [  3%]
+...........F..randomized temp-name polling race wins: 25/25, fail-closed rejections: 0/25
+.......................................................... [  7%]
+........................................................................ [ 10%]
+........................................................................ [ 14%]
+........................................................................ [ 17%]
+........................................................................ [ 21%]
+........................................................................ [ 25%]
+........................................................................ [ 28%]
+..................................sssss.x............................... [ 32%]
+.........xxxxxxxxxxxxxxxxxxxxx.....ss...s............................... [ 35%]
+....................x..................................................s [ 39%]
+sssssssssssssssssssssssssssssssssssssssssssss.........x................. [ 42%]
+........................................................................ [ 46%]
+........................................................................ [ 50%]
+........................................................................ [ 53%]
+........................................................................ [ 57%]
+........................................................................ [ 60%]
+........................................................................ [ 64%]
+........................................................................ [ 67%]
+...........................................ss.s...sss..ss............... [ 71%]
+........................................................................ [ 75%]
+........................................................................ [ 78%]
+........................................................................ [ 82%]
+.................................................................s...... [ 85%]
+..................................................ssssssss.ss........... [ 89%]
+........................................................................ [ 92%]
+........................................................................ [ 96%]
+.....................................s.................................. [100%]
+=================================== FAILURES ===================================
+__________ test_temp_descriptor_hardlink_check_rejects_and_cleans_up ___________
+
+self = <contextlib._GeneratorContextManager object at 0x7be0affe9be0>
+typ = None, value = None, traceback = None
+
+    def __exit__(self, typ, value, traceback):
+        if typ is None:
+            try:
+>               next(self.gen)
+E               AttributeError: 'UnexpectedMultipleLinks' object has no attribute 'st_size'
+
+/usr/lib/python3.12/contextlib.py:144: AttributeError
+=============================== warnings summary ===============================
+capabilities/tests/test_image_understanding.py::test_dominant_colors_includes_background
+capabilities/tests/test_image_understanding.py::test_dominant_colors_n_larger_than_actual_distinct_colors
+  /srv/jarvis/app/capabilities/image_understanding.py:78: DeprecationWarning: Image.Image.getdata is deprecated and will be removed in Pillow 14 (2027-10-15). Use get_flattened_data instead.
+    counts = Counter(rgb.getdata())
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [2] tests/test_fable_periph_capabilities_validation.py:218: Windows device-name syntax
+SKIPPED [3] tests/test_fable_periph_capabilities_validation.py:230: Windows device-name syntax
+SKIPPED [1] tests/test_fable_periph_path_containment.py:69: Windows separator normalisation
+SKIPPED [1] tests/test_fable_periph_path_containment.py:76: UNC semantics are Windows-only
+SKIPPED [1] tests/test_fable_periph_path_containment.py:115: directory junctions are Windows-only
+SKIPPED [38] tests/test_fable_periph_scope_guard.py:66: NTFS is case-insensitive; ext4 is not
+SKIPPED [4] tests/test_fable_periph_scope_guard.py:85: NTFS name normalisation
+SKIPPED [3] tests/test_fable_periph_scope_guard.py:97: NTFS name normalisation
+SKIPPED [1] tests/test_fable_periph_scope_guard.py:113: NTFS name normalisation
+SKIPPED [1] tests/test_path_containment.py:55: Windows drive semantics
+SKIPPED [1] tests/test_path_containment.py:61: normcase is identity on POSIX
+SKIPPED [1] tests/test_path_containment.py:75: UNC semantics are Windows-only
+SKIPPED [1] tests/test_path_containment.py:118: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:130: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:139: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:169: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:180: extended-length prefix is Windows-only
+SKIPPED [1] capabilities/tests/test_documents.py:29: pdftotext not installed
+SKIPPED [7] capabilities/tests/test_local_dispatcher.py:700: Windows-only reserved device names
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:707: Windows-only reserved device names
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:733: "\\?\" is a Windows-only path convention
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:742: "\\?\" is a Windows-only path convention
+SKIPPED [1] capabilities/tests/test_research.py:627: host resolver rejects 'fe80::1%eth0': [Errno -2] Name or service not known; resolved-address SSRF coverage remains unverified here; rerun on Ubuntu/glibc
+1 failed, 1917 passed, 74 skipped, 21 deselected, 24 xfailed, 2 warnings in 266.76s (0:04:26)

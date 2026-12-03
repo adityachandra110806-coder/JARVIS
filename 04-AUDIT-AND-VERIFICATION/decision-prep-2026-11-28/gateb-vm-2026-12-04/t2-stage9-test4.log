@@ -1,0 +1,16 @@
+== STAGE 9: jarvis.service ==
+verify-jarvis-exit=0
+== STAGE 9b: sweep service + timer ==
+stage9b-exit=0
+== STAGE 9/9b STOP-check: all inactive; disabled/disabled/static ==
+jarvis.service: inactive
+jarvis.service: disabled
+jarvis-reconciliation-sweep.service: inactive
+jarvis-reconciliation-sweep.service: static
+jarvis-reconciliation-sweep.timer: inactive
+jarvis-reconciliation-sweep.timer: disabled
+== STAGE 13 test 4: JARVIS cannot self-clear (expect Permission denied) ==
+rm: cannot remove '/etc/jarvis/HALT': Permission denied
+test4-rm-exit=1
+PASS: test 4
+T2-DONE

@@ -1,0 +1,20 @@
+== 13A-2 precondition: release Stage 12 inhibit, keep HALT ==
+total 4
+-rw-r--r-- 1 root root   0 Dec  3 18:58 HALT
+-rw-r--r-- 1 root root 613 Dec  3 18:42 jarvis.env
+== test 1 block (verbatim) ==
+Job for jarvis.service failed because the control process exited with error code.
+See "systemctl status jarvis.service" and "journalctl -xeu jarvis.service" for details.
+PASS: test 1
+test1-exit=0
+== evidence ==
+start-rc: see journal
+NRestarts=0
+ExecStartPre={ path=/bin/sh ; argv[]=/bin/sh -c if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present" >&2; exit 3; fi ; ignore_errors=no ; start_time=[Thu 2026-12-03 19:01:16 UTC] ; stop_time=[Thu 2026-12-03 19:01:16 UTC] ; pid=1233 ; code=exited ; status=3 }
+Dec 03 19:01:16 jarvis-gateb systemd[1]: Starting jarvis.service - JARVIS...
+Dec 03 19:01:16 jarvis-gateb sh[1233]: JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present
+Dec 03 19:01:16 jarvis-gateb systemd[1]: jarvis.service: Control process exited, code=exited, status=3/NOTIMPLEMENTED
+Dec 03 19:01:16 jarvis-gateb systemd[1]: jarvis.service: Failed with result 'exit-code'.
+Dec 03 19:01:16 jarvis-gateb systemd[1]: Failed to start jarvis.service - JARVIS.
+Dec 03 19:01:16 jarvis-gateb systemd[1]: Stopped jarvis.service - JARVIS.
+T7-DONE

@@ -1,0 +1,32 @@
+== FIXTURE: write labelled audit records as jarvis ==
+fixture chain: {'intact': True, 'rows': 9, 'tip': '78c37daf611cba83cff00f75e36ca2afe9d3c99c39bf8774b8d6036c6347d5f8'}
+fixture-exit=0
+== STAGE 12 block 1: crontab cleanup ==
+s12-cron-exit=0
+== launcher inventory (VM: expect nothing jarvis-related) ==
+e2scrub_all
+sysstat
+no jarvis timers active
+== STAGE 12 block 2: maintenance inhibit ==
+s12-inhibit-exit=0
+== STAGE 12 block 3: install jarvis-backup (runbook content verbatim) ==
+root:root 755 /
+root:root 755 /usr
+root:root 755 /usr/local
+root:root 755 /usr/local/bin
+root:root 755 /usr/local/bin/jarvis-backup
+/srv/jarvis/backups/recovery-set-_5m5k6sh
+s12-backup-exit=0
+recovery-set=/srv/jarvis/backups/recovery-set-_5m5k6sh
+== STAGE 12 block 4: restore drill ==
+PASS: 9 expected records, intact chain; scratch=/srv/jarvis/backups/restore-drill-nkgtbz3t
+s12-restore-exit=0
+== STAGE 13 test 10: tamper drill on a disposable copy ==
+copy before tampering: {'intact': True, 'rows': 9, 'tip': '78c37daf611cba83cff00f75e36ca2afe9d3c99c39bf8774b8d6036c6347d5f8'}
+tampered copy: {'intact': False, 'broken_at_seq': None, 'reason': 'row count 8 does not match watermark 9: 1 record(s) removed'}; scratch=/srv/jarvis/backups/tamper-drill-8mheb7it
+PASS: deletion detected on the disposable copy
+test10-exit=0
+live data untouched: YES
+91eaa2b68502635aa0fc5dff6d210de86d1d2ee353266c5351aabe8b174c6a3d  /srv/jarvis/data/jarvis_audit.db
+85f0b240e301b69cb5c1a137d32d70b444a40d3199ff7ab6fbb7cad87f2ea91b  /srv/jarvis/data/jarvis_audit.db.checkpoint
+T5-DONE

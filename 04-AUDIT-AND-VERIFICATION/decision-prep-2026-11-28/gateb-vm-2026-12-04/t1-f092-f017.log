@@ -1,0 +1,68 @@
+== F-092 run 1 ==
+........................................                                 [100%]
+40 passed in 5.50s
+f092-run1-exit=0
+== F-092 run 2 ==
+........................................                                 [100%]
+40 passed in 7.47s
+f092-run2-exit=0
+== F-092 run 3 ==
+........................................                                 [100%]
+40 passed in 8.01s
+f092-run3-exit=0
+== F-092 run 4 ==
+........................................                                 [100%]
+40 passed in 7.62s
+f092-run4-exit=0
+== F-092 run 5 ==
+........................................                                 [100%]
+40 passed in 6.81s
+f092-run5-exit=0
+== F-092 test ids (A1-A10 coverage) ==
+tests/test_f092_unauth_drain.py::test_a10_mid_drain_disconnect_restores_timeout_and_releases_slot
+
+40 tests collected in 0.37s
+== F-017: full hermetic suite with skip reasons (-rs) ==
+SKIPPED [2] tests/test_fable_periph_capabilities_validation.py:218: Windows device-name syntax
+SKIPPED [3] tests/test_fable_periph_capabilities_validation.py:230: Windows device-name syntax
+SKIPPED [1] tests/test_fable_periph_path_containment.py:69: Windows separator normalisation
+SKIPPED [1] tests/test_fable_periph_path_containment.py:76: UNC semantics are Windows-only
+SKIPPED [1] tests/test_fable_periph_path_containment.py:115: directory junctions are Windows-only
+SKIPPED [38] tests/test_fable_periph_scope_guard.py:66: NTFS is case-insensitive; ext4 is not
+SKIPPED [4] tests/test_fable_periph_scope_guard.py:85: NTFS name normalisation
+SKIPPED [3] tests/test_fable_periph_scope_guard.py:97: NTFS name normalisation
+SKIPPED [1] tests/test_fable_periph_scope_guard.py:113: NTFS name normalisation
+SKIPPED [1] tests/test_path_containment.py:55: Windows drive semantics
+SKIPPED [1] tests/test_path_containment.py:61: normcase is identity on POSIX
+SKIPPED [1] tests/test_path_containment.py:75: UNC semantics are Windows-only
+SKIPPED [1] tests/test_path_containment.py:118: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:130: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:139: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:169: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:180: extended-length prefix is Windows-only
+SKIPPED [1] capabilities/tests/test_documents.py:29: pdftotext not installed
+SKIPPED [7] capabilities/tests/test_local_dispatcher.py:700: Windows-only reserved device names
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:707: Windows-only reserved device names
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:733: "\\?\" is a Windows-only path convention
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:742: "\\?\" is a Windows-only path convention
+SKIPPED [1] capabilities/tests/test_research.py:627: host resolver rejects 'fe80::1%eth0': [Errno -2] Name or service not known; resolved-address SSRF coverage remains unverified here; rerun on Ubuntu/glibc
+1 failed, 1917 passed, 74 skipped, 21 deselected, 24 xfailed, 2 warnings in 266.76s (0:04:26)
+f017-suite-exit=1
+== F-017: symlink / os_enforced / W_OK related skips ==
+SKIPPED [2] tests/test_fable_periph_capabilities_validation.py:218: Windows device-name syntax
+SKIPPED [3] tests/test_fable_periph_capabilities_validation.py:230: Windows device-name syntax
+SKIPPED [1] tests/test_fable_periph_path_containment.py:69: Windows separator normalisation
+SKIPPED [1] tests/test_fable_periph_path_containment.py:76: UNC semantics are Windows-only
+SKIPPED [1] tests/test_fable_periph_path_containment.py:115: directory junctions are Windows-only
+SKIPPED [1] tests/test_path_containment.py:55: Windows drive semantics
+SKIPPED [1] tests/test_path_containment.py:75: UNC semantics are Windows-only
+SKIPPED [1] tests/test_path_containment.py:118: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:130: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:139: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:169: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:180: extended-length prefix is Windows-only
+SKIPPED [7] capabilities/tests/test_local_dispatcher.py:700: Windows-only reserved device names
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:707: Windows-only reserved device names
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:733: "\\?\" is a Windows-only path convention
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:742: "\\?\" is a Windows-only path convention
+T1-DONE

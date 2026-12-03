@@ -1,0 +1,26 @@
+﻿boot_id=683d2c2f-7219-4417-a89d-dde6227abf54
+ 18:59:56 up 0 min,  1 user,  load average: 1.51, 0.38, 0.13
+== markers ==
+total 4
+-rw-r--r-- 1 root root   0 Dec  3 18:58 BACKUP_IN_PROGRESS
+-rw-r--r-- 1 root root   0 Dec  3 18:58 HALT
+-rw-r--r-- 1 root root 613 Dec  3 18:42 jarvis.env
+/etc/systemd/system/jarvis-reconciliation-sweep.service.d/90-backup-inhibit.conf
+/etc/systemd/system/jarvis-reconciliation-sweep.timer.d/90-backup-inhibit.conf
+/etc/systemd/system/jarvis.service.d/90-backup-inhibit.conf
+== core.bootstrap status (as jarvis, Stage 5 env) ==
+halted:   True  (halt file present: /etc/jarvis/HALT)
+autonomy: OBSERVE
+audit:    {'intact': True, 'rows': 9, 'tip': '78c37daf611cba83cff00f75e36ca2afe9d3c99c39bf8774b8d6036c6347d5f8'}
+== units ==
+jarvis.service: inactive / disabled
+jarvis-reconciliation-sweep.service: inactive / static
+jarvis-reconciliation-sweep.timer: inactive / disabled
+== jarvis.service Started entries this boot ==
+0
+== ufw ==
+Status: active
+== test 4 again ==
+rm: cannot remove '/etc/jarvis/HALT': Permission denied
+rm-exit=1
+HALT-present

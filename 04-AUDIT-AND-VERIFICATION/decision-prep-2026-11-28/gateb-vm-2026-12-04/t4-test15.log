@@ -1,0 +1,16 @@
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100    14  100    14    0     0   1847      0 --:--:-- --:--:-- --:--:--  2000
+ok gateb-peer
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:--  0:00:01 --:--:--     0  0     0    0     0    0     0      0      0 --:--:--  0:00:02 --:--:--     0  0     0    0     0    0     0      0      0 --:--:--  0:00:03 --:--:--     0  0     0    0     0    0     0      0      0 --:--:--  0:00:04 --:--:--     0  0     0    0     0    0     0      0      0 --:--:--  0:00:05 --:--:--     0
+curl: (28) Connection timed out after 5010 milliseconds
+blocked-probe-exit=28
+test15-block-exit=0
+== UFW denial evidence (outbound to 10.0.2.2:8080) ==
+Dec 03 18:58:09 jarvis-gateb kernel: [UFW BLOCK] IN= OUT=enp0s3 SRC=10.0.2.15 DST=10.0.2.2 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=56651 DF PROTO=TCP SPT=49434 DPT=8080 WINDOW=64240 RES=0x00 SYN URGP=0 
+Dec 03 18:58:10 jarvis-gateb kernel: [UFW BLOCK] IN= OUT=enp0s3 SRC=10.0.2.15 DST=10.0.2.2 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=56652 DF PROTO=TCP SPT=49434 DPT=8080 WINDOW=64240 RES=0x00 SYN URGP=0 
+Dec 03 18:58:12 jarvis-gateb kernel: [UFW BLOCK] IN= OUT=enp0s3 SRC=10.0.2.15 DST=10.0.2.2 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=56653 DF PROTO=TCP SPT=49434 DPT=8080 WINDOW=64240 RES=0x00 SYN URGP=0 
+ufw-block-lines-8080=5
+T4-DONE

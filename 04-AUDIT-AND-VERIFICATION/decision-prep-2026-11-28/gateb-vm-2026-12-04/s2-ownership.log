@@ -1,0 +1,17 @@
+== STAGE 2 block 1: account ==
+block1-exit=0
+== manual review gate: sudo -l -U jarvis ==
+User jarvis is not allowed to run sudo on jarvis-gateb.
+sudo-l-exit=0
+== STAGE 2 block 2: directories + HALT ==
+root:root 755 /
+root:root 755 /srv
+root:root 755 /srv/jarvis
+block2-exit=0
+== STAGE 2 verify: jarvis cannot clear its own halt ==
+rm: cannot remove '/etc/jarvis/HALT': Permission denied
+rm-HALT-exit=1
+touch: cannot touch '/etc/jarvis/TEST': Permission denied
+touch-TEST-exit=1
+total 0
+-rw-r--r-- 1 root root 0 Dec  3 18:40 HALT

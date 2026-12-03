@@ -1,0 +1,2 @@
+NRestarts=0
+ExecStartPre={ path=/bin/sh ; argv[]=/bin/sh -c if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present" >&2; exit 3; fi ; ignore_errors=no ; start_time=[Thu 2026-12-03 19:13:33 UTC] ; stop_time=[Thu 2026-12-03 19:13:33 UTC] ; pid=4807 ; code=exited ; status=3 }
