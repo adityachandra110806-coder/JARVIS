@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -188,6 +189,18 @@ class RenderedLesson:
     confidence: float
     observations: int
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.strategy, str) or not _STRATEGY_ID.fullmatch(self.strategy):
+            raise ValueError("strategy must be a valid strategy ID")
+        if (
+            isinstance(self.confidence, bool)
+            or not isinstance(self.confidence, (int, float))
+            or not math.isfinite(self.confidence)
+        ):
+            raise ValueError("confidence must be a finite number")
+        if not isinstance(self.observations, int) or isinstance(self.observations, bool):
+            raise ValueError("observations must be an integer")
+
 
 def sanitize_lessons(
     rules: Iterable[Any],
@@ -204,18 +217,23 @@ def sanitize_lessons(
     allowed = allowed if allowed is not None else ALLOWED_STRATEGIES
     out: List[RenderedLesson] = []
     for rule in rules:
-        strategy = getattr(rule, "strategy", None)
-        if not isinstance(strategy, str) or not _STRATEGY_ID.match(strategy):
+        try:
+            strategy = getattr(rule, "strategy", None)
+            if not isinstance(strategy, str) or not _STRATEGY_ID.fullmatch(strategy):
+                continue
+            if strategy not in allowed:
+                continue
+            conf = getattr(rule, "confidence", 0.0)
+            conf = conf(now) if callable(conf) else conf
+            applied = getattr(rule, "applied", None)
+            obs = 0
+            if applied is not None and hasattr(applied, "view"):
+                obs = round(applied.view(now)[1])
+            lesson = RenderedLesson(strategy, round(float(conf), 2), obs)
+        except Exception:
+            # F-025: a malformed rule must not prevent valid peers from rendering.
             continue
-        if strategy not in allowed:
-            continue
-        conf = getattr(rule, "confidence", 0.0)
-        conf = conf(now) if callable(conf) else conf
-        obs = 0
-        applied = getattr(rule, "applied", None)
-        if applied is not None and hasattr(applied, "view"):
-            obs = round(applied.view(now)[1])
-        out.append(RenderedLesson(strategy, round(float(conf), 2), obs))
+        out.append(lesson)
         if len(out) >= limit:
             break
     return out
