@@ -1,0 +1,55 @@
+........................................................................ [  3%]
+.................randomized temp-name polling race wins: 25/25, fail-closed rejections: 0/25
+....................................................... [  6%]
+........................................................................ [ 10%]
+........................................................................ [ 13%]
+........................................................................ [ 17%]
+........................................................................ [ 20%]
+........................................................................ [ 24%]
+........................................................................ [ 27%]
+............................................sssss....................... [ 31%]
+...................xxxxxxxxxxxxxxxxx.........ss...s..................... [ 34%]
+..............................x......................................... [ 38%]
+.........ssssssssssssssssssssssssssssssssssssssssssssss.........x....... [ 41%]
+........................................................................ [ 44%]
+........................................................................ [ 48%]
+........................................................................ [ 51%]
+........................................................................ [ 55%]
+........................................................................ [ 58%]
+........................................................................ [ 62%]
+........................................................................ [ 65%]
+........................................................................ [ 69%]
+.......ss.s...sss..ss................................................... [ 72%]
+........................................................................ [ 76%]
+........................................................................ [ 79%]
+........................................................................ [ 82%]
+.......................................................s................ [ 86%]
+..........................................ssssssssss.ss................. [ 89%]
+........................................................................ [ 93%]
+........................................................................ [ 96%]
+..................................................................       [100%]
+=========================== short test summary info ============================
+SKIPPED [2] tests/test_fable_periph_capabilities_validation.py:218: Windows device-name syntax
+SKIPPED [3] tests/test_fable_periph_capabilities_validation.py:228: Windows device-name syntax
+SKIPPED [1] tests/test_fable_periph_path_containment.py:69: Windows separator normalisation
+SKIPPED [1] tests/test_fable_periph_path_containment.py:76: UNC semantics are Windows-only
+SKIPPED [1] tests/test_fable_periph_path_containment.py:115: directory junctions are Windows-only
+SKIPPED [38] tests/test_fable_periph_scope_guard.py:66: NTFS is case-insensitive; ext4 is not
+SKIPPED [4] tests/test_fable_periph_scope_guard.py:85: NTFS name normalisation
+SKIPPED [3] tests/test_fable_periph_scope_guard.py:97: NTFS name normalisation
+SKIPPED [1] tests/test_fable_periph_scope_guard.py:113: NTFS name normalisation
+SKIPPED [1] tests/test_path_containment.py:55: Windows drive semantics
+SKIPPED [1] tests/test_path_containment.py:61: normcase is identity on POSIX
+SKIPPED [1] tests/test_path_containment.py:75: UNC semantics are Windows-only
+SKIPPED [1] tests/test_path_containment.py:118: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:130: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:139: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:169: extended-length prefix is Windows-only
+SKIPPED [1] tests/test_path_containment.py:180: extended-length prefix is Windows-only
+SKIPPED [1] capabilities/tests/test_documents.py:29: pdftotext not installed
+SKIPPED [7] capabilities/tests/test_local_dispatcher.py:700: Windows-only reserved device names
+SKIPPED [2] capabilities/tests/test_local_dispatcher.py:707: Windows-only device-name syntax
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:716: Windows-only reserved device names
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:742: "\\?\" is a Windows-only path convention
+SKIPPED [1] capabilities/tests/test_local_dispatcher.py:751: "\\?\" is a Windows-only path convention
+1988 passed, 75 skipped, 22 deselected, 19 xfailed in 263.78s (0:04:23)

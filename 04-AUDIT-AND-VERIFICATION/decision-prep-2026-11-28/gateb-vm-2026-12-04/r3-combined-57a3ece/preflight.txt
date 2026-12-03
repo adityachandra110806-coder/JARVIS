@@ -1,0 +1,19 @@
+halted:   True
+autonomy: OBSERVE
+
+  [ok  ] kill_switch_os_enforced = True
+  [FAIL] scope_guard_os_enforced = False
+  [ok  ] audit_chain_intact = True
+  [ok  ] autonomy_is_observe = True
+  [ok  ] workspace_nested_under_app = True
+  [ok  ] workspace_writable = True
+  [ok  ] data_writable = True
+  [ok  ] running_as_root = False
+  [FAIL] executable_identity_bound = False
+
+BLOCKERS:
+  - executable configuration: INVALID_EXECUTABLE_CONFIG
+  - kill switch halted: halt file present: /etc/jarvis/HALT
+  - scope guard is advisory: ADVISORY ONLY: known protected paths are writable or their write-protection could not be verified. ScopeGuard is a tripwire, not a boundary, until these are chowned to an account JARVIS does not run as.
+
+Do not start the daemon until these are resolved.

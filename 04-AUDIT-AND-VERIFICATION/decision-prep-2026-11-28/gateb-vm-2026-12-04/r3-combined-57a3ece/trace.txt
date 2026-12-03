@@ -1,0 +1,80 @@
+[HIGH] ./capabilities/local_dispatcher.py:788 in __call__()
+    sink:     subprocess.run  (subprocess (CRITICAL if shell=True))
+    tainted:  written content from args.get('code') via f.write at line 786 -> path script_path -> path script_path -> this call
+    source:   proc = subprocess.run(
+
+[HIGH] ./capabilities/local_dispatcher.py:812 in __call__()
+    sink:     os.remove  (arbitrary delete)
+    tainted:  written content from args.get('code') via f.write at line 786 -> path script_path -> path script_path -> this call
+    source:   os.remove(script_path)
+
+[HIGH] ./capabilities/local_dispatcher.py:914 in __call__()
+    sink:     unlink  (arbitrary delete)
+    tainted:  args.get('path')
+    source:   os.unlink(tmp_path)
+
+[HIGH] ./capabilities/local_dispatcher.py:943 in __call__()
+    sink:     open  (arbitrary file access)
+    tainted:  args.get('path')
+    source:   fd = os.open(target, os.O_RDONLY)
+
+[HIGH] ./capabilities/local_dispatcher.py:1019 in __call__()
+    sink:     os.remove  (arbitrary delete)
+    tainted:  args.get('path')
+    source:   os.remove(target)
+
+[HIGH] ./capabilities/scheduling.py:128 in create_one_shot_task()
+    sink:     subprocess.run  (subprocess (CRITICAL if shell=True))
+    tainted:  parameter 'command'
+    source:   proc = subprocess.run(
+
+[HIGH] ./capabilities/voice.py:66 in _run_ps1()
+    sink:     subprocess.run  (subprocess (CRITICAL if shell=True))
+    tainted:  parameter 'args'
+    source:   proc = subprocess.run(
+
+[HIGH] ./core/executor.py:165 in _write_chunks()
+    sink:     open  (arbitrary file access)
+    tainted:  parameter 'path'
+    source:   fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+
+[HIGH] ./core/executor.py:209 in _write_chunks()
+    sink:     unlink  (arbitrary delete)
+    tainted:  parameter 'path'
+    source:   os.unlink(temp_path)
+
+[HIGH] (indirect) ./core/executor.py:313 in (caller)()
+    sink:     -> _write_chunks()  (tainted value passed to a function that reaches a sink)
+    tainted:  plan['0']
+
+[MEDIUM] ./capabilities/image_understanding.py:160 in describe_image()
+    sink:     open  (file read with model-influenced path)
+    tainted:  parameter 'path'
+    source:   img = Image.open(path)
+
+[MEDIUM] ./capabilities/research.py:521 in fetch_and_extract()
+    sink:     open  (file read with model-influenced path)
+    tainted:  parameter 'url'
+    source:   with budget, opener.open(req, timeout=budget.remaining()) as resp:
+
+[MEDIUM] ./core/executor.py:217 in _verify_sandbox_write()
+    sink:     open  (file read with model-influenced path)
+    tainted:  parameter 'path'
+    source:   with open(path, "rb") as f:
+
+[MEDIUM] ./core/objective_selector.py:47 in load_objectives()
+    sink:     open  (file read with model-influenced path)
+    tainted:  parameter 'path'
+    source:   with open(path, encoding="utf-8") as stream:
+
+[MEDIUM] ./tools/interpreter_trace.py:510 in scan_file()
+    sink:     open  (file read with model-influenced path)
+    tainted:  parameter 'path'
+    source:   with open(path, "r", encoding="utf-8-sig") as source:
+
+--------------------------------------------------------------------
+CRITICAL: 0   HIGH: 10   total: 15
+
+No CRITICAL findings. This is EVIDENCE, NOT PROOF: the tracer
+cannot follow dynamic dispatch, taint through self attributes, or
+values resolved from config at runtime. Read the executor by hand.
