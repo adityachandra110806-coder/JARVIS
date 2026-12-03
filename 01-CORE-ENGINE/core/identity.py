@@ -95,11 +95,12 @@ def new_id(entity: EntityType) -> str:
 
 
 def is_canonical(value: str) -> bool:
-    return bool(CANONICAL_PATTERN.match(value or ""))
+    # F-119: fullmatch rejects the trailing newline that $ alone permits.
+    return bool(CANONICAL_PATTERN.fullmatch(value or ""))
 
 
 def is_legacy(value: str) -> bool:
-    return bool(LEGACY_PATTERN.match(value or "")) and not is_canonical(value or "")
+    return bool(LEGACY_PATTERN.fullmatch(value or "")) and not is_canonical(value or "")
 
 
 def validate(value: str, mode: IdMode = IdMode.LEGACY, field: str = "id") -> str:
@@ -116,7 +117,7 @@ def validate(value: str, mode: IdMode = IdMode.LEGACY, field: str = "id") -> str
 
 
 def entity_of(value: str) -> Optional[EntityType]:
-    m = CANONICAL_PATTERN.match(value or "") or LEGACY_PATTERN.match(value or "")
+    m = CANONICAL_PATTERN.fullmatch(value or "") or LEGACY_PATTERN.fullmatch(value or "")
     if not m:
         return None
     try:
