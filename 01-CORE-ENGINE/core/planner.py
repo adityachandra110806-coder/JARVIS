@@ -65,9 +65,9 @@ from core.tool_registry import TOOL_REGISTRY
 
 @dataclass(frozen=True)
 class AuthorityEnvelope:
-    """Operator-supplied, immutable. The planner receives this; it never
-    constructs or edits one. Every collection member is a frozenset or a
-    tuple, so there is no mutator to call even from within this module.
+    """Operator-supplied authority in a frozen dataclass. Construction
+    snapshots `allowed_means` and `high_risk_means` as `frozenset`.
+    `allowed_scope` and `resource_limits` retain the supplied objects.
     """
     objective_id: str
     allowed_means: FrozenSet[str]
@@ -78,6 +78,11 @@ class AuthorityEnvelope:
     # high-risk set that plan_safety's max_high_risk_steps counts, never
     # narrow it (CR-2/F-069).
     high_risk_means: FrozenSet[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        # F-019: snapshot caller-owned collections when authority is created.
+        object.__setattr__(self, "allowed_means", frozenset(self.allowed_means))
+        object.__setattr__(self, "high_risk_means", frozenset(self.high_risk_means))
 
     def resource_limit(self, resource: str) -> Optional[float]:
         for name, limit in self.resource_limits:

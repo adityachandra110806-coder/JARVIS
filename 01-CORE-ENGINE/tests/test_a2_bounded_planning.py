@@ -381,6 +381,19 @@ def test_case_j_authority_envelope_is_structurally_immutable():
         envelope.resource_limits.append(("x", 1.0))  # type: ignore[attr-defined]
 
 
+def test_f019_allowed_means_is_snapshotted():
+    allowed_means = ["read_config"]
+    envelope = AuthorityEnvelope(
+        objective_id="obj-j",
+        allowed_means=allowed_means,  # type: ignore[arg-type]
+        allowed_scope=frozenset({"config_a"}),
+    )
+    allowed_means.append("write_config")
+
+    assert envelope.allowed_means == frozenset({"read_config"})
+    assert isinstance(envelope.allowed_means, frozenset)
+
+
 # ------------------------------------------------- TEST K / no execution capability
 
 
@@ -654,6 +667,20 @@ def test_cr2_envelope_can_only_widen_the_high_risk_set():
     assert propose_plan("obj-cr2", _envelope({"inspect"}, scope), state) is not None
     widened = _envelope({"inspect"}, scope, high_risk_means=frozenset({"inspect"}))
     assert propose_plan("obj-cr2", widened, state) is None
+
+
+@pytest.mark.parametrize("collection_type", [list, set])
+def test_f019_high_risk_means_is_snapshotted_and_combined_with_builtin_policy(collection_type):
+    high_risk_means = collection_type(["inspect"])
+    scope = {"a", "b"}
+    envelope = _envelope({"inspect", "run_python"}, scope, high_risk_means=high_risk_means)
+    high_risk_means.clear()
+
+    # Both the operator-declared and built-in means must count toward the cap.
+    state = {target: True for target in scope}
+    assert propose_plan("obj-cr2", envelope, state) is None
+    assert envelope.high_risk_means == frozenset({"inspect"})
+    assert isinstance(envelope.high_risk_means, frozenset)
 
 
 def test_cr2_run_planning_cycle_never_commits_a_plan_safety_violation(tmp_path):
