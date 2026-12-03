@@ -1,0 +1,65 @@
+## BRANCH fix/f126-guard-connection-closure: PASS
+
+**CONFIRMED.** `infrastructure/guards.py:85–129` adds explicit closure at all four connection sites. The SQLite transaction context exits before the connection closes. The SQL, autocommit mode, and 30-second timeout are preserved, as required by `RULING-COUNCIL-batchI-low-unclassified-r1.md:145–157`.
+
+The assertions in `tests/test_f126_guard_connection_closure.py:22–79` check claim, query, and release outcomes as well as connection closure. A read-only in-memory check of the two Git blobs confirmed 0 of 7 connections closed on the base and 7 of 7 on the branch. The branch also closed the connection after each of the three injected SQL errors. **INSUFFICIENT EVIDENCE** for the exact pytest run claimed by `b0220fd`. I exercised the production code in memory because the checked-in tests create temporary databases at lines 50 and 64–68.
+
+## BRANCH docs/f032-runbook-ollama-clarify: FAIL
+
+**CONFIRMED.** The clarification is accurate. A search of tracked Python source at `b42e31e` found no use of the four names, consistent with `FINDINGS.md:143`. The placement is wrong. In the branch, `HARDWARE_RUNBOOK.md:1419–1421` puts the clarification **after** the instruction to set the variables. Council explicitly requires it immediately **before** that instruction and a cross-reference from Stage 5 (`RULING-COUNCIL-batchI-low-unclassified-r1.md:229–241`).
+
+Move the clarification above “Then set” and make `HARDWARE_RUNBOOK.md:405–407` point to it.
+
+## BRANCH docs/f080-rejection-guarantee: FAIL
+
+**CONFIRMED.** The comment correctly describes the pathname link-count check as best-effort. The rejection, temporary-file write, and replacement code are intact (`capabilities/local_dispatcher.py:861–908` on the branch). The new reopen instruction at line 869 omits the second trigger in `RULING-COUNCIL-batchI-low-unclassified-r1.md:57`.
+
+Add reopening when evidence shows a confidentiality or integrity effect. At lines 867–868, specify that the code writes to the sibling temporary file first, then `os.replace()` swaps the destination entry. Scope the external-content statement to replacement through the destination hardlink.
+
+## BRANCH docs/f021-step-lifetime: FAIL
+
+**CONFIRMED.** `HARDWARE_RUNBOOK.md:405–414` correctly distinguishes fresh from injected runtimes and includes both Council reopen triggers. The references to `core/route_entrypoint.py:473–483` and `core/bootstrap.py:33–34,76–83` support those points (`RULING-COUNCIL-batchH-medium-r2.md:39–51`).
+
+The sentence at `HARDWARE_RUNBOOK.md:412–413` says editing the file affects steps started after the edit. A fresh runtime reads the environment of **its process**. An already-running process can construct a fresh runtime with the same inherited environment. Qualify the sentence so edits take effect on launches that source or load the updated file, as the runbook’s launch examples do at baseline lines 401–425 and 523–527.
+
+## BRANCH docs/f086-campaign-records: FAIL
+
+**CONFIRMED.** `cc00016` and its parent contain the same 14 tracked campaign directories. `cf556b8` first adds the two separately identified folders. I checked eight rows against the campaign files, `HANDOVER.md`, and Git. The core findings for rows 1, 3, 4, 5, 6, 9, and 12 are supported by `HANDOVER.md:7110,8230,8353,12148–12150,14819–14821,9246–9258,5199–5212,10319,18414` and commits `21c31e8`, `8be690c`, `61074ce`, `830dfa6`, `7db36b3`, `543a706`, and `b92b5a5`. Row 2’s wiring and review history is supported by `HANDOVER.md:7339,7435,7503,8745`, but its header inventory is wrong.
+
+Required corrections in `F086-CAMPAIGN-RECORDS-RECONCILIATION-2026-12-03.md`:
+
+- **Line 28.** Six base G0 files carry the design-only header. The other three say failed and superseded, superseded by v3, and implementation authorized, respectively. Record all three as dated states. See `campaigns/A4-recovery-authorizer-persistence/G0-design-route-entrypoint-wiring.md:3`, `G0-design-route-entrypoint-wiring-v2.md:3`, and `G0-design-route-entrypoint-wiring-v3.md:3`.
+- **Lines 28 and 40.** Qualify `77995e0` and `a8fa115` as the last **pre-layout** commits touching those folders. The current paths were introduced by `b409d6d`, as the path histories show.
+- **Line 56.** Row 5 has an implementation record, row 11 contains the repository-only policy implementation, and row 14 contains implementation reviews. Describe the specific merge, approval, or closure information that is missing from each folder. See `A5-continuous-cycle/IMPLEMENTATION-RECORD.md:3–4,202`, the policy files added by `8be690c`, and `T2-remediation/G1-review-T2-F009.md:12`.
+- **Lines 48 and 60–64.** Record the stale F-043 banner as an explicit open follow-up, with a tracking reference and owner or review route. The closure condition requires each discrepancy to be resolved or explicitly tracked. An open question about a possible edit does not establish that tracking (`RULING-COUNCIL-batchI-low-unclassified-r1.md:257–269`).
+
+## BRANCH docs/f033-bypass-audit-scope: FAIL
+
+**CONFIRMED.** The pin, executable `__main__` inventory, and PR #28 reference check out. The draft needs four corrections before it satisfies the task ruling (`RULING-COUNCIL-batchI-low-unclassified-r1.md:243–255`):
+
+- **Task file lines 25–34 and 62–73.** Requiring checks against only the listed five subsystems omits applicable execution controls. Add Tier-3 human approval and idempotency admission to the audit criteria, and distinguish the recovery-specific checks. See `core/mission_runner.py:1032–1068,1070–1136,1223–1322`.
+- **Lines 45–56 and 60–71.** Label the sink inventory as a starting census and require discovery beyond the enumerated APIs. The task’s own definition covers library-mediated side effects, yet the inventory excludes the browser probe and image export in `capabilities/messaging_whatsapp.py:81–113` and `capabilities/image_understanding.py:48–56`. Their reachability should be classified by the audit.
+- **Lines 78–83.** Add the reciprocal reference from the current F-033 register row to the task. `FINDINGS.md:144` has no task pointer, and the separate register branch’s table at line 369 has none either. Keep new findings and the eventual audit result linked as proposed.
+- **Lines 87–88.** Name one accountable audit owner. Claude or an unspecified future worker leaves ownership unresolved. The ruling assigns task preparation to the Director and review to Javed.
+
+## BRANCH test/f122-strict-xfail-cleanup: FAIL
+
+**CONFIRMED.** PR #22 is merge `c588ea9`. The branch preserves the two Windows parameters, the Windows skip condition, both `pytest.raises(LocalDispatchError)` assertions, and the separate file-preservation test (`tests/test_fable_periph_capabilities_validation.py:217–225,239–265`). A read-only Windows probe at `b42e31e` confirmed that both device-name inputs raise `LocalDispatchError` with underlying WinError 123. The implementation catches the error in the existing wrapper (`capabilities/local_dispatcher.py:861–878,904–907`). Removing the Windows marker is within the ruling and preserves the regression’s strength.
+
+**CONFIRMED scope defect.** The removed marker for the regular-file-parent test at baseline `tests/test_fable_periph_capabilities_validation.py:260–272` is a separate POSIX expectation. Batch I explicitly approves converting the Windows regression and records the POSIX variant as unverified (`RULING-COUNCIL-batchI-low-unclassified-r1.md:117–129`). **INSUFFICIENT EVIDENCE** for the Linux XPASS claimed in `f0b9a6f`. Split out the POSIX change for an explicit disposition supported by a pinned Linux result. Correct the commit message and the all-platform claim at branch lines 259–261 to match the evidence.
+
+## BRANCH docs/findings-register-2026-12-03: FAIL
+
+**CONFIRMED history and disposition defects:**
+
+- **`FINDINGS.md:127,402` and commit `58bc553`.** The first-parent history at `b42e31e` has no merge labeled PR #13 or #20. The approved PR #13 reproduction commit `ffeabb9` is reachable through PR #18’s head `4614fe1`, merged by `f0b3996`. Record that ancestry and distinguish the exact Git history from the owner’s summary at `JARVIS-OPEN-DECISIONS-2026-11-27.md:146–147,212,277`. The commit message’s count is also off. The finding tables contain **82 → 57** rows whose disposition starts with `OPEN`. The extra baseline match comes from historical prose in F-011 at `FINDINGS.md:122`.
+- **`FINDINGS.md:283–284,353`.** Batch G approved closure as **`FIXED`** for the CP-09 code defect. Both rows currently say `CLOSED`. Apply the exact disposition and keep live timer evidence under F-018 (`RULING-COUNCIL-batchG-pr19-p0-high-r1.md:187–196`, `infrastructure/persistent_guards.py:129,476`, `tests/test_future_heartbeat_guard.py:60–81`).
+- **`FINDINGS.md:296–297,301–302`.** Both F-112 rows still have severity `Pending (Council)` despite the **Low** ruling. Both F-113 rows still have that same pending severity despite the **Medium** ruling. PR #25 (`791207b`) corrected both F-112 passages (`core/executor.py:17–24,167–176`). The F-113 evidence supports the bounded closure and preserves the historical failed gates and timing assertion. Record the ruled severities in both copies, retain F-087 separately, and state that F-113 closure is effective after Javed’s review of this status PR (`RULING-COUNCIL-batchI-low-unclassified-r1.md:285–311`, `R-f113-close-1203-r1/RESULT.md:3,7–20`).
+- **`FINDINGS.md:140,259,309,315`.** Restore F-029’s trigger for the still-open principal ambiguity, F-120’s second trigger for evidence outside the accepted Windows scope, and F-126’s trigger for measured resource impact or an approved freeze exception. For F-076, cite the actual retry loops at `core/idempotency.py:179–199` and `infrastructure/persistent_guards.py:150–157`. The present references end before the backoff and termination code that Javed is meant to compare. See Batch I lines 7–17 and 145–157, and `RULING-COUNCIL-batchH-medium-r2.md:221–233,375–387`.
+- **`FINDINGS.md:311,319,370–371`.** Bound F-122 to the destination-stat error wrapping and distinguish the remaining test work. **INSUFFICIENT EVIDENCE** for the Linux XPASS count. PR #8 (`b167a2e`) did correct the scheduling docs and historical reports, but the F-130 note omits the required confirmation on master by Javed. F-095 correctly remains open. Its table entry should retain the Ubuntu Gate B prerequisite as well as the distinct-settings verification (`RULING-COUNCIL-batchI-low-unclassified-r1.md:89–101,117–129,201–213`, `C9-SCHEDULING-1.0.md:41–45`, `HARDWARE_RUNBOOK.md:365–366,386–390`, owner decisions lines 266–269).
+- **`FINDINGS.md:352–386`.** The disposition table omits the December 3 F-132 C1.1 ruling and reduces F-107 to the B3 evidence route, dropping the B7 and explicit AuditLog reopening prerequisites. F-105’s row drops O2 acceptance and verified F-093 remediation. Restore those conditions, F-097’s Medium rating, and the Batch M triggers for F-131 and F-137. Also reconcile the table with the live rows. F-032 and F-033 still say `Unknown` at lines 143–144, and F-134 still says “not ruled” at line 323 despite the owner’s Medium ruling. Keep F-134 open and linked to F-132 and the separate PR #34 record. See Batch G lines 226–248, Batch I lines 229–255 and 271–283, `COUNCIL-batchM-new-findings-1203-r1/RESULT.md:5–9,15`, and owner decisions lines 135, 225, 281–283.
+- **`FINDINGS.md:119,121,126,136,138,284,296–303,308,311,314,318–319,325`.** The new dispositions sit beside old present-tense claims that conflict with them. Date and pin those claims as historical. For example, F-010 still says there is no timeout, F-112 still says the two passages need correction, F-114 still calls the test remedy uncommitted, and F-136 still says an owner decision is needed. The F-008 locator also needs an update. The current default-off disclosure and implementation are at `capabilities/local_dispatcher.py:92–96,287–289,483–486`. See also `capabilities/cross_device_sync.py:40–42,65–69`, `tests/test_f108_proposal.py:239–249`, and `A5_CONTRACT.md:511–519`.
+
+**CONFIRMED matches.** The first-parent hashes and bounded changes for F-008 (`#7/6ac5787`), F-010 (`#11/0e4e50a`), F-015 (`#6/51c8f22`), F-019 (`#26/185879a`), F-025 (`#27/b1a71b8`), and F-027 (`#28/b42e31e`) match the new notes at `FINDINGS.md:119–138`. The notes for F-119 (`#21/5ce742a`), F-125 (`#23/8c02d97`), and F-129 (`#24/9fef8d6`) also match the merged fixes at lines 308, 314, and 318. F-119’s note can state the full scope, including legacy IDs (`core/identity.py:98–120`). The F-021, F-023, and F-080 acceptance notes match their rulings at register lines 132, 134, and 263. The F-092, F-093, and F-114 notes correctly retain the open findings (`FINDINGS.md:275–276,298,303`). F-136’s PR #15 merge `c65739f` and option (c) match `FINDINGS.md:325`, the owner decision at line 154, and `A5_CONTRACT.md:511–519`.
+
+**Overall: 1 PASS, 7 FAIL.** All eight branches are based on `b42e31e`. None changes a protected path. The review was read-only and created no files.
