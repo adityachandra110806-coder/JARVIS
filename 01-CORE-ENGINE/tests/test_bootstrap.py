@@ -18,6 +18,7 @@ import pytest
 from core.autonomy import AutonomyLevel
 from core.bootstrap import Runtime, main
 from tests.cp13_test_support import TestExecutableBinding
+from tests._cp0708_service_worker import setup_enrollment
 from security.scope_guard import ScopeViolation
 
 
@@ -40,7 +41,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_DATA", str(data))
     monkeypatch.setenv("JARVIS_HALT_FILE", str(halt_file))
     monkeypatch.setenv("JARVIS_SAFETY_DB", str(data / "jarvis_safety.db"))
-    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_safety.db"))
+    setup_enrollment(data / "jarvis_safety.db", halt_file, monkeypatch)
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_autonomy.db"))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(data / "jarvis_audit.db"))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
     return halt_file
@@ -227,18 +229,18 @@ def test_runtime_protects_all_configured_state_paths_under_wide_root(
 ):
     configured = [
         tmp_path / "state" / name
-        for name in ("a.db", "b.db", "c.db", "stop.flag")
+        for name in ("a.db", "b.db", "c.db")
     ]
     configured[0].parent.mkdir()
     monkeypatch.setenv("JARVIS_APP", str(tmp_path))
     monkeypatch.setenv("JARVIS_SAFETY_DB", str(configured[0]))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(configured[1]))
     monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(configured[2]))
-    monkeypatch.setenv("JARVIS_HALT_FILE", str(configured[3]))
+    setup_enrollment(configured[0], env, monkeypatch)
 
     runtime = Runtime()
 
-    for target in configured:
+    for target in [*configured, env]:
         with pytest.raises(ScopeViolation, match="protected runtime state"):
             runtime.scope_guard.check_path(str(target))
     runtime.scope_guard.check_path(str(tmp_path / "state" / "ordinary.db"))
@@ -282,9 +284,30 @@ def test_present_halt_file_reports_halted(env):
     assert Runtime().kill_switch.status().halted is True
 
 
-def test_absent_halt_file_reports_armed(env):
+def test_absent_halt_file_with_enrollment_reports_armed(env):
     assert env.exists() is False
     assert Runtime().preflight()["halted"] is False
+
+
+def test_divergent_safety_override_refuses_without_opening_alternate(env, monkeypatch, tmp_path):
+    alternate = tmp_path / "alternate.db"
+    initial = Runtime()
+    assert initial.kill_switch.status().running
+    monkeypatch.setenv("JARVIS_SAFETY_DB", str(alternate))
+    diverted = Runtime()
+    assert diverted.kill_switch.status().halted
+    assert "differs" in diverted.preflight()["safety_binding"]["detail"]
+    assert not alternate.exists()
+    monkeypatch.setenv("JARVIS_SAFETY_DB", initial.kill_switch.db_path)
+    assert diverted.kill_switch.status().halted
+    assert Runtime().kill_switch.status().running
+
+
+def test_runtime_refuses_autonomy_alias_of_bound_safety_db(env, monkeypatch):
+    runtime = Runtime()
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", runtime.kill_switch.db_path)
+    with pytest.raises(ValueError, match="overlaps safety state"):
+        Runtime()
 
 
 # ----------------------------------------------- the geteuid fix (62f478f)

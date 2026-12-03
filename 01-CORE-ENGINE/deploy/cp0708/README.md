@@ -1,0 +1,87 @@
+# CP-07/08 draft operator record
+
+**DRAFT - not installed, not approved for installation.** The PR remains
+draft. Exact helper bytes, installation paths, ownership and modes need
+separate approval before privileged execution on a disposable Linux systemd VM.
+The runbook names `jarvis.service` and r5 names `jarvis-daemon.service`.
+G5 leaves the unit name and real daemon shutdown hook unresolved.
+
+## Binding and draft layout
+
+- The fixed manifest is `/etc/jarvis/safety-manifest.json`. Its canonical
+  ASCII JSON fields, in order, are `protocol_version`, `installation_id`,
+  `db`, `witness`, `halt`, `daemon_uid`, `store_gid`, and `mount_policy`.
+  Version is 1. Paths are absolute and canonical. The witness is the DB path
+  plus `.witness`. HALT is fixed to `/etc/jarvis/HALT`. The mount policy
+  `same-as-root` requires the same Linux mount ID along both directory walks.
+- The root-owned anchor and ancestors must resist writes and substitution.
+  Manifest, HALT, restart block and installation tombstone use root:root
+  mode 0644. The draft chooses a root-owned sticky store directory mode 1770
+  with the daemon's primary group. The DB is root-owned, group writable
+  at 0660. The witness is daemon-owned at 0640. The daemon creates SQLite
+  sidecars under its UID and primary group at 0660. The store directory
+  itself must have protected ancestors. These choices require VM proof
+  with the actual DAC, ACLs, capabilities, VFS and SQLite build.
+- The service marker is `/srv/jarvis/data/jarvis-clean-exit` and the root
+  record is `/var/lib/jarvis-interlock/last-invocation`, mode 0600 in a
+  root:root 0700 directory. The design uses a separate marker directory
+  from the safety DB layout. The draft expects root ownership and group
+  access for the marker parent as for the store.
+- Root helpers expect protected Linux paths under `/usr/local/libexec` and
+  root-controlled safety implementation source under `/srv/jarvis/app`.
+  Review the Linux checkout bytes, including LF shebang lines, before
+  approving exact artifact hashes. Root alert transport is provisionally
+  a root:root 0700 executable at `/etc/jarvis/alert-transport`. The
+  operator must separately review its destination, authentication and
+  acknowledgement contract. It receives the event on standard input.
+
+## Ceremony gates and current implementation
+
+B0–B3 require HP authorization, a continuous custody record from OS
+installation through B0, enumeration and quiescence of every writer and
+activation route, protected HALT and restart block, and publication of the
+archived manifest with matching SHA-256. A custody gap or prior installation
+evidence rules out class N. Inventory and compare device, inode, owner, mode,
+size and hashes before a write. Preserve SQLite sidecars, including any
+non-empty WAL. Verify offline backup hashes and fold a separate working
+copy before classifying. Restore is a separate logged HP decision.
+Logical SQLite rollback does not establish byte-identical live DB or
+sidecars. Archive and re-inventory the failed live set before considering
+restoration, and hold any old code in halt-only service configuration.
+
+The draft maintenance CLI provides offline manifest prepublication only.
+Its internal primitives cover inventory, backup, WAL folding and
+classification, recording an acknowledged INTENT and tombstone, and
+P1/M1/C1, witness staging and activation. An authorized live ceremony
+still needs the B0 writer inventory and stop adapter, continuous-custody
+corroboration, off-host authorization and acknowledgment, re-inventory and
+post-failure orchestration, and the HP-only P4/C4 release. The draft
+provides no release command. Under r5, release requires a verified pair
+and distinct HP decisions, with HALT removal followed by fresh
+preflight, marker removal, root `RELEASED` record publication and block
+removal. Record each act. Preflight reports the block separately so it
+can be inspected before release. The rest of the existing preflight
+continues to apply, including F-093 writability.
+
+## Failure and evidence
+
+A main-process exit 78 is configured to prevent automatic restart.
+The intended real caller stops work, keeps the latch and returns 78
+when trip durability fails. The isolated worker exercises that contract.
+On unknown trip state or service failure the helper tries protected HALT,
+then F1–F4 if needed, followed by RESTART_BLOCK and three alert attempts
+spaced 30 seconds apart. F4 requires parent-directory fsync and a
+no-follow absence check. If all refusal attempts fail, the helper
+reports `NO_REFUSAL_CONFIRMED`. A manual start can still pass with a
+verifiable, writable-store pair in that case. Coordinated rollback of
+both daemon-writable stores remains outside the static manifest's
+detection capability.
+
+Collect exact candidate hashes and Windows/WSL functional and clean-clone
+trace evidence. On the disposable Linux systemd VM prove actual helper
+privileges, daemon permissions, mount and alias substitution resistance,
+SQLite open and sidecar behavior, B0–B3 custody and quiescence, migration
+and ceremony interruptions, backup/restore and post-failure inventory,
+exit 78 and invocation marker boundaries, F1–F4 including unsynced F4,
+persistent blocks, off-host delivery/outage and HP-only release. The
+G5 daemon path and B4 target-host evidence are separate gates.

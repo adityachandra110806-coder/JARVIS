@@ -25,6 +25,7 @@ from core.safety import KillSwitch
 from security.protected_state_registry import (
     audit_checkpoint_paths,
     resolve_runtime_protected_paths,
+    safety_protected_paths,
 )
 from security.scope_guard import ScopeGuard
 from security.exec_verify import ExecutableBinding, ExecutableRefusal
@@ -32,6 +33,15 @@ from security.exec_verify import ExecutableBinding, ExecutableRefusal
 
 def env(name: str, default: str) -> str:
     return os.environ.get(name, default)
+
+
+def _same_path(left: str, right: str) -> bool:
+    if os.path.normcase(os.path.realpath(left)) == os.path.normcase(os.path.realpath(right)):
+        return True
+    try:
+        return os.path.samefile(left, right)
+    except FileNotFoundError:
+        return False
 
 
 class Runtime:
@@ -44,15 +54,25 @@ class Runtime:
         self.app = env("JARVIS_APP", os.path.join(self.home, "app"))
         self.workspace = env("JARVIS_WORKSPACE", os.path.join(self.home, "workspace"))
         self.data = env("JARVIS_DATA", os.path.join(self.home, "data"))
-        self.halt_file = env("JARVIS_HALT_FILE", "/etc/jarvis/HALT")
-        safety_db = env("JARVIS_SAFETY_DB", os.path.join(self.data, "jarvis_safety.db"))
+        safety_db = os.environ.get("JARVIS_SAFETY_DB")
+        halt_override = os.environ.get("JARVIS_HALT_FILE")
         autonomy_db = env("JARVIS_AUTONOMY_DB", os.path.join(self.data, "jarvis_autonomy.db"))
         audit_db = env("JARVIS_AUDIT_DB", os.path.join(self.data, "jarvis_audit.db"))
 
         self.kill_switch = KillSwitch(
             db_path=safety_db,
-            halt_file=self.halt_file,
+            halt_file=halt_override,
         )
+        self.halt_file = self.kill_switch.halt_file
+        protected_safety = safety_protected_paths(self.kill_switch.bound_paths)
+        if safety_db:
+            protected_safety.extend(safety_db + suffix for suffix in ("", "-wal", "-shm", "-journal"))
+        if halt_override:
+            protected_safety.append(halt_override)
+        for path in (autonomy_db, audit_db, *audit_checkpoint_paths(audit_db)):
+            for target in protected_safety:
+                if _same_path(path, target):
+                    raise ValueError(f"runtime store overlaps safety state: {path}")
         self.autonomy = AutonomyDial(db_path=autonomy_db)
         # F-001/F-003/F-004 (Tranche 1): forbidden_absolute is no longer a
         # static 4-item literal. It is built from the classification
@@ -61,16 +81,15 @@ class Runtime:
         # audit checkpoint witness + lock file (F-003) are included alongside
         # the databases that were already here.
         forbidden_absolute = (
-            safety_db,
             audit_db,
             autonomy_db,
-            self.halt_file,
             *audit_checkpoint_paths(audit_db),
             *resolve_runtime_protected_paths(self.data),
         )
         self.scope_guard = ScopeGuard(
             repo_root=self.app,
             forbidden_absolute=forbidden_absolute,
+            safety_paths=protected_safety,
         )
         self.audit = AuditLog(db_path=audit_db)
         self.recovery = RecoveryAuthorizer(
@@ -91,6 +110,7 @@ class Runtime:
         chain = self.audit.verify_chain()
         level = self.autonomy.current()
         status = self.kill_switch.status()
+        binding = self.kill_switch.binding_report()
         real_app = os.path.realpath(self.app)
         real_workspace = os.path.realpath(self.workspace)
         try:
@@ -157,6 +177,7 @@ class Runtime:
             "halted": status.halted,
             "kill_switch": ks,
             "scope_guard": sg,
+            "safety_binding": binding,
         }
 
 
@@ -190,6 +211,9 @@ def main(argv=None) -> int:
     report = rt.preflight()
     print(f"halted:   {report['halted']}")
     print(f"autonomy: {report['autonomy']}")
+    binding = report["safety_binding"]
+    print(f"safety binding verified: {binding['verified']}")
+    print(f"restart block: {binding['restart_block']} (service enforcement unverified)")
     print()
     for name, ok in report["checks"].items():
         mark = "ok  " if (ok if name != "running_as_root" else not ok) else "FAIL"

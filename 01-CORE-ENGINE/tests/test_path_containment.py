@@ -12,6 +12,69 @@ def _real(p):
     return os.path.realpath(str(p))
 
 
+def test_safety_paths_deny_parent_replacement_and_report_missing_parent(tmp_path):
+    parent = tmp_path / "anchor"
+    halt = parent / "HALT"
+    guard = ScopeGuard(str(tmp_path), safety_paths=(str(halt),))
+    with pytest.raises(ScopeViolation, match="protected runtime state"):
+        guard.check_path(str(parent), operation="rename")
+    report = guard.enforcement_report()
+    assert not report["os_enforced"]
+    assert any(str(parent) in entry and "unverified safety parent" in entry
+               for entry in report["writable_governance_targets"])
+
+
+def test_missing_anchor_parent_latches_after_original_is_restored(tmp_path, monkeypatch):
+    from core.safety import HaltSource, KillSwitch
+    from tests._cp0708_service_worker import setup_enrollment
+
+    db, halt = setup_enrollment(tmp_path / "data/s.db", tmp_path / "anchor/HALT", monkeypatch)
+    switch = KillSwitch(db, halt)
+    assert switch.status().running
+    relocated = tmp_path / "relocated"
+    halt.parent.rename(relocated)
+    assert HaltSource.FAIL_CLOSED in switch.status().sources
+    relocated.rename(halt.parent)
+    assert HaltSource.PROCESS_LATCH in switch.status().sources
+    assert KillSwitch(db, halt).status().running
+
+
+def test_hardlinked_halt_refuses_instead_of_reading_absent(tmp_path, monkeypatch):
+    from core.safety import HaltSource, KillSwitch
+    from tests._cp0708_service_worker import setup_enrollment
+
+    db, halt = setup_enrollment(tmp_path / "data/s.db", tmp_path / "anchor/HALT", monkeypatch)
+    other = tmp_path / "other"
+    other.touch()
+    try:
+        os.link(other, halt)
+    except OSError as exc:
+        pytest.skip(f"hardlinks unavailable: {exc}")
+    assert HaltSource.FAIL_CLOSED in KillSwitch(db, halt).status().sources
+
+
+def test_sqlite_open_rejects_replacement_after_path_inventory(tmp_path, monkeypatch):
+    import shutil
+    import sqlite3
+
+    from core.safety import HaltSource, KillSwitch
+    from tests._cp0708_service_worker import setup_enrollment
+
+    db, halt = setup_enrollment(tmp_path / "data/s.db", tmp_path / "anchor/HALT", monkeypatch)
+    switch = KillSwitch(db, halt)
+    replacement = db.with_name("replacement")
+    shutil.copyfile(db, replacement)
+    connect = sqlite3.connect
+
+    def replace_at_open(uri, **kwargs):
+        if replacement.exists():
+            os.replace(replacement, db)
+        return connect(uri, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", replace_at_open)
+    assert HaltSource.FAIL_CLOSED in switch.status().sources
+
+
 # ------------------------------------------------------------- primitive
 
 

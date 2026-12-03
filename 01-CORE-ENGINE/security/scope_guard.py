@@ -69,6 +69,7 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
     "configs/services.yaml",      # added: Phase 3's whole safety story rests on this file
     "core/autonomy.py",
     "core/safety.py",
+    "core/safety_binding.py",
     "core/identity.py",           # added: ID scheme is a Fixed contract
     "core/audit_log.py",          # added: an editable audit log is not an audit log
     "core/bootstrap.py",
@@ -124,6 +125,7 @@ class ScopeGuard:
         repo_root: str,
         extra_forbidden: Iterable[str] = (),
         forbidden_absolute: Iterable[str] = (),
+        safety_paths: Iterable[str] = (),
     ):
         self.repo_root = path_containment.resolve(repo_root)
         rels = list(FORBIDDEN_RELATIVE) + list(extra_forbidden)
@@ -133,10 +135,15 @@ class ScopeGuard:
         # Runtime databases must remain writable through their owning SQLite
         # components, but filesystem-tool writes to those exact paths are never
         # allowed. Layer 1 reports their writability alongside source artifacts.
+        self._safety_paths = {os.path.abspath(path) for path in safety_paths}
         self._forbidden_absolute_real = {
-            path_containment.resolve(path) for path in forbidden_absolute
+            path_containment.resolve(path) for path in (*forbidden_absolute, *self._safety_paths)
         }
         self._forbidden_rel = set(rels)
+        self._safety_lexical = {path_containment.comparable(p) for p in self._safety_paths}
+        self._safety_resolved = {
+            path_containment.comparable(path_containment.resolve(p)) for p in self._safety_paths
+        }
         # Membership is tested in comparable() form (CR-4/F-075), so it agrees
         # with is_within() on extended-length prefixes and, on Windows, case.
         # The real-path sets above stay as-is for Layer 1's stat()-based
@@ -160,7 +167,13 @@ class ScopeGuard:
         candidate = path_containment.resolve(path, self.repo_root)
         candidate_cmp = path_containment.comparable(candidate)
 
-        if candidate_cmp in self._forbidden_absolute_real_cmp:
+        if (
+            candidate_cmp in self._forbidden_absolute_real_cmp
+            or path_containment.comparable(os.path.abspath(os.path.join(self.repo_root, path)))
+            in self._safety_lexical
+            or any(path_containment.is_within(protected, candidate_cmp)
+                   for protected in self._safety_lexical | self._safety_resolved)
+        ):
             raise ScopeViolation(
                 f"scope_violation: {operation} to protected runtime state "
                 f"{candidate} is unconditionally denied"
@@ -232,7 +245,7 @@ class ScopeGuard:
         except OSError:
             return
 
-        for forbidden in self._forbidden_real | self._forbidden_absolute_real:
+        for forbidden in self._forbidden_real | self._forbidden_absolute_real | self._safety_paths:
             try:
                 forbidden_stat = os.stat(forbidden)
             except OSError:
@@ -295,6 +308,23 @@ class ScopeGuard:
             parent = os.path.dirname(target)
             if os.path.isdir(parent) and os.access(parent, os.W_OK):
                 unprotected.append(f"{parent}/ (parent writable — file can be replaced)")
+        for target in sorted(self._safety_paths):
+            if path_containment.comparable(target) != path_containment.comparable(
+                    path_containment.resolve(target)):
+                unprotected.append(f"{target} (aliased safety path)")
+            parent = os.path.dirname(target)
+            while parent:
+                try:
+                    if not os.path.isdir(parent) or os.path.islink(parent):
+                        unprotected.append(f"{parent}/ (unverified safety parent)")
+                    elif os.access(parent, os.W_OK):
+                        unprotected.append(f"{parent}/ (writable safety parent)")
+                except OSError as exc:
+                    unprotected.append(f"{parent}/ (unverified safety parent: {exc})")
+                upstream = os.path.dirname(parent)
+                if upstream == parent:
+                    break
+                parent = upstream
         enforced = not unprotected
         return {
             "os_enforced": enforced,
