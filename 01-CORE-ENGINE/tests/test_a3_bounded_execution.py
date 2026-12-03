@@ -570,7 +570,10 @@ def test_temp_descriptor_hardlink_check_rejects_and_cleans_up(tmp_path, monkeypa
     target = tmp_path / "checked-temp.bin"
     real_open = os.open
     real_fstat = os.fstat
+    real_write = os.write
     temp_fds = set()
+    faked_checks = []
+    temp_writes = []
 
     class UnexpectedMultipleLinks:
         st_nlink = 2
@@ -586,17 +589,27 @@ def test_temp_descriptor_hardlink_check_rejects_and_cleans_up(tmp_path, monkeypa
         # os module, so a blanket fake also reaches pytest itself: since pytest
         # 9.2 its output capture calls os.fstat(...).st_size on its own temp file.
         if fd in temp_fds:
+            faked_checks.append(fd)
             return UnexpectedMultipleLinks()
         return real_fstat(fd)
+
+    def recording_write(fd, data):
+        if fd in temp_fds:
+            temp_writes.append(bytes(data))
+        return real_write(fd, data)
 
     # Scoped so the fakes are gone before pytest captures the test's output.
     with monkeypatch.context() as mutation:
         mutation.setattr(executor.os, "open", recording_open)
         mutation.setattr(executor.os, "fstat", multiple_links_for_temp_fd)
+        mutation.setattr(executor.os, "write", recording_write)
         with pytest.raises(executor._UnsafeSandboxTargetError):
             executor._write_chunks(str(target), (b"must-not-be-written",))
 
-    assert temp_fds, "the descriptor check never saw the temporary file"
+    assert temp_fds, "the temporary file was never opened"
+    assert faked_checks, "the descriptor hardlink check never ran on the temporary file"
+    # The check must reject BEFORE any payload byte reaches the temporary file.
+    assert temp_writes == [], f"payload written before rejection: {temp_writes!r}"
     assert not target.exists()
     assert not list(tmp_path.glob(".checked-temp.bin.tmp-*"))
 
