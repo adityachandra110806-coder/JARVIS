@@ -325,7 +325,8 @@ the installed copy.
 # Root creates and maintains the venv: it is executable code, not runtime data.
 sudo -H python3 -I -m venv /srv/jarvis/venv
 sudo -H /srv/jarvis/venv/bin/python -I -m pip install --upgrade pip
-sudo -H /srv/jarvis/venv/bin/python -I -m pip install pytest pytest-cov
+# pytest is pinned so the Stage 8 go/no-go baseline does not change with a new release (see below).
+sudo -H /srv/jarvis/venv/bin/python -I -m pip install pytest==9.2.0 pytest-cov
 # MANDATORY for the full hermetic baseline, alongside pytest and pytest-cov:
 sudo -H /srv/jarvis/venv/bin/python -I -m pip install -r /srv/jarvis/app/capabilities/requirements.txt
 
@@ -344,6 +345,11 @@ hermetic baseline: collection imports Pillow, OpenCV and Playwright. Marker
 deselection and selecting only `tests/` do not avoid those imports. Preserve
 `pytest.ini`'s `not live` exclusion; no reduced baseline is offered here.
 Review dependencies before these privileged installs.
+pytest is pinned to the release the Stage 8 baseline was last proven on (9.2.0,
+Gate B VM run, 2026-12-04). An unpinned install picked up 9.2.0 on install day,
+whose output capture calls `os.fstat()` and broke a test that faked `os.fstat`
+process-wide (fixed separately in that test). Change the pin deliberately, in its
+own reviewed change, after the full baseline passes on the new release.
 Venv interpreter symlinks must resolve to root-maintained system Python;
 neither symlink targets nor their ancestors may be jarvis-writable.
 `jarvis` can read/execute the venv but cannot install packages into it.
