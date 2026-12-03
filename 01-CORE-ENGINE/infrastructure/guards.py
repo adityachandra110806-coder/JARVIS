@@ -22,6 +22,7 @@ SQLite lease used only for cross-runner recovery admission.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -84,7 +85,7 @@ class RecoveryReservationStore:
 
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(_RESERVATION_SCHEMA)
 
@@ -94,7 +95,7 @@ class RecoveryReservationStore:
     def claim(
         self, service: str, owner_token: str, now: float, lease_seconds: float
     ) -> bool:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             cursor = conn.execute(
                 """INSERT INTO recovery_reservation
                    (service, owner_token, lease_expires_at, updated_at)
@@ -112,7 +113,7 @@ class RecoveryReservationStore:
             return row is not None and row[0] == owner_token
 
     def active(self, service: str, now: float) -> bool:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute(
                 "SELECT lease_expires_at FROM recovery_reservation WHERE service = ?",
                 (service,),
@@ -120,7 +121,7 @@ class RecoveryReservationStore:
         return row is not None and row[0] > now
 
     def release(self, service: str, owner_token: str, now: float) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 """UPDATE recovery_reservation
                    SET owner_token=NULL, lease_expires_at=0, updated_at=?
