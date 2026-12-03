@@ -19,13 +19,14 @@ evidence, not proof, and `main()` says so in its output.
     python -m tools.interpreter_trace /path/to/repo --json > trace.json
 
 Exit codes (for files selected by the repository walk):
-  0 = complete scan with no CRITICAL findings
-  1 = complete scan with CRITICAL findings
+  0 = complete scan with no CRITICAL findings, or --help
+  1 = at least one CRITICAL finding, even if the scan is incomplete
   2 = usage error (including an invalid root)
-  3 = incomplete scan (at least one file could not be read, decoded, or parsed)
-An incomplete scan takes precedence over CRITICAL findings. The report still
-includes all findings, including INFO entries for failed files. With --json,
-the incomplete-scan summary goes to stderr and the findings array stays on stdout.
+  3 = incomplete scan with no CRITICAL findings
+A scan is incomplete if a selected file could not be read, decoded, or parsed.
+The report includes all findings and an INCOMPLETE SCAN summary for any
+incomplete scan. With --json, the summary goes to stderr and the findings
+array stays on stdout. Text mode prints both to stdout.
 
 WHAT IT MISSES (stated so a clean report is not over-read):
   * dynamic dispatch: getattr(mod, name)(...) where name is computed
@@ -634,8 +635,11 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
 def main(argv: Optional[List[str]] = None) -> int:
     p = argparse.ArgumentParser(
         description="Trace model-controlled data to interpreter sinks.",
-        epilog="Exit codes: 0 complete with no CRITICAL findings, 1 complete with CRITICAL "
-               "findings, 2 usage error, 3 incomplete scan (takes precedence over 1).",
+        epilog="Exit codes: 0 complete scan with no CRITICAL findings or --help, "
+               "1 at least one CRITICAL finding even if the scan is incomplete, "
+               "2 usage error (including an invalid root), "
+               "3 incomplete scan with no CRITICAL findings. A scan is incomplete "
+               "if a selected file could not be read, decoded, or parsed.",
     )
     p.add_argument("root", help="repository root to scan")
     p.add_argument("--json", action="store_true", help="emit JSON")
@@ -679,8 +683,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if unparsed_count:
         print(f"INCOMPLETE SCAN: could not read, decode, or parse {unparsed_count} Python file(s).",
               file=sys.stderr if a.json else sys.stdout)
-        return 3
-    return 1 if critical else 0
+    if critical:
+        return 1
+    return 3 if unparsed_count else 0
 
 
 if __name__ == "__main__":
