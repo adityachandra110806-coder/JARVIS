@@ -241,11 +241,13 @@ def test_launcher_kills_process_group_on_cleanup(case, tmp_path, monkeypatch):
     """F108-F6: each launcher cleanup route must kill the worker group."""
     f108.initialize_store(str(tmp_path))
     with f108._connect(str(tmp_path)) as connection:
-        attempt, _, _ = f108.admit(connection, str(tmp_path), payload(), time.time() + 5)
+        clock = [1000.0]
+        test_time = SimpleNamespace(time=lambda: clock[0],
+                                    monotonic=time.monotonic, sleep=lambda _: None)
+        monkeypatch.setattr(f108, "time", test_time)
+        monkeypatch.setattr(launcher, "time", test_time)
+        attempt, _, _ = f108.admit(connection, str(tmp_path), payload(), clock[0] + 5)
         killed = []
-        clock = [time.time()]
-        monkeypatch.setattr(launcher, "time", SimpleNamespace(
-            time=lambda: clock[0], monotonic=time.monotonic, sleep=lambda _: None))
         monkeypatch.setattr(launcher, "os", SimpleNamespace(
             name="posix", killpg=lambda pid, signal: killed.append((pid, signal))))
         group_checks = iter([False, True, True]) if case == "descendant" else None

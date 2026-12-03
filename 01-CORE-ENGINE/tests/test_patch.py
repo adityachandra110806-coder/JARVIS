@@ -2,6 +2,7 @@ import os
 import multiprocessing
 import random
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
@@ -412,6 +413,19 @@ def test_implicit_fallthrough_plan_over_depth_budget_is_rejected():
     budget = PlanBudget(max_depth=15)
     with pytest.raises(PlanRejected, match="plan depth 16 exceeds budget 15"):
         validate_plan_graph([_step() for _ in range(budget.max_depth + 1)], budget)
+
+
+@pytest.mark.parametrize("extra_step", [0, 1], ids=["at-budget", "over-budget"])
+def test_linear_plan_beyond_python_recursion_limit(extra_step):
+    max_depth = sys.getrecursionlimit() + 1
+    steps = [_step() for _ in range(max_depth + extra_step)]
+    budget = PlanBudget(max_steps=len(steps), max_depth=max_depth)
+
+    if extra_step:
+        with pytest.raises(PlanRejected, match=f"plan depth {len(steps)} exceeds budget {max_depth}"):
+            validate_plan_graph(steps, budget)
+    else:
+        validate_plan_graph(steps, budget)
 
 
 def test_cycle_is_rejected():

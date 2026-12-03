@@ -206,14 +206,12 @@ def test_cold_open_retries_whole_sequence_with_fresh_connections(tmp_path, monke
 
     class Connection(sqlite3.Connection):
         def execute(self, sql, *args):
-            if stage == "wal" and len(attempts) <= 2:
-                raise error
+            if len(attempts) <= 2:
+                if stage == "wal" and sql == "PRAGMA journal_mode=WAL":
+                    raise error
+                if stage == "schema" and sql.lstrip().startswith("CREATE TRIGGER"):
+                    raise error
             return super().execute(sql, *args)
-
-        def executescript(self, sql):
-            if stage == "schema" and len(attempts) <= 2:
-                raise error
-            return super().executescript(sql)
 
     def connect(path, **kwargs):
         assert kwargs == {"isolation_level": None, "timeout": 30.0}
@@ -260,8 +258,10 @@ def test_cold_open_failure_closes_every_connection(tmp_path, monkeypatch, failur
         error.sqlite_errorcode = code
 
     class Connection(sqlite3.Connection):
-        def executescript(self, sql):
-            raise error
+        def execute(self, sql, *args):
+            if sql == "COMMIT":
+                raise error
+            return super().execute(sql, *args)
 
     def connect(path, **kwargs):
         conn = real_connect(path, factory=Connection, **kwargs)

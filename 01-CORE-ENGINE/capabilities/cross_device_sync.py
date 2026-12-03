@@ -1,5 +1,10 @@
 """Cross-device synchronization — Capability #14 MMI.
 
+The HTTP listener and direct state reads and updates run outside the H0
+gate sequence. The H0 kill switch does not govern these operations, and H0
+writes no audit rows for them. Use this module only for isolated demo/dev
+testing with test data.
+
 Explicitly NOT local persistence: the server here runs as an independent
 OS process, and per the campaign directive's evidence for this capability
 (`capabilities/CROSS_DEVICE_EVIDENCE` in the campaign report) it is
@@ -20,11 +25,21 @@ from __future__ import annotations
 import json
 import hmac
 import os
+import re
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict
+
+
+STRICT_LEN = re.compile(r"[0-9]{1,7}")
+DRAIN_CAP = 65536
+DRAIN_CHUNK = 4096
+DRAIN_DEADLINE = 1.0
+# Match the default client timeout and allow brief pauses during sync.
+REQUEST_TIMEOUT = 5.0
 
 
 class SyncError(RuntimeError):
@@ -49,12 +64,54 @@ def _token(token):
 
 def _make_handler(state: Dict[str, Any], lock: threading.Lock, token=None):
     expected = "Bearer " + _token(token)
+    drain_slots = threading.BoundedSemaphore(8)
     class Handler(BaseHTTPRequestHandler):
+        timeout = REQUEST_TIMEOUT
+
         def _authorized(self):
             supplied = self.headers.get("Authorization", "")
             if not hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+                try:
+                    lengths = self.headers.get_all("Content-Length", [])
+                    n = 0
+                    if (self.headers.get_all("Transfer-Encoding") is not None
+                            or len(lengths) > 1
+                            or (lengths and not STRICT_LEN.fullmatch(lengths[0]))):
+                        framing = "ambiguous"
+                    elif not lengths:
+                        framing = "none"
+                    else:
+                        n = int(lengths[0])
+                        framing = "over_cap" if n > DRAIN_CAP else "ok"
+                    if framing == "ok" and n > 0 and drain_slots.acquire(blocking=False):
+                        try:
+                            prior = self.connection.gettimeout()
+                            try:
+                                deadline = time.monotonic() + DRAIN_DEADLINE
+                                got = 0
+                                while got < n:
+                                    remaining = deadline - time.monotonic()
+                                    if remaining <= 0:
+                                        break
+                                    self.connection.settimeout(remaining)
+                                    chunk = self.rfile.read1(min(DRAIN_CHUNK, n - got))
+                                    if not chunk:
+                                        break
+                                    got += len(chunk)
+                                    del chunk
+                            finally:
+                                try:
+                                    self.connection.settimeout(prior)
+                                except Exception:
+                                    pass
+                        finally:
+                            drain_slots.release()
+                except Exception:
+                    pass
+                self.close_connection = True
                 self.send_response(401)
                 self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
                 self.end_headers()
                 return False
             return True

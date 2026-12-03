@@ -290,9 +290,7 @@ whether — it relates to the other two.
 
 2. `ESCALATE_UNDEFINED` (§9) — an A5 PLANNER OUTCOME. The judgment
    that an observed condition does not fit the closed A5 event model
-   or authority envelope. See §11 for how a planner outcome leads to a
-   response; this contract does not require every `ESCALATE_UNDEFINED`
-   to be paired with an `ESCALATE` response, only that it may be.
+   or authority envelope. See §11 for the required response.
 
 3. `ValidationOutcome.ESCALATE` (`core/planner.py`, part of A2's
    existing, already-implemented plan-validation result type) — a
@@ -315,10 +313,10 @@ whether — it relates to the other two.
    A5's own judgment, informed by A2's inability to validate a plan for
    this reason, concludes the condition does not fit its closed event
    model, THAT judgment — not A2's signal by itself — is what produces
-   `ESCALATE_UNDEFINED`, which A5's outcome→response mapping (§11) then
-   pairs with an `ESCALATE` response. Because this resolution happens
-   before PLANNER OUTCOME is reached, no already-decided A5 outcome is
-   ever revised, superseded, or rolled back on account of it.
+   `ESCALATE_UNDEFINED`. See §11 for the required response. Because
+   this resolution happens before PLANNER OUTCOME is reached, no
+   already-decided A5 outcome is ever revised, superseded, or rolled
+   back on account of it.
 
    A5 must not rename, alias, or otherwise modify A2's existing
    `ValidationOutcome` enum to make its terminology align more closely
@@ -510,11 +508,15 @@ states elsewhere — not invented here:
   every consequential A5 decision, including a decision that no action
   is warranted, to leave reconstructible evidence; nothing beyond
   `RECORD` is warranted by the outcome's own definition (§9).
-- `ESCALATE_UNDEFINED` → `RECORD` (mandatory) + `ESCALATE`
-  (mandatory). §9 defines this outcome as a condition that "cannot
-  safely be resolved within the closed A5 event model or authority
-  envelope" — escalating it is not an additional policy choice; it is
-  what the outcome's own definition already requires.
+- For each `ESCALATE_UNDEFINED` outcome, A5 must durably `RECORD` the
+  decision and request `ESCALATE` through the authorized human or
+  higher-authority path. If the handoff is unavailable or fails, A5
+  must record it as pending and surface that status for operator
+  review. A5 must stop when §26 applies. A2's `ValidationOutcome.ESCALATE`
+  is an input to A5's classification. It does not by itself trigger
+  the A5 response.
+
+  Amended 2026-11-28: §10/§11 reconciled per owner decision on F-136 (CAND-06). Decided by: Aditya (owner), 2026-11-28. Second-person check: pending (Javed).
 - `PROPOSE_ACTION` → `RECORD` (mandatory) + `RECOVER` (the response
   that actually carries out the proposal). `RECOVER` is the only
   response category that constitutes attempting a proposed action, and

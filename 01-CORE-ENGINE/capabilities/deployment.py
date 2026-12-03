@@ -11,6 +11,11 @@ independently of this process, verify it's alive from the outside, stop it
 cleanly — without redefining "deployment" as "the daemon starts."
 
 Stdlib only (`http.server`, `subprocess`, `urllib.request`).
+
+Direct calls to build, start, check, and stop the test HTTP artifact run
+outside the H0 gate sequence. The H0 kill switch does not govern these
+operations, and H0 writes no audit rows for them. This module is for
+demo/dev use on a test HTTP artifact in an isolated environment.
 """
 
 from __future__ import annotations

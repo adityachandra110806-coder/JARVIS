@@ -3,6 +3,7 @@
 import ast
 import inspect
 import json
+import logging
 import multiprocessing
 import os
 import shutil
@@ -16,8 +17,8 @@ import pytest
 
 from core import objection as module
 from core.audit_log import ActionStatus, AuditLog, Phase
-from core.campaign_state import CampaignStateStore
-from core.objection import MAX_EVIDENCE_BYTES, Objection, ObjectionCategory, ObjectionLog
+from core.campaign_state import CampaignStateStore, UnrecoverableCampaignState
+from core.objection import MAX_EVIDENCE_BYTES, Objection, ObjectionCategory, ObjectionLog, RecordingResult
 
 
 DEFINITIONS = {
@@ -181,6 +182,94 @@ def test_pointer_failure_retains_history_and_is_reported_then_recovers(log, monk
     monkeypatch.setattr(log, "_publish_current", publish)
     record(log, 2)
     assert log.current("mis_0123456789") == objection(2)
+
+
+def test_pointer_cas_exhaustion_logs_and_retains_history(log, monkeypatch, caplog):
+    record(log, 1)
+    attempts = []
+
+    def lose_cas(*args):
+        attempts.append(args)
+        return None
+
+    monkeypatch.setattr(CampaignStateStore, "transition", lose_cas)
+    with caplog.at_level(logging.ERROR, logger=module.__name__):
+        assert log.raise_objection(objection(2)) == RecordingResult(2, False, "RuntimeError")
+
+    assert len(attempts) == 32
+    assert log.history() == (objection(1), objection(2))
+    assert caplog.record_tuples == [
+        (module.__name__, logging.ERROR,
+         "Objection pointer CAS retries exhausted for sequence 2; durable history retained"),
+    ]
+
+
+def test_pointer_publication_reports_missing_sequence_as_value_error(log):
+    item = objection()
+    with closing(CampaignStateStore(str(log.state_path))) as store:
+        store.create(item.mission_id, "objection", {})
+
+    assert log.raise_objection(item) == RecordingResult(1, False, "ValueError")
+    assert log.history() == (item,)
+
+
+def test_current_translates_corrupt_pointer_json_to_value_error(log):
+    item = objection()
+    record(log)
+    with closing(sqlite3.connect(log.state_path, isolation_level=None)) as conn:
+        conn.execute("UPDATE resource_state SET state_payload = '{' WHERE resource_key = ?",
+                     (item.mission_id,))
+
+    with pytest.raises(ValueError, match="invalid current objection pointer payload") as error:
+        log.current(item.mission_id)
+    assert type(error.value.__cause__) is UnrecoverableCampaignState
+    assert log.history() == (item,)
+
+
+def test_cas_exhaustion_diagnostic_survives_a_failing_log_handler(log, monkeypatch):
+    record(log, 1)
+    monkeypatch.setattr(CampaignStateStore, "transition", lambda *args: None)
+
+    class FailingHandler(logging.Handler):
+        def emit(self, record):
+            raise OSError("log sink unavailable")
+
+        def handle(self, record):  # bypass Handler's own error trapping
+            self.emit(record)
+
+    handler = FailingHandler(level=logging.ERROR)
+    module.logger.addHandler(handler)
+    try:
+        assert log.raise_objection(objection(2)) == RecordingResult(2, False, "RuntimeError")
+    finally:
+        module.logger.removeHandler(handler)
+    assert log.history() == (objection(1), objection(2))
+
+
+@pytest.mark.parametrize("bad_seq", [1.0, True], ids=["float", "bool"])
+def test_current_rejects_non_int_pointer_sequence(log, bad_seq):
+    item = objection()
+    record(log)
+    with closing(sqlite3.connect(log.state_path, isolation_level=None)) as conn:
+        (raw,) = conn.execute("SELECT state_payload FROM resource_state WHERE resource_key = ?",
+                              (item.mission_id,)).fetchone()
+        payload = json.loads(raw)
+        assert payload["seq"] == 1 and type(payload["seq"]) is int
+        payload["seq"] = bad_seq
+        conn.execute("UPDATE resource_state SET state_payload = ? WHERE resource_key = ?",
+                     (json.dumps(payload), item.mission_id))
+
+    with pytest.raises(ValueError, match="stale or invalid"):
+        log.current(item.mission_id)
+    assert log.history() == (item,)
+
+
+def test_unknown_category_in_verified_row_is_reported_as_value_error():
+    row = {"mission_id": "mis_0123456789", "correlation_id": None,
+           "primary_category": "NOT_A_CATEGORY", "evidence": "{}", "raised_at": 0.0}
+    with pytest.raises(ValueError, match="invalid objection category") as error:
+        ObjectionLog._record(row)
+    assert type(error.value.__cause__) is KeyError
 
 
 def _dispatch(log, cid):
@@ -425,7 +514,7 @@ def test_no_forbidden_module_references_in_source():
     )
     assert not [name for name in forbidden if name in source or name.replace(".", "/") in source]
     allowed = {
-        "__future__", "hashlib", "json", "math", "os", "sqlite3", "threading", "time",
+        "__future__", "hashlib", "json", "logging", "math", "os", "sqlite3", "threading", "time",
         "contextlib", "dataclasses", "enum", "pathlib", "msvcrt", "fcntl",
         "core.campaign_state", "core.identity",
     }

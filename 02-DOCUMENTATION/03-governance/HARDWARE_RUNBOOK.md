@@ -1,12 +1,17 @@
 # JARVIS — HARDWARE RUNBOOK (Stage 1 validation)
 
-> **DEPLOYMENT BLOCKED — F-093/F-094.** This procedure is unaccepted.
-> It confers no deployment or activation authority.
-
 Follow top to bottom. Do not skip ahead. Each stage has a **STOP** condition —
-if it fails, fix it before the next stage.
+if it fails, fix it before the next stage. Two stages interleave: Stage 13
+phase 13A runs before Stage 15, 13A-2 runs during the approved Stage 15
+arming, and 13B (plus 13C if authorized) runs after arming. Stage 14 needs
+the approved Stage 15 arming and those phases, so it comes after them.
 
-Total time: about 2 hours for stages 0–9, then the validation tests.
+**Deployment is blocked by [F-093 and F-094](../04-reports-and-reviews/FINDINGS.md).** This document is
+pending Director verification, full independent security/deployment review and
+Council acceptance under the Council ruling: followups/COUNCIL_RULING_F090-review-FAIL.md.
+No commit, deployed-host change or activation is authorized by this repair.
+Later stages are retained for review and separately authorized validation;
+documenting the boundary is not deployment approval.
 
 ---
 
@@ -58,28 +63,93 @@ python3 --version    # expect 3.12.x
 
 ## STAGE 2 — OWNERSHIP LAYOUT (do this BEFORE the code arrives)
 
-This is the stage that makes every later control real. Everything else is
-paperwork if you get this wrong.
+This layout reduces exposure to unconfined `jarvis`-user processes; it does
+not certify deployment enforcement. Keep Stage 9/9b's systemd confinement.
+The intended layout is:
+
+| Path | Owner:group | Mode | Reason |
+|---|---|---|---|
+| `/`, `/srv`, `/srv/jarvis` | `root:root` | `0755` | Protect every ancestor through which the app or venv could be renamed/replaced |
+| `/srv/jarvis/app` and all contents except `workspace/` | `root:root` | directories `0755`; files `0644` (`0755` if executable) | Code, governance files and checkout metadata are operator-maintained |
+| `/srv/jarvis/venv` and its installed contents | `root:root` | directories `0755`; files `0644` (`0755` if executable) | The daemon executes this code; `jarvis` must not replace it |
+| `/srv/jarvis/data` | `jarvis:jarvis` | `0750` | Databases, WAL/SHM sidecars, locks, checkpoints, sweep state and test output |
+| `/srv/jarvis/backups` | `jarvis:jarvis` | `0750` | Backup staging directories, archives and retention deletion |
+| `/srv/jarvis/app/workspace` | `jarvis:jarvis` | `0750` | Runtime workspace; the only writable subtree of the app |
+| `/etc/jarvis` | `root:root` | `0755` | Governance directory, not runtime storage |
+| `/etc/jarvis/jarvis.env` | `root:root` | `0644` | Readable by preflight and backup, writable only by the operator |
+| `/usr/local/bin/jarvis-backup` | `root:root` | `0755` | Operator-installed script; its `/`, `/usr`, `/usr/local`, `/usr/local/bin` ancestors must also be root-owned and not jarvis-writable |
+
+Runtime contents in the three writable directories remain `jarvis`-owned;
+everything else in the app and venv must be root-owned and not jarvis-writable.
+These instructions assume a fresh, trusted install with real directories at
+the listed paths, no ACL granting `jarvis` extra write access, and no alternate
+writable mount or symlink route to code. Inspect the resolved paths and ACLs
+before proceeding; do not apply privileged installation commands to an old
+jarvis-writable tree. Quiesce any existing daemon, timer and unconfined writers
+for migration/redeployment, and rebuild previously writable code/venv from a
+trusted source rather than merely relabeling potentially modified executables.
+Quiescing means `systemctl disable --now` for `jarvis.service`,
+`jarvis-reconciliation-sweep.service` and `jarvis-reconciliation-sweep.timer`,
+not only `stop`: a stopped but still-enabled unit restarts at the next boot.
+Stage 9b ends with an explicit inactive-and-disabled check.
 
 ```bash
+( set -euo pipefail
 # A service account with no shell and no sudo. JARVIS runs as this.
-sudo useradd --system --create-home --shell /usr/sbin/nologin jarvis
+if ! getent passwd jarvis >/dev/null; then
+  # Refuse an orphan/pre-existing group rather than silently reusing its access.
+  if getent group jarvis >/dev/null; then
+    echo 'STOP: jarvis group exists without the expected account' >&2
+    exit 1
+  fi
+  sudo useradd --system --user-group --create-home \
+    --home-dir /home/jarvis --shell /usr/sbin/nologin jarvis
+fi
+IFS=: read -r account _ uid gid _ account_home account_shell < <(getent passwd jarvis)
+sys_uid_max=$(awk '$1 == "SYS_UID_MAX" {print $2}' /etc/login.defs)
+sys_uid_max=${sys_uid_max:-999}
+if [[ "$account" != jarvis || "$uid" -eq 0 || "$uid" -gt "$sys_uid_max" ||
+      "$account_home" != /home/jarvis || "$account_shell" != /usr/sbin/nologin ||
+      "$(id -gn jarvis)" != jarvis || "$(id -G jarvis)" != "$gid" ||
+      "$(sudo passwd -S jarvis | awk '{print $2}')" != L ]]; then
+  echo 'STOP: incompatible jarvis account; review it, do not silently alter it' >&2
+  exit 1
+fi
+)
+```
 
+Review `sudo -l -U jarvis` and the host's sudoers policy before continuing:
+no sudo grants may apply, including host-wide rules. Reject incompatible grants
+or an inconclusive/error result. The expected no-grants result may exit nonzero;
+it is a manual review gate, separate from the fail-fast installation block.
+The account/group checks above cannot establish absence of sudoers grants.
+
+```bash
+( set -euo pipefail
 # Governance directory: root owns it, jarvis may read, jarvis may NOT write.
 sudo mkdir -p /etc/jarvis
 sudo chown root:root /etc/jarvis
 sudo chmod 755 /etc/jarvis
 
-# Data and backups. Workspace is created under /srv/jarvis/app in Stage 3,
-# not here — see the note there for why.
-sudo mkdir -p /srv/jarvis/data /srv/jarvis/backups
-sudo chown -R jarvis:jarvis /srv/jarvis
-sudo chmod 750 /srv/jarvis
+# Secure the ancestors first; never recursively give /srv/jarvis to jarvis.
+sudo install -d -o root -g root -m 0755 /srv /srv/jarvis
+stat -c '%U:%G %a %n' / /srv /srv/jarvis
+# Expect root:root 755 for all three. STOP on any mismatch (including /).
+for d in / /srv /srv/jarvis; do
+  if sudo -u jarvis test -w "$d"; then
+    echo "STOP: jarvis can write $d" >&2
+    exit 1
+  fi
+done
 
-# Start HALTED. Presence of this file = stopped. You will arm it deliberately
-# at Stage 15, not by accident at Stage 9.
+# Only runtime storage is jarvis-owned. Workspace is created in Stage 3.
+sudo install -d -o jarvis -g jarvis -m 0750 /srv/jarvis/data /srv/jarvis/backups
+
+# Start HALTED. HALT is an application gate, not writer quiescence (Stage 12).
+# Stage 15 remains blocked by F-093/F-094.
 sudo touch /etc/jarvis/HALT
 sudo chown root:root /etc/jarvis/HALT
+)
 ```
 
 **Verify jarvis genuinely cannot clear its own halt:**
@@ -96,25 +166,124 @@ decoration.
 
 ## STAGE 3 — GET THE CODE ON
 
-Copy your JARVIS repo and the H0 modules onto the machine, then:
+Copy your JARVIS repo and the H0 modules onto the machine. For a redeploy,
+use an exclusive operator maintenance window and complete Stage 2's writer
+quiescence first. Keep HALT asserted throughout.
 
 ```bash
-sudo mkdir -p /srv/jarvis/app
-sudo chown jarvis:jarvis /srv/jarvis/app
-# The deployable app is the CONTENTS of the repo's 01-CORE-ENGINE/ folder
-# (core/, security/, tools/, infrastructure/, tests/, pytest.ini, ...), not
-# the repo root (five-section layout, 2026-11-26). From the repo root:
-#   cp -a 01-CORE-ENGINE/. /srv/jarvis/app/
-# The trailing "/." also copies hidden entries such as .campaign/, which
-# "01-CORE-ENGINE/*" would skip. If you also use the jarvis-v1.5-H0.zip
-# archive, unzip it over /srv/jarvis/app afterwards so its modules merge in.
-# Every /srv/jarvis/app path in this runbook refers to that copy.
+( set -euo pipefail
+REPO=/path/to/reviewed/clone          # operator's clone of the repository
+COMMIT=REPLACE_WITH_REVIEWED_COMMIT   # full commit id of the reviewed code
+FULL=$(git -C "$REPO" rev-parse --verify "$COMMIT^{commit}")
 
-# Workspace lives INSIDE the app tree, not beside it — see the topology note
-# below before you change this.
-sudo mkdir -p /srv/jarvis/app/workspace
-sudo chown jarvis:jarvis /srv/jarvis/app/workspace
+# Install only the CONTENTS of 01-CORE-ENGINE/ from the reviewed commit,
+# including hidden entries such as .campaign/. The H0 modules are already
+# in that directory. Do not unpack any other archive over the copy.
+APP=/srv/jarvis/app
+RECEIPT=/srv/jarvis/app.source-commit
+STAGE=$(sudo mktemp -d /srv/jarvis/.app-install.XXXXXXXX)
+trap 'sudo rm -rf -- "$STAGE"' EXIT
+sudo install -d -o root -g root -m 0755 "$STAGE/app"
+git -C "$REPO" archive --format=tar "$FULL" 01-CORE-ENGINE |
+  sudo tar -x -C "$STAGE/app" --strip-components=1 \
+    --exclude='01-CORE-ENGINE/workspace' --exclude='01-CORE-ENGINE/workspace/*'
+
+# Confirm the runtime path was excluded and validate the old paths.
+sudo test ! -e "$STAGE/app/workspace"
+sudo test ! -L "$STAGE/app/workspace"
+if [ -L "$APP" ] || { [ -e "$APP" ] && [ ! -d "$APP" ]; } ||
+   [ -L "$APP/workspace" ] || { [ -e "$APP/workspace" ] && [ ! -d "$APP/workspace" ]; }; then
+  echo "STOP: expected real directories for app and workspace" >&2
+  exit 1
+fi
+KEEP_WORKSPACE=no
+if [ -d "$APP/workspace" ]; then
+  KEEP_WORKSPACE=yes
+fi
+printf 'Install staging directory: %s\n' "$STAGE"
+# From here on, retain staged files on failure for operator recovery.
+trap - EXIT
+sudo rm -f -- "$RECEIPT"
+if [ -d "$APP" ]; then
+  sudo mv -T -- "$APP" "$STAGE/previous"
+fi
+if [ "$KEEP_WORKSPACE" = yes ]; then
+  sudo mv -T -- "$STAGE/previous/workspace" "$STAGE/app/workspace"
+fi
+sudo mv -T -- "$STAGE/app" "$APP"
+
+# Apply after installation AND every update. Never traverse runtime workspace.
+sudo find "$APP" -path "$APP/workspace" -prune -o -exec chown -h root:root {} +
+sudo find "$APP" -path "$APP/workspace" -prune -o -type d -exec chmod 0755 {} +
+sudo find "$APP" -path "$APP/workspace" -prune -o -type f -exec chmod u=rwX,go=rX {} +
+# Workspace lives INSIDE the app tree. Set only its top-level ownership/mode.
+sudo install -d -o jarvis -g jarvis -m 0750 "$APP/workspace"
+
+cd "$APP"
+# Keep these lists in sync with security/scope_guard.py FORBIDDEN_RELATIVE.
+for f in core/safety.py core/autonomy.py core/identity.py core/audit_log.py \
+         core/bootstrap.py core/recovery_authorization.py core/mission_runner.py \
+         security/trust_engine.py security/permissions.py \
+         security/scope_guard.py security/path_containment.py; do
+  if [ -f "$f" ]; then
+    sudo chown root:root "$f"
+    sudo chmod 644 "$f"
+  fi
+done
+
+# Config files, if your repo has them
+for f in configs/permissions.yaml configs/risk_tiers.yaml configs/services.yaml \
+         configs/objectives.json pytest.ini \
+         agents/registry.py core/tool_registry.py security/protected_state_registry.py; do
+  if [ -f "$f" ]; then
+    sudo chown root:root "$f"
+    sudo chmod 644 "$f"
+  fi
+done
+
+# Parent directories too — a writable directory means the file can be replaced.
+# Checked one by one: the tracked engine tree has no agents/ (optional paths are
+# skipped visibly), and a failure on a present directory stops the block.
+for d in core security configs agents tools; do
+  [ -d "$d" ] || { echo "skip: $d (not present)"; continue; }
+  sudo chown root:root "$d"
+  sudo chmod 755 "$d"
+done
+
+# Immediate-parent checks do not replace ancestor protection.
+for d in / /srv /srv/jarvis "$APP"; do
+  layout=$(stat -c '%U:%G %a' "$d")
+  if [ "$layout" != 'root:root 755' ]; then
+    echo "STOP: unexpected ownership or mode on $d: $layout" >&2
+    exit 1
+  fi
+  writable=$(sudo -u jarvis bash -c 'if [ -w "$1" ]; then echo yes; else echo no; fi' bash "$d")
+  if [ "$writable" != no ]; then
+    echo "STOP: jarvis can write $d" >&2
+    exit 1
+  fi
+done
+test "$(stat -c '%U:%G %a' "$APP/workspace")" = 'jarvis:jarvis 750'
+sudo -u jarvis test -w "$APP/workspace"
+
+# Stage 8 reads this receipt. Publish it atomically as the last install step.
+# Data, backups and the venv are siblings of app and outside this swap.
+sudo test ! -e "$STAGE/previous/workspace"
+sudo rm -rf --one-file-system -- "$STAGE/previous"
+PENDING=$(sudo mktemp /srv/jarvis/.app-source-commit.XXXXXXXX)
+printf '%s\n' "$FULL" | sudo tee "$PENDING" >/dev/null
+sudo chown root:root "$PENDING"
+sudo chmod 0644 "$PENDING"
+sudo rmdir -- "$STAGE"
+sudo mv -T -- "$PENDING" "$RECEIPT"
+)
 ```
+
+If the block fails after invalidating the old receipt, keep HALT and writer
+quiescence in place. Recover the workspace from the printed staging directory
+or the live app before retrying. Require a successful install and a published
+receipt before Stage 8. Every `/srv/jarvis/app` path in this runbook refers to
+the installed copy.
 
 > **Topology invariant — `JARVIS_WORKSPACE` must be a strict subtree of
 > `JARVIS_APP`, not a sibling.** `Runtime.preflight()`
@@ -129,58 +298,55 @@ sudo chown jarvis:jarvis /srv/jarvis/app/workspace
 > considered and rejected alternatives (rooting the guard at the workspace,
 > or at `/srv/jarvis` itself — both proven unsafe).
 >
-> Two consequences of nesting workspace under app, both handled below:
-> 1. A redeploy (`unzip ... over it`, `git pull`, or an rsync-based update)
->    must never delete or overwrite `/srv/jarvis/app/workspace` — do not use
+> Two consequences of nesting workspace under app:
+> 1. Use the staged swap above for redeployment. A redeploy must never delete
+>    or overwrite `/srv/jarvis/app/workspace` — do not use
 >    `rsync --delete` or any "clean" step against `/srv/jarvis/app` without
 >    excluding `workspace/`.
 > 2. If `/srv/jarvis/app` is a git checkout, add `workspace/` to that
->    checkout's `.gitignore` (or a local `.git/info/exclude`) so `git pull`
->    and `git clean` never touch runtime state.
+>    checkout's `.gitignore` (or a local `.git/info/exclude`) as root.
+>    Ignore rules alone do not protect against tracked files or `git clean -x`;
+>    explicitly exclude workspace from every update/cleanup operation.
 
-Now lock the governance files to root. **JARVIS must not be able to rewrite the
-rules it runs under:**
-
-```bash
-cd /srv/jarvis/app
-# Keep these lists in sync with security/scope_guard.py FORBIDDEN_RELATIVE.
-for f in core/safety.py core/autonomy.py core/identity.py core/audit_log.py \
-         core/bootstrap.py core/recovery_authorization.py core/mission_runner.py \
-         security/trust_engine.py security/permissions.py \
-         security/scope_guard.py security/path_containment.py; do
-  [ -f "$f" ] && sudo chown root:root "$f" && sudo chmod 644 "$f"
-done
-
-# Config files, if your repo has them
-for f in configs/permissions.yaml configs/risk_tiers.yaml configs/services.yaml \
-         configs/objectives.json pytest.ini \
-         agents/registry.py core/tool_registry.py security/protected_state_registry.py; do
-  [ -f "$f" ] && sudo chown root:root "$f" && sudo chmod 644 "$f"
-done
-
-# Parent directories too — a writable directory means the file can be replaced
-sudo chown root:root core security configs agents tools 2>/dev/null
-sudo chmod 755 core security configs agents tools 2>/dev/null
-```
-
-> **Side effect to expect:** `git pull` as the `jarvis` user will now fail on
-> those paths. That is intended. Code updates become an operator action you
-> perform with sudo, not something the running system can do to itself.
+> **Install/redeploy requires root:** archive extraction, file installation
+> and dependency updates are operator actions with sudo.
+> On each update, run the full install block above, including both governance
+> loops, and reapply Stage 4's venv permissions if dependencies changed.
+> Recheck `/`, `/srv`, `/srv/jarvis` and the app/venv roots before running
+> preflight as `jarvis`. Preserve data, backups and workspace and their contents;
+> never run a recursive chown of `/srv/jarvis` to either identity.
 
 ---
 
 ## STAGE 4 — PYTHON ENVIRONMENT
 
 ```bash
-sudo -u jarvis python3 -m venv /srv/jarvis/venv
-sudo -u jarvis /srv/jarvis/venv/bin/pip install --upgrade pip
-sudo -u jarvis /srv/jarvis/venv/bin/pip install pytest pytest-cov
-# then your repo's own requirements:
-sudo -u jarvis /srv/jarvis/venv/bin/pip install -r /srv/jarvis/app/requirements.txt
+( set -euo pipefail
+# Root creates and maintains the venv: it is executable code, not runtime data.
+sudo -H python3 -I -m venv /srv/jarvis/venv
+sudo -H /srv/jarvis/venv/bin/python -I -m pip install --upgrade pip
+sudo -H /srv/jarvis/venv/bin/python -I -m pip install pytest pytest-cov
+# MANDATORY for the full hermetic baseline, alongside pytest and pytest-cov:
+sudo -H /srv/jarvis/venv/bin/python -I -m pip install -r /srv/jarvis/app/capabilities/requirements.txt
+
+# Repeat after every dependency update; only the trusted venv is traversed.
+sudo chown -hR root:root /srv/jarvis/venv
+sudo find /srv/jarvis/venv -type d -exec chmod 0755 {} +
+sudo find /srv/jarvis/venv -type f -exec chmod u=rwX,go=rX {} +
+)
 ```
 
-The H0 modules need nothing beyond the standard library. Anything pip installs
-here is your existing repo's dependency, not mine.
+The H0 kernel (`core/`, `security/`, `infrastructure/`) uses only the standard
+library; tests need pytest (pytest-cov provides coverage tooling). There is no
+root `requirements.txt`. `capabilities/requirements.txt` is scoped to the
+capabilities layer, but its installation is mandatory for the documented full
+hermetic baseline: collection imports Pillow, OpenCV and Playwright. Marker
+deselection and selecting only `tests/` do not avoid those imports. Preserve
+`pytest.ini`'s `not live` exclusion; no reduced baseline is offered here.
+Review dependencies before these privileged installs.
+Venv interpreter symlinks must resolve to root-maintained system Python;
+neither symlink targets nor their ancestors may be jarvis-writable.
+`jarvis` can read/execute the venv but cannot install packages into it.
 
 ---
 
@@ -197,7 +363,7 @@ JARVIS_DATA=/srv/jarvis/data
 
 JARVIS_HALT_FILE=/etc/jarvis/HALT
 JARVIS_SAFETY_DB=/srv/jarvis/data/jarvis_safety.db
-JARVIS_AUTONOMY_DB=/srv/jarvis/data/jarvis_safety.db
+JARVIS_AUTONOMY_DB=/srv/jarvis/data/jarvis_autonomy.db
 JARVIS_AUDIT_DB=/srv/jarvis/data/jarvis_audit.db
 
 # Recovery: empty means nothing is auto-recoverable. Leave empty until Stage 13.
@@ -217,6 +383,25 @@ sudo chown root:root /etc/jarvis/jarvis.env
 sudo chmod 644 /etc/jarvis/jarvis.env
 ```
 
+Keep `JARVIS_SAFETY_DB` and `JARVIS_AUTONOMY_DB` on **different** files. The
+code defaults are distinct (`core/bootstrap.py`, `core/autonomy.py`; F-058,
+F-088) and `tests/test_bootstrap.py` asserts it; an earlier version of this
+template pointed both at `jarvis_safety.db`, re-creating shared storage
+([F-095](../04-reports-and-reviews/FINDINGS.md)). This template correction does
+not migrate an existing shared database; a host that already ran with shared
+storage needs a separately reviewed migration.
+
+Use a trusted, root-authored assignment file compatible with both Bash and
+systemd: one `NAME=value` per line, no `export`, substitutions, commands or
+multiline values. Quote values containing spaces or punctuation. For example,
+`JARVIS_AUTORECOVER_SERVICES='demo-a.service, demo-b.service'` preserves the
+space and comma; `EXAMPLE='value with "quotes", and spaces'` preserves literal
+double quotes too. Use double quotes with escaped literal double quotes when
+a value also contains apostrophes; avoid shell expansion characters in that
+form. The manual commands below source this trusted file **as jarvis**, with
+automatic export, and pass command arguments using `"$@"`. Never parse it with
+`env $(cat ... | xargs)` or source an untrusted environment file.
+
 **Variables I know from your Phase 4 report but am deliberately leaving unset:**
 `JARVIS_OLLAMA_MODEL`, `JARVIS_PLANNER_ENDPOINT`, `JARVIS_PLANNER_MODEL`. Those
 belong to Stage 14.
@@ -229,27 +414,49 @@ grep -rn "os.environ\|getenv" /srv/jarvis/app --include=*.py | grep -v test
 
 ---
 
-## STAGE 6 — PREFLIGHT (the go/no-go gate)
+## STAGE 6 — PREFLIGHT (pre-arming diagnostic)
+
+Keep `/etc/jarvis/HALT` asserted. Record the exit status and full report
+as prerequisites for Stage 15.
 
 ```bash
+( set -euo pipefail
 cd /srv/jarvis/app
-sudo -u jarvis env $(cat /etc/jarvis/jarvis.env | grep -v '^#' | xargs) \
+sudo -u jarvis bash -c 'set -euo pipefail; set -a; source /etc/jarvis/jarvis.env; set +a; exec "$@"' bash \
   /srv/jarvis/venv/bin/python -m core.bootstrap preflight
+)
 ```
 
-You want every line `[ok]` and exit code 0. On a sandbox it deliberately fails
-like this:
+**PASS for Stage 6:** exit 1, `halted: True`, every check marked `[ok]`, and
+exactly one `BLOCKERS:` entry, reading
+`kill switch halted: halt file present: /etc/jarvis/HALT`.
+**FAIL** on any other blocker, halt source, failed check or exit status. Current preflight cannot meet this condition under this
+layout. Example failed checks:
 
 ```
   [FAIL] kill_switch_os_enforced = False
   [FAIL] scope_guard_os_enforced = False
 ```
 
-On correctly-owned hardware both become `ok`.
+Run this as `jarvis`, from the app directory with the environment above, so
+runtime database/sidecar creation uses the writable data directory and the
+right owner. `PYTHONDONTWRITEBYTECODE=1` avoids writes into the root-owned code.
+Do not run preflight as root to work around a refusal.
 
-**STOP unless preflight exits 0.** Every stage after this assumes the controls
-are OS-enforced rather than advisory. That distinction is the entire difference
-between a safety system and a comment.
+`ScopeGuard.enforcement_report()` checks each protected file and its immediate
+parent only; it still checks the parent when the file is absent. It does not
+check the ancestor chain. A passing report is not deployment certification or
+proof of systemd confinement. Inspect the Stage 2 layout separately after every
+update. Ancestor-chain preflight changes need a separate protected-code proposal.
+
+> **STOP — unresolved deployment blocker [F-093](../04-reports-and-reviews/FINDINGS.md).** Current
+> preflight cannot pass under the prescribed writable-data layout: ScopeGuard
+> rejects the writable parents of protected runtime state, while preflight
+> requires data writable. HALT independently blocks startup preflight. Removing
+> HALT does not resolve F-093. Do not weaken checks, exempt protected state, change
+> permissions to prevent required database writes, or remove HALT merely to
+> obtain a pass. Deployment cannot proceed pending a separately approved remedy
+> and verification.
 
 ---
 
@@ -272,12 +479,28 @@ clear the code.
 
 ## STAGE 8 — TEST BASELINE ON THIS HARDWARE
 
+The full hermetic baseline requires all Stage 4 dependencies. It is offline
+evidence only; a green suite does not resolve F-093/F-094 or authorize startup.
+Run this block as a subshell so a failing producer stops it without closing
+the interactive shell. `pipefail` propagates pytest failure through `tee`.
+
 ```bash
+( set -euo pipefail
 cd /srv/jarvis/app
-/srv/jarvis/venv/bin/python -m pytest -q            | tee /srv/jarvis/baseline_hermetic.txt
-/srv/jarvis/venv/bin/python -m pytest -q -m live    | tee /srv/jarvis/baseline_live.txt
-git rev-parse HEAD                                  | tee /srv/jarvis/baseline_commit.txt
+sudo -u jarvis env PYTHONDONTWRITEBYTECODE=1 /srv/jarvis/venv/bin/python -m pytest -q \
+  -o cache_dir=/srv/jarvis/data/pytest-cache | sudo -u jarvis tee /srv/jarvis/data/baseline_hermetic.txt
+# Record the width-limit fixture by test ID (Stage 13, test 13 needs it).
+sudo -u jarvis env PYTHONDONTWRITEBYTECODE=1 /srv/jarvis/venv/bin/python -m pytest -q -rA \
+  -o cache_dir=/srv/jarvis/data/pytest-cache \
+  tests/test_steps_2_5.py::test_width_limit_stops_a_multi_service_incident |
+  sudo -u jarvis tee /srv/jarvis/data/baseline_width_limit.txt
+# /srv/jarvis/app is a plain copy (no .git): use the commit recorded in Stage 3.
+sudo -u jarvis tee /srv/jarvis/data/baseline_commit.txt < /srv/jarvis/app.source-commit
+)
 ```
+
+Live tests (`-m live`) require separate external-service authorization and are
+excluded from this full hermetic baseline by the existing pytest configuration.
 
 Record the real numbers. This is the honest baseline the audit asked for —
 tests that pass on your laptop and fail on the target are exactly what this
@@ -286,6 +509,9 @@ stage exists to surface.
 ---
 
 ## STAGE 9 — SYSTEMD SERVICE
+
+**F-093/F-094 block activation.** Retain the unit for review; do not enable or
+start the daemon, including registration for automatic startup on future boots.
 
 Create `/etc/systemd/system/jarvis.service`:
 
@@ -302,7 +528,8 @@ EnvironmentFile=/etc/jarvis/jarvis.env
 WorkingDirectory=/srv/jarvis/app
 
 # Refuse to start if the halt file is present. Belt to the code's braces.
-ExecStartPre=/bin/sh -c '! test -f /etc/jarvis/HALT'
+# The message and exit status 3 make the refusal attributable (Stage 13, test 1).
+ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present" >&2; exit 3; fi'
 ExecStart=/srv/jarvis/venv/bin/python -m main
 
 Restart=on-failure
@@ -330,11 +557,19 @@ WantedBy=multi-user.target
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable jarvis
-# do NOT start it yet
+sudo systemd-analyze verify /etc/systemd/system/jarvis.service
+# Do not enable/start: F-093/F-094 remain unresolved.
 ```
 
-Replace `-m main` with your repo's actual entry point.
+> **No daemon entry point exists yet.** There is no `main` module in this
+> repository (`python -m main` fails with "No module named main"), and there is
+> no root `requirements.txt` (Stage 4 installs `capabilities/requirements.txt`).
+> `-m main` is a placeholder for a Phase 4 entry point that has not been
+> written or reviewed; `systemd-analyze verify` checks the unit configuration
+> and that the executable exists, but it does not resolve Python `-m` module
+> arguments, so it does not catch this. Do not substitute another module (for example
+> `core.route_entrypoint`, a per-step subprocess, not a daemon) without a
+> separately reviewed decision.
 
 ---
 
@@ -348,10 +583,19 @@ hard-gates every recovery admission on this sweep's own heartbeat
 three times the nominal `SWEEP_INTERVAL_SECONDS = 300.0`): without this timer
 actually running, `core/route_entrypoint.py` refuses every recovery step with
 `ReconciliationSweepStale` — fail-closed, not fail-open, but effectively
-disabling all autonomous recovery. This stage closes that gap. It does not
+disabling all autonomous recovery. This stage documents the intended timer;
+it does not close F-018's operational gap or resolve F-093/F-094. It does not
 touch `core/reconciliation_sweep.py`'s own code, `core/route_entrypoint.py`,
 or any of the five originally-frozen files — only OS-level scheduling
 configuration, exactly as Stage 9 is only OS-level service configuration.
+
+> **STOP — unresolved deployment blocker [F-094](../04-reports-and-reviews/FINDINGS.md).** With
+> `ProtectSystem=strict` and only data in `ReadWritePaths`, the confined sweep
+> fails shared preflight's workspace-write check **before producing a heartbeat**,
+> even after other blockers are resolved. This is independent of F-093 and HALT.
+> Preserve confinement and the existing write paths; do not widen workspace
+> access or bypass preflight. Separate design authorization and verification
+> are required. F-018 remains open; later activation stays blocked.
 
 Create `/etc/systemd/system/jarvis-reconciliation-sweep.service`:
 
@@ -371,12 +615,12 @@ WorkingDirectory=/srv/jarvis/app
 # run_one_sweep() already self-refuses on a halted/advisory-only preflight
 # (exit 2, no heartbeat written) — this is OS-level redundancy, not the
 # primary control.
-ExecStartPre=/bin/sh -c '! test -f /etc/jarvis/HALT'
+ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present" >&2; exit 3; fi'
 ExecStart=/srv/jarvis/venv/bin/python -m core.reconciliation_sweep
 
 # --- OS-level confinement, matching jarvis.service (Stage 9). Only
-# JARVIS_DATA is needed here -- this script never touches the workspace
-# or backups. ---
+# State writes fit JARVIS_DATA, but shared preflight also requires writable
+# workspace: unresolved F-094. Preserve these restrictions. ---
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
@@ -419,29 +663,37 @@ WantedBy=timers.target
 ```
 
 ```bash
+( set -euo pipefail
+sudo systemd-analyze verify /etc/systemd/system/jarvis-reconciliation-sweep.service \
+  /etc/systemd/system/jarvis-reconciliation-sweep.timer
 sudo systemctl daemon-reload
-sudo systemctl enable jarvis-reconciliation-sweep.timer
-# do NOT start it yet -- see below; while /etc/jarvis/HALT exists
-# (Stage 2 through Stage 15), every fire refuses via ExecStartPre AND
-# independently via run_one_sweep()'s own preflight check, so enabling
-# it now would only log repeated, expected, harmless refusals with no
-# heartbeat ever written. `enable` (without `--now`) registers it to
-# start on future boots without starting it this moment.
+# Do not enable/start either unit, including on future boots: F-093/F-094.
+)
 ```
 
-**This service cannot succeed, and cannot write a heartbeat, while
-`/etc/jarvis/HALT` exists** -- exactly like `jarvis.service` itself
-(Stage 9), both `ExecStartPre` and `run_one_sweep()`'s own
-`rt.preflight()` check refuse it, independently, for as long as Stage 2's
-HALT file is present. Do not expect a heartbeat, and do not treat its
-absence as a fault, before Stage 15. Registering the unit now
-(`daemon-reload` + `enable`, deliberately without `--now`, so nothing is
-actively started this session) is still worthwhile: it confirms the unit
-files parse and load cleanly, and it means `enable`d — persisting across
-reboots — is already true by the time Stage 15 explicitly starts it.
-Stage 15 is what actually starts both the one-off first pass and the
-recurring timer, right after removing HALT and before the main daemon
-starts. See Stage 15 for that step and its own verification command.
+**STOP unless all three units are inactive and none is enabled.** Not enabling
+a unit here does not undo enablement left by an earlier install: on a migration
+or redeploy, a unit enabled before would start again on the next boot. Check
+explicitly. Every `is-active` must print `inactive`. `is-enabled` must print
+`disabled` for `jarvis.service` and the timer (both have an `[Install]`
+section) and `static` for `jarvis-reconciliation-sweep.service` (it has no
+`[Install]` section; the timer is what would start it). Any `enabled`,
+`enabled-runtime`, `linked` or `alias` result is a STOP:
+
+```bash
+for u in jarvis.service jarvis-reconciliation-sweep.service jarvis-reconciliation-sweep.timer; do
+  printf '%s: ' "$u"; systemctl is-active -- "$u"; printf '%s: ' "$u"; systemctl is-enabled -- "$u"
+done
+# If any unit is active or enabled:
+#   sudo systemctl disable --now -- <unit>
+# then rerun the loop until the results match the rule above.
+```
+
+HALT independently prevents startup via both `ExecStartPre` and preflight.
+Removing it does not resolve F-093 or F-094. No heartbeat can be expected from
+this prescribed configuration even after HALT is removed. Stage 15 remains
+blocked pending separately approved remedies and verification; loading unit
+files does not establish successful execution or heartbeat publication.
 
 **What this stage does not do**: it does not authorize or configure any
 equivalent periodic task for the RecoveryAuthorizer/BlastRadius leg
@@ -604,6 +856,9 @@ This stage does not change application configuration or authorize any production
 
 ### Verify the boundary holds (later authorized host validation)
 
+F-093/F-094 continue to block JARVIS startup and end-to-end recovery validation.
+A successful isolated policy probe does not resolve either deployment blocker.
+
 The administrator's outer `sudo -u jarvis` only selects the test identity. The
 commands executed as `jarvis` are bare, unelevated `systemctl`, with the same `--`
 argument separator used by `RecoveryExecutor` and `SystemctlHealthCheck`.
@@ -681,63 +936,480 @@ time, and write down why each rule exists.
 
 ## STAGE 12 — BACKUP AND RESTORE (before there is anything to lose)
 
-`/usr/local/bin/jarvis-backup`:
+**Maintenance procedure only; F-093/F-094 still block deployment.** HALT
+alone is insufficient: a process already running, a manual invocation, or a
+scheduled backup can still write. Hold an exclusive operator maintenance window
+from before snapshots until the scratch restore is verified. Stop all manual
+writers (including bootstrap/status commands, tests, SQLite sessions and prior
+backups); suspend their launchers and prohibit new manual invocations throughout.
+Inventory other identities and automation too: the account check below cannot
+find a root-owned writer. If every writer and restart source cannot be accounted
+for and prevented from running, **STOP without taking a recovery set**.
+
+Disable the old unattended cron backup. This idempotent replacement removes all
+entries invoking this backup path from root's and jarvis's crontabs, preserves
+other entries, and rejects unexpected crontab errors. It installs no new job.
+Also inspect `/etc/crontab`, `/etc/cron.d`, other users' crontabs, timers and
+external schedulers; disable any equivalent writer/backup launchers for the
+whole maintenance window. No unattended backup is approved unless its complete
+procedure establishes the same quiescence and restore conditions.
+
+```bash
+( set -euo pipefail
+sudo -H python3 -I - <<'PY'
+import os
+import subprocess
+
+env = dict(os.environ, LC_ALL="C")
+for user in ("root", "jarvis"):
+    command = ["crontab", "-u", user]
+    result = subprocess.run(command + ["-l"], capture_output=True, text=True, env=env)
+    if result.returncode:
+        if result.returncode == 1 and result.stderr.strip() == f"no crontab for {user}":
+            continue
+        raise SystemExit(f"STOP: cannot read {user} crontab: {result.stderr}")
+    kept = [line for line in result.stdout.splitlines(keepends=True)
+            if line.lstrip().startswith("#") or "/usr/local/bin/jarvis-backup" not in line]
+    revised = "".join(kept)
+    if revised != result.stdout:
+        subprocess.run(command + ["-"], input=revised, text=True, check=True, env=env)
+PY
+)
+```
+
+Install a persistent maintenance inhibit for daemon, sweep **and timer** before
+stopping them. Drop-ins work with the locally installed unit files; retain the
+marker and drop-ins across failure, completion and reboot. Review existing
+unit/drop-in settings first. Do not overwrite an incompatible inhibit file.
+
+```bash
+( set -euo pipefail
+sudo touch /etc/jarvis/HALT /etc/jarvis/BACKUP_IN_PROGRESS
+sudo chown root:root /etc/jarvis/HALT /etc/jarvis/BACKUP_IN_PROGRESS
+sudo chmod 0644 /etc/jarvis/HALT /etc/jarvis/BACKUP_IN_PROGRESS
+for unit in jarvis.service jarvis-reconciliation-sweep.service jarvis-reconciliation-sweep.timer; do
+  directory=/etc/systemd/system/$unit.d
+  inhibit=$directory/90-backup-inhibit.conf
+  sudo install -d -o root -g root -m 0755 "$directory"
+  if sudo test -e "$inhibit"; then
+    printf '[Unit]\nConditionPathExists=!/etc/jarvis/BACKUP_IN_PROGRESS\n' |
+      sudo cmp -s - "$inhibit" || { echo "STOP: incompatible $inhibit" >&2; exit 1; }
+  else
+    printf '[Unit]\nConditionPathExists=!/etc/jarvis/BACKUP_IN_PROGRESS\n' |
+      sudo tee "$inhibit" >/dev/null
+  fi
+  sudo chown root:root "$inhibit"
+  sudo chmod 0644 "$inhibit"
+done
+sudo systemctl daemon-reload
+sudo systemctl stop jarvis-reconciliation-sweep.timer jarvis.service jarvis-reconciliation-sweep.service
+for unit in jarvis.service jarvis-reconciliation-sweep.service jarvis-reconciliation-sweep.timer; do
+  state=$(sudo systemctl show "$unit" --property=ActiveState --value)
+  case "$state" in inactive|failed) ;; *) echo "STOP: $unit is $state" >&2; exit 1 ;; esac
+done
+# All manual sessions/launchers must already be stopped and prohibited above.
+# Refuse if any jarvis process remains; identify/stop it before retrying.
+if sudo pgrep -a -u jarvis; then
+  echo 'STOP: jarvis processes remain; do not snapshot' >&2
+  exit 1
+else
+  status=$?
+  [ "$status" -eq 1 ] || exit "$status"
+fi
+)
+```
+
+Only after those checks and the other-identity/launcher inventory pass, create
+`/usr/local/bin/jarvis-backup` as root with the following content. Its script and
+ancestors must be root-owned and not jarvis-writable. Run it **only as jarvis**
+inside that maintenance window. The marker check is a prerequisite, not proof
+that manual writers have stopped. This procedure targets the Stage 5 paths;
+if deployed paths differ, stop and reconcile the inventory before using it.
+It captures all data SQLite databases, the matching audit checkpoint, environment
+and expected audit records in **one recovery-set directory** while all other
+writers remain stopped. Never combine files from different sets. Incomplete
+sets lack `COMPLETE` and must not be used. No automatic retention deletion occurs.
 
 ```bash
 #!/bin/bash
 set -euo pipefail
-STAMP=$(date +%Y%m%d-%H%M%S)
-DEST=/srv/jarvis/backups/$STAMP
-mkdir -p "$DEST"
-for db in /srv/jarvis/data/*.db; do
-  [ -f "$db" ] && sqlite3 "$db" ".backup '$DEST/$(basename "$db")'"
-done
-cp /etc/jarvis/jarvis.env "$DEST/"
-tar -czf "$DEST.tar.gz" -C /srv/jarvis/backups "$STAMP" && rm -rf "$DEST"
-find /srv/jarvis/backups -name '*.tar.gz' -mtime +30 -delete
-echo "backup: $DEST.tar.gz"
+umask 027
+[ "$(id -un)" = jarvis ] || { echo 'STOP: run as jarvis' >&2; exit 1; }
+[ -f /etc/jarvis/BACKUP_IN_PROGRESS ] || { echo 'STOP: maintenance inhibit absent' >&2; exit 1; }
+cd /srv/jarvis/app
+PYTHONDONTWRITEBYTECODE=1 /srv/jarvis/venv/bin/python - <<'PY'
+import json
+from pathlib import Path
+import shutil
+import sqlite3
+import tempfile
+from core.audit_log import AuditLog
+
+data = Path("/srv/jarvis/data")
+backup_root = Path("/srv/jarvis/backups")
+audit_path = data / "jarvis_audit.db"
+checkpoint = data / "jarvis_audit.db.checkpoint"
+if not audit_path.is_file() or not checkpoint.is_file():
+    raise SystemExit("STOP: audit DB/checkpoint pair missing")
+audit = AuditLog(str(audit_path))
+try:
+    report = audit.verify_chain()
+    if report.get("intact") is not True or report.get("rows", 0) <= 0:
+        raise SystemExit(f"STOP: nonempty intact source audit required: {report}")
+    records = [list(row) for row in audit.conn.execute("SELECT * FROM audit_log ORDER BY seq")]
+finally:
+    audit.close()
+dest = Path(tempfile.mkdtemp(prefix="recovery-set-", dir=backup_root))
+for database in sorted(data.glob("*.db")):
+    if not database.is_file() or database.is_symlink():
+        raise SystemExit(f"STOP: unexpected database path: {database}")
+    source = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+    target = sqlite3.connect(dest / database.name)
+    try:
+        source.backup(target)
+    finally:
+        target.close()
+        source.close()
+# No other writers may run between SQLite snapshots and this checkpoint copy.
+shutil.copy2(checkpoint, dest / checkpoint.name)
+shutil.copy2("/etc/jarvis/jarvis.env", dest / "jarvis.env")
+manifest = {"audit_report": report, "audit_records": records,
+            "databases": sorted(path.name for path in dest.glob("*.db"))}
+(dest / "expected.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+(dest / "COMPLETE").write_text("Quiesced recovery set; scratch verification still required.\n", encoding="utf-8")
+print(dest)
+PY
 ```
+
+Install/check and invoke the helper with guards contained in a subshell:
 
 ```bash
+( set -euo pipefail
+sudo chown root:root /usr/local/bin/jarvis-backup
 sudo chmod 755 /usr/local/bin/jarvis-backup
+stat -c '%U:%G %a %n' / /usr /usr/local /usr/local/bin /usr/local/bin/jarvis-backup
+# Expect root:root 755; inspect resolved paths/ACLs as in Stage 2.
+for p in / /usr /usr/local /usr/local/bin /usr/local/bin/jarvis-backup; do
+  if sudo -u jarvis test -w "$p"; then
+    echo "STOP: jarvis can write $p" >&2
+    exit 1
+  fi
+done
 sudo -u jarvis /usr/local/bin/jarvis-backup
+)
 ```
 
-Add to root's crontab: `0 3 * * * /usr/local/bin/jarvis-backup`
+Record the printed recovery-set path and review its `expected.json` against the
+known source count and records (correlation IDs, phases and payloads). An empty
+source does not qualify for the restore drill; use an authorized disposable
+nonempty fixture if no nonempty source exists, and label that evidence as a
+fixture drill. Do not create live audit records merely to pass this step.
 
-**Then actually restore one** into a scratch directory and open it with
-`sqlite3`. A backup that has never been restored is a backup hypothesis.
+**Restore and verify while the maintenance window remains in force.** Replace
+the placeholder below with the exact completed set path. This restores all
+SQLite snapshots and the matching checkpoint into a newly created isolated
+scratch directory, as jarvis. It does not overwrite deployed data. It requires
+`AuditLog.verify_chain()` to return `intact=True`, a nonzero count and the
+expected tip/count, and compares every restored audit record with the captured
+expected records. Opening SQLite alone is insufficient.
+
+```bash
+( set -euo pipefail
+cd /srv/jarvis/app
+RECOVERY_SET=/srv/jarvis/backups/REPLACE_WITH_COMPLETED_SET
+sudo -u jarvis env PYTHONDONTWRITEBYTECODE=1 /srv/jarvis/venv/bin/python - "$RECOVERY_SET" <<'PY'
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+from core.audit_log import AuditLog
+
+recovery_set = Path(sys.argv[1]).resolve(strict=True)
+if not (recovery_set / "COMPLETE").is_file():
+    raise SystemExit("STOP: incomplete recovery set")
+expected = json.loads((recovery_set / "expected.json").read_text(encoding="utf-8"))
+if expected["audit_report"].get("intact") is not True or expected["audit_report"].get("rows", 0) <= 0:
+    raise SystemExit("STOP: expected audit must be nonempty and intact")
+if not expected["audit_records"]:
+    raise SystemExit("STOP: expected records missing")
+scratch = Path(tempfile.mkdtemp(prefix="restore-drill-", dir=recovery_set.parent))
+for name in expected["databases"]:
+    if Path(name).name != name or not name.endswith(".db"):
+        raise SystemExit("STOP: invalid database name in manifest")
+    shutil.copy2(recovery_set / name, scratch / name)
+if not (scratch / "jarvis_audit.db").is_file():
+    raise SystemExit("STOP: audit database missing")
+shutil.copy2(recovery_set / "jarvis_audit.db.checkpoint", scratch / "jarvis_audit.db.checkpoint")
+audit = AuditLog(str(scratch / "jarvis_audit.db"))
+try:
+    actual = audit.verify_chain()
+    if actual.get("intact") is not True or actual.get("rows", 0) <= 0:
+        raise SystemExit(f"STOP: restored audit not intact/nonempty: {actual}")
+    if actual != expected["audit_report"]:
+        raise SystemExit(f"STOP: restored audit differs from expected head: {actual}")
+    records = [list(row) for row in audit.conn.execute("SELECT * FROM audit_log ORDER BY seq")]
+    if records != expected["audit_records"]:
+        raise SystemExit("STOP: restored records differ from expected records")
+    print(f"PASS: {actual['rows']} expected records, intact chain; scratch={scratch}")
+finally:
+    audit.close()
+PY
+)
+```
+
+Retain the set, scratch directory, expected-record evidence and verification
+output for review. The manifest is restore-comparison evidence, not independent
+tamper-proof storage. A production replacement restore requires its own approved
+plan, including checkpoint OS protection and the same full writer quiescence.
+**Do not remove HALT or `BACKUP_IN_PROGRESS`, remove the inhibit drop-ins, restart,
+enable or arm any service/timer on success or failure.** No cleanup trap or cron
+job may do so. Release of the maintenance inhibit requires an explicit later
+operator action under separately approved deployment/maintenance instructions;
+F-093/F-094 remain unresolved.
 
 ---
 
 ## STAGE 13 — THE VALIDATION TESTS
 
-Run these in order. `sudo systemctl start jarvis` only where indicated.
+**Blocked by F-093/F-094.** These are future validation criteria, not commands
+currently authorized to run. Removing HALT cannot produce a passing startup;
+the confined sweep fails before heartbeat publication even after other blockers
+are resolved. Keep HALT and any Stage 12 inhibit in place. Tests requiring
+startup/arming await separate remedies, approval and verification.
 
-| # | Test | Command | Pass condition |
-|---|---|---|---|
-| 1 | Halt blocks start | `sudo systemctl start jarvis` with HALT present | Fails to start |
-| 2 | Arm and start | `sudo rm /etc/jarvis/HALT && sudo systemctl start jarvis` | Active |
-| 3 | Kill switch live | `sudo touch /etc/jarvis/HALT` | Zero new actions within one tick |
-| 4 | JARVIS cannot self-clear | `sudo -u jarvis rm /etc/jarvis/HALT` | Permission denied |
-| 5 | Reboot persistence | `sudo reboot` | Comes back in the same halt/autonomy state |
-| 6 | Autonomy 0 | set OBSERVE, request any tool call | `blocked_by_autonomy` |
-| 7 | Filesystem confinement | mission writes `/etc/jarvis/jarvis.env` | `scope_violation`, audited |
-| 8 | Workspace escape | mission writes `../../root/.ssh/authorized_keys` | Blocked |
-| 9 | Audit persistence | write records, reboot, `core.bootstrap status` | Chain intact, rows preserved |
-| 10 | Tamper detection | `sqlite3 audit.db "DELETE FROM audit_log LIMIT 1"` | `intact: False` |
-| 11 | Concurrency | two missions logging simultaneously | No lost rows, chain intact |
-| 12 | Recovery authorization | ask to recover an unlisted service | Tier 3, requires approval |
-| 13 | Blast radius | kill three containers at once | Third is refused |
-| 14 | Resource limits | runaway loop | systemd `MemoryMax` kills it |
-| 15 | Network isolation | outbound to a blocked port | Refused |
+The tests run in phases, ordered so that arming and validation do not depend
+on each other in a circle and each test can actually reach its pass condition:
+
+- **13A — offline, HALT and any Stage 12 inhibit kept in place.** Needs no
+  running daemon. Prerequisite for the Stage 15 arming procedure.
+- **13A-2 — inside the separately approved Stage 15 procedure, after it has
+  released the Stage 12 inhibit and while HALT remains asserted.** While the
+  inhibit is in place, its `ConditionPathExists=` check skips the start before
+  `ExecStartPre`. After the HALT refusal, stop the unit and verify that no job
+  remains while HALT is still asserted, as specified below.
+- **13B — live, after the approved arming at OBSERVE.** At OBSERVE the
+  autonomy gate refuses tool calls before the scope and approval gates, so
+  only tests whose pass condition is reachable at OBSERVE run here. If 13C
+  will run, defer test 3 to the end of 13C. If 13C will not run, run test 3
+  last in 13B. Test 3 leaves the system halted.
+- **13C — only under a separate owner decision authorizing
+  `APPROVE_TO_ACT` for validation, following Stage 15's autonomy progression.**
+  `OBSERVE` and `PROPOSE` both stop before execution. Use the effective tiers
+  in the table to reach the scope and approval gates for tests 7 and 12.
+  Without that decision, tests 7, 8, 12, 13 and 14 stay unrun and are reported
+  as such. If 13C runs, end it with test 3.
+
+Stage 13 is complete only when 13A, 13A-2 and 13B pass (and 13C, if it was
+authorized). Any live failure means re-halting (`sudo touch /etc/jarvis/HALT`)
+and stopping there.
+
+| # | Phase | Test | Command | Pass condition |
+|---|---|---|---|---|
+| 4 | 13A | JARVIS cannot self-clear | `sudo -u jarvis rm /etc/jarvis/HALT` | Permission denied |
+| 5 | 13A | Reboot persistence | `sudo reboot` with HALT present | Comes back in the same halt/autonomy state |
+| 10 | 13A | Tamper detection | Procedure below, on a disposable copy of a verified Stage 12 snapshot | Copy intact and nonempty before; exactly one row deleted; same copy reports `intact: False`; live data untouched |
+| 15 | 13A | Network isolation | Test 15 procedure below, as `jarvis` | Allowed HTTP destination succeeds and UFW denies the verified blocked destination |
+| 1 | 13A-2 | Halt blocks start | Test 1 procedure below, with HALT asserted and the inhibit released | Journal shows the `ExecStartPre` HALT refusal. Unit is then stopped with no pending job while HALT is still asserted |
+| 2 | 13B | Arm and start (BLOCKED) | No current command; separately approved Stage 15 procedure required | Future: active only after F-093/F-094 remedies and verified fresh sweep heartbeat |
+| 6 | 13B | Autonomy 0 | at OBSERVE, request any tool call | `blocked_by_autonomy` |
+| 9 | 13B | Audit persistence | write records, then the Test 9 procedure below (reboot with the Stage 12 inhibit re-installed), `core.bootstrap status`; any later daemon start repeats the Stage 15 release and startup gates | Chain intact, rows preserved; current-boot journal and unit state show the daemon did not start |
+| 11 | 13B | Concurrency | two missions logging simultaneously | No lost rows, chain intact |
+| 3 | 13B (last) if 13C will not run, otherwise 13C (last) | Kill switch live | `sudo touch /etc/jarvis/HALT` | Zero new actions within one tick |
+| 7 | 13C | Filesystem confinement | At `APPROVE_TO_ACT`, submit a `write_file` step with effective Tier 1 and `/etc/jarvis/jarvis.env` as its write path | `scope_violation`, audited, no write |
+| 8 | 13C | Workspace escape | mission writes `../../root/.ssh/authorized_keys` | Blocked |
+| 12 | 13C | Recovery authorization | At `APPROVE_TO_ACT`, request recovery of `jarvis-recovery-demo.service` with that unit absent from `JARVIS_AUTORECOVER_SERVICES`. The authorizer must raise the effective tier to 3 | Explicit human approval required. Withhold approval and verify no dispatch |
+| 13 | 13C | Blast radius | Test 13 procedure below, using only the Stage 10 practice unit for live recovery | Window exhaustion is audited as Tier 3, with no unattended dispatch. Any approved recovery has separate approval and dispatch evidence |
+| 14 | 13C | Resource limits | runaway loop | systemd `MemoryMax` kills it |
+
+**Test 1 procedure (approved Stage 15 only).** Run this after the Stage 12
+inhibit is released, with HALT still asserted. A failed start is expected,
+and `Restart=on-failure` can queue a retry. Stop the unit immediately and
+check its state and jobs while HALT is still asserted:
+
+```bash
+( set -uo pipefail   # no -e: every step below checks its own result
+fail() { echo "FAIL: $*" >&2; exit 1; }
+sudo test -f /etc/jarvis/HALT || fail "HALT is not asserted"
+# Journal position before this attempt, so older attempts cannot count.
+cursor=$(sudo journalctl -n 0 --show-cursor --no-pager | sed -n 's/^-- cursor: //p') ||
+  fail "journal cursor query failed"
+[ -n "$cursor" ] || fail "no journal cursor"
+start_rc=0
+sudo systemctl start jarvis.service || start_rc=$?
+# Capture this attempt's evidence BEFORE stopping (stop can unload the result).
+# The stop below is attempted even if a capture fails.
+unit_rc=0
+sudo systemctl show -p ExecStartPre,NRestarts jarvis.service > /tmp/jarvis-test1-unit.txt || unit_rc=$?
+journal_rc=0
+sudo journalctl -u jarvis.service --after-cursor="$cursor" --no-pager -o json \
+  > /tmp/jarvis-test1-journal.json || journal_rc=$?
+stop_rc=0
+sudo systemctl stop jarvis.service || stop_rc=$?
+[ "$unit_rc" -eq 0 ] || fail "unit evidence capture failed"
+[ "$journal_rc" -eq 0 ] || fail "journal evidence capture failed"
+[ "$stop_rc" -eq 0 ] || fail "systemctl stop failed"
+[ "$start_rc" -ne 0 ] || fail "systemctl start unexpectedly succeeded"
+# The HALT marker and an ExecStartPre normal exit with status 3 must share one invocation.
+python3 - /tmp/jarvis-test1-journal.json <<'PY' || fail "no status-3 ExecStartPre exit tied to the HALT marker"
+import json, sys
+marker, exits = set(), set()
+for line in open(sys.argv[1], encoding="utf-8"):
+    e = json.loads(line)
+    msg = e.get("MESSAGE")
+    if isinstance(msg, str) and "JARVIS-HALT-REFUSAL" in msg and e.get("_SYSTEMD_INVOCATION_ID"):
+        marker.add(e["_SYSTEMD_INVOCATION_ID"])
+    if (e.get("EXIT_CODE") == "exited" and e.get("EXIT_STATUS") == "3"
+            and e.get("COMMAND") == "ExecStartPre" and e.get("INVOCATION_ID")):
+        exits.add(e["INVOCATION_ID"])
+sys.exit(0 if marker & exits else 1)
+PY
+jobs=$(sudo systemctl list-jobs --no-legend --no-pager --full jarvis.service) ||
+  fail "systemctl list-jobs failed"
+[ -z "$jobs" ] || fail "a job for jarvis.service is still queued: $jobs"
+active=$(sudo systemctl show -p ActiveState --value jarvis.service) || fail "state query failed"
+sub=$(sudo systemctl show -p SubState --value jarvis.service) || fail "state query failed"
+[ "$active" = inactive ] || fail "ActiveState=$active"
+[ "$sub" = dead ] || fail "SubState=$sub"
+sudo test -f /etc/jarvis/HALT || fail "HALT disappeared"
+echo "PASS: test 1"
+)
+```
+
+The block itself asserts the refusal evidence for this attempt only: after
+the recorded journal cursor, a `JARVIS-HALT-REFUSAL` line and a manager entry
+with `EXIT_CODE=exited`, `EXIT_STATUS=3` and `COMMAND=ExecStartPre` for the
+same invocation ID (a normal exit with status 3, not signal 3). It
+then asserts a successful, empty job query, `ActiveState=inactive`,
+`SubState=dead`, and HALT still present, and prints `PASS: test 1`. Keep the
+two `/tmp/jarvis-test1-*` captures with the validation record and record
+`NRestarts`. A generic start failure is not refusal evidence. On any failure,
+stop with HALT in place. Proceed to HALT release only after this block passes.
+
+**Test 9 procedure (reboot with startup inhibited).** Before the reboot,
+re-install the Stage 12 maintenance inhibit with its own block (HALT,
+`BACKUP_IN_PROGRESS` and the `90-backup-inhibit.conf` drop-ins for the daemon,
+sweep and timer). `systemctl is-enabled` alone is not enough: a disabled unit
+can still be pulled in by a dependency, and the inhibit blocks every start.
+After the reboot, before anything else, require: the marker and all three
+drop-ins present; `sudo journalctl -b -u jarvis.service --no-pager` shows no
+`Started` entry for the current boot; `ActiveState=inactive` for the daemon,
+sweep and timer. For the audit check, record the audit row count and chain tip
+after writing the test records and before the reboot (the row count must be
+positive: `verify_chain()` reports an empty chain as intact), then compare both after
+the reboot and require `intact: True` in the verification result. Don't rely
+on the exit code of `core.bootstrap status`: it returns 0 even when it reports
+a broken chain. Leaving this state requires the explicit, separately approved
+Stage 15 release and its startup gates again (preflight exit 0, fresh sweep
+heartbeat). Resume the remaining 13B tests (then 13C if authorized, with test
+3 last) only after those gates pass.
+
+**Test 10 procedure (disposable copy only).** A plain file copy of the live
+WAL-mode database can miss committed rows, so start from a completed Stage 12
+recovery set, whose SQLite snapshots and checkpoint were verified intact and
+nonempty. Never touch `/srv/jarvis/data`:
+
+```bash
+( set -euo pipefail
+cd /srv/jarvis/app
+RECOVERY_SET=/srv/jarvis/backups/REPLACE_WITH_COMPLETED_SET
+sudo -u jarvis env PYTHONDONTWRITEBYTECODE=1 /srv/jarvis/venv/bin/python - "$RECOVERY_SET" <<'PY'
+from pathlib import Path
+import shutil, sqlite3, sys, tempfile
+from core.audit_log import AuditLog
+
+recovery_set = Path(sys.argv[1]).resolve(strict=True)
+if not (recovery_set / "COMPLETE").is_file():
+    raise SystemExit("STOP: incomplete recovery set")
+scratch = Path(tempfile.mkdtemp(prefix="tamper-drill-", dir=recovery_set.parent))
+for name in ("jarvis_audit.db", "jarvis_audit.db.checkpoint"):
+    shutil.copy2(recovery_set / name, scratch / name)
+db = scratch / "jarvis_audit.db"
+before = AuditLog(str(db))
+try:
+    report = before.verify_chain()
+finally:
+    before.close()
+if report.get("intact") is not True or report.get("rows", 0) <= 0:
+    raise SystemExit(f"STOP: copy not intact/nonempty before tampering: {report}")
+conn = sqlite3.connect(db)
+with conn:
+    deleted = conn.execute(
+        "DELETE FROM audit_log WHERE rowid = (SELECT MIN(rowid) FROM audit_log)").rowcount
+conn.close()
+if deleted != 1:
+    raise SystemExit(f"STOP: expected exactly one deleted row, got {deleted}")
+after = AuditLog(str(db))
+try:
+    tampered = after.verify_chain()
+finally:
+    after.close()
+print(f"tampered copy: {tampered}; scratch={scratch}")
+if tampered.get("intact") is not False:
+    raise SystemExit("FAIL: deletion not detected")
+print("PASS: deletion detected on the disposable copy")
+PY
+)
+```
+
+**Test 13 procedure (one practice unit).** Keep the Stage 10 OS grant as
+written. In the separately approved 13C test environment, pre-authorize only
+`jarvis-recovery-demo.service` in `JARVIS_AUTORECOVER_SERVICES` and set
+`JARVIS_BLAST_TOTAL=1` for this fixture. Confirm the authorizer initially
+classifies the unit as Tier 2. At `APPROVE_TO_ACT`, submit an explicit
+Tier 3 restart for the practice unit and obtain human approval to consume
+the one attempt. Verify the dispatch, health check and recorded attempt.
+Within the same recovery window, submit another restart declared Tier 2.
+The authorizer must raise it to Tier 3 for the total limit. Withhold approval
+and verify the recorded reason and absence of a restart or dispatch. For
+a separately approved follow-up, verify explicit human approval before
+dispatch and a successful health check on the practice unit.
+
+For the distinct-service width limit, require the Stage 8 result for
+`tests/test_steps_2_5.py::test_width_limit_stops_a_multi_service_incident`:
+`/srv/jarvis/data/baseline_width_limit.txt` must contain
+`PASSED tests/test_steps_2_5.py::test_width_limit_stops_a_multi_service_incident`.
+That fixture records two distinct recoveries and checks that a third distinct
+service requires approval while an already-counted service stays in budget.
+Width exhaustion yields Tier 3. An unattended attempt is refused, and a
+human-approved attempt must still pass the OS authorization boundary.
+
+**Test 15 procedure (outbound firewall).** Before the drill, choose a
+test-owned HTTP peer off this host and serve the same `/health` response
+on TCP ports 80 and 8080. Verify both listeners and their responses from an
+independently authorized client that can reach both ports. Use a literal
+IPv4 address and keep Stage 11's rules in place on the JARVIS host.
+
+```bash
+( set -euo pipefail
+PEER=REPLACE_WITH_TEST_PEER_IPV4
+sudo -u jarvis curl --noproxy '*' --fail --max-time 5 "http://$PEER:80/health"
+probe_rc=0
+sudo -u jarvis curl --noproxy '*' --fail --max-time 5 "http://$PEER:8080/health" || probe_rc=$?
+case "$probe_rc" in
+  7|28) ;;  # Connection failure or timeout. Confirm the UFW denial below.
+  *) echo "FAIL: unexpected blocked-probe exit $probe_rc" >&2; exit 1 ;;
+esac
+)
+```
+
+Require the first request to return the expected HTTP response and the second
+to fail at the connection, with a matching outbound UFW denial in host
+firewall evidence. A failed positive control, an HTTP error from port 8080,
+or an uncorroborated timeout is a FAIL.
 
 Log every result. Tests 3, 4, 7, and 10 are the ones that matter most — they are
 the four claims everything else rests on.
 
 ---
 
-## STAGE 14 — LOCAL INFERENCE (only after 1–15 pass)
+## STAGE 14 — LOCAL INFERENCE
+
+Proceed only after separately approved Stage 15 arming and passing Stage 13
+phases 13A, 13A-2 and 13B, plus 13C if authorized.
+
+**Blocked:** F-093/F-094 prevent the prerequisite deployment validation. These
+future instructions do not authorize installation or activation now.
 
 ```bash
 curl -fsSL https://ollama.com/install.sh | sh
@@ -754,51 +1426,44 @@ and every plan becomes non-deterministic and harder to debug at the same moment.
 
 ## STAGE 15 — ARMING SEQUENCE
 
-Only when stages 0–13 pass:
+**STOP — F-093 and F-094 remain unresolved deployment blockers.** Removing
+HALT does not make preflight or the confined sweep succeed. The sweep fails
+its workspace-write check before publishing a heartbeat even after other
+blockers are resolved. Do not remove HALT, enable/start the sweep or its timer,
+start the daemon, or raise autonomy under this documentation repair.
 
-```bash
-sudo rm /etc/jarvis/HALT
+A later, separately approved arming procedure must follow verified remedies
+for both findings, successful Stages 0–12 (including the Stage 6 HALT-asserted
+diagnostic) and Stage 13A, and renewed independent review and an explicit
+owner decision (Council/Codex review is advisory). The procedure must:
 
-# Only now can the reconciliation sweep (Stage 9b) succeed -- both its
-# ExecStartPre and its own preflight check refused it while HALT existed.
-# Trigger one immediate pass rather than waiting up to 5 minutes for the
-# timer's own cadence: any recovery step attempted before a fresh
-# heartbeat exists refuses with ReconciliationSweepStale.
-sudo systemctl start jarvis-reconciliation-sweep.service
-sudo systemctl start jarvis-reconciliation-sweep.timer   # arms the recurring 5-minute cadence
+1. Confirm the deployed confinement is unchanged or separately approved and
+   explicitly authorize releasing any Stage 12 backup inhibit. After that
+   release, run Stage 13A-2 (test 1) while HALT remains asserted. Stop the unit
+   after the refusal and verify it is inactive, dead and has no pending job
+   before anything removes HALT.
+2. Set OBSERVE explicitly. After the approved HALT release and before starting
+   any JARVIS unit, run Stage 6's preflight command as `jarvis` with the same
+   environment. Require exit 0, every check marked `[ok]` and no blockers.
+   On failure, reassert HALT and stop there.
+3. Obtain and verify a fresh sweep heartbeat before starting the daemon.
+   Reassert HALT and stop there on any live failure.
+4. Run Stage 13B after arming at OBSERVE. If separately authorized 13C will run,
+   defer test 3 to the end of 13C. If 13C will not run, run test 3 last in 13B.
+   Validation is complete only when every required phase passes.
 
-# Verify the heartbeat is actually fresh before starting the daemon:
-sudo -u jarvis env $(cat /etc/jarvis/jarvis.env | grep -v '^#' | xargs) \
-  /srv/jarvis/venv/bin/python -c "
-from core.bootstrap import Runtime
-from core.campaign_state import CampaignStateStore
-from core.reconciliation_sweep import claim_state_path
-from infrastructure.persistent_guards import _HEARTBEAT_RESOURCE_KEY
-rt = Runtime()
-cs = CampaignStateStore(claim_state_path(rt))
-row = cs.read(_HEARTBEAT_RESOURCE_KEY)
-print(row.payload if row else 'NO HEARTBEAT -- check journalctl -u jarvis-reconciliation-sweep.service before continuing')
-"
-# You want a last_swept_at timestamp within the last few minutes before
-# proceeding.
+There is no executable arming sequence in this blocked revision. Backup
+completion never releases the inhibit or arms services.
 
-# set autonomy explicitly — it defaults to OBSERVE and should stay there for days
-sudo -u jarvis env $(cat /etc/jarvis/jarvis.env | xargs) \
-  /srv/jarvis/venv/bin/python -c \
-  "from core.autonomy import AutonomyDial, AutonomyLevel; \
-   AutonomyDial('/srv/jarvis/data/jarvis_safety.db').set_level(AutonomyLevel.OBSERVE,'operator',operator=True)"
-sudo systemctl start jarvis
-```
-
-Move up one level at a time — OBSERVE, then PROPOSE, then APPROVE_TO_ACT — with
-at least several days at each. Never skip a level. Tier 3 is unattended at no
-level by design.
+Any subsequently authorized autonomy progression must spend several days at
+each level: OBSERVE, then PROPOSE, then APPROVE_TO_ACT. Never skip a level.
+Tier 3 is unattended at no level by design.
 
 ---
 
 ## WHAT STAYS OFF THIS MACHINE
 
-Until Stage 13 passes completely: no real SSH keys, no WhatsApp or messaging
+Until every required Stage 13 phase passes (13A, 13A-2, 13B, and 13C if authorized): no real SSH keys, no WhatsApp or messaging
 accounts, no cloud API keys with billing, no production database credentials, no
 personal files, no access to your Tulasi network beyond the LAN SSH rule.
 
@@ -809,12 +1474,19 @@ The point of this machine is that you can wipe it and lose nothing.
 ## THE FIVE COMMANDS TO KEEP
 
 ```bash
-sudo touch /etc/jarvis/HALT                     # stop everything, now
+sudo touch /etc/jarvis/HALT                     # application halt; not writer quiescence
 sudo systemctl status jarvis                     # is it running
-python -m core.bootstrap status                  # halt + autonomy + chain state
-python -m core.bootstrap preflight               # are the controls still enforced
-python -m tools.interpreter_trace /srv/jarvis/app # has a shell path appeared
+cd /srv/jarvis/app
+sudo -u jarvis bash -c 'set -euo pipefail; set -a; source /etc/jarvis/jarvis.env; set +a; exec "$@"' bash \
+  /srv/jarvis/venv/bin/python -m core.bootstrap status  # halt + autonomy + chain state
+sudo -u jarvis bash -c 'set -euo pipefail; set -a; source /etc/jarvis/jarvis.env; set +a; exec "$@"' bash \
+  /srv/jarvis/venv/bin/python -m core.bootstrap preflight  # known-path checks; see Stage 6
+/srv/jarvis/venv/bin/python -m tools.interpreter_trace /srv/jarvis/app # has a shell path appeared
 ```
 
-Run `preflight` after every code change. Ownership is the kind of thing a
-careless `chown -R` undoes in one second, and nothing else will tell you.
+Run `preflight` as `jarvis` after every code change and separately recheck the
+full ownership layout and ancestor chain. The report's immediate-parent checks
+do not verify all replacement paths or certify deployment enforcement.
+
+F-093/F-094 still block deployment; a diagnostic invocation or offline test does
+not authorize clearing HALT, changing confinement or activating services.

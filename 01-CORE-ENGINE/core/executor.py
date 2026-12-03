@@ -14,12 +14,15 @@ component-aware containment (security/path_containment.py, CR-4) to reject
 symlink and traversal-style pathname redirection.  Layer
 2 remains load-bearing if Layer 1 is defective.  Before any write begins, the
 writer rejects a pre-existing final pathname whose inode has multiple links as
-an anomaly-detection precondition.  It then exclusively opens a
-cryptographically randomized temporary name in the same directory and checks
-the inode link count on that already-open descriptor as belt-and-suspenders
-defense (O_EXCL makes failure structurally unreachable in practice), writes
-and durably flushes the fixed payload, then atomically replaces the authorized
-filename.
+an anomaly-detection precondition.  The writer chooses a cryptographically
+randomized temporary name in the same directory.  Exclusive creation (O_EXCL)
+refuses any pre-existing entry at that name.  The descriptor link-count check
+can detect a link added after the open if it is still present when checked.
+If the observed count differs from one, the writer rejects the operation
+before writing any payload bytes (see F-087).  Otherwise it writes and durably
+flushes the fixed payload, then atomically replaces the authorized filename
+with the inode the temporary name refers to at replacement time (normally
+the one it created and checked).
 
 UNKNOWN is a first-class result distinct from FAILED.  After process death,
 an IN_FLIGHT intent plus partial or absent evidence proves neither success nor
@@ -28,20 +31,21 @@ reserved for an OSError observed from the write in this same process.
 
 KNOWN, DISCLOSED LIMITATION (F-052, Council ruling HANDOVER.md SS193 item 6,
 option (a): documentation only -- no reconciliation write, lease bypass, or
-broader change is authorized): a crash between the write's atomic
-``os.replace()`` and ``ledger.complete()`` leaves the ledger row permanently
-IN_FLIGHT even though the execution genuinely and durably succeeded.  A resume
-correctly returns SUCCEEDED via independent sandbox-content verification (see
-``_verify_sandbox_write()`` below), but that verification is NOT recorded back
-into the ledger -- the row stays IN_FLIGHT, and EVERY subsequent resume of the
-same intent key repeats the identical verification from scratch rather than
-short-circuiting on a prior success.  Anything that reports on IN_FLIGHT rows
-directly (e.g. a hypothetical future monitor flagging intents IN_FLIGHT longer
-than the expected lease window) would misreport this specific, genuinely
-completed execution as stuck indefinitely.  This is an accepted trade-off, not
-an oversight: closing it would require either a reconciliation write path this
-module does not have, or accepting a lease-token bypass on ``complete()`` that
-this repo's own idempotency-ledger design deliberately refuses (see
+broader change is authorized): a crash after ``os.replace()`` but before
+``ledger.complete()`` can leave the ledger row IN_FLIGHT.  The writer fsyncs
+the opened temporary file before replacement, but does not fsync the
+containing directory; crash durability of the replacement name is not
+established.  A racer may also replace the temporary pathname before
+``os.replace()``.  On resume, matching current sandbox bytes cause SUCCEEDED
+via ``_verify_sandbox_write()``; this check does not prove who wrote them or
+that the prior execution completed.  The check is NOT recorded in the ledger:
+the row may stay IN_FLIGHT.  While it does, subsequent resumes of the
+same intent key recheck current bytes rather than use that prior result.  A
+reader of IN_FLIGHT rows (such as a hypothetical lease-age monitor) can still
+report the intent as stuck after a matching-byte resume.  This is an accepted
+trade-off, not an oversight: closing the ledger gap would require a
+reconciliation write path this module does not have, or a lease-token bypass
+on ``complete()`` that the ledger deliberately refuses (see
 ``core/idempotency.py``'s ``complete()`` docstring).
 
 The ``after_chunk`` hook is test-only observability for deterministic hard-
@@ -108,7 +112,8 @@ class ExecutionResult:
 
 
 class _UnsafeSandboxTargetError(Exception):
-    """The opened sandbox object failed an object-level safety check."""
+    """A sandbox object (the pre-existing destination, or the opened temporary
+    file) failed a link-count safety check."""
 
 
 def _resolve_sandbox_target(
@@ -140,7 +145,9 @@ def _write_chunks(path: str, chunks, *, after_chunk=None) -> None:
     # entry, so it remains safe regardless of what path names when it runs.  A
     # race can therefore only miss a transient anomaly (false negative) or flag
     # one that has since disappeared (cautious false positive), never overwrite
-    # linked external content or report success for an unsafe write.
+    # linked external content through the destination inode.  This reasoning is
+    # about the destination pathname only; a link made to the temporary inode
+    # after the descriptor check below is a separate case.
     try:
         if os.stat(path).st_nlink != 1:
             raise _UnsafeSandboxTargetError(
@@ -157,10 +164,15 @@ def _write_chunks(path: str, chunks, *, after_chunk=None) -> None:
     try:
         fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 
-        # O_EXCL plus the unpredictable per-invocation name should make a
-        # pre-staged hardlink structurally impossible.  Keep this cheap
-        # descriptor-bound check as belt-and-suspenders defense consistent
-        # with the module's layered-defense philosophy.
+        # Exclusive creation (O_EXCL) refuses any pre-existing entry at the
+        # chosen temporary name.  This descriptor check can detect a link
+        # added after the open if it is still present when checked.  A count
+        # other than one rejects the write before any payload bytes are
+        # written.  The reason text says "multiple hardlinks" for every such
+        # count, including zero.  Cleanup attempts to unlink the temporary
+        # name, and other links to the inode may remain.  The check observes
+        # the count only at this point.  A link added after the check or
+        # removed before it can go undetected.
         if os.fstat(fd).st_nlink != 1:
             raise _UnsafeSandboxTargetError(
                 "sandbox target inode has multiple hardlinks"
@@ -183,7 +195,9 @@ def _write_chunks(path: str, chunks, *, after_chunk=None) -> None:
         # Replacement never writes through the destination inode: it only
         # repoints this sandbox directory entry.  Even if path is a hardlink to
         # external data, that external link retains its old, untouched inode
-        # while path atomically begins naming this fresh validated inode.
+        # while path atomically begins naming whatever inode temp_path names at
+        # this moment.  That is normally the inode created and checked above,
+        # but nothing here prevents a racer from replacing temp_path first.
         os.replace(temp_path, path)
     except BaseException:
         if fd is not None:
@@ -280,13 +294,12 @@ def execute_plan(
         if _verify_sandbox_write(target_path):
             # The original non-NULL lease token is unavailable on recovery;
             # complete(..., lease_token=None) would be ignored by the frozen
-            # ledger.  Verified sandbox evidence independently proves success,
-            # though the intent row may therefore remain IN_FLIGHT PERMANENTLY
-            # -- see this module's own docstring (F-052, disclosed, accepted
-            # limitation): every future resume of this exact intent key
-            # re-verifies from scratch rather than short-circuiting on this
-            # already-proven success, and anything reading IN_FLIGHT rows
-            # directly would misreport this execution as stuck.
+            # ledger.  Matching current sandbox bytes satisfy the verifier;
+            # they do not establish who wrote them or that the prior execution
+            # completed.  This result is not recorded back into the ledger
+            # (F-052, disclosed, accepted limitation).  The row may remain
+            # IN_FLIGHT; while it does, each resume rechecks current bytes.
+            # A direct ledger reader can still report the intent as stuck.
             return ExecutionResult(ExecutionOutcome.SUCCEEDED, "verified full sandbox payload after prior execution")
         return ExecutionResult(
             ExecutionOutcome.UNKNOWN,
@@ -300,8 +313,10 @@ def execute_plan(
         _write_chunks(target_path, _CHUNKS, after_chunk=after_chunk)
     except _UnsafeSandboxTargetError as exc:
         ledger.fail(intent.intent_key, lease_token=intent.lease_token)
-        # A hostile pre-existing object is a write-time safety-gate rejection,
-        # not a failure encountered after execution of the payload began.
+        # A pre-existing destination, or a temporary inode, whose observed link
+        # count is not 1 is a write-time safety-gate rejection raised before
+        # any payload write, not a failure encountered after execution of the
+        # payload began.
         return ExecutionResult(ExecutionOutcome.REJECTED, str(exc))
     except OSError as exc:
         ledger.fail(intent.intent_key, lease_token=intent.lease_token)
