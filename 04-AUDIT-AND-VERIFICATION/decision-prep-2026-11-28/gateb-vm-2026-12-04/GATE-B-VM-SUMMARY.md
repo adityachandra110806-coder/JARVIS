@@ -1,3 +1,5 @@
+> **Status changed 2026-12-04:** Decided by: Aditya (owner) 2026-12-04: "overturn this. I want to do it on the virtual machine." These VM runs now count as the **official Gate B** (G-1(b), PR #1 / F-092). The 'interim' wording below is kept as history. Host-specific gates (F-135 clock, F-006 on the production host, real-network isolation, Stage 15) still need B4. Second-person check: pending (Javed). Recorded on PR #1: issuecomment-7390171545.
+
 # Gate B on the local VM: INTERIM EVIDENCE ONLY (run 2026-12-03/04)
 
 Official Gate B stays OPEN until the real B4 server (Aditya, 2026-12-01). Second-person check: pending (Javed).
