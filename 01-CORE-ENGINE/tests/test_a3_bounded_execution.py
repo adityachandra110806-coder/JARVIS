@@ -568,14 +568,35 @@ def test_hardlink_check_and_write_are_bound_to_the_same_descriptor(tmp_path, mon
 
 def test_temp_descriptor_hardlink_check_rejects_and_cleans_up(tmp_path, monkeypatch):
     target = tmp_path / "checked-temp.bin"
+    real_open = os.open
+    real_fstat = os.fstat
+    temp_fds = set()
 
     class UnexpectedMultipleLinks:
         st_nlink = 2
 
-    monkeypatch.setattr(executor.os, "fstat", lambda _fd: UnexpectedMultipleLinks())
-    with pytest.raises(executor._UnsafeSandboxTargetError):
-        executor._write_chunks(str(target), (b"must-not-be-written",))
+    def recording_open(path, flags, mode=0o777):
+        fd = real_open(path, flags, mode)
+        if Path(path).name.startswith(f".{target.name}.tmp-"):
+            temp_fds.add(fd)
+        return fd
 
+    def multiple_links_for_temp_fd(fd):
+        # Fake only the temporary file's descriptor. executor.os is the global
+        # os module, so a blanket fake also reaches pytest itself: since pytest
+        # 9.2 its output capture calls os.fstat(...).st_size on its own temp file.
+        if fd in temp_fds:
+            return UnexpectedMultipleLinks()
+        return real_fstat(fd)
+
+    # Scoped so the fakes are gone before pytest captures the test's output.
+    with monkeypatch.context() as mutation:
+        mutation.setattr(executor.os, "open", recording_open)
+        mutation.setattr(executor.os, "fstat", multiple_links_for_temp_fd)
+        with pytest.raises(executor._UnsafeSandboxTargetError):
+            executor._write_chunks(str(target), (b"must-not-be-written",))
+
+    assert temp_fds, "the descriptor check never saw the temporary file"
     assert not target.exists()
     assert not list(tmp_path.glob(".checked-temp.bin.tmp-*"))
 
