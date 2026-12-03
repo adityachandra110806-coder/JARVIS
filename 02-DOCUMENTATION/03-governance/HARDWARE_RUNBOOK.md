@@ -468,7 +468,10 @@ cd /srv/jarvis/app
 echo "exit: $?"
 ```
 
-**STOP if exit is 1.** A CRITICAL finding means model-chosen data can reach a
+**STOP if exit is non-zero** (1 = CRITICAL finding, 3 = incomplete scan: some
+selected file could not be read or parsed, 2 = usage error or invalid root; exit 3
+takes precedence over 1, so treat any non-zero exit as a stop (F-110)). A CRITICAL
+finding means model-chosen data can reach a
 shell. Fix that before anything else runs — this is the one gate that
 invalidates the rest of the work if you skip it.
 
