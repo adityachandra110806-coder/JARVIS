@@ -475,7 +475,10 @@ def test_write_capable_open_modes_stay_high(tmp_path, mode):
 # scanned. It now passes and must keep passing.
 def test_production_file_with_test_substring_is_scanned(tmp_path, name):
     _write(tmp_path, f"app/{name}", "import os\ndef r(command):\n    os.system(command)\n")
-    assert [os.path.basename(f.file) for f in scan_repo(str(tmp_path))] == [name]
+    # Assert the real sink finding, not just the file name: an INFO 'unparsed'
+    # finding for the same file must not satisfy this regression.
+    assert [(os.path.basename(f.file), f.sink, f.severity)
+            for f in scan_repo(str(tmp_path))] == [(name, "os.system", Severity.CRITICAL.value)]
 
 
 @pytest.mark.xfail(strict=True, reason=(
