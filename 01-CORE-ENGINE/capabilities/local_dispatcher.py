@@ -864,9 +864,12 @@ class LocalDispatcher:
                 # os.stat(), not an fd-bound fstat(), so a hardlink created
                 # concurrently between this stat and the later os.replace() is not
                 # rejected, and that result can look like an ordinary success. The
-                # replace still writes a sibling temporary file and swaps the
-                # directory entry, so the external file's content is not modified.
-                # Reopen F-080 if this write stops using sibling-temp replacement.
+                # code writes the content to a sibling temporary file first, then
+                # os.replace() swaps the destination directory entry, so replacement
+                # through a destination hardlink does not modify the content of the
+                # other (external) link's file. Reopen F-080 if this write stops using
+                # sibling-temp replacement, or if evidence shows a confidentiality or
+                # integrity effect.
                 try:
                     # F-122: Wrap destination stat failures as write_file errors.
                     try:
