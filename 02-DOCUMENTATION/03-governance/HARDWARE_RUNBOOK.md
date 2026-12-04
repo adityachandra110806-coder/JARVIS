@@ -469,12 +469,15 @@ echo "exit: $?"
 ```
 
 **STOP if exit is non-zero** (F-110; Council COUNCIL-f110-exit-contract-1204-r1). 0 = scan
-completed with no CRITICAL finding; 1 = at least one CRITICAL finding (this wins even
+completed with no CRITICAL finding (also returned by a successful `--help`); 1 = at least one CRITICAL finding (this wins even
 when the scan is also incomplete, and `INCOMPLETE SCAN` is still printed); 2 = usage
 error or invalid root; 3 = incomplete scan (a selected file could not be read, decoded
 or parsed) with no CRITICAL finding. Read the report as well as the exit code. A CRITICAL
-finding means model-chosen data can reach a
-shell. Fix that before anything else runs — this is the one gate that
+finding means model-chosen data can reach a dangerous interpreter sink: shell
+execution (`os.system`, `os.popen`, `subprocess` with `shell=True`), process
+replacement or spawn, Python `eval`/`exec`/`compile`, unsafe deserialization
+(`pickle`, `marshal`, `yaml.load`), multi-statement SQL (`executescript`) or
+JavaScript execution in a browser page. Fix that before anything else runs — this is the one gate that
 invalidates the rest of the work if you skip it.
 
 Read the HIGH findings by hand too. The tool narrows where to look; it does not
