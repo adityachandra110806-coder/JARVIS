@@ -1,5 +1,6 @@
 """Functional evidence for runtime refusal and offline transaction boundaries."""
 
+import json
 import os
 import runpy
 import sqlite3
@@ -27,11 +28,24 @@ def maintenance():
     return runpy.run_path(str(MAINTENANCE))
 
 
-def _fresh(db, halt):
+def _fresh_process(db, halt):
     worker = ENGINE / "tests" / "_cp0708_service_worker.py"
     env = {**os.environ, "PYTHONPATH": str(ENGINE)}
     return subprocess.run([sys.executable, worker, "emulated-refusal", db, halt],
-                          cwd=ENGINE, env=env, capture_output=True, timeout=15).returncode
+                          cwd=ENGINE, env=env, capture_output=True, timeout=15)
+
+
+def _fresh(db, halt):
+    return _fresh_process(db, halt).returncode
+
+
+def _assert_fresh_refusal(db, halt, sources, *details):
+    result = _fresh_process(db, halt)
+    assert result.returncode == 78, result.stderr
+    status = json.loads(result.stdout)
+    assert set(status["sources"]) - {safety.HaltSource.PROCESS_LATCH} == set(sources), status
+    for detail in details:
+        assert detail in status["detail"], status
 
 
 @pytest.mark.parametrize("damage", [
@@ -41,6 +55,8 @@ def _fresh(db, halt):
 def test_fresh_process_refuses_each_db_damage_after_confirmed_trip(enrolled, damage):
     db, halt = enrolled
     assert _fresh(db, halt) == 0
+    witness = Path(f"{db}.witness")
+    armed = witness.read_bytes()
     assert safety.KillSwitch(db, halt).trip("test").code == "TRIPPED"
     if damage == "delete":
         for suffix in ("", *binding.SIDECARS):
@@ -60,7 +76,28 @@ def test_fresh_process_refuses_each_db_damage_after_confirmed_trip(enrolled, dam
         with closing(sqlite3.connect(db, isolation_level=None)) as connection:
             for statement in statements[damage]:
                 connection.execute(statement)
-    assert _fresh(db, halt) == 78
+    if damage == "armed-db-only":
+        _assert_fresh_refusal(db, halt, [safety.HaltSource.WITNESS], "safety witness is TRIPPED")
+        # Prove the forged DB is otherwise admissible with the original witness.
+        witness.write_bytes(armed)
+        assert _fresh(db, halt) == 0
+        return
+
+    # Each damage must be refused by the DB check itself, not only by the
+    # TRIPPED witness: restore the ARMED witness and require the DB reason.
+    detail = {
+        "delete": ("safety DB unavailable: [", "Error 2]"),  # ENOENT on Linux and Windows
+        "zero": ("unexpected safety schema or version",),
+        "same-schema-empty": ("safety tables must each contain exactly one row",),
+        "unrelated": ("unexpected safety schema or version",),
+        "drop-table": ("unexpected safety schema or version",),
+        "delete-row": ("safety tables must each contain exactly one row",),
+        "bytes": ("safety DB unavailable: file is not a database",),
+    }[damage]
+    _assert_fresh_refusal(db, halt, [safety.HaltSource.FAIL_CLOSED, safety.HaltSource.WITNESS],
+                          *detail, "safety witness is TRIPPED")
+    witness.write_bytes(armed)
+    _assert_fresh_refusal(db, halt, [safety.HaltSource.FAIL_CLOSED], *detail)
 
 
 @pytest.mark.parametrize("damage", ["missing", "truncated", "duplicate", "stale", "wrong-id"])
@@ -77,7 +114,8 @@ def test_witness_damage_refuses_valid_armed_db(enrolled, damage):
             "stale": raw.replace(b'"epoch":1', b'"epoch":2'),
             "wrong-id": raw.replace(b'01234567', b'10234567'),
         }[damage])
-    assert _fresh(db, halt) == 78
+    detail = "DB and witness epochs differ" if damage == "stale" else "safety witness unavailable:"
+    _assert_fresh_refusal(db, halt, [safety.HaltSource.FAIL_CLOSED], detail)
 
 
 @pytest.mark.parametrize(("db_failed", "witness_fault", "code", "outcomes"), [
@@ -98,10 +136,10 @@ def test_independent_trip_sinks(enrolled, monkeypatch, db_failed, witness_fault,
 
     connection = sqlite3.connect
     if db_failed:
-        def db_readonly(uri, **options):
-            if "mode=rw" in uri:
+        def db_readonly(database, **options):
+            if "mode=rw" in os.fspath(database):
                 fail()
-            return connection(uri, **options)
+            return connection(database, **options)
         monkeypatch.setattr(sqlite3, "connect", db_readonly)
     if witness_fault == "failed":
         monkeypatch.setattr(TestDirectory, "publish", fail)
@@ -117,6 +155,8 @@ def test_independent_trip_sinks(enrolled, monkeypatch, db_failed, witness_fault,
     if witness_fault == "sync":
         witness_path.write_bytes(armed)  # emulate loss of the unsynced directory entry
     assert _fresh(db, halt) == (78 if result.restart_refusal_confirmed else 0)
+    if code == "NO_DURABLE_HALT_CONFIRMED":
+        assert safety.KillSwitch(db, halt).status().sources == [safety.HaltSource.PROCESS_LATCH]
 
 
 @pytest.mark.parametrize("legacy_value", [None, "ARMED", "TRIPPED"])
@@ -202,14 +242,41 @@ def test_maintenance_boundaries_keep_fresh_process_halted(tmp_path, monkeypatch,
             connection.execute("PRAGMA journal_mode=WAL")
             return maintenance["_transition"](connection, current, stage, epoch=epoch)
 
+    def assert_store_refusal(sources, *details):
+        halt.unlink()
+        try:
+            _assert_fresh_refusal(db, halt, sources, *details)
+        finally:
+            halt.touch()
+
+    pending = "safety enrollment is pending"
+    tripped = "safety_state.KILL_SWITCH = TRIPPED"
+    witness_problem = ("safety witness unavailable:" if operation == "P1"
+                       else "DB and witness epochs differ")
+    pending_sources = [safety.HaltSource.DATABASE, safety.HaltSource.FAIL_CLOSED]
+
     assert transition(operation) == (epoch, "PENDING", "TRIPPED")
-    assert _fresh(db, halt) == 78
+    _assert_fresh_refusal(db, halt, [*pending_sources, safety.HaltSource.HALT_FILE],
+                          pending, tripped, witness_problem)
+    assert_store_refusal(pending_sources, pending, tripped, witness_problem)
     with pytest.raises((FileNotFoundError, binding.BindingError)):
         transition("ACTIVE")
     maintenance["stage_armed_witness"](current, epoch)
-    assert _fresh(db, halt) == 78
+    _assert_fresh_refusal(db, halt, [*pending_sources, safety.HaltSource.HALT_FILE],
+                          pending, tripped)
+    assert_store_refusal(pending_sources, pending, tripped)
+
+    # Even if the switch row is forged ARMED, PENDING alone must refuse.
+    with closing(sqlite3.connect(db, isolation_level=None)) as connection:
+        connection.execute("UPDATE safety_state SET value='ARMED'")
+    try:
+        assert_store_refusal([safety.HaltSource.FAIL_CLOSED], pending)
+    finally:
+        with closing(sqlite3.connect(db, isolation_level=None)) as connection:
+            connection.execute("UPDATE safety_state SET value='TRIPPED'")
+
     assert transition("ACTIVE") == (epoch, "ACTIVE", "ARMED")
-    assert _fresh(db, halt) == 78
+    _assert_fresh_refusal(db, halt, [safety.HaltSource.HALT_FILE], "halt file present:")
 
     # Synthetic operator release. The service block alone is not an admission source.
     halt.unlink()

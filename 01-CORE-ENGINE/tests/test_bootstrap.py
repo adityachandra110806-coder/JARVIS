@@ -309,7 +309,65 @@ def test_divergent_safety_override_refuses_without_opening_alternate(env, monkey
     assert not alternate.exists()
     monkeypatch.setenv("JARVIS_SAFETY_DB", initial.kill_switch.db_path)
     assert diverted.kill_switch.status().halted
-    assert Runtime().kill_switch.status().running
+    from core.safety import HaltSource
+
+    assert Runtime().kill_switch.status().sources == [HaltSource.PROCESS_LATCH]
+
+
+@pytest.mark.parametrize("store", ["AUTONOMY", "AUDIT"])
+def test_missing_binding_leaves_default_safety_store_untouched(env, monkeypatch, tmp_path, store):
+    from core import safety_binding
+
+    monkeypatch.delenv("JARVIS_SAFETY_DB")
+    (env.parent / safety_binding.MANIFEST).unlink()
+    db = tmp_path / "data" / "jarvis_safety.db"
+    protected = [Path(f"{db}{suffix}") for suffix in ("", ".witness", *safety_binding.SIDECARS)]
+    monkeypatch.setenv(f"JARVIS_{store}_DB", str(db))
+
+    def inventory():
+        return {path: (path.stat().st_ino, path.read_bytes()) if path.exists() else None
+                for path in protected}
+
+    before = inventory()
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("SQLite opened despite the missing safety binding")
+
+    monkeypatch.setattr("sqlite3.connect", unexpected_open)
+    runtime = Runtime()
+    report = runtime.preflight()
+    assert not report["go"] and report["halted"]
+    assert not report["safety_binding"]["verified"]
+    assert any("safety binding unavailable at startup" in item for item in report["blockers"])
+    assert runtime.autonomy is runtime.audit is None
+    assert inventory() == before
+    assert sorted(db.parent.iterdir()) == sorted(path for path, entry in before.items()
+                                                 if entry is not None)
+    for path in protected:
+        with pytest.raises(ScopeViolation, match="protected runtime state"):
+            runtime.scope_guard.check_path(str(path))
+
+
+def test_unverifiable_store_identity_opens_no_store(env, monkeypatch):
+    stat = os.stat
+    bound_db = Path(os.environ["JARVIS_SAFETY_DB"])
+
+    def unavailable_identity(path, *args, **kwargs):
+        if path == str(bound_db):
+            raise PermissionError("inaccessible store identity")
+        return stat(path, *args, **kwargs)
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("SQLite opened before store separation was verified")
+
+    monkeypatch.setattr(os, "stat", unavailable_identity)
+    monkeypatch.setattr("sqlite3.connect", unexpected_open)
+    runtime = Runtime()
+    report = runtime.preflight()
+    assert not report["go"] and report["halted"]
+    assert report["safety_binding"]["verified"]
+    assert any("inaccessible store identity" in item for item in report["blockers"])
+    assert runtime.autonomy is runtime.audit is None
 
 
 def test_runtime_refuses_autonomy_alias_of_bound_safety_db(env, monkeypatch):
@@ -419,7 +477,7 @@ def test_status_cli_reports_halt_and_autonomy(env, capsys):
 
 
 def test_preflight_fails_closed_when_runtime_cannot_be_constructed(
-    tmp_path, monkeypatch, capsys
+    env, tmp_path, monkeypatch, capsys
 ):
     """A missing data directory (or any other Runtime-construction error --
     e.g. an unwritable database path, a permission failure) previously
@@ -433,9 +491,7 @@ def test_preflight_fails_closed_when_runtime_cannot_be_constructed(
     monkeypatch.setenv("JARVIS_APP", str(missing_home / "app"))
     monkeypatch.setenv("JARVIS_WORKSPACE", str(missing_home / "app" / "workspace"))
     monkeypatch.setenv("JARVIS_DATA", str(missing_home / "data"))
-    monkeypatch.setenv("JARVIS_HALT_FILE", str(missing_home / "halt" / "HALT"))
-    monkeypatch.setenv("JARVIS_SAFETY_DB", str(missing_home / "data" / "jarvis_safety.db"))
-    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(missing_home / "data" / "jarvis_safety.db"))
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(missing_home / "data" / "jarvis_autonomy.db"))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(missing_home / "data" / "jarvis_audit.db"))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
 

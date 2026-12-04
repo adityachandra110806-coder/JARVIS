@@ -36,7 +36,8 @@ def test_missing_anchor_parent_latches_after_original_is_restored(tmp_path, monk
     assert HaltSource.FAIL_CLOSED in switch.status().sources
     relocated.rename(halt.parent)
     assert HaltSource.PROCESS_LATCH in switch.status().sources
-    assert KillSwitch(db, halt).status().running
+    # Prior expectation: "assert KillSwitch(db, halt).status().running".
+    assert KillSwitch(db, halt).status().sources == [HaltSource.PROCESS_LATCH]
 
 
 def test_hardlinked_halt_refuses_instead_of_reading_absent(tmp_path, monkeypatch):
@@ -66,13 +67,67 @@ def test_sqlite_open_rejects_replacement_after_path_inventory(tmp_path, monkeypa
     shutil.copyfile(db, replacement)
     connect = sqlite3.connect
 
-    def replace_at_open(uri, **kwargs):
+    def replace_at_open(database, **kwargs):
         if replacement.exists():
             os.replace(replacement, db)
-        return connect(uri, **kwargs)
+        return connect(database, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", replace_at_open)
-    assert HaltSource.FAIL_CLOSED in switch.status().sources
+    status = switch.status()
+    assert status.sources == [HaltSource.FAIL_CLOSED]
+    assert "safety DB replaced at SQLite open boundary" in status.detail
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc SQLite descriptor evidence")
+def test_sqlite_open_rejects_replacement_even_if_path_is_restored(tmp_path, monkeypatch):
+    import shutil
+    import sqlite3
+    from contextlib import contextmanager
+
+    from core import safety, safety_binding as binding
+    from tests._cp0708_service_worker import setup_enrollment, test_pin
+
+    descriptor_identities = safety._sqlite_descriptor_identities
+    verify_descriptor = safety.verify_sqlite_descriptor
+    db, halt = setup_enrollment(tmp_path / "data/s.db", tmp_path / "anchor/HALT", monkeypatch)
+
+    @contextmanager
+    def pin_with_mount(path, **policy):
+        with test_pin(path, **policy) as directory:
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                directory.mount = binding.mount_id(fd)
+                yield directory
+            finally:
+                os.close(fd)
+
+    monkeypatch.setattr(binding, "pin_directory", pin_with_mount)
+    monkeypatch.setattr(safety, "_sqlite_descriptor_identities", descriptor_identities)
+    monkeypatch.setattr(safety, "verify_sqlite_descriptor", verify_descriptor)
+    switch = safety.KillSwitch(db, halt)
+    assert switch.status().running
+    replacement = db.with_name("replacement")
+    original = db.with_name("original")
+    shutil.copyfile(db, replacement)
+    connect = sqlite3.connect
+    initial = db.stat()
+
+    def swap_and_restore(database, **kwargs):
+        db.rename(original)
+        replacement.rename(db)
+        try:
+            return connect(database, **kwargs)
+        finally:
+            db.rename(replacement)
+            original.rename(db)
+
+    monkeypatch.setattr(sqlite3, "connect", swap_and_restore)
+    # A pre-existing matching descriptor must not vouch for SQLite's open.
+    with db.open("rb"):
+        status = switch.status()
+    assert db.stat().st_ino == initial.st_ino
+    assert status.sources == [safety.HaltSource.FAIL_CLOSED]
+    assert "no newly observed matching SQLite file descriptor" in status.detail
 
 
 # ------------------------------------------------------------- primitive

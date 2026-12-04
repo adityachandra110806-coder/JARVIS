@@ -1,5 +1,6 @@
 """Disposable service protocol worker and cross-platform filesystem test doubles."""
 
+import json
 import os
 import sqlite3
 import stat
@@ -68,7 +69,9 @@ def emulate(anchor, monkeypatch):
     monkeypatch.setattr(binding, "ANCHOR", Path(anchor))
     monkeypatch.setattr(binding, "pin_directory", test_pin)
     monkeypatch.setattr(binding.SafetyBinding, "require_daemon", lambda self: None)
-    monkeypatch.setattr(safety, "verify_sqlite_descriptor", lambda directory, expected: None)
+    monkeypatch.setattr(safety, "_LATCH_REASON", None)
+    monkeypatch.setattr(safety, "_sqlite_descriptor_identities", dict)
+    monkeypatch.setattr(safety, "verify_sqlite_descriptor", lambda directory, expected, before: None)
 
 
 def setup_enrollment(db, halt, monkeypatch, *, create=True):
@@ -149,6 +152,11 @@ def enroll_runtime(db, halt, monkeypatch):
     enroll_disposable(db, halt)
 
 
+def _clean_marker_writer():
+    helper = Path(__file__).resolve().parents[1] / "deploy/cp0708/jarvis-death-check"
+    return run_path(str(helper))["write_clean_marker"]
+
+
 def main():
     action = sys.argv[1]
     if action.startswith("emulated-"):
@@ -159,18 +167,39 @@ def main():
             emulate(Path(halt).parent, monkeypatch)
             switch = safety.KillSwitch(db, halt)
             if action == "emulated-refusal":
+                status = switch.status()
+                print(json.dumps({"sources": status.sources, "detail": status.detail}))
                 try:
                     switch.assert_running("fresh worker")
                 except safety.SystemHalted:
                     return 78
                 return 0
-            if action == "emulated-trip-failure":
-                with patch.object(TestDirectory, "sync", side_effect=OSError("test sync")):
+            if action in ("emulated-clean", "emulated-trip-failure"):
+                writer = _clean_marker_writer()
+                monkeypatch.setitem(writer.__globals__, "MARKER_DIR", Path(db).parent)
+                monkeypatch.setitem(writer.__globals__, "invocation", lambda: (
+                    os.environ["INVOCATION_ID"], sys.argv[4],
+                ))
+                if action == "emulated-clean":
+                    writer(switch)
+                    return 0
+                failure = safety.SinkResult("FAILED", "test", None)
+                with patch.object(safety, "_trip_witness", return_value=failure), \
+                        patch.object(safety, "_trip_database", return_value=failure):
                     try:
                         switch.trip("test durability failure")
                     except safety.TripPersistenceError:
-                        return 78
-                return 1
+                        pass
+                    else:
+                        return 1
+                # Both stores are still ARMED. Attempt the orderly-shutdown
+                # marker through a fresh instance anyway: only the
+                # process-wide latch can refuse it.
+                try:
+                    writer(safety.KillSwitch(db, halt))
+                except safety.SystemHalted:
+                    return 78
+                return 3
     switch = safety.KillSwitch()
     if action == "trip":
         try:
@@ -182,9 +211,7 @@ def main():
         os._exit(137)
     if action == "clean":
         switch.assert_running("disposable worker")
-        from runpy import run_path
-        helper = Path(__file__).resolve().parents[1] / "deploy/cp0708/jarvis-death-check"
-        run_path(str(helper))["write_clean_marker"](switch)
+        _clean_marker_writer()(switch)
         return 0
     return 2
 

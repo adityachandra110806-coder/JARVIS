@@ -124,10 +124,23 @@ def test_exit_78_has_no_clean_marker(state):
     db, halt, _, marker, _ = state
     worker = ENGINE / "tests" / "_cp0708_service_worker.py"
     env = {**os.environ, "PYTHONPATH": str(ENGINE), "INVOCATION_ID": FIRST}
-    process = subprocess.run([sys.executable, worker, "emulated-trip-failure", db, halt],
-                             cwd=ENGINE, env=env, capture_output=True, timeout=15)
-    assert process.returncode == 78, process.stderr
+    def run(action):
+        return subprocess.run([sys.executable, worker, action, db, halt, BOOT],
+                              cwd=ENGINE, env=env, capture_output=True, timeout=15)
+
+    clean = run("emulated-clean")
+    assert clean.returncode == 0, clean.stderr
+    assert marker.read_bytes() == binding.canonical(dict(
+        invocation_id=FIRST, boot_id=BOOT, trip_state="NONE",
+    ))
+    marker.unlink()
+
+    # The worker attempts the same writer after the failed trip through a
+    # fresh KillSwitch; exit 3 would mean the marker was written.
+    failed = run("emulated-trip-failure")
+    assert failed.returncode == 78, failed.stderr
     assert not marker.exists()
+    assert _fresh(db, halt) == 0  # Neither persistence sink altered the armed stores.
 
 
 def test_alert_outage_is_bounded_and_retains_flags(state, monkeypatch, capsys):

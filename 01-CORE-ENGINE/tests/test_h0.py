@@ -196,10 +196,10 @@ def test_halt_file_permission_error_fails_closed(tmp, monkeypatch):
 
     # A different OSError (not FileNotFoundError, not PermissionError) must
     # also fail closed -- the fix distinguishes only FileNotFoundError as
-    # "genuinely absent"; every other OSError is FAIL_CLOSED. Use a fresh
-    # KillSwitch so the previous block's latch doesn't mask this assertion.
+    # "genuinely absent"; every other OSError is FAIL_CLOSED. Require that
+    # source explicitly even though the process is already latched.
     ks2 = KillSwitch(db, halt)
-    assert not ks2.status().halted
+    assert ks2.status().sources == [HaltSource.PROCESS_LATCH]
 
     def _other_os_error(path, *args, **kwargs):
         if os.fspath(path) == str(halt):
@@ -242,8 +242,10 @@ def test_fails_closed_on_unreadable_store(tmp, monkeypatch):
     assert HaltSource.FAIL_CLOSED in st.sources
 
 
-def test_enforcement_report_admits_when_unenforced(tmp):
-    ks = KillSwitch(os.path.join(tmp, "s.db"), os.path.join(tmp, "HALT"))
+def test_enforcement_report_admits_when_unenforced(tmp, monkeypatch):
+    db, halt = _enrolled(tmp, monkeypatch, create=False)
+    (halt.parent / "safety-manifest.json").unlink()
+    ks = KillSwitch(db, halt)
     rep = ks.enforcement_report()
     assert rep["os_enforced"] is False
     assert "ADVISORY ONLY" in rep["verdict"]

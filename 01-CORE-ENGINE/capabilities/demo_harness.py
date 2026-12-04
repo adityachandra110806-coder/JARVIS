@@ -80,7 +80,7 @@ def build_throwaway_runtime(root: str) -> Runtime:
     )
     demo_binding = SimpleNamespace(**binding_globals)
 
-    def verify_demo_sqlite(directory, expected):
+    def verify_demo_sqlite(directory, expected, descriptors_before):
         if directory.path != data:
             raise safety_binding.BindingError("SQLite store is outside the demo data directory")
 
@@ -88,6 +88,7 @@ def build_throwaway_runtime(root: str) -> Runtime:
     safety_globals = safety_copy["KillSwitch"].__init__.__globals__
     safety_globals.update(
         binding=demo_binding,
+        _sqlite_descriptor_identities=dict,
         verify_sqlite_descriptor=verify_demo_sqlite,
         SystemHalted=safety.SystemHalted,
         TripPersistenceError=safety.TripPersistenceError,

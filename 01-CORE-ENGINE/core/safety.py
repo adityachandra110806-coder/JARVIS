@@ -45,6 +45,8 @@ ARMED = "ARMED"
 TRIPPED = "TRIPPED"
 _LOG = logging.getLogger(__name__)
 _SQLITE_LOCK = RLock()
+_LATCH_LOCK = RLock()
+_LATCH_REASON = None
 
 
 class SystemHalted(RuntimeError):
@@ -138,9 +140,11 @@ def _open_db(current, directory, *, write=False):
     # Immutable is safe only for a snapshot with no sidecars and a stable
     # main file. In WAL mode an ordinary read-only open can create sidecars.
     mode = "rw" if write else "ro" if sidecars else "ro&immutable=1"
+    descriptors_before = _sqlite_descriptor_identities()
     conn = sqlite3.connect(f"{current.db.as_uri()}?mode={mode}", uri=True,
                            timeout=2, isolation_level=None)
     try:
+        _verify_open(current, directory, info, {}, descriptors_before)
         conn.execute("PRAGMA trusted_schema=OFF")
         if write:
             if conn.execute("PRAGMA journal_mode").fetchone() != ("wal",):
@@ -149,13 +153,13 @@ def _open_db(current, directory, *, write=False):
         else:
             conn.execute("PRAGMA query_only=ON")
         conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-        return conn, info, sidecars
+        return conn, info, sidecars, descriptors_before
     except BaseException:
         conn.close()
         raise
 
 
-def _verify_open(current, directory, previous, sidecars):
+def _verify_open(current, directory, previous, sidecars, descriptors_before):
     directory.verify()
     now = directory.stat(current.db.name)
     if (binding.identity(now) != binding.identity(previous) or now.st_nlink != 1
@@ -166,20 +170,33 @@ def _verify_open(current, directory, previous, sidecars):
         observed = directory.stat(current.db.name + suffix)
         if binding.identity(observed) != expected or observed.st_nlink != 1:
             raise binding.BindingError("SQLite sidecar replaced at open boundary")
-        verify_sqlite_descriptor(directory, observed)
-    verify_sqlite_descriptor(directory, previous)
+        verify_sqlite_descriptor(directory, observed, descriptors_before)
+    verify_sqlite_descriptor(directory, previous, descriptors_before)
 
 
-def verify_sqlite_descriptor(directory, expected):
-    """Corroborate SQLite's open with Linux process descriptor evidence."""
+def _sqlite_descriptor_identities():
+    descriptors = {}
     for name in os.listdir("/proc/self/fd"):
         try:
-            if binding.identity(os.stat(f"/proc/self/fd/{name}")) == binding.identity(expected):
-                if binding.mount_id(int(name)) == directory.mount:
-                    return
+            descriptors[int(name)] = binding.identity(os.stat(f"/proc/self/fd/{name}"))
         except FileNotFoundError:
             continue
-    raise binding.BindingError("no matching SQLite file descriptor")
+    return descriptors
+
+
+def verify_sqlite_descriptor(directory, expected, descriptors_before):
+    """Require matching Linux descriptor evidence newly observed after the open."""
+    expected_identity = binding.identity(expected)
+    for fd, observed in _sqlite_descriptor_identities().items():
+        if observed != expected_identity or descriptors_before.get(fd) == observed:
+            continue
+        try:
+            if (binding.mount_id(fd) == directory.mount
+                    and binding.identity(os.stat(f"/proc/self/fd/{fd}")) == observed):
+                return
+        except FileNotFoundError:
+            continue
+    raise binding.BindingError("no newly observed matching SQLite file descriptor")
 
 
 def _read_db(current):
@@ -191,10 +208,10 @@ def _read_db(current):
 
 def _read_db_locked(current):
     with current.store() as directory:
-        conn, previous, sidecars = _open_db(current, directory)
+        conn, previous, sidecars, descriptors_before = _open_db(current, directory)
         try:
             snapshot = _snapshot(conn, current)
-            _verify_open(current, directory, previous, sidecars)
+            _verify_open(current, directory, previous, sidecars, descriptors_before)
             if not sidecars:
                 now = directory.stat(current.db.name)
                 if (now.st_size, now.st_mtime_ns) != (previous.st_size, previous.st_mtime_ns):
@@ -219,7 +236,7 @@ def _trip_database_locked(current, by):
     stage, epoch, committing = "open", None, False
     try:
         with current.store() as directory:
-            conn, previous, sidecars = _open_db(current, directory, write=True)
+            conn, previous, sidecars, descriptors_before = _open_db(current, directory, write=True)
             try:
                 stage = "validate"
                 epoch, phase, _ = _snapshot(conn, current)
@@ -228,7 +245,7 @@ def _trip_database_locked(current, by):
                 # BEGIN IMMEDIATE can create WAL and SHM. Validate them without
                 # opening extra descriptors, which could release SQLite locks.
                 sidecars = _trip_sidecars(current, directory, sidecars)
-                _verify_open(current, directory, previous, sidecars)
+                _verify_open(current, directory, previous, sidecars, descriptors_before)
                 stage = "update"
                 cursor = conn.execute(
                     "UPDATE safety_state SET value=?, updated_at=?, updated_by=? WHERE key=?",
@@ -236,7 +253,7 @@ def _trip_database_locked(current, by):
                 )
                 if cursor.rowcount != 1:
                     raise binding.BindingError("trip did not update exactly one row")
-                _verify_open(current, directory, previous, sidecars)
+                _verify_open(current, directory, previous, sidecars, descriptors_before)
                 stage, committing = "commit", True
                 conn.execute("COMMIT")
                 stage = "close"
@@ -292,14 +309,12 @@ def _trip_witness(current):
 
 
 class KillSwitch:
-    def __init__(self, db_path=None, halt_file=None):
+    def __init__(self, db_path=None, halt_file=None, *, _defer_status=False):
         self._db_override = db_path
         self._halt_override = halt_file
         self.db_path = db_path
         self.halt_file = halt_file or DEFAULT_HALT_FILE
-        self._latched = False
-        self._latch_reason = ""
-        self._lock = RLock()
+        self._lock = _LATCH_LOCK
         self.bound_paths = None
         self._binding_error = None
         try:
@@ -309,7 +324,9 @@ class KillSwitch:
             self._check_overrides(self.bound_paths)
         except Exception as exc:
             self._binding_error = str(exc)
-        self.status()
+            self._latch(f"safety binding unavailable: {exc}")
+        if not _defer_status:
+            self.status()
 
     def _check_overrides(self, current):
         for name, supplied, path in (
@@ -338,8 +355,8 @@ class KillSwitch:
                     sources.append(source)
                 details.append(detail)
 
-            if self._latched:
-                add(HaltSource.PROCESS_LATCH, self._latch_reason)
+            if _LATCH_REASON is not None:
+                add(HaltSource.PROCESS_LATCH, _LATCH_REASON)
             db_snapshot = witness = None
             try:
                 current = self._current_binding()
@@ -380,9 +397,10 @@ class KillSwitch:
             return SafetyStatus(False, [], "armed")
 
     def _latch(self, reason):
-        self._latched = True
-        if not self._latch_reason:
-            self._latch_reason = reason
+        global _LATCH_REASON
+        with self._lock:
+            if _LATCH_REASON is None:
+                _LATCH_REASON = reason
 
     def assert_running(self, context: str = "") -> None:
         """Call at the top of the initiative loop and before every task dispatch."""

@@ -21,7 +21,7 @@ from typing import Any, Dict
 from core.audit_log import AuditLog
 from core.autonomy import AutonomyDial, AutonomyLevel
 from core.recovery_authorization import BlastRadius, RecoveryAuthorizer
-from core.safety import KillSwitch
+from core.safety import HaltSource, KillSwitch, SafetyStatus
 from core.safety_binding import SIDECARS
 from security.protected_state_registry import (
     audit_checkpoint_paths,
@@ -39,10 +39,17 @@ def env(name: str, default: str) -> str:
 def _same_path(left: str, right: str) -> bool:
     if os.path.normcase(os.path.realpath(left)) == os.path.normcase(os.path.realpath(right)):
         return True
-    try:
-        return os.path.samefile(left, right)
-    except FileNotFoundError:
-        return False
+    identities = []
+    for path in (left, right):
+        try:
+            info = os.stat(path)
+        except FileNotFoundError:
+            identities.append(None)
+        else:
+            if not info.st_ino:
+                raise OSError(f"file identity unavailable: {path}")
+            identities.append((info.st_dev, info.st_ino))
+    return identities[0] is not None and identities[0] == identities[1]
 
 
 class Runtime:
@@ -63,19 +70,31 @@ class Runtime:
         self.kill_switch = KillSwitch(
             db_path=safety_db,
             halt_file=halt_override,
+            _defer_status=True,
         )
         self.halt_file = self.kill_switch.halt_file
         protected_safety = safety_protected_paths(self.kill_switch.bound_paths)
-        if safety_db:
-            protected_safety.extend(safety_db + suffix for suffix in ("", ".witness", *SIDECARS))
+        default_safety_db = os.path.join(self.data, "jarvis_safety.db")
+        for db in dict.fromkeys((default_safety_db, safety_db)):
+            if db:
+                protected_safety.extend(db + suffix for suffix in ("", ".witness", *SIDECARS))
         if halt_override:
             protected_safety.append(halt_override)
         store_paths = [path + suffix for path in (autonomy_db, audit_db) for suffix in ("", *SIDECARS)]
-        for path in (*store_paths, *audit_checkpoint_paths(audit_db)):
-            for target in protected_safety:
-                if _same_path(path, target):
-                    raise ValueError(f"runtime store overlaps safety state: {path}")
-        self.autonomy = AutonomyDial(db_path=autonomy_db)
+        binding = self.kill_switch.binding_report()
+        self._store_blocker = None
+        if not binding["verified"]:
+            self._store_blocker = f"safety binding unavailable at startup: {binding['detail']}"
+        else:
+            try:
+                for path in (*store_paths, *audit_checkpoint_paths(audit_db)):
+                    for target in protected_safety:
+                        if _same_path(path, target):
+                            reason = f"runtime store overlaps safety state: {path}"
+                            self.kill_switch._latch(reason)
+                            raise ValueError(reason)
+            except OSError as exc:
+                self._store_blocker = f"cannot verify runtime store separation: {exc}"
         # F-001/F-003/F-004 (Tranche 1): forbidden_absolute is no longer a
         # static 4-item literal. It is built from the classification
         # registry (security/protected_state_registry.py) so a newly-added
@@ -93,7 +112,18 @@ class Runtime:
             forbidden_absolute=forbidden_absolute,
             safety_paths=protected_safety,
         )
-        self.audit = AuditLog(db_path=audit_db)
+        self.autonomy = None
+        self.audit = None
+        if self._store_blocker is None:
+            self.kill_switch.status()
+            binding = self.kill_switch.binding_report()
+            if not binding["verified"]:
+                self._store_blocker = f"safety binding unavailable at startup: {binding['detail']}"
+        if self._store_blocker:
+            self.kill_switch._latch(self._store_blocker)
+        else:
+            self.autonomy = AutonomyDial(db_path=autonomy_db)
+            self.audit = AuditLog(db_path=audit_db)
         self.recovery = RecoveryAuthorizer(
             pre_authorized=set(
                 s.strip() for s in env("JARVIS_AUTORECOVER_SERVICES", "").split(",") if s.strip()
@@ -107,12 +137,14 @@ class Runtime:
     # ------------------------------------------------------------- preflight
 
     def preflight(self) -> Dict[str, Any]:
-        status = self.kill_switch.status()
+        store_blocker = self._store_blocker
+        status = (SafetyStatus(True, [HaltSource.FAIL_CLOSED], store_blocker)
+                  if store_blocker else self.kill_switch.status())
         binding = self.kill_switch.binding_report()
         ks = self.kill_switch.enforcement_report()
         sg = self.scope_guard.enforcement_report()
-        chain = self.audit.verify_chain()
-        level = self.autonomy.current()
+        chain = self.audit.verify_chain() if self.audit is not None else {"reason": "store unopened"}
+        level = self.autonomy.current() if self.autonomy is not None else None
         real_app = os.path.realpath(self.app)
         real_workspace = os.path.realpath(self.workspace)
         try:
@@ -177,7 +209,7 @@ class Runtime:
                 "residual_risk": ("ROOT_OR_MOUNT_REPLACEMENT" if executable_reason is None
                                   else "NONE_EXECUTED"),
             },
-            "autonomy": level.name,
+            "autonomy": level.name if level is not None else "UNAVAILABLE",
             "halted": status.halted,
             "kill_switch": ks,
             "scope_guard": sg,
@@ -205,7 +237,7 @@ def main(argv=None) -> int:
         print("\nDo not start the daemon until this is resolved.")
         return 1
 
-    if cmd == "status":
+    if cmd == "status" and rt.audit is not None:
         st = rt.kill_switch.status()
         print(f"halted:   {st.halted}  ({st.detail})")
         print(f"autonomy: {rt.autonomy.current().name}")

@@ -22,9 +22,19 @@ G5 leaves the unit name and real daemon shutdown hook unresolved.
   sidecars under its UID and primary group at 0660. The store directory
   itself must have protected ancestors. These choices require VM proof
   with the actual DAC, ACLs, capabilities, VFS and SQLite build. Linux
-  `/proc/self/fd` corroborates the DB and WAL sidecar identities. The
-  Python SQLite API does not expose the connection's own descriptors,
-  so the pathname-open boundary remains an enforcement proof gate.
+  `/proc/self/fd` checks that a matching device, inode and mount appear
+  on a descriptor newly observed after the SQLite open. A descriptor
+  already pointing to that inode before the open provides no evidence.
+  The Python SQLite API exposes no connection-owned file descriptor.
+  Another thread can open a matching descriptor during the check, and a
+  VFS that reuses a matching descriptor already present can cause a
+  conservative refusal. The exact-candidate VM proof must trace the
+  connected SQLite VFS opens and the DB, WAL and SHM descriptors under
+  normal service operation, then force a substitution after inventory
+  and restore the original path before verification. Confirm that the
+  replacement supplies neither an admitted snapshot nor a confirmed
+  trip. Trace descriptor reuse and verify the sidecar locations and
+  policy with the deployed SQLite build and mount layout.
   Runtime refuses a WAL without its SHM file. Offline maintenance
   can fold that combination on the working copy.
 - The service marker is `/srv/jarvis/data/jarvis-clean-exit` and the root
@@ -90,3 +100,13 @@ and ceremony interruptions, backup/restore and post-failure inventory,
 exit 78 and invocation marker boundaries, F1–F4 including unsynced F4,
 persistent blocks, off-host delivery/outage and HP-only release. The
 G5 daemon path and B4 target-host evidence are separate gates.
+
+The disposable tests emulate directory and identity policy, including
+on Linux. For Claude M1, exercise the real `pin_directory`,
+`Directory.verify/open/checked_open`, `mount_id`, `require_daemon`, and
+`verify_sqlite_descriptor` on the VM. Test both permitted opens and
+rejection for wrong UID, GID, mode, ACL, link, mount and replaced parent
+under the real service credentials. The replacement test with the
+restored pathname exercises descriptor corroboration on Linux with
+emulated filesystem policy. Claude L3 still requires the VFS trace and
+substitution proof above before claiming enforcement.
