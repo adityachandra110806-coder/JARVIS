@@ -11,6 +11,7 @@ C:/Users/DELL/jarvis-runtime is never read, written, or halted by these tests.
 """
 
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -289,6 +290,14 @@ def test_absent_halt_file_with_enrollment_reports_armed(env):
     assert Runtime().preflight()["halted"] is False
 
 
+def test_unverified_restart_block_is_a_preflight_blocker(env, monkeypatch):
+    runtime = nominal_preflight(env, monkeypatch, halted=False)
+    (env.parent / "RESTART_BLOCK").mkdir()
+    report = runtime.preflight()
+    assert report["safety_binding"]["restart_block"] == "UNKNOWN"
+    assert not report["go"]
+
+
 def test_divergent_safety_override_refuses_without_opening_alternate(env, monkeypatch, tmp_path):
     alternate = tmp_path / "alternate.db"
     initial = Runtime()
@@ -308,6 +317,16 @@ def test_runtime_refuses_autonomy_alias_of_bound_safety_db(env, monkeypatch):
     monkeypatch.setenv("JARVIS_AUTONOMY_DB", runtime.kill_switch.db_path)
     with pytest.raises(ValueError, match="overlaps safety state"):
         Runtime()
+
+
+def test_runtime_refuses_audit_sidecar_overlap_with_bound_db(env, monkeypatch, tmp_path):
+    audit_path = tmp_path / "data" / "audit"
+    db, _ = setup_enrollment(Path(f"{audit_path}-wal"), env, monkeypatch)
+    monkeypatch.delenv("JARVIS_SAFETY_DB")
+    monkeypatch.setenv("JARVIS_AUDIT_DB", str(audit_path))
+    with pytest.raises(ValueError, match="overlaps safety state"):
+        Runtime()
+    assert not audit_path.exists()
 
 
 # ----------------------------------------------- the geteuid fix (62f478f)

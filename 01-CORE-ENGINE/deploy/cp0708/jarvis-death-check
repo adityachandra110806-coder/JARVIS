@@ -133,6 +133,7 @@ def quarantine(current, invocation_id):
             raise binding.BindingError("quarantine destination already exists")
         directory.replace(current.witness.name, quarantine_name)
         directory.sync()
+        directory.verify()
         try:
             directory.stat(current.witness.name)
         except FileNotFoundError:

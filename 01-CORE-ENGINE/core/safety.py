@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from core import safety_binding as binding
 
-DEFAULT_HALT_FILE = "/etc/jarvis/HALT"
+DEFAULT_HALT_FILE = str(binding.ANCHOR / binding.HALT)
 
 STATE_SCHEMA = """CREATE TABLE safety_state (
     key TEXT PRIMARY KEY NOT NULL,
@@ -163,8 +163,10 @@ def _verify_open(current, directory, previous, sidecars):
             or now.st_gid != previous.st_gid):
         raise binding.BindingError("safety DB replaced at SQLite open boundary")
     for suffix, expected in sidecars.items():
-        if binding.identity(directory.stat(current.db.name + suffix)) != expected:
+        observed = directory.stat(current.db.name + suffix)
+        if binding.identity(observed) != expected or observed.st_nlink != 1:
             raise binding.BindingError("SQLite sidecar replaced at open boundary")
+        verify_sqlite_descriptor(directory, observed)
     verify_sqlite_descriptor(directory, previous)
 
 
@@ -221,9 +223,12 @@ def _trip_database_locked(current, by):
             try:
                 stage = "validate"
                 epoch, phase, _ = _snapshot(conn, current)
-                _verify_open(current, directory, previous, sidecars)
                 if phase != "ACTIVE":
                     raise binding.BindingError("safety enrollment is pending")
+                # BEGIN IMMEDIATE can create WAL and SHM. Validate them without
+                # opening extra descriptors, which could release SQLite locks.
+                sidecars = _trip_sidecars(current, directory, sidecars)
+                _verify_open(current, directory, previous, sidecars)
                 stage = "update"
                 cursor = conn.execute(
                     "UPDATE safety_state SET value=?, updated_at=?, updated_by=? WHERE key=?",
@@ -244,6 +249,22 @@ def _trip_database_locked(current, by):
     except Exception as exc:
         return SinkResult("UNCERTAIN" if committing else "FAILED", stage, epoch,
                           type(exc).__name__)
+
+
+def _trip_sidecars(current, directory, previous):
+    observed = {}
+    for suffix in ("-wal", "-shm"):
+        name = current.db.name + suffix
+        info = directory.stat(name)
+        directory.check_file(info, name, (current.uid, current.gid, 0o660))
+        observed[suffix] = binding.identity(info)
+        if suffix in previous and observed[suffix] != previous[suffix]:
+            raise binding.BindingError("SQLite sidecar replaced during trip")
+    try:
+        directory.stat(current.db.name + "-journal")
+    except FileNotFoundError:
+        return observed
+    raise binding.BindingError("unexpected rollback journal during WAL trip")
 
 
 def _trip_witness(current):
@@ -343,13 +364,16 @@ class KillSwitch:
                     add(HaltSource.FAIL_CLOSED, f"safety witness unavailable: {exc}")
                 if db_snapshot and witness and db_snapshot[0] != witness["epoch"]:
                     add(HaltSource.FAIL_CLOSED, "DB and witness epochs differ")
-                # Check the protected HALT last, immediately before admitting work.
-                try:
-                    if current.halt_present():
-                        add(HaltSource.HALT_FILE, f"halt file present: {current.halt}")
+            # Check HALT independently of the manifest, after the writable
+            # stores and immediately before admitting work.
+            try:
+                with binding.pin_directory(binding.ANCHOR) as directory:
+                    if binding.verified_flag(directory, binding.HALT):
+                        add(HaltSource.HALT_FILE, f"halt file present: {binding.ANCHOR / binding.HALT}")
+                if db_snapshot and witness:
                     self._current_binding()
-                except Exception as exc:
-                    add(HaltSource.FAIL_CLOSED, f"cannot verify protected HALT: {exc}")
+            except Exception as exc:
+                add(HaltSource.FAIL_CLOSED, f"cannot verify protected HALT: {exc}")
             if sources:
                 self._latch("; ".join(details))
                 return SafetyStatus(True, sources, "; ".join(details))
@@ -414,6 +438,8 @@ class KillSwitch:
         try:
             current = self._current_binding()
             current.require_daemon()
+            with current.store():
+                pass
             with current.anchor() as directory:
                 blocked = binding.verified_flag(directory, "RESTART_BLOCK")
         except Exception as exc:

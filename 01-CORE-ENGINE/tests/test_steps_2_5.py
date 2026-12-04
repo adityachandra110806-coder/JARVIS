@@ -55,11 +55,12 @@ def test_works_with_no_network_or_llm(tmp):
         assert forbidden not in src, f"kill switch must not depend on {forbidden}"
 
 
-def test_daemon_loop_performs_zero_actions_when_halted(tmp):
+def test_daemon_loop_performs_zero_actions_when_halted(tmp, monkeypatch):
     """The document's acceptance test, executed."""
-    halt = os.path.join(tmp, "HALT")
-    ks = KillSwitch(os.path.join(tmp, "s.db"), halt)
-    open(halt, "w").close()
+    db, halt = setup_enrollment(Path(tmp) / "data/s.db", Path(tmp) / "halt/HALT", monkeypatch)
+    ks = KillSwitch(db, halt)
+    assert ks.permits_new_work()
+    halt.touch()
 
     actions = []
 
@@ -74,11 +75,12 @@ def test_daemon_loop_performs_zero_actions_when_halted(tmp):
     assert actions == [], "a halted daemon performed autonomous actions"
 
 
-def test_dispatch_gate_raises_not_returns(tmp):
+def test_dispatch_gate_raises_not_returns(tmp, monkeypatch):
     """A gate that returns False can be ignored by a caller that forgets to check."""
-    halt = os.path.join(tmp, "HALT")
-    ks = KillSwitch(os.path.join(tmp, "s.db"), halt)
-    open(halt, "w").close()
+    db, halt = setup_enrollment(Path(tmp) / "data/s.db", Path(tmp) / "halt/HALT", monkeypatch)
+    ks = KillSwitch(db, halt)
+    ks.assert_running()
+    halt.touch()
     with pytest.raises(SystemHalted):
         ks.assert_running("task dispatch")
 

@@ -22,6 +22,7 @@ from core.audit_log import AuditLog
 from core.autonomy import AutonomyDial, AutonomyLevel
 from core.recovery_authorization import BlastRadius, RecoveryAuthorizer
 from core.safety import KillSwitch
+from core.safety_binding import SIDECARS
 from security.protected_state_registry import (
     audit_checkpoint_paths,
     resolve_runtime_protected_paths,
@@ -66,10 +67,11 @@ class Runtime:
         self.halt_file = self.kill_switch.halt_file
         protected_safety = safety_protected_paths(self.kill_switch.bound_paths)
         if safety_db:
-            protected_safety.extend(safety_db + suffix for suffix in ("", "-wal", "-shm", "-journal"))
+            protected_safety.extend(safety_db + suffix for suffix in ("", ".witness", *SIDECARS))
         if halt_override:
             protected_safety.append(halt_override)
-        for path in (autonomy_db, audit_db, *audit_checkpoint_paths(audit_db)):
+        store_paths = [path + suffix for path in (autonomy_db, audit_db) for suffix in ("", *SIDECARS)]
+        for path in (*store_paths, *audit_checkpoint_paths(audit_db)):
             for target in protected_safety:
                 if _same_path(path, target):
                     raise ValueError(f"runtime store overlaps safety state: {path}")
@@ -105,12 +107,12 @@ class Runtime:
     # ------------------------------------------------------------- preflight
 
     def preflight(self) -> Dict[str, Any]:
+        status = self.kill_switch.status()
+        binding = self.kill_switch.binding_report()
         ks = self.kill_switch.enforcement_report()
         sg = self.scope_guard.enforcement_report()
         chain = self.audit.verify_chain()
         level = self.autonomy.current()
-        status = self.kill_switch.status()
-        binding = self.kill_switch.binding_report()
         real_app = os.path.realpath(self.app)
         real_workspace = os.path.realpath(self.workspace)
         try:
@@ -143,6 +145,8 @@ class Runtime:
             blockers.append(f"executable configuration: {executable_reason}")
         if status.halted:
             blockers.append(f"kill switch halted: {status.detail}")
+        if not binding["verified"]:
+            blockers.append(f"safety binding or restart block unverified: {binding['detail']}")
         if not checks["kill_switch_os_enforced"]:
             blockers.append(f"kill switch is advisory: {ks['verdict']}")
         if not checks["scope_guard_os_enforced"]:

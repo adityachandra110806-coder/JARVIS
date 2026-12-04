@@ -15,6 +15,7 @@ from uuid import uuid4
 
 ANCHOR = Path("/etc/jarvis")
 MANIFEST = "safety-manifest.json"
+HALT = "HALT"
 SIDECARS = ("-wal", "-shm", "-journal")
 ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 MAX_EPOCH = (1 << 63) - 1
@@ -96,18 +97,23 @@ class Directory:
 
     def checked_open(self, name, *, uid, gid, mode):
         expected = self.stat(name)
-        if (not stat.S_ISREG(expected.st_mode) or expected.st_nlink != 1 or
-                (expected.st_uid, expected.st_gid, stat.S_IMODE(expected.st_mode)) !=
-                (uid, gid, mode)):
-            raise BindingError(f"unexpected owner, mode or alias: {self.path / name}")
+        policy = (uid, gid, mode)
+        self.check_file(expected, name, policy)
         fd = self.open(name, os.O_RDONLY)
         try:
-            if identity(os.fstat(fd)) != identity(expected):
+            opened = os.fstat(fd)
+            self.check_file(opened, name, policy)
+            if identity(opened) != identity(expected):
                 raise BindingError(f"file replaced before open: {name}")
             return fd
         except BaseException:
             os.close(fd)
             raise
+
+    def check_file(self, info, name, policy):
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != policy):
+            raise BindingError(f"unexpected owner, mode or alias: {self.path / name}")
 
     def regular(self, name, **policy):
         fd = self.checked_open(name, **policy)
@@ -122,8 +128,16 @@ class Directory:
             raw = handle.read(limit + 1)
             if len(raw) > limit:
                 raise BindingError(f"oversized record: {name}")
-            if identity(self.stat(name)) != identity(expected):
-                raise BindingError(f"file replaced during read: {name}")
+            after = os.fstat(handle.fileno())
+            observed = self.stat(name)
+            fields = ("st_dev", "st_ino", "st_mode", "st_nlink", "st_uid", "st_gid",
+                      "st_size", "st_mtime_ns")
+            # Windows can expose creation time on the pathname and change time
+            # on the descriptor. Compare change timestamps on the same handle.
+            if (after.st_ctime_ns != expected.st_ctime_ns
+                    or any(getattr(info, field) != getattr(expected, field)
+                           for info in (after, observed) for field in fields)):
+                raise BindingError(f"file changed during read: {name}")
         self.verify()
         return raw
 
@@ -238,6 +252,9 @@ class SafetyBinding:
 
     def read_witness(self, directory):
         raw = directory.read(self.witness.name, 256, uid=self.uid, gid=self.gid, mode=0o640)
+        return self.parse_witness(raw)
+
+    def parse_witness(self, raw):
         record = read_record(raw, WITNESS_FIELDS)
         epoch = record["epoch"]
         if (type(record["protocol_version"]) is not int or record["protocol_version"] != 1
@@ -289,7 +306,7 @@ def load_binding():
             or record["mount_policy"] != "same-as-root"):
         raise BindingError("invalid manifest policy")
     db, witness, halt = (_absolute(record[key]) for key in ("db", "witness", "halt"))
-    if (witness != Path(f"{db}.witness") or halt != ANCHOR / "HALT"
+    if (witness != Path(f"{db}.witness") or halt != ANCHOR / HALT
             or db.parent == ANCHOR or ANCHOR in db.parents or db.parent == Path(db.anchor)):
         raise BindingError("manifest paths violate the safety layout")
     return SafetyBinding(ANCHOR / MANIFEST, db, witness, halt, installation_id,

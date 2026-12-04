@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from dataclasses import dataclass
 from typing import Iterable, List, Sequence
 
@@ -166,11 +167,12 @@ class ScopeGuard:
         """
         candidate = path_containment.resolve(path, self.repo_root)
         candidate_cmp = path_containment.comparable(candidate)
+        lexical_cmp = path_containment.comparable(os.path.abspath(os.path.join(self.repo_root, path)))
 
         if (
             candidate_cmp in self._forbidden_absolute_real_cmp
-            or path_containment.comparable(os.path.abspath(os.path.join(self.repo_root, path)))
-            in self._safety_lexical
+            or any(path_containment.is_within(protected, lexical_cmp)
+                   for protected in self._safety_lexical)
             or any(path_containment.is_within(protected, candidate_cmp)
                    for protected in self._safety_lexical | self._safety_resolved)
         ):
@@ -306,7 +308,8 @@ class ScopeGuard:
                 if os.access(target, os.W_OK):
                     unprotected.append(target)
             parent = os.path.dirname(target)
-            if os.path.isdir(parent) and os.access(parent, os.W_OK):
+            if (path_containment.comparable(target) not in self._safety_resolved
+                    and os.path.isdir(parent) and os.access(parent, os.W_OK)):
                 unprotected.append(f"{parent}/ (parent writable — file can be replaced)")
         for target in sorted(self._safety_paths):
             if path_containment.comparable(target) != path_containment.comparable(
@@ -315,7 +318,9 @@ class ScopeGuard:
             parent = os.path.dirname(target)
             while parent:
                 try:
-                    if not os.path.isdir(parent) or os.path.islink(parent):
+                    info = os.stat(parent, follow_symlinks=False)
+                    if (not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0)
+                            & stat.FILE_ATTRIBUTE_REPARSE_POINT):
                         unprotected.append(f"{parent}/ (unverified safety parent)")
                     elif os.access(parent, os.W_OK):
                         unprotected.append(f"{parent}/ (writable safety parent)")

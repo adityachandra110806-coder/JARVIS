@@ -21,7 +21,12 @@ G5 leaves the unit name and real daemon shutdown hook unresolved.
   at 0660. The witness is daemon-owned at 0640. The daemon creates SQLite
   sidecars under its UID and primary group at 0660. The store directory
   itself must have protected ancestors. These choices require VM proof
-  with the actual DAC, ACLs, capabilities, VFS and SQLite build.
+  with the actual DAC, ACLs, capabilities, VFS and SQLite build. Linux
+  `/proc/self/fd` corroborates the DB and WAL sidecar identities. The
+  Python SQLite API does not expose the connection's own descriptors,
+  so the pathname-open boundary remains an enforcement proof gate.
+  Runtime refuses a WAL without its SHM file. Offline maintenance
+  can fold that combination on the working copy.
 - The service marker is `/srv/jarvis/data/jarvis-clean-exit` and the root
   record is `/var/lib/jarvis-interlock/last-invocation`, mode 0600 in a
   root:root 0700 directory. The design uses a separate marker directory

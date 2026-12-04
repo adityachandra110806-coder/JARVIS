@@ -107,14 +107,17 @@ def inventory(current):
 def fold_backup(current, entries, backup, work):
     """Archive the original set and replay the WAL on a distinct working copy."""
     files = {f"{current.db.name}{suffix}" for suffix in ("", "-wal")}
-    with current.store() as directory:
+    with (current.store() as directory,
+          binding.pin_directory(backup, private=True) as archive,
+          binding.pin_directory(work, private=True) as working):
         for name, entry in entries.items():
             with os.fdopen(directory.open(name, os.O_RDONLY), "rb") as source:
                 if binding.identity(os.fstat(source.fileno())) != entry[4:6]:
                     raise binding.BindingError("source replaced during backup")
-                for target in (backup, work) if name in files else (backup,):
+                for target in (archive, working) if name in files else (archive,):
                     source.seek(0)
-                    with (target / name).open("xb+") as destination:
+                    fd = target.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL)
+                    with os.fdopen(fd, "w+b") as destination:
                         while chunk := source.read(1024 * 1024):
                             destination.write(chunk)
                         destination.flush()
@@ -122,9 +125,8 @@ def fold_backup(current, entries, backup, work):
                         destination.seek(0)
                         if _digest(destination) != entry[-1]:
                             raise binding.BindingError("backup hash mismatch")
-    for target in (backup, work):
-        with binding.pin_directory(target, private=True) as directory:
-            directory.sync()
+        archive.sync()
+        working.sync()
     folded = work / current.db.name
     with closing(sqlite3.connect(f"{folded.as_uri()}?mode=rw", uri=True)) as connection:
         if connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] != 0:
@@ -157,11 +159,22 @@ def _legacy_rows(connection):
     return rows
 
 
-def classify(current, entries, folded=None, *, custody_confirmed=False, prior_install=True):
+def classify(current, entries, folded=None, *, backup=None, custody_confirmed=False,
+             prior_install=True):
     """Classify from offline evidence. The default for absent evidence is X."""
     db, witness = current.db.name, current.witness.name
     if not entries:
-        return ("N", None) if custody_confirmed and not prior_install else ("X", None)
+        if custody_confirmed is not True or prior_install is not False:
+            return "X", None
+        try:
+            with current.anchor() as directory:
+                if binding.verified_flag(directory, "INSTALLED"):
+                    return "X", None
+            if inventory(current):
+                return "X", None
+        except (OSError, binding.BindingError):
+            return "X", None
+        return "N", None
     if (db not in entries or f"{db}-journal" in entries
             or (f"{db}-shm" in entries and f"{db}-wal" not in entries)
             or any(entries[name][4] != entries[db][4] for name in entries)
@@ -174,8 +187,13 @@ def classify(current, entries, folded=None, *, custody_confirmed=False, prior_in
             if conn.execute("PRAGMA user_version").fetchall() == [(0,)] and witness not in entries:
                 return "L0", _legacy_rows(conn)
             snapshot = safety._snapshot(conn, current)
-        with current.store() as directory:
-            record = current.read_witness(directory)
+        if backup is None or witness not in entries:
+            return "X", None
+        with binding.pin_directory(backup, private=True) as archive:
+            raw = archive.read(witness, 256, uid=0, gid=0, mode=0o600)
+        if hashlib.sha256(raw).hexdigest() != entries[witness][-1]:
+            return "X", None
+        record = current.parse_witness(raw)
         if snapshot[0] == record["epoch"] and snapshot[1] == "ACTIVE":
             return "V1", snapshot
     except (OSError, sqlite3.Error, ValueError, binding.BindingError):
@@ -232,6 +250,12 @@ def _one(cursor):
 
 def _transition(conn, current, operation, *, expected=None, epoch=1):
     """Apply one reviewed transaction. Caller controls HP gates and durability."""
+    if conn.execute("PRAGMA journal_mode").fetchone() != ("wal",):
+        raise binding.BindingError("maintenance requires WAL mode")
+    if type(epoch) is not int or not 0 < epoch <= binding.MAX_EPOCH:
+        raise binding.BindingError("invalid maintenance epoch")
+    if operation in ("P1", "M1") and epoch != 1:
+        raise binding.BindingError("initial enrollment requires epoch 1")
     conn.execute("PRAGMA synchronous=FULL")
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -263,6 +287,10 @@ def _transition(conn, current, operation, *, expected=None, epoch=1):
             if operation == "C1" and phase == "ACTIVE" and old_epoch < binding.MAX_EPOCH:
                 if epoch != old_epoch + 1:
                     raise binding.BindingError("clear epoch must increment exactly once")
+                with current.store() as directory:
+                    witness = current.read_witness(directory)
+                if witness["epoch"] != old_epoch:
+                    raise binding.BindingError("clear requires a matching enrolled pair")
                 _one(conn.execute(
                     "UPDATE safety_enrollment SET epoch=?, phase='PENDING' WHERE singleton=1 "
                     "AND epoch=? AND phase='ACTIVE'", (epoch, old_epoch),
@@ -282,8 +310,8 @@ def _transition(conn, current, operation, *, expected=None, epoch=1):
             else:
                 raise binding.BindingError("invalid maintenance transition")
             _one(conn.execute("UPDATE safety_state SET value=?, updated_at=?, "
-                              "updated_by='HP-maintenance' WHERE key='KILL_SWITCH'",
-                              (target[1], time.time())))
+                              "updated_by='HP-maintenance' WHERE key='KILL_SWITCH' AND value=?",
+                              (target[1], time.time(), value)))
             desired = (epoch, *target)
         if safety._snapshot(conn, current) != desired:
             raise binding.BindingError("maintenance transaction read-back disagrees")

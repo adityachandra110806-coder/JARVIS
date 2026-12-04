@@ -32,15 +32,10 @@ class TestDirectory(binding.Directory):
     def open(self, name, flags, mode=0o600):
         return os.open(self.path / name, flags | getattr(os, "O_BINARY", 0), mode)
 
-    def checked_open(self, name, **policy):
-        info = self.stat(name)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+    def check_file(self, info, name, policy):
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise binding.BindingError("test path is not a unique regular file")
-        fd = self.open(name, os.O_RDONLY)
-        if binding.identity(info) != binding.identity(os.fstat(fd)):
-            os.close(fd)
-            raise binding.BindingError("test file replaced")
-        return fd
 
     def replace(self, source, target):
         os.replace(self.path / source, self.path / target)
@@ -60,7 +55,8 @@ class TestDirectory(binding.Directory):
 def test_pin(path, **policy):
     for parent in (*reversed(path.parents), path):
         info = os.stat(parent, follow_symlinks=False)
-        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+        if (not stat.S_ISDIR(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise binding.BindingError("test path contains a directory alias")
     directory = TestDirectory(path)
     yield directory

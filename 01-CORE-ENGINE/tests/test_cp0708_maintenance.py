@@ -162,8 +162,56 @@ def test_wal_only_trip_is_folded_and_original_files_preserved(tmp_path, monkeypa
         )
 
 
-def test_missing_state_requires_corroborated_custody(maintenance, enrolled):
+def test_missing_state_requires_corroborated_custody(maintenance, tmp_path, monkeypatch):
+    setup_enrollment(tmp_path / "data/s.db", tmp_path / "anchor/HALT", monkeypatch, create=False)
     current = binding.load_binding()
     assert maintenance["classify"](current, {}) == ("X", None)
     assert maintenance["classify"](current, {}, custody_confirmed=True) == ("X", None)
     assert maintenance["classify"](current, {}, custody_confirmed=True, prior_install=False) == ("N", None)
+    (current.manifest.parent / "INSTALLED").touch()
+    assert maintenance["classify"](current, {}, custody_confirmed=True, prior_install=False) == ("X", None)
+
+
+def test_classification_reads_archived_witness(enrolled, tmp_path, maintenance):
+    db, _ = enrolled
+    current = binding.load_binding()
+    backup, work = tmp_path / "backup", tmp_path / "work"
+    backup.mkdir()
+    work.mkdir()
+    entries = maintenance["inventory"](current)
+    folded = maintenance["fold_backup"](current, entries, backup, work)
+    current.witness.unlink()
+    assert maintenance["classify"](current, entries, folded, backup=backup) == (
+        "V1", (1, "ACTIVE", "ARMED"),
+    )
+    assert maintenance["inventory"](current) != entries
+
+
+@pytest.mark.parametrize("operation", ["P1", "C1"])
+def test_maintenance_boundaries_keep_fresh_process_halted(tmp_path, monkeypatch, maintenance, operation):
+    db, halt = setup_enrollment(tmp_path / "data/s.db", tmp_path / "anchor/HALT", monkeypatch,
+                                create=operation == "C1")
+    current = binding.load_binding()
+    halt.touch()
+    block = halt.with_name("RESTART_BLOCK")
+    block.touch()
+    epoch = 1 if operation == "P1" else 2
+
+    def transition(stage):
+        with closing(sqlite3.connect(db, isolation_level=None)) as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
+            return maintenance["_transition"](connection, current, stage, epoch=epoch)
+
+    assert transition(operation) == (epoch, "PENDING", "TRIPPED")
+    assert _fresh(db, halt) == 78
+    with pytest.raises((FileNotFoundError, binding.BindingError)):
+        transition("ACTIVE")
+    maintenance["stage_armed_witness"](current, epoch)
+    assert _fresh(db, halt) == 78
+    assert transition("ACTIVE") == (epoch, "ACTIVE", "ARMED")
+    assert _fresh(db, halt) == 78
+
+    # Synthetic operator release. The service block alone is not an admission source.
+    halt.unlink()
+    assert block.exists()
+    assert _fresh(db, halt) == 0
