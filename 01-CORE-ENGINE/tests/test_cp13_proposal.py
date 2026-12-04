@@ -78,6 +78,8 @@ def test_no_go_descriptor_preflight_cli_exit_two_no_child(monkeypatch, capsys):
     from core.autonomy import AutonomyLevel
     rt = object.__new__(Runtime)
     rt.kill_switch = SimpleNamespace(
+        binding_report=lambda: {"verified": True, "restart_block": "ABSENT",
+                                "service_enforcement": "UNVERIFIED"},
         enforcement_report=lambda: {"os_enforced": True},
         status=lambda: SimpleNamespace(halted=False, detail=""))
     rt.scope_guard = SimpleNamespace(enforcement_report=lambda: {"os_enforced": True})

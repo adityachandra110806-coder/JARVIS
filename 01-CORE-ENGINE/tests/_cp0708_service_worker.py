@@ -4,8 +4,9 @@ import os
 import sqlite3
 import stat
 import sys
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
+from runpy import run_path
 from unittest.mock import patch
 
 from core import safety, safety_binding as binding
@@ -94,6 +95,58 @@ def setup_enrollment(db, halt, monkeypatch, *, create=True):
             1, INSTALLATION_ID, 1, "ARMED",
         )))))
     return db, halt
+
+
+def enroll_disposable(db, halt, *, binding_module=binding, safety_module=safety):
+    """Run the draft enrollment primitives with synthetic flags in disposable state."""
+    helper = Path(__file__).resolve().parents[1] / "deploy/cp0708/jarvis-safety-maintenance"
+    maintenance = run_path(str(helper))
+    maintenance["manifest_bytes"].__globals__.update(binding=binding_module, safety=safety_module)
+
+    block = halt.with_name("RESTART_BLOCK")
+    with halt.open("xb"), block.open("xb"):
+        pass
+    with halt.with_name(binding_module.MANIFEST).open("xb") as manifest:
+        manifest.write(maintenance["manifest_bytes"](db, 1000, 1000))
+    current = binding_module.load_binding()
+    if current.db != db or current.halt != halt or not current.halt_present():
+        raise binding_module.BindingError("unexpected disposable enrollment binding")
+
+    with closing(sqlite3.connect(db, isolation_level=None)) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
+        maintenance["_transition"](connection, current, "P1")
+    maintenance["stage_armed_witness"](current, 1)
+    with closing(sqlite3.connect(db, isolation_level=None)) as connection:
+        maintenance["_transition"](connection, current, "ACTIVE")
+    if safety_module._read_db(current) != (1, "ACTIVE", safety_module.ARMED):
+        raise binding_module.BindingError("disposable enrollment DB read-back failed")
+    with current.store() as directory:
+        witness = current.read_witness(directory)
+    if witness["epoch"] != 1 or witness["state"] != safety_module.ARMED:
+        raise binding_module.BindingError("disposable enrollment witness read-back failed")
+
+    halt.unlink()
+    block.unlink()
+
+
+def disposable_pin(db, halt, error):
+    """Limit emulated directory operations to the fixture's two safety directories."""
+    @contextmanager
+    def pin(path, **policy):
+        if path not in (halt.parent, db.parent):
+            raise error("path is outside the disposable safety layout")
+        with test_pin(path, **policy) as directory:
+            yield directory
+
+    return pin
+
+
+def enroll_runtime(db, halt, monkeypatch):
+    """Enroll once before any fixture constructs a runtime."""
+    halt.parent.mkdir(parents=True, exist_ok=True)
+    emulate(halt.parent, monkeypatch)
+    monkeypatch.setattr(binding, "pin_directory", disposable_pin(db, halt, binding.BindingError))
+    enroll_disposable(db, halt)
 
 
 def main():
