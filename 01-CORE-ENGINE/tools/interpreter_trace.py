@@ -18,7 +18,15 @@ evidence, not proof, and `main()` says so in its output.
     python -m tools.interpreter_trace /path/to/jarvis-repo
     python -m tools.interpreter_trace /path/to/repo --json > trace.json
 
-Exit codes:  0 = no CRITICAL findings   1 = CRITICAL findings   2 = usage error
+Exit codes (for files selected by the repository walk):
+  0 = complete scan with no CRITICAL findings, or --help
+  1 = at least one CRITICAL finding, even if the scan is incomplete
+  2 = usage error (including an invalid root)
+  3 = incomplete scan with no CRITICAL findings
+A scan is incomplete if a selected file could not be read, decoded, or parsed.
+The report includes all findings and an INCOMPLETE SCAN summary for any
+incomplete scan. With --json, the summary goes to stderr and the findings
+array stays on stdout. Text mode prints both to stdout.
 
 WHAT IT MISSES (stated so a clean report is not over-read):
   * dynamic dispatch: getattr(mod, name)(...) where name is computed
@@ -495,13 +503,17 @@ class FunctionTracer(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+_UNPARSED_PREFIX = "unparsed: "
+
+
 def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, int]]]]:
     try:
-        with open(path, "r", encoding="utf-8") as source:
+        with open(path, "r", encoding="utf-8-sig") as source:
             src = source.read()
         tree = ast.parse(src, filename=path)
     except (SyntaxError, UnicodeDecodeError, OSError) as exc:
-        return ([Finding(Severity.INFO.value, path, 0, "-", "-", f"unparsed: {exc}", "-", "")], {})
+        failure = Finding(Severity.INFO.value, path, 0, "-", "-", f"{_UNPARSED_PREFIX}{exc}", "-", "")
+        return [failure], {}
 
     lines = src.splitlines()
     findings: List[Finding] = []
@@ -621,7 +633,14 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description="Trace model-controlled data to interpreter sinks.")
+    p = argparse.ArgumentParser(
+        description="Trace model-controlled data to interpreter sinks.",
+        epilog="Exit codes: 0 complete scan with no CRITICAL findings or --help, "
+               "1 at least one CRITICAL finding even if the scan is incomplete, "
+               "2 usage error (including an invalid root), "
+               "3 incomplete scan with no CRITICAL findings. A scan is incomplete "
+               "if a selected file could not be read, decoded, or parsed.",
+    )
     p.add_argument("root", help="repository root to scan")
     p.add_argument("--json", action="store_true", help="emit JSON")
     p.add_argument("--include-tests", action="store_true")
@@ -634,6 +653,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     findings = scan_repo(a.root, skip_tests=not a.include_tests)
     critical = [f for f in findings if f.severity == Severity.CRITICAL.value]
     high = [f for f in findings if f.severity == Severity.HIGH.value]
+    unparsed_count = sum(
+        f.severity == Severity.INFO.value and f.note.startswith(_UNPARSED_PREFIX)
+        for f in findings
+    )
 
     if a.json:
         print(json.dumps([asdict(f) for f in findings], indent=2))
@@ -653,11 +676,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         if critical:
             print("\nSTOP. The ordering document is explicit: if an unconstrained")
             print("interpreter path exists, halt the rest of the remediation and fix it.")
-        else:
+        elif not unparsed_count:
             print("\nNo CRITICAL findings. This is EVIDENCE, NOT PROOF: the tracer")
             print("cannot follow dynamic dispatch, taint through self attributes, or")
             print("values resolved from config at runtime. Read the executor by hand.")
-    return 1 if critical else 0
+    if unparsed_count:
+        print(f"INCOMPLETE SCAN: could not read, decode, or parse {unparsed_count} Python file(s).",
+              file=sys.stderr if a.json else sys.stdout)
+    if critical:
+        return 1
+    return 3 if unparsed_count else 0
 
 
 if __name__ == "__main__":

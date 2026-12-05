@@ -4,7 +4,8 @@ propagation, yaml import verification, main() exit contract, sink matching
 boundaries), plus xfail(strict=True) pins for taint paths that SHOULD be
 reported and are not (was FINDING-CANDIDATE A3-FC-3, now linked in the
 register to F-011 and F-070; the BOM case is F-110). The 'test_'-substring
-case was a strict xfail until F-127's fix and is now an ordinary regression test.
+case was a strict xfail until F-127's fix and the BOM case until F-110's fix;
+both are now ordinary regression tests.
 
 PROPOSAL tests: new file only; no product code changed. Same fixture style as
 tests/test_steps_2_5.py (real files in a temp dir, scanned by the real tool).
@@ -481,9 +482,10 @@ def test_production_file_with_test_substring_is_scanned(tmp_path, name):
             for f in scan_repo(str(tmp_path))] == [(name, "os.system", Severity.CRITICAL.value)]
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "F-110 (registered, OPEN): a UTF-8 BOM makes scan_file return only INFO "
-    "'unparsed', so the sink in the file is never analysed"))
+# F-110 regression (fixed by this PR, fix/f110-bom-and-incomplete-scan-exit): this
+# was xfail(strict=True) while a UTF-8 BOM made scan_file return only INFO
+# 'unparsed', so the sink in the file was never analysed. It now passes and must
+# keep passing.
 def test_bom_prefixed_file_is_still_analysed(tmp_path):
     p = _write(tmp_path, "bom.py", "import os\ndef r(command):\n    os.system(command)\n",
                encoding="utf-8-sig")
