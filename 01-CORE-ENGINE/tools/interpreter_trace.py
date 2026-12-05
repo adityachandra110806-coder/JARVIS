@@ -41,6 +41,18 @@ WHAT IT MISSES (stated so a clean report is not over-read):
     are unsupported. Only plain/annotated assignments and with bindings update
     path/handle facts; other rebinding forms are not modeled. Visible shadowing
     of open disables recognition. Facts conservatively persist after safe overwrites.
+  * import aliases (`import subprocess as sp`, `from os import system`) are
+    resolved from absolute imports anywhere in the file, without scope or
+    rebinding analysis (over-reports a shadowed alias; relative imports and
+    re-exports through other modules are not resolved).
+  * taint propagates through assignment, augmented assignment, for/async-for
+    targets, comprehension targets (scoped) and walrus; loop-carried taint is
+    not iterated to a fixpoint, and taint is never removed by reassignment.
+    Attribute/subscript targets (`for self.x in ...`, `d[k] += ...`) taint every
+    name in the target, including the base object (over-reports, never under).
+  * shell= is CRITICAL only for a truthy CONSTANT; shell=<variable> is not
+    resolved. Receiver taint counts only for path methods (open, unlink,
+    write_text, write_bytes).
   * YAML exemptions require unambiguous module-scope PyYAML imports; visible
     rebinding anywhere in the file fails closed, even in unrelated scopes.
     Custom safe subclasses, factories, and runtime mutations are not resolved.
@@ -119,11 +131,33 @@ SINKS: Sequence[Tuple[str, Severity, str]] = (
     ("os.execv",               Severity.CRITICAL, "process replacement"),
     ("os.execve",              Severity.CRITICAL, "process replacement"),
     ("os.spawnv",              Severity.CRITICAL, "process spawn"),
+    ("os.execl",               Severity.CRITICAL, "process replacement"),
+    ("os.execle",              Severity.CRITICAL, "process replacement"),
+    ("os.execlp",              Severity.CRITICAL, "process replacement (PATH lookup)"),
+    ("os.execlpe",             Severity.CRITICAL, "process replacement (PATH lookup)"),
+    ("os.execvp",              Severity.CRITICAL, "process replacement (PATH lookup)"),
+    ("os.execvpe",             Severity.CRITICAL, "process replacement (PATH lookup)"),
+    ("os.spawnl",              Severity.CRITICAL, "process spawn"),
+    ("os.spawnle",             Severity.CRITICAL, "process spawn"),
+    ("os.spawnlp",             Severity.CRITICAL, "process spawn (PATH lookup)"),
+    ("os.spawnlpe",            Severity.CRITICAL, "process spawn (PATH lookup)"),
+    ("os.spawnve",             Severity.CRITICAL, "process spawn"),
+    ("os.spawnvp",             Severity.CRITICAL, "process spawn (PATH lookup)"),
+    ("os.spawnvpe",            Severity.CRITICAL, "process spawn (PATH lookup)"),
+    ("os.posix_spawn",         Severity.CRITICAL, "process spawn"),
+    ("os.posix_spawnp",        Severity.CRITICAL, "process spawn (PATH lookup)"),
+    ("os.startfile",           Severity.CRITICAL, "shell-associated launch (Windows)"),
+    ("subprocess.getoutput",   Severity.CRITICAL, "shell execution (always shell=True)"),
+    ("subprocess.getstatusoutput", Severity.CRITICAL, "shell execution (always shell=True)"),
     ("subprocess.run",         Severity.HIGH,     "subprocess (CRITICAL if shell=True)"),
     ("subprocess.Popen",       Severity.HIGH,     "subprocess (CRITICAL if shell=True)"),
     ("subprocess.call",        Severity.HIGH,     "subprocess (CRITICAL if shell=True)"),
     ("subprocess.check_call",  Severity.HIGH,     "subprocess (CRITICAL if shell=True)"),
     ("subprocess.check_output", Severity.HIGH,    "subprocess (CRITICAL if shell=True)"),
+    ("asyncio.create_subprocess_shell", Severity.CRITICAL, "asyncio shell execution"),
+    ("asyncio.create_subprocess_exec",  Severity.HIGH,     "asyncio subprocess"),
+    ("subprocess_shell",       Severity.CRITICAL, "event-loop shell execution"),
+    ("subprocess_exec",        Severity.HIGH,     "event-loop subprocess"),
     ("eval",                   Severity.CRITICAL, "python evaluation"),
     ("exec",                   Severity.CRITICAL, "python execution"),
     ("compile",                Severity.CRITICAL, "python compilation"),
@@ -132,6 +166,9 @@ SINKS: Sequence[Tuple[str, Severity, str]] = (
     ("pickle.loads",           Severity.CRITICAL, "deserialization RCE"),
     ("pickle.load",            Severity.CRITICAL, "deserialization RCE"),
     ("yaml.load",              Severity.CRITICAL, "yaml.load without SafeLoader is RCE"),
+    ("yaml.load_all",          Severity.CRITICAL, "yaml.load_all without SafeLoader is RCE"),
+    ("yaml.unsafe_load",       Severity.CRITICAL, "yaml.unsafe_load is RCE"),
+    ("yaml.unsafe_load_all",   Severity.CRITICAL, "yaml.unsafe_load_all is RCE"),
     ("marshal.loads",          Severity.CRITICAL, "deserialization"),
     ("open",                   Severity.HIGH,     "arbitrary file access"),
     ("shutil.rmtree",          Severity.HIGH,     "recursive delete"),
@@ -214,6 +251,54 @@ def _match_sink(dotted: str) -> Optional[Tuple[str, Severity, str]]:
     return None
 
 
+# Methods on a model-controlled container that hand back its contents. Same
+# semantics as a subscript: what comes out was chosen by the model.
+CONTAINER_ACCESSORS: Set[str] = {"get", "pop", "setdefault", "values", "items"}
+
+# Path-object methods whose RECEIVER is the path being acted on, so taint in
+# the receiver (Path(payload["p"]).open("w")) matters as much as an argument.
+# Deliberately narrow: generic receiver taint on e.g. compile()/execute()
+# would report every method call on a tainted object.
+RECEIVER_TAINT_SINKS: Set[str] = {"open", "unlink", "write_text", "write_bytes"}
+
+
+def _import_aliases(tree: ast.AST) -> Dict[str, Set[str]]:
+    """Local name -> possible absolute dotted origins, from absolute imports.
+
+    `import subprocess as sp` -> {"sp": {"subprocess"}};
+    `from os import system`   -> {"system": {"os.system"}};
+    `import os.path`          -> {"os": {"os"}} (identity; marks an imported name).
+    Used only to ADD candidate spellings for sink matching (detection widens,
+    never narrows): a name bound by several imports keeps every origin, and
+    local rebinding is not modeled, so a shadowed alias can over-report.
+    Relative imports (level > 0) are project modules and are not resolved.
+    """
+    aliases: Dict[str, Set[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    aliases.setdefault(alias.asname, set()).add(alias.name)
+                else:
+                    head = alias.name.split(".")[0]
+                    aliases.setdefault(head, set()).add(head)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for alias in node.names:
+                if alias.name != "*":
+                    aliases.setdefault(alias.asname or alias.name, set()).add(
+                        f"{node.module}.{alias.name}")
+    return aliases
+
+
+def _shell_truthy(node: ast.AST) -> bool:
+    """shell=<constant> that subprocess would treat as true (True, 1, "x")."""
+    return isinstance(node, ast.Constant) and bool(node.value)
+
+
+def _write_capable_mode(mode: str) -> bool:
+    return any(ch in mode for ch in "wax+")
+
+
 def _verified_imports(tree: ast.AST) -> Dict[str, str]:
     """Only unique module-level imports with no visible conflicting binding."""
     candidates = {}
@@ -266,13 +351,15 @@ class FunctionTracer(ast.NodeVisitor):
     """Intra-function taint propagation for one function body."""
 
     def __init__(self, path: str, func: ast.AST, source_lines: List[str], qualname: str,
-                 verified_imports: Optional[Dict[str, str]] = None, builtin_open: bool = True):
+                 verified_imports: Optional[Dict[str, str]] = None, builtin_open: bool = True,
+                 import_aliases: Optional[Dict[str, Set[str]]] = None):
         self.path = path
         self.func = func
         self.lines = source_lines
         self.qualname = qualname
         self.tainted: Dict[str, str] = {}   # name -> why
         self.verified_imports = verified_imports or {}
+        self.import_aliases = import_aliases or {}
         self.builtin_open = builtin_open
         self.file_handles: Dict[str, Tuple[object, str]] = {}
         self.path_values: Dict[str, object] = {}
@@ -309,13 +396,14 @@ class FunctionTracer(ast.NodeVisitor):
                     return f"{base}[{key!r}]" if key else f"{base}[...]"
             if isinstance(sub, ast.Call):
                 callee = _dotted(sub.func)
-                if callee.endswith(".get"):
+                method = callee.rsplit(".", 1)[-1] if "." in callee else ""
+                if method in CONTAINER_ACCESSORS:
                     base = callee.rsplit(".", 1)[0].split(".")[0]
                     if base in TAINT_CONTAINERS or base in self.tainted:
                         key = ""
                         if sub.args and isinstance(sub.args[0], ast.Constant):
                             key = str(sub.args[0].value)
-                        return f"{base}.get({key!r})"
+                        return f"{base}.{method}({key!r})"
             if isinstance(sub, ast.Attribute):
                 base = _dotted(sub).split(".")[0]
                 if base in self.tainted:
@@ -417,6 +505,73 @@ class FunctionTracer(ast.NodeVisitor):
         self.generic_visit(node)
         self._bind_file(node.target, node.value)
 
+    def _taint_targets(self, target: ast.AST, why: str) -> None:
+        for sub in ast.walk(target):
+            if isinstance(sub, ast.Name):
+                self.tainted[sub.id] = why
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        # c += payload["x"]: the old value of c is kept, the new part is tainted.
+        why = self._taint_reason(node.value)
+        if why:
+            self._taint_targets(node.target, why)
+        self.generic_visit(node)
+
+    def visit_For(self, node: ast.For) -> None:
+        # Tainted before the body is visited; loop-carried taint created later
+        # in the body is not fed back into earlier statements (no fixpoint).
+        why = self._taint_reason(node.iter)
+        if why:
+            self._taint_targets(node.target, f"iteration over {why}")
+        self.generic_visit(node)
+
+    visit_AsyncFor = visit_For
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        why = self._taint_reason(node.value)
+        if why:
+            self._taint_targets(node.target, why)
+        self.generic_visit(node)
+
+    def _visit_comprehension(self, node: ast.AST, results: List[ast.AST]) -> None:
+        # Comprehension targets are scoped to the comprehension; only walrus
+        # targets inside it bind in the enclosing scope (PEP 572).
+        saved = self.tainted
+        self.tainted = saved.copy()
+        for gen in node.generators:
+            self.visit(gen.iter)
+            why = self._taint_reason(gen.iter)
+            if why:
+                self._taint_targets(gen.target, f"iteration over {why}")
+            for cond in gen.ifs:
+                self.visit(cond)
+        for expr in results:
+            self.visit(expr)
+        inner = self.tainted
+        self.tainted = saved
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.NamedExpr) and isinstance(sub.target, ast.Name):
+                if sub.target.id in inner:
+                    self.tainted[sub.target.id] = inner[sub.target.id]
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_comprehension(node, [node.elt])
+
+    visit_SetComp = visit_ListComp
+    visit_GeneratorExp = visit_ListComp
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_comprehension(node, [node.key, node.value])
+
+    def _resolved_sink(self, dotted: str) -> Optional[Tuple[str, Severity, str]]:
+        """Match the call target through import aliases first, then as written."""
+        head, _, rest = dotted.partition(".")
+        for origin in sorted(self.import_aliases.get(head, ())):
+            sink = _match_sink(f"{origin}.{rest}" if rest else origin)
+            if sink:
+                return sink
+        return _match_sink(dotted)
+
     def visit_Call(self, node: ast.Call) -> None:
         if (isinstance(node.func, ast.Attribute) and node.func.attr == "write"
                 and isinstance(node.func.value, ast.Name)
@@ -428,11 +583,11 @@ class FunctionTracer(ast.NodeVisitor):
                     f"written content from {why} via {node.func.value.id}.write"
                     f" at line {node.lineno} -> path {path}")
         dotted = _dotted(node.func)
-        sink = _match_sink(dotted)
+        sink = self._resolved_sink(dotted)
 
+        # Any constant subprocess would treat as true (True, 1, "yes").
         shell_true = any(
-            kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True
-            for kw in node.keywords
+            kw.arg == "shell" and _shell_truthy(kw.value) for kw in node.keywords
         )
 
         if sink:
@@ -442,22 +597,45 @@ class FunctionTracer(ast.NodeVisitor):
                 why = self._taint_reason(arg) or self._file_reason(arg)
                 if why:
                     break
+            # Path-object methods act on their receiver: Path(p).open("w").
+            # Method form = an attribute call whose receiver is not an
+            # imported name (io.open / os.open / gzip.open stay function form).
+            receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
+            method_form = receiver is not None and not (
+                isinstance(receiver, (ast.Name, ast.Attribute))
+                and _dotted(receiver).split(".")[0] in self.import_aliases
+            )
+            if not why and method_form and pattern in RECEIVER_TAINT_SINKS:
+                why = self._taint_reason(receiver)
+                if why:
+                    why = f"{why} (call receiver)"
 
-            # yaml.load with an explicit safe Loader is not a sink.
-            if pattern == "yaml.load" and any(
+            # yaml.load / load_all with an explicit safe Loader is not a sink.
+            if pattern in ("yaml.load", "yaml.load_all") and any(
                 kw.arg == "Loader" and self._safe_yaml_loader(kw.value) for kw in node.keywords
             ):
                 sink = None
             # open() in read mode is far less interesting than write mode.
+            # Write-capable = any of w / a / x / + in the mode (r+ writes too).
+            # Builtin open(file, mode); Path.open(mode) takes the mode first.
             elif pattern == "open":
-                default_mode = (len(node.args) < 2
-                                and not any(isinstance(arg, ast.Starred) for arg in node.args)
-                                and not any(kw.arg in ("mode", None) for kw in node.keywords))
-                if default_mode or (
-                    len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
-                    and "w" not in str(node.args[1].value)
-                    and "a" not in str(node.args[1].value)
-                ):
+                opaque = (any(isinstance(arg, ast.Starred) for arg in node.args)
+                          or any(kw.arg in ("mode", None) for kw in node.keywords))
+                if method_form:
+                    # Method-form .open: Path.open(mode, ...) puts the mode first,
+                    # while ZipFile/fsspec-style .open(name, mode) put it second.
+                    # HIGH when either of the first two positional arguments is a
+                    # literal write-capable mode; otherwise MEDIUM.
+                    is_read = not opaque and not any(
+                        isinstance(a, ast.Constant) and isinstance(a.value, str)
+                        and _write_capable_mode(a.value)
+                        for a in node.args[:2])
+                else:
+                    mode_arg = node.args[1] if len(node.args) >= 2 else None
+                    is_read = (len(node.args) < 2 and not opaque) or (
+                        isinstance(mode_arg, ast.Constant)
+                        and not _write_capable_mode(str(mode_arg.value)))
+                if is_read:
                     sev = Severity.MEDIUM
                     note = "file read with model-influenced path"
             # SQL built from a constant is fine; f-string or concat is not.
@@ -496,7 +674,9 @@ class FunctionTracer(ast.NodeVisitor):
 
 def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, int]]]]:
     try:
-        src = open(path, "r", encoding="utf-8").read()
+        # utf-8-sig: a leading BOM is stripped instead of failing the parse (F-110).
+        with open(path, "r", encoding="utf-8-sig") as fh:
+            src = fh.read()
         tree = ast.parse(src, filename=path)
     except (SyntaxError, UnicodeDecodeError, OSError) as exc:
         return ([Finding(Severity.INFO.value, path, 0, "-", "-", f"unparsed: {exc}", "-", "")], {})
@@ -505,6 +685,7 @@ def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, 
     findings: List[Finding] = []
     taint_calls: Dict[str, List[Tuple[str, str, int]]] = {}
     verified_imports = _verified_imports(tree)
+    import_aliases = _import_aliases(tree)
     builtin_open = not any(
         (isinstance(n, ast.Name) and n.id == "open" and isinstance(n.ctx, (ast.Store, ast.Del)))
         or (isinstance(n, ast.arg) and n.arg == "open")
@@ -515,7 +696,8 @@ def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, 
 
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            tracer = FunctionTracer(path, node, lines, node.name, verified_imports, builtin_open)
+            tracer = FunctionTracer(path, node, lines, node.name, verified_imports, builtin_open,
+                                    import_aliases)
             for stmt in node.body:
                 tracer.visit(stmt)
             findings.extend(tracer.findings)
@@ -539,7 +721,10 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
         for fn in filenames:
             if fn.endswith(".py"):
                 full = os.path.join(dirpath, fn)
-                if skip_tests and ("test_" in fn or os.sep + "tests" + os.sep in full):
+                # pytest's own default file patterns, not a substring match:
+                # attest_signing.py / latest_release.py are production code.
+                is_test_file = fn.startswith("test_") or fn.endswith("_test.py")
+                if skip_tests and (is_test_file or os.sep + "tests" + os.sep in full):
                     continue
                 py_files.append(full)
 
