@@ -410,7 +410,7 @@ automatic export, and pass command arguments using `"$@"`. Never parse it with
 
 **Variables I know from your Phase 4 report but am deliberately leaving unset:**
 `JARVIS_OLLAMA_MODEL`, `JARVIS_PLANNER_ENDPOINT`, `JARVIS_PLANNER_MODEL`. Those
-belong to Stage 14.
+belong to Stage 14. See the F-032 note in Stage 14: this repository does not read these variables.
 
 **Check your own repo** for any other `os.environ` reads I have not seen:
 
@@ -1429,6 +1429,8 @@ future instructions do not authorize installation or activation now.
 curl -fsSL https://ollama.com/install.sh | sh
 ollama pull llama3.1:8b
 ```
+
+**F-032:** This repository does not read `JARVIS_PLANNER_PROVIDER`, `JARVIS_PLANNER_ENDPOINT`, `JARVIS_PLANNER_MODEL`, or `JARVIS_OLLAMA_MODEL`. These settings belong to the separate Phase 4 build.
 
 Then set `JARVIS_PLANNER_PROVIDER=ollama` and `JARVIS_OLLAMA_MODEL=llama3.1:8b`.
 
