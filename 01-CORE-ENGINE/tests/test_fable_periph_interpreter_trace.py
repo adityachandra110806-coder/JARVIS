@@ -3,7 +3,8 @@ for paths that had none (F-011 file-content tracking, one-hop indirect
 propagation, yaml import verification, main() exit contract, sink matching
 boundaries), plus xfail(strict=True) pins for taint paths that SHOULD be
 reported and are not (was FINDING-CANDIDATE A3-FC-3, now linked in the
-register to F-011 and F-070; the BOM case is F-110).
+register to F-011 and F-070; the BOM case is F-110). The 'test_'-substring
+case was a strict xfail until F-127's fix and is now an ordinary regression test.
 
 PROPOSAL tests: new file only; no product code changed. Same fixture style as
 tests/test_steps_2_5.py (real files in a temp dir, scanned by the real tool).
@@ -468,13 +469,16 @@ def test_write_capable_open_modes_stay_high(tmp_path, mode):
 
 
 @pytest.mark.parametrize("name", ["latest_release.py", "attest_signing.py", "contest_rules.py"])
-@pytest.mark.xfail(strict=True, reason=(
-    _FC3 + "scan_repo(skip_tests=True) skips any file whose NAME CONTAINS "
-    "'test_' (interpreter_trace.py:542), so production modules like "
-    "attest_signing.py are never scanned"))
+# F-127 regression (fixed by this PR, fix/f127-scanner-coverage-closure): this was
+# xfail(strict=True) while scan_repo(skip_tests=True) skipped any file whose name
+# merely contained 'test_', so production modules like attest_signing.py were never
+# scanned. It now passes and must keep passing.
 def test_production_file_with_test_substring_is_scanned(tmp_path, name):
     _write(tmp_path, f"app/{name}", "import os\ndef r(command):\n    os.system(command)\n")
-    assert [os.path.basename(f.file) for f in scan_repo(str(tmp_path))] == [name]
+    # Assert the real sink finding, not just the file name: an INFO 'unparsed'
+    # finding for the same file must not satisfy this regression.
+    assert [(os.path.basename(f.file), f.sink, f.severity)
+            for f in scan_repo(str(tmp_path))] == [(name, "os.system", Severity.CRITICAL.value)]
 
 
 @pytest.mark.xfail(strict=True, reason=(

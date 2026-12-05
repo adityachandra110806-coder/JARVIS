@@ -53,6 +53,7 @@ import argparse
 import ast
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass, asdict
 from enum import Enum
@@ -496,7 +497,8 @@ class FunctionTracer(ast.NodeVisitor):
 
 def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, int]]]]:
     try:
-        src = open(path, "r", encoding="utf-8").read()
+        with open(path, "r", encoding="utf-8") as source:
+            src = source.read()
         tree = ast.parse(src, filename=path)
     except (SyntaxError, UnicodeDecodeError, OSError) as exc:
         return ([Finding(Severity.INFO.value, path, 0, "-", "-", f"unparsed: {exc}", "-", "")], {})
@@ -525,23 +527,68 @@ def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, 
     return findings, taint_calls
 
 
+_SCAN_EXCLUDED_DIRS = {
+    ".git", "__pycache__", "node_modules", ".venv", "venv", "build", "dist",
+    ".worktrees", "03-WORKSPACE-AND-SCRATCH", "05-BACKUP-ARCHIVES",
+}
+_ROOT_HIDDEN_KEEP = {".claude", ".github"}
+_DATED_SCRATCH_DIR = re.compile(r"\..+_20[0-9]{6}(?:_|$)")
+# Root-level pytest scratch trees whose names are a flattened temp path, e.g.
+# "UsersDELLAppDataLocalTempjarvis_f040_after_..." (review R-f127-fix-r4).
+_FLATTENED_TEMP_DIR = re.compile(r"^Users[A-Za-z0-9]*AppDataLocalTemp[A-Za-z0-9_]*_[0-9a-f]{16,}$")
+# Runtime scratch named by the repo layout: `workspace/` at the root and
+# `01-CORE-ENGINE/workspace/` (review R-f127-fix-r5).
+_WORKSPACE_PARENTS = {"01-CORE-ENGINE"}
+
+
+def _nc(name: str) -> str:
+    """Case-normalise a path component the way the host filesystem compares it."""
+    return os.path.normcase(name)
+
+
 def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
+    root = os.fspath(root)
+    root_norm = os.path.normpath(os.path.abspath(root))
     findings: List[Finding] = []
     sink_functions: Set[str] = set()
     all_taint_calls: List[Tuple[str, str, str, int]] = []  # (file, callee, why, line)
 
     py_files: List[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
+        # F-127: prune stale descendants, while allowing a directly selected root.
+        # Compare normalized paths so a trailing separator in `root` still works.
+        dir_abs = os.path.normpath(os.path.abspath(dirpath))
+        at_root = dir_abs == root_norm
         dirnames[:] = [
             d for d in dirnames
-            if d not in {".git", "__pycache__", "node_modules", ".venv", "venv", "build", "dist"}
+            if _nc(d) not in {_nc(x) for x in _SCAN_EXCLUDED_DIRS}
+            # Root-level hidden directories are scratch/review copies, except the
+            # tracked .claude (hooks) and .github trees (review R-f127-fix-r2).
+            and not (at_root and d.startswith(".")
+                     and _nc(d) not in {_nc(x) for x in _ROOT_HIDDEN_KEEP})
+            and not (at_root and _DATED_SCRATCH_DIR.match(d))
+            and not (at_root and _FLATTENED_TEMP_DIR.match(d))
+            # `workspace/` is runtime scratch only at the repository root (the
+            # directory holding 01-CORE-ENGINE) and directly under 01-CORE-ENGINE,
+            # whatever directory the scan started from (review R-f127-fix-r6).
+            and not (_nc(d) == _nc("workspace")
+                     and (os.path.isdir(os.path.join(dirpath, "01-CORE-ENGINE"))
+                          or _nc(os.path.basename(dir_abs))
+                          in {_nc(x) for x in _WORKSPACE_PARENTS}))
+            # .claude/hooks hold active guard scripts and must stay in scope;
+            # only .claude/worktrees (agent scratch checkouts) is pruned.
+            # Case-normalised so ".CLAUDE" on Windows is treated the same (r4).
+            and not (_nc(d) == _nc("worktrees")
+                     and _nc(os.path.basename(dir_abs)) == _nc(".claude"))
         ]
+        if skip_tests and "tests" in os.path.normpath(dirpath).split(os.sep):
+            dirnames.clear()
+            continue
         for fn in filenames:
             if fn.endswith(".py"):
-                full = os.path.join(dirpath, fn)
-                if skip_tests and ("test_" in fn or os.sep + "tests" + os.sep in full):
+                if skip_tests and (fn.startswith("test_") or fn.endswith("_test.py")):
                     continue
-                py_files.append(full)
+                py_files.append(os.path.join(dirpath, fn))
 
     for path in py_files:
         f, taint_calls = scan_file(path)
