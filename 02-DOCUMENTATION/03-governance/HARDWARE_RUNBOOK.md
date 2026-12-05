@@ -408,6 +408,19 @@ form. The manual commands below source this trusted file **as jarvis**, with
 automatic export, and pass command arguments using `"$@"`. Never parse it with
 `env $(cat ... | xargs)` or source an untrusted environment file.
 
+**Configuration lifetime (F-021, accepted risk, Council COUNCIL-batchH-medium-r2):**
+each ordinary `/route` step builds a fresh `Runtime()` (`core/route_entrypoint.py:475-483`),
+and a fresh runtime reads the **current process environment** when it is constructed
+(for example `JARVIS_AUTORECOVER_SERVICES`, `core/bootstrap.py:76-82`). A runtime that is
+injected or reused (as tests do) keeps the configuration it was constructed with. So the
+recovery policy is trusted only because this file is root-owned and sourced by the
+documented root-managed launch path; do not launch JARVIS from an environment that an
+untrusted user can change. An edit to this file takes effect only for processes launched
+after the edit that source or load the updated file (as the launch examples below do); a
+process that is already running keeps its inherited environment, even when it builds a fresh
+runtime, and an existing runtime keeps its constructed configuration. Reopen F-021 if a launch path accepts recovery policy from an
+untrusted environment or needs one policy snapshot held stable across steps.
+
 **Variables I know from your Phase 4 report but am deliberately leaving unset:**
 `JARVIS_OLLAMA_MODEL`, `JARVIS_PLANNER_ENDPOINT`, `JARVIS_PLANNER_MODEL`. Those
 belong to Stage 14. See the F-032 note in Stage 14: this repository does not read these variables.
