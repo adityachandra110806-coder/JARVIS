@@ -86,7 +86,7 @@ def test_fresh_process_refuses_each_db_damage_after_confirmed_trip(enrolled, dam
     # Each damage must be refused by the DB check itself, not only by the
     # TRIPPED witness: restore the ARMED witness and require the DB reason.
     detail = {
-        "delete": ("safety DB unavailable: [", "Error 2]"),  # ENOENT on Linux and Windows
+        "delete": ("safety DB unavailable: [", " 2]"),  # ENOENT: "[Errno 2]" on Linux, "[WinError 2]" on Windows
         "zero": ("unexpected safety schema or version",),
         "same-schema-empty": ("safety tables must each contain exactly one row",),
         "unrelated": ("unexpected safety schema or version",),
