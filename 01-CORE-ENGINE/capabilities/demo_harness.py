@@ -45,31 +45,77 @@ from capabilities.local_dispatcher import LocalDispatcher
 
 
 def build_throwaway_runtime(root: str) -> Runtime:
-    """Same construction pattern as tests/test_mission_runner.py's `env`
-    fixture, but as a plain function (no pytest) so this can run as a real
-    standalone process."""
-    app = os.path.join(root, "app")
-    os.makedirs(os.path.join(app, "core"), exist_ok=True)
-    with open(os.path.join(app, "core", "safety.py"), "w") as f:
-        f.write("# governance stand-in\n")
-    workspace = os.path.join(app, "workspace")
-    os.makedirs(workspace, exist_ok=True)
-    data = os.path.join(root, "data")
-    os.makedirs(data, exist_ok=True)
-    halt_dir = os.path.join(root, "halt")
-    os.makedirs(halt_dir, exist_ok=True)
-    halt_file = os.path.join(halt_dir, "HALT")  # deliberately absent = armed
+    """Build an advisory-only runtime under a fresh, caller-owned root."""
+    from pathlib import Path
+    from runpy import run_path
+    from types import FunctionType, SimpleNamespace
+    from uuid import uuid4
 
-    os.environ["JARVIS_HOME"] = root
-    os.environ["JARVIS_APP"] = app
-    os.environ["JARVIS_WORKSPACE"] = workspace
-    os.environ["JARVIS_DATA"] = data
-    os.environ["JARVIS_HALT_FILE"] = halt_file
-    os.environ["JARVIS_SAFETY_DB"] = os.path.join(data, "jarvis_safety.db")
-    os.environ["JARVIS_AUTONOMY_DB"] = os.path.join(data, "jarvis_safety.db")
-    os.environ["JARVIS_AUDIT_DB"] = os.path.join(data, "jarvis_audit.db")
-    os.environ["JARVIS_AUTORECOVER_SERVICES"] = ""
-    return Runtime()
+    from core import safety, safety_binding
+    from tests._cp0708_service_worker import disposable_pin, enroll_disposable
+
+    root = Path(root).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    app = root / "app"
+    app.mkdir()
+    (app / "core").mkdir()
+    (app / "core" / "safety.py").write_text("# governance stand-in\n")
+    workspace = app / "workspace"
+    workspace.mkdir()
+    data = root / "data"
+    data.mkdir()
+    anchor = root / "halt"
+    anchor.mkdir()
+    halt = anchor / "HALT"
+    db = data / "jarvis_safety.db"
+
+    # Each demo owns private globals for the real safety code. Platform
+    # emulation never changes the fixed anchor or checks of another runtime.
+    namespace = f"_jarvis_demo_{uuid4().hex}"
+    binding_copy = run_path(safety_binding.__file__, run_name=f"{namespace}_binding")
+    binding_globals = binding_copy["load_binding"].__globals__
+    binding_globals.update(
+        ANCHOR=anchor,
+        pin_directory=disposable_pin(db, halt, binding_copy["BindingError"]),
+    )
+    demo_binding = SimpleNamespace(**binding_globals)
+
+    def verify_demo_sqlite(directory, expected, descriptors_before):
+        if directory.path != data:
+            raise safety_binding.BindingError("SQLite store is outside the demo data directory")
+
+    safety_copy = run_path(safety.__file__, run_name=f"{namespace}_safety")
+    safety_globals = safety_copy["KillSwitch"].__init__.__globals__
+    safety_globals.update(
+        binding=demo_binding,
+        _sqlite_descriptor_identities=dict,
+        verify_sqlite_descriptor=verify_demo_sqlite,
+        SystemHalted=safety.SystemHalted,
+        TripPersistenceError=safety.TripPersistenceError,
+    )
+    demo_binding.SafetyBinding.require_daemon = lambda self: None
+    enroll_disposable(db, halt, binding_module=demo_binding,
+                      safety_module=SimpleNamespace(**safety_globals))
+
+    settings = {
+        "JARVIS_HOME": str(root),
+        "JARVIS_APP": str(app),
+        "JARVIS_WORKSPACE": str(workspace),
+        "JARVIS_DATA": str(data),
+        "JARVIS_HALT_FILE": str(halt),
+        "JARVIS_SAFETY_DB": str(db),
+        "JARVIS_AUTONOMY_DB": str(data / "jarvis_autonomy.db"),
+        "JARVIS_AUDIT_DB": str(data / "jarvis_audit.db"),
+    }
+    # Use the real Runtime constructor with a private environment view.
+    init = Runtime.__init__
+    initialize = FunctionType(init.__code__, dict(
+        init.__globals__, env=settings.get, os=SimpleNamespace(environ=settings, path=os.path),
+        KillSwitch=safety_copy["KillSwitch"],
+    ))
+    runtime = Runtime.__new__(Runtime)
+    initialize(runtime)
+    return runtime
 
 
 _LOCAL_EXECUTION_OPT_IN = "JARVIS_ENABLE_LOCAL_EXECUTION"

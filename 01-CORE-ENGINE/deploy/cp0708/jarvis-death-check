@@ -1,0 +1,222 @@
+#!/usr/bin/python3 -I
+"""Draft root start observer and persistent halt alert."""
+
+import os
+import re
+import runpy
+import stat
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+RECORD_DIR = Path("/var/lib/jarvis-interlock")
+MARKER_DIR = Path("/srv/jarvis/data")
+MARKER = "jarvis-clean-exit"
+RECORD = "last-invocation"
+MARKER_FIELDS = ("invocation_id", "boot_id", "trip_state")
+RECORD_FIELDS = ("invocation_id", "boot_id")
+BOOT = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def load_maintenance():
+    if __name__ != "__main__":
+        return runpy.run_path(str(Path(__file__).with_name("jarvis-safety-maintenance")))
+    helper = Path("/usr/local/libexec/jarvis-safety-maintenance")
+    for path in (*reversed(helper.parents), helper):
+        info = path.lstat()
+        expected = stat.S_ISREG if path == helper else stat.S_ISDIR
+        if (info.st_uid != 0 or info.st_mode & 0o022 or not expected(info.st_mode)
+                or (path == helper and info.st_nlink != 1)):
+            raise RuntimeError(f"unprotected helper path: {path}")
+    return runpy.run_path(str(helper), run_name="_cp0708_installed")
+
+
+maintenance = load_maintenance()
+binding = maintenance["binding"]
+safety = maintenance["safety"]
+assert_flag = maintenance["assert_flag"]
+
+
+def invocation():
+    current = os.environ.get("INVOCATION_ID", "")
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+    if not binding.ID_PATTERN.fullmatch(current) or not BOOT.fullmatch(boot):
+        raise binding.BindingError("invalid systemd invocation or kernel boot ID")
+    return current, boot
+
+
+def write_clean_marker(switch):
+    """Called by the isolated worker after orderly, quiescent shutdown only."""
+    current = switch._current_binding()
+    invocation_id, boot_id = invocation()
+    with switch._lock:
+        switch.assert_running("clean exit marker")
+        raw = binding.canonical(dict(zip(MARKER_FIELDS, (invocation_id, boot_id, "NONE"))))
+        with binding.pin_directory(MARKER_DIR, writable_group=current.gid) as directory:
+            def absent():
+                try:
+                    directory.stat(MARKER)
+                except FileNotFoundError:
+                    return
+                raise binding.BindingError("unexpected existing clean exit marker")
+
+            directory.publish(MARKER, raw, uid=current.uid, gid=current.gid, mode=0o640,
+                              before_replace=absent)
+
+
+def consume_marker(current, invocation_id, boot_id):
+    if not binding.ID_PATTERN.fullmatch(invocation_id) or not BOOT.fullmatch(boot_id):
+        raise binding.BindingError("invalid current invocation identity")
+    with binding.pin_directory(RECORD_DIR, private=True) as records:
+        raw = records.read(RECORD, 256, uid=0, gid=0, mode=0o600)
+        with binding.pin_directory(MARKER_DIR, writable_group=current.gid) as markers:
+            if raw == b"RELEASED\n":
+                try:
+                    markers.stat(MARKER)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise binding.BindingError("marker present at first released start")
+            else:
+                before = binding.read_record(raw, RECORD_FIELDS)
+                if (not binding.ID_PATTERN.fullmatch(before["invocation_id"])
+                        or not BOOT.fullmatch(before["boot_id"])
+                        or before["invocation_id"] == invocation_id):
+                    raise binding.BindingError("invalid or reused previous invocation")
+                start = markers.stat(MARKER)
+                marker = binding.read_record(
+                    markers.read(MARKER, 256, uid=current.uid, gid=current.gid, mode=0o640),
+                    MARKER_FIELDS,
+                )
+                if marker != {**before, "trip_state": "NONE"}:
+                    raise binding.BindingError("stale or invalid clean exit marker")
+                if binding.identity(markers.stat(MARKER)) != binding.identity(start):
+                    raise binding.BindingError("clean exit marker replaced")
+                markers.unlink(MARKER)
+                markers.sync()
+            record = binding.canonical(dict(zip(RECORD_FIELDS, (invocation_id, boot_id))))
+
+            def unchanged():
+                if records.read(RECORD, 256, uid=0, gid=0, mode=0o600) != raw:
+                    raise binding.BindingError("root invocation record changed")
+
+            records.publish(RECORD, record, uid=0, gid=0, mode=0o600, before_replace=unchanged)
+
+
+def trip_database_as_daemon(current):
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setgroups([current.gid])
+            os.setgid(current.gid)
+            os.setuid(current.uid)
+            result = safety._trip_database(current, "HP-interlock")
+            os._exit(0 if result.outcome == "CONFIRMED" else 1)
+        except BaseException:
+            os._exit(1)
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status) == 0
+
+
+def quarantine(current, invocation_id):
+    quarantine_name = f"{current.witness.name}.quarantine.{invocation_id}"
+    with current.store() as directory:
+        directory.regular(current.witness.name, uid=current.uid, gid=current.gid, mode=0o640)
+        try:
+            directory.stat(quarantine_name)
+        except FileNotFoundError:
+            pass
+        else:
+            raise binding.BindingError("quarantine destination already exists")
+        directory.replace(current.witness.name, quarantine_name)
+        directory.sync()
+        directory.verify()
+        try:
+            directory.stat(current.witness.name)
+        except FileNotFoundError:
+            return True
+        return False
+
+
+def assert_refusal(event):
+    invocation_id = event["invocation_id"]
+    for step in ("HALT", "F1", "F2", "F3", "F4"):
+        try:
+            if step in ("HALT", "F1"):
+                assert_flag("HALT", event)
+                return step
+            current = binding.load_binding()
+            if step == "F2" and safety._trip_witness(current).outcome == "CONFIRMED":
+                return step
+            if step == "F3" and trip_database_as_daemon(current):
+                return step
+            if step == "F4" and quarantine(current, invocation_id):
+                return step
+        except Exception as exc:
+            print(f"{step} unconfirmed: {type(exc).__name__}", file=sys.stderr, flush=True)
+    return "NO_REFUSAL_CONFIRMED"
+
+
+def deliver(event):
+    with binding.pin_directory(binding.ANCHOR) as directory:
+        fd = directory.checked_open("alert-transport", uid=0, gid=0, mode=0o700)
+        try:
+            completed = subprocess.run(
+                [f"/proc/self/fd/{fd}"], input=binding.canonical(event), check=False,
+                pass_fds=(fd,), timeout=20, env={"PATH": "/usr/bin:/bin"},
+            )
+            return completed.returncode == 0
+        finally:
+            os.close(fd)
+
+
+def block_and_alert(reason):
+    invocation_id = os.environ.get("MONITOR_INVOCATION_ID") or os.environ.get("INVOCATION_ID", "")
+    event = {
+        "time": datetime.now(timezone.utc).isoformat(),
+        "invocation_id": invocation_id if binding.ID_PATTERN.fullmatch(invocation_id) else uuid4().hex,
+        "reason": reason,
+        **{key.lower(): os.environ.get(key, "")[:160] for key in (
+            "MONITOR_UNIT", "MONITOR_SERVICE_RESULT", "MONITOR_EXIT_CODE", "MONITOR_EXIT_STATUS",
+        )},
+    }
+    event["refusal"] = assert_refusal(event)
+    event["halt"] = "HALT_CONFIRMED" if event["refusal"] in ("HALT", "F1") else "HALT_NOT_ASSERTED"
+    try:
+        assert_flag("RESTART_BLOCK", event)
+        event["restart_block"] = "CONFIRMED"
+    except Exception:
+        event["restart_block"] = "UNCONFIRMED"
+    print(binding.canonical(event).decode("ascii"), end="", file=sys.stderr, flush=True)
+    for attempt in range(3):
+        try:
+            if deliver(event):
+                return event["restart_block"] == "CONFIRMED" and event["refusal"] != "NO_REFUSAL_CONFIRMED"
+        except (OSError, subprocess.SubprocessError, binding.BindingError):
+            pass
+        if attempt < 2:
+            time.sleep(30)
+    print("ALERT_UNDELIVERED", file=sys.stderr, flush=True)
+    return False
+
+
+def main():
+    if os.geteuid() != 0:
+        return 1
+    if sys.argv[1:] == ["--alert"]:
+        return 0 if block_and_alert("service failure") else 1
+    if sys.argv[1:]:
+        return 1
+    try:
+        consume_marker(binding.load_binding(), *invocation())
+    except Exception as exc:
+        block_and_alert(f"unknown trip state ({type(exc).__name__})")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

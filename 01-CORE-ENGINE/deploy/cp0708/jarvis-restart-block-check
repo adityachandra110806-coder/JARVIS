@@ -1,0 +1,31 @@
+#!/usr/bin/python3 -I
+"""Draft root ExecStartPre restart-block check."""
+
+import os
+import runpy
+import stat
+import sys
+from pathlib import Path
+
+
+def main():
+    if os.geteuid() != 0:
+        return 1
+    helper = Path("/usr/local/libexec/jarvis-safety-maintenance")
+    try:
+        for path in (*reversed(helper.parents), helper):
+            info = path.lstat()
+            expected = stat.S_ISREG if path == helper else stat.S_ISDIR
+            if (info.st_uid != 0 or info.st_mode & 0o022 or not expected(info.st_mode)
+                    or (path == helper and info.st_nlink != 1)):
+                return 1
+        binding = runpy.run_path(str(helper), run_name="_cp0708_installed")["binding"]
+        with binding.pin_directory(binding.ANCHOR) as directory:
+            return int(binding.verified_flag(directory, "RESTART_BLOCK"))
+    except Exception as exc:
+        print(f"restart-block check refused: {type(exc).__name__}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
