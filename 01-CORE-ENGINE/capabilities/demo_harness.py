@@ -169,6 +169,15 @@ def _demo_approver(step: Dict[str, Any], reasons: List[str]):
 def run_project(
     rt: Runtime, steps: List[Dict[str, Any]], approver=None
 ) -> "MissionReport":  # noqa: F821
+    if rt.autonomy is None or rt.audit is None:
+        # Startup left the runtime stores unopened (Runtime.__init__ found a
+        # store blocker). Refuse before changing autonomy or dispatching. An
+        # ordinary advisory-only preflight go=False with open stores is the
+        # documented demo configuration and is not refused here.
+        raise RuntimeError(
+            "demo harness refused: runtime stores unopened; "
+            f"preflight blockers: {rt.preflight()['blockers']}"
+        )
     dispatcher = _demo_dispatcher(rt)
     # WARNING (flagged by independent Council architectural review,
     # COUNCIL_REVIEW_2026-08-22.md): this is a demo/test harness operating
