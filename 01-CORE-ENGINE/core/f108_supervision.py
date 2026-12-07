@@ -202,8 +202,15 @@ def supervise(payload: dict, rt: Any = None) -> dict:
     deadline_s = ROUTE_OVERHEAD_SECONDS + dispatcher_s + CLEANUP_GRACE_SECONDS
     deadline = started + deadline_s
     if rt is None:
-        from core.bootstrap import Runtime
-        rt = Runtime()
+        from core.bootstrap import AuditConfigurationError, Runtime
+        try:
+            rt = Runtime()
+        except AuditConfigurationError as exc:
+            # F-109: refused before any Runtime resource, preflight,
+            # validation or attempt-store access.
+            return {"preflight": {"go": False, "code": exc.code,
+                                  "blockers": [exc.message]},
+                    "dispatched": False}
     preflight = rt.preflight()
     if not preflight["go"]:
         return {"preflight": preflight, "dispatched": False}

@@ -440,3 +440,660 @@ def test_autonomy_dial_class_default_differs_from_kill_switch_default():
     ks_default = inspect.signature(KillSwitch.__init__).parameters["db_path"].default
     assert dial_default == "jarvis_autonomy.db"
     assert dial_default != ks_default
+
+
+# ======================================================================
+# F-109: blank JARVIS_AUDIT_DB is refused before any Runtime resource.
+# Design: wave3-2026-12-04/W-f109-g0-1204-r7 (four-file candidate B).
+# ======================================================================
+
+import io
+import json
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import core.bootstrap as bootstrap_mod
+from core import f108_supervision as f108
+from core import f108_worker
+from core import reconciliation_sweep
+from core import route_entrypoint
+from core.bootstrap import AuditConfigurationError
+from security.protected_state_registry import audit_checkpoint_paths
+
+ENGINE_ROOT = Path(__file__).resolve().parents[1]
+BLANK_VALUES = ["", " ", "\t", " \t\n "]
+BLANK_MESSAGE = "JARVIS_AUDIT_DB must be nonblank"
+BLANK_PREFLIGHT = {"go": False, "code": "AUDIT_DB_BLANK", "blockers": [BLANK_MESSAGE]}
+ROUTE_BLANK = {"preflight": BLANK_PREFLIGHT, "dispatched": False}
+SWEEP_BLANK = {"preflight": BLANK_PREFLIGHT, "swept": False}
+BOOTSTRAP_BLANK_LINE = "STARTUP BLOCKED [AUDIT_DB_BLANK]: JARVIS_AUDIT_DB must be nonblank"
+RESOURCE_NAMES = ("ExecutableBinding", "KillSwitch", "AutonomyDial", "ScopeGuard",
+                  "AuditLog", "BlastRadius", "RecoveryAuthorizer")
+PASSING_PREFLIGHT = {"go": True, "checks": {}, "blockers": []}
+
+
+@pytest.fixture
+def events(monkeypatch):
+    """Ordered record of every Runtime attempt, resource constructor, SQLite
+    open, preflight, validator call, attempt-store access and dispatch."""
+    log = []
+
+    original_init = bootstrap_mod.Runtime.__init__
+
+    def init(self):
+        log.append("runtime_attempt")
+        original_init(self)
+
+    monkeypatch.setattr(bootstrap_mod.Runtime, "__init__", init)
+
+    for name in RESOURCE_NAMES:
+        real = getattr(bootstrap_mod, name)
+
+        def make(real=real, name=name):
+            def spy(*args, **kwargs):
+                log.append(name)
+                return real(*args, **kwargs)
+            return spy
+
+        monkeypatch.setattr(bootstrap_mod, name, make())
+
+    real_connect = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        log.append("sqlite")
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+
+    def wrap(module, attr, label):
+        real = getattr(module, attr)
+
+        def spy(*args, **kwargs):
+            log.append(label)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(module, attr, spy)
+
+    wrap(route_entrypoint, "_validate_executable_payload", "validate")
+    wrap(f108, "_connect", "store_connect")
+    wrap(f108, "admit", "store_admit")
+    wrap(f108, "initialize_store", "store_init")
+    wrap(route_entrypoint, "run_one_step", "dispatch")
+    wrap(route_entrypoint, "build_dispatcher", "dispatch")
+    return log
+
+
+def controlled_preflight(monkeypatch, log, report=PASSING_PREFLIGHT):
+    def preflight(self):
+        log.append("preflight")
+        return dict(report)
+
+    monkeypatch.setattr(bootstrap_mod.Runtime, "preflight", preflight)
+
+
+RESOURCE_EVENTS = set(RESOURCE_NAMES) | {"sqlite"}
+DOWNSTREAM = {"preflight", "validate", "store_connect", "store_admit", "store_init", "dispatch"}
+
+
+def run_route(monkeypatch, capsys, raw):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
+    rc = route_entrypoint.main()
+    out = capsys.readouterr().out
+    return rc, out
+
+
+def assert_route_blank(rc, out, log):
+    assert rc == 2
+    assert out.count("\n") == 1
+    parsed = json.loads(out)
+    assert parsed == ROUTE_BLANK
+    assert list(parsed) == ["preflight", "dispatched"]
+    assert list(parsed["preflight"]) == ["go", "code", "blockers"]
+    assert "halted" not in out and "attempt_id" not in out
+    assert log == ["runtime_attempt"]
+
+
+# ------------------------------------------------- direct Runtime contract
+
+@pytest.mark.parametrize("blank", BLANK_VALUES)
+def test_f109_blank_audit_db_refused_before_any_resource(blank, env, events, monkeypatch,
+                                                         tmp_path):
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    data = Path(os.environ["JARVIS_DATA"])
+    monkeypatch.setenv("JARVIS_AUDIT_DB", blank)
+
+    with pytest.raises(AuditConfigurationError) as caught:
+        Runtime()
+
+    assert caught.value.code == "AUDIT_DB_BLANK"
+    assert str(caught.value) == BLANK_MESSAGE
+    assert events == ["runtime_attempt"]
+    assert list(cwd.iterdir()) == []
+    assert list(data.iterdir()) == []
+
+
+class _Recorder:
+    def __init__(self):
+        self.calls = []
+
+    def factory(self, name):
+        def build(*args, **kwargs):
+            self.calls.append((name, args, kwargs))
+            return SimpleNamespace(name=name)
+        return build
+
+
+def _construct_with_fakes(monkeypatch):
+    recorder = _Recorder()
+    for name in RESOURCE_NAMES:
+        monkeypatch.setattr(bootstrap_mod, name, recorder.factory(name))
+    Runtime()
+    return recorder
+
+
+def _audit_and_inventory(recorder):
+    audit = [kw["db_path"] for name, _, kw in recorder.calls if name == "AuditLog"]
+    inventory = [kw["forbidden_absolute"] for name, _, kw in recorder.calls
+                 if name == "ScopeGuard"]
+    return audit, inventory
+
+
+def test_f109_absent_audit_db_uses_data_derived_default(env, monkeypatch):
+    monkeypatch.delenv("JARVIS_AUDIT_DB")
+    recorder = _construct_with_fakes(monkeypatch)
+    expected = os.path.join(os.environ["JARVIS_DATA"], "jarvis_audit.db")
+    audit, inventory = _audit_and_inventory(recorder)
+    assert audit == [expected]
+    assert expected in inventory[0]
+    for path in audit_checkpoint_paths(expected):
+        assert path in inventory[0]
+
+
+@pytest.mark.parametrize("spelling", ["absolute", "outer_whitespace"])
+def test_f109_accepted_audit_db_reaches_auditlog_and_inventory_verbatim(
+        spelling, env, monkeypatch, tmp_path):
+    value = str(tmp_path / "override" / "audit.db")
+    if spelling == "outer_whitespace":
+        value = "  " + value + "\t "
+    monkeypatch.setenv("JARVIS_AUDIT_DB", value)
+    recorder = _construct_with_fakes(monkeypatch)
+    audit, inventory = _audit_and_inventory(recorder)
+    assert audit == [value]
+    assert value in inventory[0]
+    for path in audit_checkpoint_paths(value):
+        assert path in inventory[0]
+    # constructor order after the guard is unchanged
+    assert [name for name, _, _ in recorder.calls] == [
+        "ExecutableBinding", "ExecutableBinding", "KillSwitch", "AutonomyDial",
+        "ScopeGuard", "AuditLog", "BlastRadius", "RecoveryAuthorizer"]
+
+
+_CHILD_PROBE = r"""
+import json, os, sqlite3, sys
+sys.path.insert(0, sys.argv[1])
+import core.bootstrap as b
+calls = []
+def refuse(name):
+    def spy(*a, **k):
+        calls.append(name)
+        raise AssertionError("constructed " + name)
+    return spy
+for name in %r:
+    setattr(b, name, refuse(name))
+sqlite3.connect = refuse("sqlite")
+result = {"env": os.environ.get("JARVIS_AUDIT_DB"), "cwd": os.getcwd()}
+try:
+    b.Runtime()
+    result["exc"] = None
+except b.AuditConfigurationError as exc:
+    result.update(exc=type(exc).__name__, code=exc.code, message=str(exc))
+result["calls"] = calls
+print(json.dumps(result))
+""" % (RESOURCE_NAMES,)
+
+
+def _child_env(**overrides):
+    child = dict(os.environ)
+    child.update(overrides)
+    child["PYTHONPATH"] = str(ENGINE_ROOT)
+    return child
+
+
+@pytest.mark.parametrize("layout", ["shared_cwd", "separate_cwds"])
+def test_f109_blank_refusal_in_fresh_children_with_spies(layout, env, tmp_path):
+    probe = tmp_path / "probe.py"
+    probe.write_text(_CHILD_PROBE, encoding="utf-8")
+    data = Path(os.environ["JARVIS_DATA"])
+    cwds = []
+    for i, blank in enumerate(BLANK_VALUES):
+        cwd = tmp_path / ("cwd-shared" if layout == "shared_cwd" else f"cwd-{i}")
+        cwd.mkdir(exist_ok=True)
+        cwds.append(cwd)
+        proc = subprocess.run(
+            [sys.executable, str(probe), str(ENGINE_ROOT)], cwd=cwd,
+            env=_child_env(JARVIS_AUDIT_DB=blank), capture_output=True, text=True,
+            timeout=120)
+        assert proc.returncode == 0, proc.stderr
+        result = json.loads(proc.stdout)
+        assert result["env"] == blank
+        assert os.path.normcase(result["cwd"]) == os.path.normcase(str(cwd))
+        assert result["exc"] == "AuditConfigurationError"
+        assert result["code"] == "AUDIT_DB_BLANK"
+        assert result["message"] == BLANK_MESSAGE
+        assert result["calls"] == []
+    for cwd in set(cwds):
+        assert list(cwd.iterdir()) == []
+    assert list(data.iterdir()) == []
+
+
+# ------------------------------------------------------ bootstrap CLI
+
+@pytest.mark.parametrize("cmd", ["preflight", "status"])
+@pytest.mark.parametrize("blank", BLANK_VALUES)
+def test_f109_bootstrap_cli_typed_diagnostic(cmd, blank, env, events, monkeypatch, capsys):
+    monkeypatch.setenv("JARVIS_AUDIT_DB", blank)
+    assert main([cmd]) == 1
+    out = capsys.readouterr().out
+    assert out == BOOTSTRAP_BLANK_LINE + "\n"
+    assert "halted" not in out and "Preflight passed" not in out
+    assert events == ["runtime_attempt"]
+
+
+def test_f109_bootstrap_module_subprocess_typed_diagnostic(env, tmp_path):
+    proc = subprocess.run(
+        [sys.executable, "-m", "core.bootstrap", "preflight"], cwd=tmp_path,
+        env=_child_env(JARVIS_AUDIT_DB=""), capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 1
+    assert proc.stdout == BOOTSTRAP_BLANK_LINE + "\n"
+
+
+@pytest.mark.parametrize("variable", ["JARVIS_BLAST_WIDTH", "JARVIS_BLAST_TOTAL"])
+def test_f109_invalid_blast_settings_configured_vs_blank(variable, env, events, monkeypatch,
+                                                         capsys):
+    monkeypatch.setenv(variable, "not-a-number")
+    # configured audit: earlier resources are built, then ValueError
+    with pytest.raises(ValueError):
+        Runtime()
+    assert {"KillSwitch", "AutonomyDial", "ScopeGuard", "AuditLog"} <= set(events)
+    assert main(["preflight"]) == 1
+    out = capsys.readouterr().out
+    assert "could not construct Runtime: ValueError" in out
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+        {"mission_id": "m", "step": {"action": "fake"}})))
+    with pytest.raises(ValueError):
+        route_entrypoint.main()
+    with pytest.raises(ValueError):
+        reconciliation_sweep.main()
+    capsys.readouterr()
+
+    # blank audit: the guard wins before every resource constructor
+    monkeypatch.setenv("JARVIS_AUDIT_DB", "")
+    events.clear()
+    with pytest.raises(AuditConfigurationError):
+        Runtime()
+    assert main(["preflight"]) == 1
+    assert capsys.readouterr().out == BOOTSTRAP_BLANK_LINE + "\n"
+    events.clear()
+    rc, out = run_route(monkeypatch, capsys,
+                        json.dumps({"mission_id": "m", "step": {"action": "fake"}}))
+    assert_route_blank(rc, out, events)
+    events.clear()
+    assert reconciliation_sweep.main() == 2
+    assert json.loads(capsys.readouterr().out) == SWEEP_BLANK
+    assert events == ["runtime_attempt"]
+
+
+# --------------------------------------------- route parent: early cases
+
+_BASE = {"mission_id": "m", "step": {"step_id": "s1", "action": "fake"}}
+
+
+def _raw(extra):
+    payload = dict(_BASE)
+    payload.update(extra)
+    return json.dumps(payload)
+
+
+_EARLY_EXIT_CASES = [
+    ('{"mission_id": "m", "step": ', 3, "malformed"),
+    ("[1, 2]", 3, "shape"),
+    ('{"step": {}}', 3, "shape"),
+    ('{"mission_id": "m"}', 3, "shape"),
+] + [
+    ('{"mission_id": "m", "step": {}, "dispatcher": {"timeout_seconds": %s}}' % t, 2, "timeout")
+    for t in ("null", "[]", "{}", '"abc"', "-1", "0", "86400", "1e6", "NaN", "Infinity",
+              "-Infinity", "1e309", '"' + "9" * 401 + '"')
+] + [
+    ('{"mission_id": "m", "step": {}, "dispatcher": {"timeout_seconds": -1}, "recovery": []}',
+     2, "timeout"),
+]
+
+
+@pytest.mark.parametrize("audit", ["configured", "blank"])
+@pytest.mark.parametrize("raw,code,kind", _EARLY_EXIT_CASES)
+def test_f109_early_route_cases_identical_and_effect_free(audit, raw, code, kind, env, events,
+                                                          monkeypatch, capsys):
+    if audit == "blank":
+        monkeypatch.setenv("JARVIS_AUDIT_DB", "")
+    rc, out = run_route(monkeypatch, capsys, raw)
+    assert rc == code
+    parsed = json.loads(out)
+    if kind == "malformed":
+        assert parsed["error"].startswith("malformed JSON payload: ")
+    elif kind == "shape":
+        assert parsed == {"error": "payload must be an object including 'mission_id' and 'step'"}
+    else:
+        assert parsed == {"status": "refused", "dispatched": False,
+                          "reason": "invalid dispatcher timeout"}
+    assert events == []
+
+
+_ESCAPING_CASES = [
+    ('{"mission_id": "m", "step": {}, "dispatcher": {"timeout_seconds": %s}}' % ("1" + "0" * 400),
+     OverflowError),
+    ('{"mission_id": "m", "step": {}, "index": %s}' % ("9" * (sys.get_int_max_str_digits() + 1)),
+     ValueError),
+    ('{"mission_id": "m", "step": {}, "dispatcher": "x"}', AttributeError),
+    ('{"mission_id": "m", "step": {}, "dispatcher": [1]}', AttributeError),
+]
+
+
+@pytest.mark.parametrize("audit", ["configured", "blank"])
+@pytest.mark.parametrize("raw,exc_type", _ESCAPING_CASES)
+def test_f109_escaping_early_exceptions_identical(audit, raw, exc_type, env, events,
+                                                  monkeypatch, capsys):
+    assert sys.get_int_max_str_digits() >= 401  # recorded interpreter setting
+    if audit == "blank":
+        monkeypatch.setenv("JARVIS_AUDIT_DB", "")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
+    with pytest.raises(exc_type) as caught:
+        route_entrypoint.main()
+    assert type(caught.value) is exc_type
+    assert capsys.readouterr().out == ""
+    assert events == []
+
+
+@pytest.mark.parametrize("audit", ["configured", "blank"])
+@pytest.mark.parametrize("raw,exc_type", _ESCAPING_CASES[:3])
+def test_f109_escaping_early_exceptions_module_subprocess(audit, raw, exc_type, env, tmp_path):
+    overrides = {"JARVIS_AUDIT_DB": ""} if audit == "blank" else {}
+    proc = subprocess.run(
+        [sys.executable, "-m", "core.route_entrypoint"], cwd=tmp_path, input=raw,
+        env=_child_env(**overrides), capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 1
+    assert proc.stdout == ""
+    assert "Traceback" in proc.stderr and exc_type.__name__ in proc.stderr
+
+
+_COMPAT_CONTROLS = [{}, {"dispatcher": None}, {"dispatcher": {}},
+                    {"dispatcher": {"timeout_seconds": True}},
+                    {"dispatcher": {"timeout_seconds": "0.25"}}]
+
+
+@pytest.mark.parametrize("extra", _COMPAT_CONTROLS)
+def test_f109_compat_controls_blank_reaches_guard(extra, env, events, monkeypatch, capsys):
+    monkeypatch.setenv("JARVIS_AUDIT_DB", "")
+    rc, out = run_route(monkeypatch, capsys, _raw(extra))
+    assert_route_blank(rc, out, events)
+
+
+@pytest.mark.parametrize("extra", _COMPAT_CONTROLS)
+def test_f109_compat_controls_configured_reach_store_boundary(extra, env, events, monkeypatch,
+                                                              capsys):
+    controlled_preflight(monkeypatch, events)
+    rc, out = run_route(monkeypatch, capsys, _raw(extra))
+    # No attempt store was initialized in scratch data: mode=rw refuses to
+    # create one, so the parent reports uncertainty with nothing admitted.
+    assert rc == 9
+    parsed = json.loads(out)
+    assert parsed["status"] == "uncertain" and parsed["attempt_id"] == "unallocated"
+    assert parsed["reason"] == "attempt evidence unavailable: OperationalError"
+    order = [e for e in events if e not in RESOURCE_EVENTS]
+    assert order == ["runtime_attempt", "preflight", "validate", "store_connect"]
+    assert not (Path(os.environ["JARVIS_DATA"]) / f108.DB_NAME).exists()
+
+
+# ------------------------------------- route parent: same-input pairs
+
+_CONTAINER = "INVALID_EXECUTABLE_CONFIG_CONTAINER"
+_FORBIDDEN = "EXECUTABLE_OVERRIDE_FORBIDDEN"
+_PAIRS = [
+    ({"recovery": [], "dispatcher": {"timeout_seconds": 1.0}}, _CONTAINER, ["recovery"]),
+    ({"dispatcher": []}, _CONTAINER, ["dispatcher"]),
+    ({"dispatcher": False}, _CONTAINER, ["dispatcher"]),
+    ({"dispatcher": 0}, _CONTAINER, ["dispatcher"]),
+    ({"dispatcher": ""}, _CONTAINER, ["dispatcher"]),
+    ({"dispatcher": {"codex_bin": "x"}}, _FORBIDDEN, ["dispatcher.codex_bin"]),
+    ({"dispatcher": {"codex_bin": None}}, _FORBIDDEN, ["dispatcher.codex_bin"]),
+    ({"recovery": {"systemctl_bin": "x"}}, _FORBIDDEN, ["recovery.systemctl_bin"]),
+    ({"recovery": {"systemctl_bin": None}}, _FORBIDDEN, ["recovery.systemctl_bin"]),
+    ({"dispatcher": {"codex_bin": "x"}, "recovery": {"systemctl_bin": "y"}}, _FORBIDDEN,
+     ["dispatcher.codex_bin", "recovery.systemctl_bin"]),
+    ({"dispatcher": {"codex_bin": None}, "recovery": {"systemctl_bin": None}}, _FORBIDDEN,
+     ["dispatcher.codex_bin", "recovery.systemctl_bin"]),
+    ({"dispatcher": False, "recovery": []}, _CONTAINER, ["dispatcher", "recovery"]),
+    ({"recovery": [], "dispatcher": {"codex_bin": "x", "timeout_seconds": 1.0}}, _CONTAINER,
+     ["recovery"]),
+    ({"dispatcher": False, "recovery": {"systemctl_bin": "x"}}, _CONTAINER, ["dispatcher"]),
+]
+
+
+@pytest.mark.parametrize("extra,code,fields", _PAIRS)
+def test_f109_same_payload_configured_vs_blank(extra, code, fields, env, events, monkeypatch,
+                                               capsys):
+    raw = _raw(extra)
+    controlled_preflight(monkeypatch, events)
+
+    rc, out = run_route(monkeypatch, capsys, raw)
+    assert rc == 3
+    assert out.strip() == json.dumps({"error": {"code": code, "fields": fields},
+                                      "dispatched": False}, separators=(",", ":"))
+    order = [e for e in events if e not in RESOURCE_EVENTS]
+    assert order == ["runtime_attempt", "preflight", "validate"]
+
+    events.clear()
+    monkeypatch.setenv("JARVIS_AUDIT_DB", "")
+    rc, out = run_route(monkeypatch, capsys, raw)
+    assert_route_blank(rc, out, events)
+
+
+def test_f109_configured_preflight_refusal_stops_before_validation(env, events, monkeypatch,
+                                                                   capsys):
+    controlled_preflight(monkeypatch, events,
+                         {"go": False, "checks": {}, "blockers": ["control"]})
+    rc, out = run_route(monkeypatch, capsys, _raw({"recovery": []}))
+    assert rc == 2
+    assert json.loads(out)["preflight"]["blockers"] == ["control"]
+    assert [e for e in events if e not in RESOURCE_EVENTS] == ["runtime_attempt", "preflight"]
+
+
+# --------------------------------- sibling boundary: parent int(index)
+
+def test_f109_parent_index_conversion_boundary_preserved(env, events, monkeypatch, capsys):
+    data = os.environ["JARVIS_DATA"]
+    f108.initialize_store(data)
+    controlled_preflight(monkeypatch, events)
+
+    rc, out = run_route(monkeypatch, capsys, _raw({"index": "abc"}))
+    assert rc == 9
+    parsed = json.loads(out)
+    assert parsed["attempt_id"] == "unallocated"
+    assert parsed["reason"] == "attempt evidence unavailable: ValueError"
+    for bad, exc_type in (("null", TypeError), ("1e309", OverflowError)):
+        raw = '{"mission_id": "m", "step": {"action": "fake"}, "index": %s}' % bad
+        monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
+        with pytest.raises(exc_type):
+            route_entrypoint.main()
+    with closing_connect(Path(data) / f108.DB_NAME) as conn:
+        assert conn.execute("SELECT count(*) FROM attempts").fetchone() == (0,)
+    assert not (Path(data) / "f108_secrets").exists() or not any(
+        (Path(data) / "f108_secrets").iterdir())
+
+    events.clear()
+    monkeypatch.setenv("JARVIS_AUDIT_DB", "")
+    rc, out = run_route(monkeypatch, capsys, _raw({"index": "abc"}))
+    assert_route_blank(rc, out, events)
+
+
+def closing_connect(path):
+    from contextlib import closing
+    return closing(sqlite3.connect(path))
+
+
+# ------------------------------------------------------- sweep CLI
+
+def test_f109_sweep_cli_blank_refusal(env, events, monkeypatch, capsys):
+    for attr in ("run_one_sweep", "_open_campaign_state_with_retry",
+                 "RecoveryReservationStore", "write_heartbeat"):
+        real = getattr(reconciliation_sweep, attr)
+
+        def make(attr=attr, real=real):
+            def spy(*a, **k):
+                events.append(attr)
+                return real(*a, **k)
+            return spy
+
+        monkeypatch.setattr(reconciliation_sweep, attr, make())
+    monkeypatch.setenv("JARVIS_AUDIT_DB", " ")
+
+    assert reconciliation_sweep.main() == 2
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1
+    assert json.loads(out) == SWEEP_BLANK
+    assert "halted" not in out
+    assert events == ["runtime_attempt"]
+    assert list(Path(os.environ["JARVIS_DATA"]).iterdir()) == []
+
+
+def test_f109_sweep_and_route_module_subprocess_blank(env, tmp_path):
+    sweep = subprocess.run(
+        [sys.executable, "-m", "core.reconciliation_sweep"], cwd=tmp_path,
+        env=_child_env(JARVIS_AUDIT_DB=""), capture_output=True, text=True, timeout=120)
+    assert sweep.returncode == 2
+    assert json.loads(sweep.stdout) == SWEEP_BLANK
+    route = subprocess.run(
+        [sys.executable, "-m", "core.route_entrypoint"], cwd=tmp_path, input=_raw({}),
+        env=_child_env(JARVIS_AUDIT_DB="\t"), capture_output=True, text=True, timeout=120)
+    assert route.returncode == 2
+    assert json.loads(route.stdout) == ROUTE_BLANK
+    assert list(Path(os.environ["JARVIS_DATA"]).iterdir()) == []
+
+
+# ------------------------------------ supplied Runtime keeps its binding
+
+def test_f109_supplied_runtime_keeps_bindings_and_normal_preflight(env, monkeypatch):
+    rt = Runtime()
+    audit_path = rt.audit.db_path
+    calls = []
+    refusal = {"go": False, "checks": {}, "blockers": ["control"]}
+    monkeypatch.setattr(rt, "preflight", lambda: calls.append(1) or dict(refusal))
+    monkeypatch.setenv("JARVIS_AUDIT_DB", "")
+
+    payload = {"mission_id": "m", "step": {"action": "fake"}}
+    assert f108.supervise(payload, rt) == {"preflight": refusal, "dispatched": False}
+    assert route_entrypoint.run_one_step(payload, rt) == {"preflight": refusal,
+                                                          "dispatched": False}
+    assert reconciliation_sweep.run_one_sweep(rt) == {"preflight": refusal, "swept": False}
+    assert len(calls) == 3
+    assert rt.audit.db_path == audit_path
+
+
+# ------------------------- released worker: both publication orderings
+
+@pytest.mark.parametrize("ordering", ["publication_first", "deadline_first"])
+def test_f109_released_worker_blank_audit_orderings(ordering, env, monkeypatch, capsys):
+    monkeypatch.setattr(f108, "ROUTE_OVERHEAD_SECONDS", 0.05)
+    monkeypatch.setattr(f108, "CLEANUP_GRACE_SECONDS", 0.05)
+    rt = Runtime()  # valid parent configuration
+    monkeypatch.setattr(rt, "preflight", lambda: dict(PASSING_PREFLIGHT))
+    f108.initialize_store(rt.data)
+    db = Path(rt.data) / f108.DB_NAME
+    payload = {"mission_id": "test-mission", "index": 0,
+               "step": {"step_id": "s1", "action": "fake"},
+               "dispatcher": {"timeout_seconds": 2.0}}
+    monkeypatch.setattr("core.bootstrap.Runtime", lambda: rt)
+
+    route_rc = []
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    parent = threading.Thread(target=lambda: route_rc.append(route_entrypoint.main()))
+    parent.start()
+
+    def observe():
+        with closing_connect(db) as conn:
+            return conn.execute(
+                "SELECT intent_key,attempt_id,request_digest,request_json,state,"
+                "result_json,containment FROM attempts").fetchall()
+
+    give_up = time.monotonic() + 10
+    while not observe():
+        assert time.monotonic() < give_up
+        time.sleep(0.005)
+    intent, attempt_id, digest, request, state, _, _ = observe()[0]
+    assert state == "requested"
+    with closing_connect(db) as conn:  # stand-in for the launcher release
+        conn.execute("UPDATE attempts SET state='go' WHERE attempt_id=?", (attempt_id,))
+        conn.commit()
+
+    # Only the released worker sees the blank audit value.
+    monkeypatch.setenv("JARVIS_AUDIT_DB", "")
+    worker_events = []
+    real_runtime_cls = route_entrypoint.Runtime
+    for name in RESOURCE_NAMES:
+        monkeypatch.setattr(bootstrap_mod, name,
+                            lambda *a, _n=name, **k: worker_events.append(_n))
+    monkeypatch.setattr(route_entrypoint, "build_dispatcher",
+                        lambda *a, **k: worker_events.append("dispatch"))
+    assert real_runtime_cls is not bootstrap_mod.Runtime  # worker builds a fresh one
+
+    if ordering == "deadline_first":
+        real_key_path = f108_worker._key_path
+
+        def paused_key_path(*args):
+            # Pause after the typed refusal and before publication until the
+            # real parent deadline commit is visible from a separate connection.
+            stop = time.monotonic() + 15
+            while observe()[0][4] != "uncertain":
+                assert time.monotonic() < stop
+                time.sleep(0.005)
+            return real_key_path(*args)
+
+        monkeypatch.setattr(f108_worker, "_key_path", paused_key_path)
+
+    worker_rc = f108_worker.work(rt.data, attempt_id)
+    parent.join(30)
+    assert not parent.is_alive()
+    out = capsys.readouterr().out
+    route_result = json.loads(out.strip().splitlines()[-1])
+
+    rows = observe()
+    assert len(rows) == 1
+    row = rows[0]
+    assert (row[0], row[1], row[2], row[3]) == (intent, attempt_id, digest, request)
+    assert row[4] == "uncertain"
+    assert worker_events == []
+    if ordering == "publication_first":
+        assert worker_rc == 0
+        record = f108.verify_result(f108._key_path(rt.data, attempt_id).read_bytes(),
+                                    row[5], attempt_id, digest)
+        assert record["status"] == "uncertain"
+        assert record["result"]["reason"] == "worker exception: AuditConfigurationError"
+    else:
+        assert worker_rc == 9
+        assert row[5] is None
+        assert row[6] == "unverified"
+
+    assert route_rc == [9]
+    assert route_result["status"] == "uncertain"
+    assert route_result["dispatched"] == "unknown"
+    assert route_result["attempt_id"] == attempt_id
+
+    # Same-intent escalation against the original attempt; no fresh row.
+    again = f108.supervise(payload, rt)
+    assert again["status"] == "escalated" and again["attempt_id"] == attempt_id
+    assert len(observe()) == 1

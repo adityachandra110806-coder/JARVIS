@@ -34,20 +34,48 @@ def env(name: str, default: str) -> str:
     return os.environ.get(name, default)
 
 
+class AuditConfigurationError(Exception):
+    """F-109: the configured audit path cannot be used. Raised before any
+    Runtime resource is constructed, so nothing is opened or created."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        self.message = message
+        super().__init__(message)
+
+
+AUDIT_DB_BLANK = "AUDIT_DB_BLANK"
+AUDIT_DB_BLANK_MESSAGE = "JARVIS_AUDIT_DB must be nonblank"
+
+
+def _resolve_audit_db(data: str) -> str:
+    """F-109: an absent JARVIS_AUDIT_DB selects the data-derived default; an
+    empty or whitespace-only value is refused. Whitespace classification is
+    used solely for rejection: an accepted value is returned verbatim."""
+    audit_db = env("JARVIS_AUDIT_DB", os.path.join(data, "jarvis_audit.db"))
+    if not audit_db.strip():
+        raise AuditConfigurationError(AUDIT_DB_BLANK, AUDIT_DB_BLANK_MESSAGE)
+    return audit_db
+
+
 class Runtime:
     """Everything the daemon needs, built from the environment."""
 
     def __init__(self) -> None:
+        # F-109: refuse a blank audit path before either executable binding
+        # or any Runtime resource constructor runs.
+        home = env("JARVIS_HOME", "/srv/jarvis")
+        data = env("JARVIS_DATA", os.path.join(home, "data"))
+        audit_db = _resolve_audit_db(data)
         self.codex_executable = ExecutableBinding(os.environ.get("JARVIS_CODEX_BIN"))
         self.systemctl_executable = ExecutableBinding(os.environ.get("JARVIS_SYSTEMCTL_BIN"))
-        self.home = env("JARVIS_HOME", "/srv/jarvis")
+        self.home = home
         self.app = env("JARVIS_APP", os.path.join(self.home, "app"))
         self.workspace = env("JARVIS_WORKSPACE", os.path.join(self.home, "workspace"))
-        self.data = env("JARVIS_DATA", os.path.join(self.home, "data"))
+        self.data = data
         self.halt_file = env("JARVIS_HALT_FILE", "/etc/jarvis/HALT")
         safety_db = env("JARVIS_SAFETY_DB", os.path.join(self.data, "jarvis_safety.db"))
         autonomy_db = env("JARVIS_AUTONOMY_DB", os.path.join(self.data, "jarvis_autonomy.db"))
-        audit_db = env("JARVIS_AUDIT_DB", os.path.join(self.data, "jarvis_audit.db"))
 
         self.kill_switch = KillSwitch(
             db_path=safety_db,
@@ -166,6 +194,11 @@ def main(argv=None) -> int:
 
     try:
         rt = Runtime()
+    except AuditConfigurationError as exc:
+        # F-109: a typed configuration refusal. No resource was constructed,
+        # so no HALT state was measured and none is claimed.
+        print(f"STARTUP BLOCKED [{exc.code}]: {exc.message}")
+        return 1
     except Exception as exc:
         # Fail closed at the outermost boundary too: a missing data
         # directory, an unwritable path, or any other error constructing the
