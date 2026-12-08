@@ -615,12 +615,14 @@ def test_f109_absent_audit_db_uses_data_derived_default(env, monkeypatch):
         assert path in inventory[0]
 
 
-@pytest.mark.parametrize("spelling", ["absolute", "outer_whitespace"])
+@pytest.mark.parametrize("spelling", ["absolute", "interior_space"])
 def test_f109_accepted_audit_db_reaches_auditlog_and_inventory_verbatim(
         spelling, env, monkeypatch, tmp_path):
+    # F-109 addendum A1: the r7 outer_whitespace spelling is now refused
+    # (see test_f109_a1_refused_* below); interior spaces stay verbatim.
     value = str(tmp_path / "override" / "audit.db")
-    if spelling == "outer_whitespace":
-        value = "  " + value + "\t "
+    if spelling == "interior_space":
+        value = str(tmp_path / "dir with space" / "a.db")
     monkeypatch.setenv("JARVIS_AUDIT_DB", value)
     recorder = _construct_with_fakes(monkeypatch)
     audit, inventory = _audit_and_inventory(recorder)
@@ -1097,3 +1099,256 @@ def test_f109_released_worker_blank_audit_orderings(ordering, env, monkeypatch, 
     again = f108.supervise(payload, rt)
     assert again["status"] == "escalated" and again["attempt_id"] == attempt_id
     assert len(observe()) == 1
+
+
+# ======================================================================
+# F-109 addendum A1: JARVIS_AUDIT_DB must be an absolute path.
+# Design: wave5-2026-12-07/W-f109-addendum-abspath-1208-r1a (owner APPROVE
+# 2026-12-08). Supersedes r7's outer-whitespace-accepted-verbatim control.
+# ======================================================================
+
+import ntpath
+import posixpath
+
+IS_WINDOWS = os.name == "nt"
+MEMORY_MESSAGE = ("JARVIS_AUDIT_DB must be a filesystem path, not ':memory:' or a "
+                  "'file:' URI")
+NOT_ABSOLUTE_MESSAGE = ("JARVIS_AUDIT_DB must be an absolute path with no leading or "
+                        "trailing whitespace")
+A1_MESSAGES = {"AUDIT_DB_BLANK": BLANK_MESSAGE,
+               "AUDIT_DB_MEMORY_OR_URI": MEMORY_MESSAGE,
+               "AUDIT_DB_NOT_ABSOLUTE": NOT_ABSOLUTE_MESSAGE}
+
+# (template, code). "<abs>" is an absolute path under tmp_path.
+A1_REFUSED_BOTH = [
+    ("\u00a0", "AUDIT_DB_BLANK"),
+    ("\u3000", "AUDIT_DB_BLANK"),
+    ("\x1c", "AUDIT_DB_BLANK"),
+    ("\n", "AUDIT_DB_BLANK"),
+    (":memory:", "AUDIT_DB_MEMORY_OR_URI"),
+    (":MEMORY:", "AUDIT_DB_MEMORY_OR_URI"),
+    ("FILE:x", "AUDIT_DB_MEMORY_OR_URI"),
+    ("file:/abs", "AUDIT_DB_MEMORY_OR_URI"),
+    (" file:x", "AUDIT_DB_MEMORY_OR_URI"),
+    ("rel.db", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("rel_audit.db", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("./a.db", "AUDIT_DB_NOT_ABSOLUTE"),
+    (".", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("./", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("nul", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("NUL", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("NUL.db", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("CON", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("\u200b", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("\ufeff", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("\ufeff<abs>", "AUDIT_DB_NOT_ABSOLUTE"),
+    (" <abs>", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("<abs>\t ", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("<abs> ", "AUDIT_DB_NOT_ABSOLUTE"),
+]
+A1_REFUSED_WINDOWS = [
+    ("C:rel.db", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("\\rooted.db", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("/srv/x.db", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("\\\\server", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("\\\\?\\<abs>", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("\\\\.\\NUL", "AUDIT_DB_NOT_ABSOLUTE"),
+    ("//./NUL", "AUDIT_DB_NOT_ABSOLUTE"),
+]
+A1_REFUSED = ([pytest.param(t, c, id=repr(t)) for t, c in A1_REFUSED_BOTH]
+              + [pytest.param(t, c, id="win:" + repr(t),
+                              marks=pytest.mark.skipif(not IS_WINDOWS,
+                                                       reason="Windows path flavour"))
+                 for t, c in A1_REFUSED_WINDOWS])
+
+
+def _a1_value(template, tmp_path):
+    return template.replace("<abs>", str(tmp_path / "override" / "audit.db"))
+
+
+def _a1_line(code):
+    return "STARTUP BLOCKED [%s]: %s\n" % (code, A1_MESSAGES[code])
+
+
+@pytest.mark.parametrize("template,code", A1_REFUSED)
+def test_f109_a1_refused_before_any_resource_on_every_surface(
+        template, code, env, events, monkeypatch, tmp_path, capsys):
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    data = Path(os.environ["JARVIS_DATA"])
+    value = _a1_value(template, tmp_path)
+    monkeypatch.setenv("JARVIS_AUDIT_DB", value)
+    message = A1_MESSAGES[code]
+    preflight = {"go": False, "code": code, "blockers": [message]}
+
+    # Direct Runtime: typed refusal, zero constructor or SQLite calls.
+    with pytest.raises(AuditConfigurationError) as caught:
+        Runtime()
+    assert caught.value.code == code
+    assert caught.value.message == message and str(caught.value) == message
+    assert events == ["runtime_attempt"]
+
+    # bootstrap CLI: exit 1, the typed line only, no HALT claim.
+    for cmd in ("preflight", "status"):
+        events.clear()
+        assert main([cmd]) == 1
+        out = capsys.readouterr().out
+        assert out == _a1_line(code)
+        assert "halted" not in out and "Preflight passed" not in out
+        assert events == ["runtime_attempt"]
+
+    # supervise returns the typed object; the sweep prints it and exits 2.
+    events.clear()
+    assert f108.supervise({"mission_id": "m", "step": {"action": "fake"}}) == {
+        "preflight": preflight, "dispatched": False}
+    assert events == ["runtime_attempt"]
+    events.clear()
+    assert reconciliation_sweep.main() == 2
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1
+    assert json.loads(out) == {"preflight": preflight, "swept": False}
+    assert events == ["runtime_attempt"]
+
+    # route parent: same typed refusal, exit 2.
+    events.clear()
+    rc, out = run_route(monkeypatch, capsys, _raw({}))
+    assert rc == 2
+    assert json.loads(out) == {"preflight": preflight, "dispatched": False}
+    assert events == ["runtime_attempt"]
+
+    assert list(cwd.iterdir()) == []
+    assert list(data.iterdir()) == []
+
+
+def test_f109_a1_absent_key_with_relative_data_is_refused(env, events, monkeypatch,
+                                                          tmp_path, capsys):
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.delenv("JARVIS_AUDIT_DB")
+    monkeypatch.setenv("JARVIS_DATA", "reldata")
+    with pytest.raises(AuditConfigurationError) as caught:
+        Runtime()
+    assert caught.value.code == "AUDIT_DB_NOT_ABSOLUTE"
+    assert caught.value.message == NOT_ABSOLUTE_MESSAGE
+    assert events == ["runtime_attempt"]
+    events.clear()
+    assert main(["preflight"]) == 1
+    assert capsys.readouterr().out == _a1_line("AUDIT_DB_NOT_ABSOLUTE")
+    assert events == ["runtime_attempt"]
+    assert list(cwd.iterdir()) == []
+
+
+def test_f109_a1_builtin_default_checked_per_platform(monkeypatch):
+    # The built-in /srv/jarvis default is rooted but drive-relative on
+    # Windows, so it is refused there; on POSIX it is returned verbatim.
+    monkeypatch.delenv("JARVIS_AUDIT_DB", raising=False)
+    data = os.path.join("/srv/jarvis", "data")
+    expected = os.path.join(data, "jarvis_audit.db")
+    if IS_WINDOWS:
+        with pytest.raises(AuditConfigurationError) as caught:
+            bootstrap_mod._resolve_audit_db(data)
+        assert caught.value.code == "AUDIT_DB_NOT_ABSOLUTE"
+    else:
+        assert bootstrap_mod._resolve_audit_db(data) == expected
+
+
+def _a1_child_cases(tmp_path):
+    cases = list(A1_REFUSED_BOTH) + (list(A1_REFUSED_WINDOWS) if IS_WINDOWS else [])
+    return [({"JARVIS_AUDIT_DB": _a1_value(t, tmp_path)}, c) for t, c in cases] + [
+        ({"JARVIS_AUDIT_DB": None, "JARVIS_DATA": "reldata"}, "AUDIT_DB_NOT_ABSOLUTE")]
+
+
+def test_f109_a1_refusal_in_fresh_children_with_spies(env, tmp_path):
+    probe = tmp_path / "probe.py"
+    probe.write_text(_CHILD_PROBE, encoding="utf-8")
+    data = Path(os.environ["JARVIS_DATA"])
+    cwd = tmp_path / "cwd-a1"
+    cwd.mkdir()
+    for overrides, code in _a1_child_cases(tmp_path):
+        child = _child_env()
+        for key, val in overrides.items():
+            if val is None:
+                child.pop(key, None)
+            else:
+                child[key] = val
+        proc = subprocess.run(
+            [sys.executable, str(probe), str(ENGINE_ROOT)], cwd=cwd, env=child,
+            capture_output=True, text=True, encoding="utf-8", timeout=120)
+        assert proc.returncode == 0, (overrides, proc.stderr)
+        result = json.loads(proc.stdout)
+        assert result["env"] == overrides["JARVIS_AUDIT_DB"], overrides
+        assert result["exc"] == "AuditConfigurationError", overrides
+        assert result["code"] == code, overrides
+        assert result["message"] == A1_MESSAGES[code]
+        assert result["calls"] == []
+    assert list(cwd.iterdir()) == []
+    assert list(data.iterdir()) == []
+
+
+@pytest.mark.parametrize("template", [
+    "<data>", "<data><sep>", "<data><sep>nope<sep>a.db",
+    pytest.param("/dev/null", marks=pytest.mark.skipif(
+        not sys.platform.startswith("linux"), reason="Linux special file")),
+])
+def test_f109_a1_absolute_values_not_refused_by_rule(template, env, monkeypatch):
+    # E2: absolute values are returned verbatim; what AuditLog does next
+    # (or the /dev/null residual) is not asserted by this addendum.
+    data = os.environ["JARVIS_DATA"]
+    value = template.replace("<data>", data).replace("<sep>", os.sep)
+    monkeypatch.setenv("JARVIS_AUDIT_DB", value)
+    assert bootstrap_mod._resolve_audit_db(data) == value
+
+
+def test_f109_a1_production_uses_platform_path_flavour():
+    import inspect
+    default = inspect.signature(bootstrap_mod._is_absolute).parameters["pathmod"].default
+    assert default is os.path
+
+
+_NT_ABSOLUTE = ["C:\\x\\a.db", "c:/x/a.db", "Z:\\dir with space\\a.db",
+                "\\\\server\\share\\a.db", "//server/share/a.db",
+                "\\\\server\\share", "C:\\x\\NUL.db", "C:\\x\\CON"]
+_NT_NOT_ABSOLUTE = ["rel.db", "rel_audit.db", "./a.db", ".", "./", "nul", "NUL", "NUL.db",
+                    "CON", "\u200b", "\ufeff", "\ufeffC:\\x\\a.db", " C:\\x\\a.db",
+                    ":memory:", "file:/abs", "FILE:x",
+                    "C:rel.db", "C:", "\\rooted.db", "/srv/x.db", "\\\\server",
+                    "\\\\server\\", "\\\\?\\C:\\x\\a.db", "//?/C:/x/a.db",
+                    "\\\\?\\UNC\\server\\share\\a.db", "\\\\.\\NUL", "//./NUL",
+                    "\\\\.\\PhysicalDrive0"]
+_POSIX_ABSOLUTE = ["/srv/x.db", "/dev/null", "/dir with space/a.db", "//x/a.db", "/"]
+_POSIX_NOT_ABSOLUTE = ["rel.db", "rel_audit.db", "./a.db", ".", "./", "nul", "NUL", "NUL.db",
+                       "CON", "\u200b", "\ufeff", "\ufeff/abs", " /abs", ":memory:",
+                       "file:/abs", "C:\\x\\a.db", "C:rel.db", "\\rooted.db",
+                       "\\\\server\\share\\a.db"]
+
+
+@pytest.mark.parametrize("value", _NT_ABSOLUTE)
+def test_f109_a1_is_absolute_windows_flavour_accepts(value):
+    assert bootstrap_mod._is_absolute(value, ntpath) is True
+
+
+@pytest.mark.parametrize("value", _NT_NOT_ABSOLUTE)
+def test_f109_a1_is_absolute_windows_flavour_refuses(value):
+    assert bootstrap_mod._is_absolute(value, ntpath) is False
+
+
+@pytest.mark.parametrize("value", _POSIX_ABSOLUTE)
+def test_f109_a1_is_absolute_posix_flavour_accepts(value):
+    assert bootstrap_mod._is_absolute(value, posixpath) is True
+
+
+@pytest.mark.parametrize("value", _POSIX_NOT_ABSOLUTE)
+def test_f109_a1_is_absolute_posix_flavour_refuses(value):
+    assert bootstrap_mod._is_absolute(value, posixpath) is False
+
+
+def test_f109_a1_accepted_windows_unc_spelling_returned_verbatim(monkeypatch):
+    # Accepted row: \\server\share\a.db passes the Windows rule (no I/O).
+    value = "\\\\server\\share\\a.db"
+    real = bootstrap_mod._is_absolute
+    monkeypatch.setattr(bootstrap_mod, "_is_absolute",
+                        lambda raw, pathmod=None: real(raw, ntpath))
+    monkeypatch.setenv("JARVIS_AUDIT_DB", value)
+    assert bootstrap_mod._resolve_audit_db("unused") == value

@@ -14,7 +14,9 @@ tripwires, and only file ownership turns them into boundaries. Preflight is what
 tells you which one you currently have.
 """
 
+import ntpath
 import os
+import re
 import sys
 from typing import Any, Dict
 
@@ -46,15 +48,54 @@ class AuditConfigurationError(Exception):
 
 AUDIT_DB_BLANK = "AUDIT_DB_BLANK"
 AUDIT_DB_BLANK_MESSAGE = "JARVIS_AUDIT_DB must be nonblank"
+AUDIT_DB_MEMORY_OR_URI = "AUDIT_DB_MEMORY_OR_URI"
+AUDIT_DB_MEMORY_OR_URI_MESSAGE = (
+    "JARVIS_AUDIT_DB must be a filesystem path, not ':memory:' or a 'file:' URI")
+AUDIT_DB_NOT_ABSOLUTE = "AUDIT_DB_NOT_ABSOLUTE"
+AUDIT_DB_NOT_ABSOLUTE_MESSAGE = (
+    "JARVIS_AUDIT_DB must be an absolute path with no leading or trailing whitespace")
+
+_WINDOWS_LETTER_DRIVE = re.compile(r"[A-Za-z]:")
+
+
+def _is_absolute(raw: str, pathmod: Any = os.path) -> bool:
+    """F-109 addendum A1: is ``raw`` an absolute path for the ``pathmod``
+    flavour? Only ``ntpath`` takes the Windows branch; every other module
+    takes the POSIX branch. Windows needs a letter drive or a
+    ``\\\\server\\share`` UNC drive, and the ``\\\\?\\`` and ``\\\\.\\``
+    prefixes are refused."""
+    if pathmod is not ntpath:
+        return bool(pathmod.isabs(raw))
+    if not ntpath.isabs(raw):
+        return False
+    normalized = raw.replace("/", "\\")
+    if normalized.startswith("\\\\?\\") or normalized.startswith("\\\\.\\"):
+        return False
+    drive = ntpath.splitdrive(raw)[0].replace("/", "\\")
+    if _WINDOWS_LETTER_DRIVE.fullmatch(drive):
+        return True
+    if drive.startswith("\\\\"):
+        parts = drive[2:].split("\\")
+        return len(parts) == 2 and all(parts)
+    return False
 
 
 def _resolve_audit_db(data: str) -> str:
-    """F-109: an absent JARVIS_AUDIT_DB selects the data-derived default; an
-    empty or whitespace-only value is refused. Whitespace classification is
-    used solely for rejection: an accepted value is returned verbatim."""
+    """F-109: an absent JARVIS_AUDIT_DB selects the data-derived default. The
+    effective value (override or default) is refused when it is blank, is
+    ':memory:' or a 'file:' URI (any case), has leading or trailing
+    whitespace, or is not absolute. Whitespace classification is used solely
+    for rejection: an accepted value is returned verbatim."""
     audit_db = env("JARVIS_AUDIT_DB", os.path.join(data, "jarvis_audit.db"))
     if not audit_db.strip():
         raise AuditConfigurationError(AUDIT_DB_BLANK, AUDIT_DB_BLANK_MESSAGE)
+    folded = audit_db.strip().casefold()
+    if folded == ":memory:" or folded.startswith("file:"):
+        raise AuditConfigurationError(AUDIT_DB_MEMORY_OR_URI, AUDIT_DB_MEMORY_OR_URI_MESSAGE)
+    if audit_db != audit_db.strip():
+        raise AuditConfigurationError(AUDIT_DB_NOT_ABSOLUTE, AUDIT_DB_NOT_ABSOLUTE_MESSAGE)
+    if not _is_absolute(audit_db):
+        raise AuditConfigurationError(AUDIT_DB_NOT_ABSOLUTE, AUDIT_DB_NOT_ABSOLUTE_MESSAGE)
     return audit_db
 
 
