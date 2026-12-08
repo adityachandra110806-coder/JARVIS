@@ -22,6 +22,7 @@ SQLite lease used only for cross-runner recovery admission.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -74,45 +75,129 @@ class RecoveryInFlight(RuntimeError):
     """The atomic recovery reservation is held by another attempt."""
 
 
+class RecoveryAdmissionUnavailable(RecoveryInFlight):
+    """The reservation store stayed busy/locked past the busy timeout.
+
+    A typed non-admission: the claim did not win, so callers treat it exactly
+    like any other refusal.  It is never a win and is never retried here.  If
+    the failure struck an ambiguous point, any lease that was possibly written
+    simply expires on its own (fail-closed: the service waits; there is never
+    a second winner).
+    """
+
+
+class RecoveryStoreUnavailable(sqlite3.OperationalError):
+    """Store setup stayed busy/locked past its deadline: no store, no guard.
+
+    Subclasses ``sqlite3.OperationalError`` so callers that already handled
+    the untyped setup error keep doing so; construction fails closed.
+    """
+
+
+# SQLite primary result codes treated as contention, and nothing else.
+_CONTENTION_CODES = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
+
+
+def _is_contention(exc: sqlite3.OperationalError) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)
+    return code is not None and (code & 0xFF) in _CONTENTION_CODES
+
+
 class RecoveryReservationStore:
     """Dedicated SQLite lease store for recovery admission only.
 
-    Each operation uses its own autocommit connection, so instances and OS
-    processes coordinate through SQLite rather than through Python object
-    identity.  The conditional UPSERT is the single admission boundary.
+    Each operation uses its own connection, so instances and OS processes
+    coordinate through SQLite rather than through Python object identity.
+    The conditional UPSERT, run inside ``BEGIN IMMEDIATE``, is the single
+    admission boundary.
+
+    Setup is contention-safe.  When several fresh processes open the same new
+    file at once, SQLite returns SQLITE_BUSY from ``PRAGMA journal_mode=WAL``
+    within milliseconds without running the busy handler (reproduced for fix
+    10, CI run 47880292139).  The idempotent setup is therefore retried on
+    contention only, bounded by the busy timeout; the DDL runs under
+    ``BEGIN IMMEDIATE`` so the busy handler applies to it.  The deadline is
+    checked after each failed attempt, and one attempt can itself block for up
+    to the connection's busy timeout, so setup can take up to about twice the
+    busy timeout before RecoveryStoreUnavailable is raised.  The schema must
+    stay a single SQL statement (it runs via ``execute``, not ``executescript``).
     """
+
+    # Busy timeout in seconds (unchanged at 30); also bounds the setup retry
+    # (worst case about 2x, see the class docstring).
+    busy_timeout_seconds: float = 30.0
 
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
-        with self._connect() as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.executescript(_RESERVATION_SCHEMA)
+        deadline = time.monotonic() + self.busy_timeout_seconds
+        delay = 0.005
+        while True:
+            try:
+                self._setup_once()
+                return
+            except sqlite3.OperationalError as exc:
+                if not _is_contention(exc):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise RecoveryStoreUnavailable(
+                        f"recovery reservation store {db_path!r} stayed busy for "
+                        f"{self.busy_timeout_seconds:g}s during setup: {exc}"
+                    ) from exc
+            time.sleep(delay)
+            delay = min(delay * 2, 0.25)
+
+    def _setup_once(self) -> None:
+        with closing(self._connect()) as conn:
+            # Idempotent; must run outside a transaction.
+            conn.execute("PRAGMA journal_mode=WAL").fetchone()
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(_RESERVATION_SCHEMA)
+            conn.execute("COMMIT")
+            # Any failure before COMMIT: close() rolls the transaction back.
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.db_path, isolation_level=None, timeout=30.0)
+        return sqlite3.connect(
+            self.db_path, isolation_level=None, timeout=self.busy_timeout_seconds
+        )
 
     def claim(
         self, service: str, owner_token: str, now: float, lease_seconds: float
     ) -> bool:
-        with self._connect() as conn:
-            cursor = conn.execute(
-                """INSERT INTO recovery_reservation
-                   (service, owner_token, lease_expires_at, updated_at)
-                   VALUES (?, ?, ?, ?)
-                   ON CONFLICT(service) DO UPDATE SET
-                     owner_token=excluded.owner_token,
-                     lease_expires_at=excluded.lease_expires_at,
-                     updated_at=excluded.updated_at
-                   WHERE recovery_reservation.lease_expires_at <= excluded.updated_at
-                   RETURNING owner_token""",
-                (service, owner_token, now + lease_seconds, now),
-            )
-            row = cursor.fetchone()
-            cursor.close()
-            return row is not None and row[0] == owner_token
+        """Return True only for the one caller whose UPSERT won.
+
+        Contention past the busy timeout raises ``RecoveryAdmissionUnavailable``
+        (a ``RecoveryInFlight``): a clean loss, never a win, never retried.
+        """
+        try:
+            with closing(self._connect()) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                cursor = conn.execute(
+                    """INSERT INTO recovery_reservation
+                       (service, owner_token, lease_expires_at, updated_at)
+                       VALUES (?, ?, ?, ?)
+                       ON CONFLICT(service) DO UPDATE SET
+                         owner_token=excluded.owner_token,
+                         lease_expires_at=excluded.lease_expires_at,
+                         updated_at=excluded.updated_at
+                       WHERE recovery_reservation.lease_expires_at <= excluded.updated_at
+                       RETURNING owner_token""",
+                    (service, owner_token, now + lease_seconds, now),
+                )
+                row = cursor.fetchone()
+                cursor.close()
+                conn.execute("COMMIT")
+                # Any failure before COMMIT: close() rolls back; no lease.
+        except sqlite3.OperationalError as exc:
+            if not _is_contention(exc):
+                raise
+            raise RecoveryAdmissionUnavailable(
+                f"recovery admission for {service} unavailable: reservation "
+                f"store stayed busy past {self.busy_timeout_seconds:g}s: {exc}"
+            ) from exc
+        return row is not None and row[0] == owner_token
 
     def active(self, service: str, now: float) -> bool:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute(
                 "SELECT lease_expires_at FROM recovery_reservation WHERE service = ?",
                 (service,),
@@ -120,7 +205,7 @@ class RecoveryReservationStore:
         return row is not None and row[0] > now
 
     def release(self, service: str, owner_token: str, now: float) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 """UPDATE recovery_reservation
                    SET owner_token=NULL, lease_expires_at=0, updated_at=?
