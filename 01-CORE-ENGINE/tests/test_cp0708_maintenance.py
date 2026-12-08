@@ -282,3 +282,53 @@ def test_maintenance_boundaries_keep_fresh_process_halted(tmp_path, monkeypatch,
     halt.unlink()
     assert block.exists()
     assert _fresh(db, halt) == 0
+
+
+def test_prepublished_manifest_uses_the_exact_self_bind_policy(enrolled, maintenance):
+    db, halt = enrolled
+    raw = maintenance["manifest_bytes"](db, 1000, 1000)
+    assert json.loads(raw)["mount_policy"] == binding.SELF_BIND
+    (halt.parent / binding.MANIFEST).write_bytes(raw)
+    current = binding.load_binding()
+    assert current.mount_policy == binding.SELF_BIND
+
+
+@pytest.mark.parametrize("policy", [binding.SAME_AS_ROOT, binding.SELF_BIND])
+def test_manifest_accepts_only_exact_mount_policies(enrolled, policy):
+    db, halt = enrolled
+    path = halt.parent / binding.MANIFEST
+    record = json.loads(path.read_bytes())
+    path.write_bytes(binding.canonical({**record, "mount_policy": policy}))
+    assert binding.load_binding().mount_policy == policy
+
+
+@pytest.mark.parametrize("policy", [
+    "", "same-device-or-self-bind", "SAME-AS-ROOT", "same-as-root ", binding.SELF_BIND.upper(),
+    None, 1, ["same-as-root"],
+])
+def test_manifest_refuses_unknown_mount_policy_without_fallback(enrolled, policy):
+    db, halt = enrolled
+    path = halt.parent / binding.MANIFEST
+    record = json.loads(path.read_bytes())
+    path.write_bytes(binding.canonical({**record, "mount_policy": policy}))
+    with pytest.raises(binding.BindingError, match="invalid manifest policy"):
+        binding.load_binding()
+
+
+def test_store_pins_with_the_manifest_mount_policy(enrolled, monkeypatch):
+    seen = []
+
+    def recording_pin(path, **policy):
+        seen.append(policy)
+        raise binding.BindingError("recorded")
+
+    monkeypatch.setattr(binding, "pin_directory", recording_pin)
+    current = binding.SafetyBinding(*(Path("/x"),) * 4, "0" * 32, 1, 1, "d", binding.SELF_BIND)
+    with pytest.raises(binding.BindingError):
+        with current.store():
+            pass
+    with pytest.raises(binding.BindingError):
+        with current.anchor():
+            pass
+    # The store honours the manifest; the fixed anchor is always same-as-root.
+    assert seen == [{"writable_group": 1, "mount_policy": binding.SELF_BIND}, {}]
