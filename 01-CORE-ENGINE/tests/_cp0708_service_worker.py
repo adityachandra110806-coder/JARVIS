@@ -39,6 +39,11 @@ class TestDirectory(binding.Directory):
                 or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise binding.BindingError("test path is not a unique regular file")
 
+    def check_acl(self, fd, name):
+        # POSIX ACL refusal is emulated away with the rest of the Linux file
+        # policy; refuse_posix_acl itself is unit-tested in test_cp0708_interlock.py.
+        pass
+
     def replace(self, source, target):
         os.replace(self.path / source, self.path / target)
 
@@ -81,7 +86,7 @@ def setup_enrollment(db, halt, monkeypatch, *, create=True):
     emulate(halt.parent, monkeypatch)
     witness = Path(f"{db}.witness")
     manifest = dict(zip(binding.MANIFEST_FIELDS, (
-        1, INSTALLATION_ID, str(db), str(witness), str(halt), 1000, 1000, "same-as-root",
+        1, INSTALLATION_ID, str(db), str(witness), str(halt), 1000, 1000, binding.SELF_BIND,
     )))
     (halt.parent / binding.MANIFEST).write_bytes(binding.canonical(manifest))
     if create:

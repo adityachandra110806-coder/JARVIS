@@ -23,7 +23,7 @@ def main():
         with binding.pin_directory(binding.ANCHOR) as directory:
             return int(binding.verified_flag(directory, "RESTART_BLOCK"))
     except Exception as exc:
-        print(f"restart-block check refused: {type(exc).__name__}", file=sys.stderr)
+        print(f"restart-block check refused: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
 

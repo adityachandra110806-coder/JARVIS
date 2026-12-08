@@ -55,7 +55,8 @@ def write_clean_marker(switch):
     with switch._lock:
         switch.assert_running("clean exit marker")
         raw = binding.canonical(dict(zip(MARKER_FIELDS, (invocation_id, boot_id, "NONE"))))
-        with binding.pin_directory(MARKER_DIR, writable_group=current.gid) as directory:
+        with binding.pin_directory(MARKER_DIR, writable_group=current.gid,
+                                   mount_policy=current.mount_policy) as directory:
             def absent():
                 try:
                     directory.stat(MARKER)
@@ -70,9 +71,11 @@ def write_clean_marker(switch):
 def consume_marker(current, invocation_id, boot_id):
     if not binding.ID_PATTERN.fullmatch(invocation_id) or not BOOT.fullmatch(boot_id):
         raise binding.BindingError("invalid current invocation identity")
-    with binding.pin_directory(RECORD_DIR, private=True) as records:
+    with binding.pin_directory(RECORD_DIR, private=True,
+                               mount_policy=current.mount_policy) as records:
         raw = records.read(RECORD, 256, uid=0, gid=0, mode=0o600)
-        with binding.pin_directory(MARKER_DIR, writable_group=current.gid) as markers:
+        with binding.pin_directory(MARKER_DIR, writable_group=current.gid,
+                                   mount_policy=current.mount_policy) as markers:
             if raw == b"RELEASED\n":
                 try:
                     markers.stat(MARKER)
@@ -156,7 +159,7 @@ def assert_refusal(event):
             if step == "F4" and quarantine(current, invocation_id):
                 return step
         except Exception as exc:
-            print(f"{step} unconfirmed: {type(exc).__name__}", file=sys.stderr, flush=True)
+            print(f"{step} unconfirmed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
     return "NO_REFUSAL_CONFIRMED"
 
 
@@ -213,7 +216,7 @@ def main():
     try:
         consume_marker(binding.load_binding(), *invocation())
     except Exception as exc:
-        block_and_alert(f"unknown trip state ({type(exc).__name__})")
+        block_and_alert(f"unknown trip state ({type(exc).__name__}: {exc})"[:512])
         return 1
     return 0
 

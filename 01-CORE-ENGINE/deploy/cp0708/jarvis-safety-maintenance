@@ -49,7 +49,7 @@ def manifest_bytes(db, uid, gid):
     """Offline prepublication only. Archive these exact bytes and the ID."""
     return binding.canonical(dict(zip(binding.MANIFEST_FIELDS, (
         1, secrets.token_hex(16), str(db), f"{db}.witness", str(binding.ANCHOR / "HALT"),
-        uid, gid, "same-as-root",
+        uid, gid, binding.SELF_BIND,
     ))))
 
 

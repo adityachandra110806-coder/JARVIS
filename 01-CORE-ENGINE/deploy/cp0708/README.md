@@ -12,8 +12,44 @@ G5 leaves the unit name and real daemon shutdown hook unresolved.
   ASCII JSON fields, in order, are `protocol_version`, `installation_id`,
   `db`, `witness`, `halt`, `daemon_uid`, `store_gid`, and `mount_policy`.
   Version is 1. Paths are absolute and canonical. The witness is the DB path
-  plus `.witness`. HALT is fixed to `/etc/jarvis/HALT`. The mount policy
-  `same-as-root` requires the same Linux mount ID along both directory walks.
+  plus `.witness`. HALT is fixed to `/etc/jarvis/HALT`. The mount policy is
+  one of two exact values, with no default and no fallback between them.
+  `same-as-root` keeps its strict meaning: every component of a directory
+  walk is on the mount of `/`. `same-as-root-or-identity-self-bind` (the
+  value the maintenance helper prepublishes) also admits a component on a
+  different mount, but only if `/proc/self/mountinfo`, looked up by the
+  mnt_id read from that component's descriptor (never by path), shows an
+  identity self-bind: same major:minor and `st_dev` as `/`, the `/` mount's
+  root field is `/` and agrees with `st_dev`, the component mount's root
+  field equals its mountpoint and the mountpoint is that component, and
+  no idmap marker. That is what systemd `ReadWritePaths=` creates under
+  `ProtectSystem=strict` (Council COUNCIL-b6-sandbox-fix-scope-1208-r1,
+  option B). Any other mount (a bind of a different, parent or sub
+  directory, tmpfs, overlay, a self-bind stacked on a foreign bind, an
+  idmapped mount, a foreign bind under a valid self-bind) and any mount
+  table read or parse error refuses. Btrfs subvolume roots are refused (an
+  accepted limitation). Each pinned directory keeps its own observed
+  mnt_id for later `verify()`, file opens and SQLite descriptor checks.
+  The fixed anchor `/etc/jarvis` is always pinned with `same-as-root`,
+  because it is read before the manifest names a policy. The store and the
+  helpers' marker and record directories use the manifest policy.
+- Every directory walked and every file opened through `checked_open` is
+  refused if it carries a POSIX ACL (`system.posix_acl_access` or
+  `system.posix_acl_default`). The check uses `listxattr` and `getxattr`
+  on the descriptor and fails closed: any error other than ENODATA for an
+  ACL attribute (including EOPNOTSUPP on a filesystem without ACL support)
+  refuses, and a platform without xattr calls refuses. Host requirement:
+  the anchor, the safety store, the marker and record directories and all
+  their ancestors must be on filesystems mounted with POSIX ACL support
+  (ext4 default on Ubuntu 24.04); a filesystem returning EOPNOTSUPP refuses.
+- Mount table entries whose root field is an nsfs reference such as
+  `mnt:[4026532497]` (snapd, docker, `ip netns`) or ends in `//deleted` are
+  tolerated as well-formed so they do not make the whole table refuse, but
+  they can never satisfy the identity-self-bind acceptance. Every other
+  mountinfo parse rule stays strict.
+- On refusal, `jarvis-death-check` and `jarvis-restart-block-check` log the
+  exception type and its message (`str(exc)`), so the raising check is
+  recorded in the journal.
 - The root-owned anchor and ancestors must resist writes and substitution.
   Manifest, HALT, restart block and installation tombstone use root:root
   mode 0644. The draft chooses a root-owned sticky store directory mode 1770
