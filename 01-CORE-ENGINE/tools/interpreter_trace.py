@@ -65,6 +65,13 @@ WHAT IT MISSES (stated so a clean report is not over-read):
     (bare name or literal): deletion depends on the path only, and path taint
     is still checked. Compound arguments (e.g. os.remove(open(f).read())) keep
     the content check.
+  * A value read back from a file whose written content is tainted is itself
+    tainted (<handle>.read/readline/readlines on a builtin-open handle,
+    open(p).read...(), Path(p).read_text/read_bytes) and propagates like any
+    other taint. Only same-scope files with recorded tainted content count;
+    iteration over a handle, aliases such as q = Path(p), handles bound through a
+    tuple target (a, b = open(f), 1) or stored in a container, and nested
+    functions reading a file written in the enclosing function are not resolved.
   * YAML exemptions require unambiguous module-scope PyYAML imports; visible
     rebinding anywhere in the file fails closed, even in unrelated scopes.
     Custom safe subclasses, factories, and runtime mutations are not resolved.
@@ -388,6 +395,7 @@ class FunctionTracer(ast.NodeVisitor):
         self.file_handles: Dict[str, Tuple[object, str]] = {}
         self.path_values: Dict[str, object] = {}
         self.file_content: Dict[object, str] = {}
+        self.read_handles: Dict[str, object] = {}   # handle name -> path key
         self.findings: List[Finding] = []
         self.calls_with_taint: List[Tuple[str, str, int]] = []  # (callee, why, line)
 
@@ -420,6 +428,9 @@ class FunctionTracer(ast.NodeVisitor):
                            else "...")
                     return f"{_label(sub.value)}[{key}]"
             if isinstance(sub, ast.Call):
+                readback = self._readback_reason(sub)
+                if readback:
+                    return readback
                 callee = _dotted(sub.func)
                 method = callee.rsplit(".", 1)[-1] if "." in callee else ""
                 if method in CONTAINER_ACCESSORS:
@@ -435,6 +446,43 @@ class FunctionTracer(ast.NodeVisitor):
                 if base in self.tainted:
                     return self.tainted[base]
         return None
+
+    def _open_path_arg(self, call: ast.Call) -> Optional[ast.AST]:
+        """The path argument of a builtin open(...) call, else None."""
+        if not (self.builtin_open and isinstance(call.func, ast.Name)
+                and call.func.id == "open"):
+            return None
+        return call.args[0] if call.args else next(
+            (kw.value for kw in call.keywords if kw.arg == "file"), None)
+
+    def _readback_reason(self, call: ast.Call) -> Optional[str]:
+        """Taint of a value read back from a file whose written content is tainted.
+
+        Covers <handle>.read()/readline()/readlines() on a builtin-open handle,
+        open(p).read...() and Path(p).read_text()/read_bytes(). Reads of files
+        with no tainted content recorded in this scope stay untainted.
+        """
+        if not isinstance(call.func, ast.Attribute):
+            return None
+        method, receiver = call.func.attr, call.func.value
+        path = None
+        if method in ("read", "readline", "readlines"):
+            if isinstance(receiver, ast.Name) and receiver.id in self.read_handles:
+                key = self.read_handles[receiver.id]
+                written = self.file_content.get(key)
+                return (f"read-back of {written} via {receiver.id}.{method}"
+                        f" at line {call.lineno}") if written else None
+            if isinstance(receiver, ast.Call):
+                path = self._open_path_arg(receiver)
+        elif method in ("read_text", "read_bytes"):
+            if (isinstance(receiver, ast.Call) and receiver.args
+                    and _dotted(receiver.func).rsplit(".", 1)[-1] in ("Path", "PurePath")):
+                path = receiver.args[0]
+        if path is None:
+            return None
+        written = self.file_content.get(self._path_key(path))
+        return (f"read-back of {written} via {_label(call)} at line {call.lineno}"
+                if written else None)
 
     def _snippet(self, lineno: int) -> str:
         idx = lineno - 1
@@ -454,10 +502,12 @@ class FunctionTracer(ast.NodeVisitor):
             for sub in ast.walk(target):
                 if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
                     self.file_handles.pop(sub.id, None)
+                    self.read_handles.pop(sub.id, None)
                     self.path_values[sub.id] = object()
             return
         key = self._path_key(value)
         self.file_handles.pop(target.id, None)
+        self.read_handles.pop(target.id, None)
         self.path_values[target.id] = key if key is not None else object()
         if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
                 and value.func.id == "open"):
@@ -467,6 +517,10 @@ class FunctionTracer(ast.NodeVisitor):
             return
         path = value.args[0] if value.args else next(
             (kw.value for kw in value.keywords if kw.arg == "file"), None)
+        # Any builtin-open handle can be read back from (read-back taint).
+        read_key = self._path_key(path) if path is not None else None
+        if read_key is not None:
+            self.read_handles[target.id] = read_key
         mode = value.args[1] if len(value.args) > 1 else next(
             (kw.value for kw in value.keywords if kw.arg == "mode"), None)
         modes = {base + suffix for base in "wax" for suffix in
@@ -487,11 +541,14 @@ class FunctionTracer(ast.NodeVisitor):
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         # Nested scopes inherit ordinary taint, but their new facts stay local.
-        saved = self.file_handles, self.path_values, self.file_content, self.tainted
+        saved = (self.file_handles, self.path_values, self.file_content, self.tainted,
+                 self.read_handles)
         self.file_handles, self.path_values, self.file_content = {}, {}, {}
+        self.read_handles = {}
         self.tainted = self.tainted.copy()
         self.generic_visit(node)
-        self.file_handles, self.path_values, self.file_content, self.tainted = saved
+        (self.file_handles, self.path_values, self.file_content, self.tainted,
+         self.read_handles) = saved
 
     visit_AsyncFunctionDef = visit_FunctionDef
     visit_Lambda = visit_FunctionDef

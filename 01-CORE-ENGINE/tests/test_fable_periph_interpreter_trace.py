@@ -799,3 +799,66 @@ def test_delete_target_derived_from_written_content_is_still_flagged(tmp_path, d
     hits = [x for x in findings if x.sink == sink]
     assert [(x.severity, x.line) for x in hits] == [(Severity.HIGH.value, 7)]
     assert "written content from payload['c']" in hits[0].tainted_by
+
+
+# ------------------------------- read-back of tainted written content (scan18)
+
+_RB_PREFIX = """
+    import os, shutil, subprocess, pathlib, yaml
+    from pathlib import Path
+    def handler(payload):
+        f = "/tmp/x"
+        with open(f, "w") as h:
+            h.write(payload["c"])
+"""
+
+
+@pytest.mark.parametrize("body, sink, severity", [
+    ('p = open(f).read()\n    os.remove(p)', "os.remove", Severity.HIGH),
+    ('Path(open(f).read()).unlink()', "unlink", Severity.HIGH),
+    ('a = open(f).read()\n    b = a.strip()\n    c = b\n    shutil.rmtree(c)',
+     "shutil.rmtree", Severity.HIGH),
+    ('t = Path(f).read_text()\n    pathlib.Path(t).unlink()', "unlink", Severity.HIGH),
+    ('with open(f) as r:\n        line = r.readline()\n    os.remove(line)',
+     "os.remove", Severity.HIGH),
+    ('eval(pathlib.Path(f).read_bytes())', "eval", Severity.CRITICAL),
+    ('cmd_text = open(f, "r").read()\n    subprocess.run(cmd_text, shell=True)',
+     "subprocess.run", Severity.CRITICAL),
+    ('yaml.load(Path(f).read_text())', "yaml.load", Severity.CRITICAL),
+], ids=["assign-remove", "path-unlink", "chain-rmtree", "read_text-unlink",
+        "handle-readline", "read_bytes-eval", "read-shell", "read_text-yaml"])
+def test_value_read_back_from_tainted_file_is_tainted(tmp_path, body, sink, severity):
+    p = _write(tmp_path, "rb.py", textwrap.dedent(_RB_PREFIX) + "    " + body + "\n")
+    findings, _ = scan_file(p)
+    hits = [x for x in findings if x.sink == sink]
+    assert [x.severity for x in hits] == [severity.value]
+    assert "read-back of written content from payload['c']" in hits[0].tainted_by
+
+
+@pytest.mark.parametrize("body", [
+    'p = open(f).read()\n    os.remove(p)',
+    'Path(open(f).read()).unlink()',
+    'shutil.rmtree(Path(f).read_text())',
+], ids=["assign-remove", "path-unlink", "read_text-rmtree"])
+def test_read_back_of_untainted_content_is_not_tainted(tmp_path, body):
+    p = _write(tmp_path, "rb.py", textwrap.dedent(_RB_PREFIX).replace('payload["c"]', '"constant"')
+               + "    " + body + "\n")
+    findings, _ = scan_file(p)
+    assert findings == []
+
+
+def test_read_back_of_unwritten_path_adds_no_finding(tmp_path):
+    p = _write(tmp_path, "rb.py", """
+        import os
+        from pathlib import Path
+        def handler(payload):
+            with open("/tmp/x", "w") as h:
+                h.write(payload["c"])
+            p = open("/etc/other").read()
+            os.remove(p)
+            Path(Path("/etc/other2").read_text()).unlink()
+            with open("/etc/other3") as r:
+                os.remove(r.read())
+    """)
+    findings, _ = scan_file(p)
+    assert findings == []
