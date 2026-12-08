@@ -94,6 +94,15 @@ class RecoveryStoreUnavailable(sqlite3.OperationalError):
     """
 
 
+class RecoveryReleaseUnavailable(RecoveryStoreUnavailable):
+    """``release()`` stayed busy/locked past its bounded retry window.
+
+    The caller's own lease was not released; it stays held until its
+    ``lease_expires_at`` passes (fail-closed: the service waits).  No other
+    owner's lease is ever touched.
+    """
+
+
 # SQLite primary result codes treated as contention, and nothing else.
 _CONTENTION_CODES = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
 
@@ -197,21 +206,68 @@ class RecoveryReservationStore:
         return row is not None and row[0] == owner_token
 
     def active(self, service: str, now: float) -> bool:
-        with closing(self._connect()) as conn, conn:
-            row = conn.execute(
-                "SELECT lease_expires_at FROM recovery_reservation WHERE service = ?",
-                (service,),
-            ).fetchone()
+        """Return True while an unexpired lease exists for ``service``.
+
+        Contention past the busy timeout raises ``RecoveryAdmissionUnavailable``
+        (callers treat it as in flight; fail closed).  No retry loop, but one
+        call can still block for up to about twice the busy timeout (the
+        connection's own busy handler plus the read).  Other errors pass
+        through unchanged.
+        """
+        try:
+            with closing(self._connect()) as conn, conn:
+                row = conn.execute(
+                    "SELECT lease_expires_at FROM recovery_reservation WHERE service = ?",
+                    (service,),
+                ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if not _is_contention(exc):
+                raise
+            raise RecoveryAdmissionUnavailable(
+                f"recovery admission for {service} unavailable: reservation "
+                f"store stayed busy past {self.busy_timeout_seconds:g}s: {exc}"
+            ) from exc
         return row is not None and row[0] > now
 
     def release(self, service: str, owner_token: str, now: float) -> None:
-        with closing(self._connect()) as conn, conn:
-            conn.execute(
-                """UPDATE recovery_reservation
-                   SET owner_token=NULL, lease_expires_at=0, updated_at=?
-                   WHERE service=? AND owner_token=?""",
-                (now, service, owner_token),
-            )
+        """Release the lease held under ``owner_token`` (and only that lease).
+
+        The UPDATE is owner-scoped and idempotent, so it is retried on
+        contention only (SQLITE_BUSY/LOCKED), with the same deadline/backoff
+        shape as setup, bounded by ``busy_timeout_seconds`` (one attempt can
+        itself block for the busy timeout, so up to about twice that).  On the
+        deadline it raises ``RecoveryReleaseUnavailable`` (a
+        ``RecoveryStoreUnavailable``); it never swallows the failure and never
+        touches another owner's lease.  Non-contention errors pass through
+        unchanged.  If it raises, both ``end_attempt()`` methods still clear
+        their in-memory token (try/finally); the lease then simply stays held
+        until it expires.  For ``PersistentRecoveryGuard`` the claim row is
+        already terminal by then, so the reconciliation sweep does not release
+        that lease early either.
+        """
+        deadline = time.monotonic() + self.busy_timeout_seconds
+        delay = 0.005
+        while True:
+            try:
+                with closing(self._connect()) as conn, conn:
+                    conn.execute(
+                        """UPDATE recovery_reservation
+                           SET owner_token=NULL, lease_expires_at=0, updated_at=?
+                           WHERE service=? AND owner_token=?""",
+                        (now, service, owner_token),
+                    )
+                return
+            except sqlite3.OperationalError as exc:
+                if not _is_contention(exc):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise RecoveryReleaseUnavailable(
+                        f"recovery reservation release for {service} unavailable: "
+                        f"store stayed busy for {self.busy_timeout_seconds:g}s; "
+                        f"the lease stays held until it expires: {exc}"
+                    ) from exc
+            time.sleep(delay)
+            delay = min(delay * 2, 0.25)
 
 
 def classify_probe(
@@ -297,16 +353,29 @@ class RecoveryGuard:
     # -------------------------------------------------------------- deciding
 
     def may_recover(self, dependencies_healthy: bool = True) -> Decision:
+        """Decide whether a recovery may start now.
+
+        Store contention (``RecoveryAdmissionUnavailable`` from ``active()``)
+        returns DENY "recovery admission store unavailable".  Any other store
+        error is NOT converted: it propagates to the caller, which also fails
+        closed (no recovery is admitted).  Never returns ALLOW on an error.
+        """
         now = self.clock()
         self._refresh_breaker(now)
 
         if self._locked:
             return Decision(Verdict.DENY, "recovery already in flight", self.breaker)
 
-        if self._reservation_store is not None and self._reservation_store.active(
-            self.service, now
-        ):
-            return Decision(Verdict.DENY, "recovery already in flight", self.breaker)
+        if self._reservation_store is not None:
+            try:
+                in_flight = self._reservation_store.active(self.service, now)
+            except RecoveryAdmissionUnavailable:
+                # Fail closed: an unreadable admission store counts as in flight.
+                return Decision(
+                    Verdict.DENY, "recovery admission store unavailable", self.breaker
+                )
+            if in_flight:
+                return Decision(Verdict.DENY, "recovery already in flight", self.breaker)
 
         if self.breaker is BreakerState.OPEN:
             return Decision(
