@@ -99,6 +99,62 @@ def _resolve_audit_db(data: str) -> str:
     return audit_db
 
 
+class StateConfigurationError(AuditConfigurationError):
+    """F-144 / HALT path: a configured state path (JARVIS_DATA,
+    JARVIS_SAFETY_DB, JARVIS_AUTONOMY_DB, JARVIS_HALT_FILE) cannot be used.
+    A subclass of AuditConfigurationError, so every existing caller refuses
+    it the same way. Raised before any Runtime resource is constructed."""
+
+
+# (environment variable, code prefix) for each validated state path, in
+# validation order.
+STATE_PATH_VARIABLES = (
+    ("JARVIS_DATA", "DATA"),
+    ("JARVIS_SAFETY_DB", "SAFETY_DB"),
+    ("JARVIS_AUTONOMY_DB", "AUTONOMY_DB"),
+    ("JARVIS_HALT_FILE", "HALT_FILE"),
+)
+STATE_PATH_BLANK = "_BLANK"
+STATE_PATH_MEMORY_OR_URI = "_MEMORY_OR_URI"
+STATE_PATH_NOT_ABSOLUTE = "_NOT_ABSOLUTE"
+STATE_PATH_BLANK_MESSAGE = "{name} must be nonblank"
+STATE_PATH_MEMORY_OR_URI_MESSAGE = (
+    "{name} must be a filesystem path, not ':memory:' or a 'file:' URI")
+STATE_PATH_NOT_ABSOLUTE_MESSAGE = (
+    "{name} must be an absolute path with no leading or trailing whitespace "
+    "and no NUL character")
+STATE_PATH_PREFLIGHT_BLOCKER = "state path not absolute: {name}"
+
+
+def _resolve_state_path(name: str, value: Any, prefix: str) -> str:
+    """F-144 / HALT path: refuse the EFFECTIVE value (override or derived
+    default) of a state path, in F-109's order: blank or whitespace-only,
+    then ':memory:' or a 'file:' URI (any case), then leading or trailing
+    whitespace, then an embedded NUL, then not absolute. An accepted value
+    is returned verbatim."""
+    if not isinstance(value, str) or not value.strip():
+        raise StateConfigurationError(
+            prefix + STATE_PATH_BLANK, STATE_PATH_BLANK_MESSAGE.format(name=name))
+    folded = value.strip().casefold()
+    if folded == ":memory:" or folded.startswith("file:"):
+        raise StateConfigurationError(
+            prefix + STATE_PATH_MEMORY_OR_URI,
+            STATE_PATH_MEMORY_OR_URI_MESSAGE.format(name=name))
+    if value != value.strip():
+        raise StateConfigurationError(
+            prefix + STATE_PATH_NOT_ABSOLUTE,
+            STATE_PATH_NOT_ABSOLUTE_MESSAGE.format(name=name))
+    if "\x00" in value:
+        raise StateConfigurationError(
+            prefix + STATE_PATH_NOT_ABSOLUTE,
+            STATE_PATH_NOT_ABSOLUTE_MESSAGE.format(name=name))
+    if not _is_absolute(value):
+        raise StateConfigurationError(
+            prefix + STATE_PATH_NOT_ABSOLUTE,
+            STATE_PATH_NOT_ABSOLUTE_MESSAGE.format(name=name))
+    return value
+
+
 class Runtime:
     """Everything the daemon needs, built from the environment."""
 
@@ -108,15 +164,24 @@ class Runtime:
         home = env("JARVIS_HOME", "/srv/jarvis")
         data = env("JARVIS_DATA", os.path.join(home, "data"))
         audit_db = _resolve_audit_db(data)
+        # F-144 / HALT path: refuse the effective (override or derived
+        # default) state paths before any binding or constructor runs.
+        data = _resolve_state_path("JARVIS_DATA", data, "DATA")
+        safety_db = _resolve_state_path(
+            "JARVIS_SAFETY_DB",
+            env("JARVIS_SAFETY_DB", os.path.join(data, "jarvis_safety.db")), "SAFETY_DB")
+        autonomy_db = _resolve_state_path(
+            "JARVIS_AUTONOMY_DB",
+            env("JARVIS_AUTONOMY_DB", os.path.join(data, "jarvis_autonomy.db")), "AUTONOMY_DB")
+        halt_file = _resolve_state_path(
+            "JARVIS_HALT_FILE", env("JARVIS_HALT_FILE", "/etc/jarvis/HALT"), "HALT_FILE")
         self.codex_executable = ExecutableBinding(os.environ.get("JARVIS_CODEX_BIN"))
         self.systemctl_executable = ExecutableBinding(os.environ.get("JARVIS_SYSTEMCTL_BIN"))
         self.home = home
         self.app = env("JARVIS_APP", os.path.join(self.home, "app"))
         self.workspace = env("JARVIS_WORKSPACE", os.path.join(self.home, "workspace"))
         self.data = data
-        self.halt_file = env("JARVIS_HALT_FILE", "/etc/jarvis/HALT")
-        safety_db = env("JARVIS_SAFETY_DB", os.path.join(self.data, "jarvis_safety.db"))
-        autonomy_db = env("JARVIS_AUTONOMY_DB", os.path.join(self.data, "jarvis_autonomy.db"))
+        self.halt_file = halt_file
 
         self.kill_switch = KillSwitch(
             db_path=safety_db,
@@ -187,7 +252,25 @@ class Runtime:
         except ExecutableRefusal as exc:
             executable_reason = exc.code
         checks["executable_identity_bound"] = executable_reason is None
+        # F-144 / HALT path, defense in depth: re-test the stored effective
+        # state paths (the values the gates actually use).
+        state_path_refusals = []
+        for name, prefix, value in (
+            ("JARVIS_DATA", "DATA", getattr(self, "data", None)),
+            ("JARVIS_SAFETY_DB", "SAFETY_DB", getattr(self.kill_switch, "db_path", None)),
+            ("JARVIS_AUTONOMY_DB", "AUTONOMY_DB", getattr(self.autonomy, "db_path", None)),
+            ("JARVIS_HALT_FILE", "HALT_FILE", getattr(self, "halt_file", None)),
+            ("JARVIS_HALT_FILE", "HALT_FILE", getattr(self.kill_switch, "halt_file", None)),
+        ):
+            try:
+                _resolve_state_path(name, value, prefix)
+            except StateConfigurationError:
+                if name not in state_path_refusals:
+                    state_path_refusals.append(name)
+        checks["state_paths_absolute"] = not state_path_refusals
         blockers = []
+        for name in state_path_refusals:
+            blockers.append(STATE_PATH_PREFLIGHT_BLOCKER.format(name=name))
         if executable_reason:
             blockers.append(f"executable configuration: {executable_reason}")
         if status.halted:
