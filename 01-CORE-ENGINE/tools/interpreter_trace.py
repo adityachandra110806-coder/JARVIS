@@ -60,7 +60,11 @@ WHAT IT MISSES (stated so a clean report is not over-read):
     name in the target, including the base object (over-reports, never under).
   * shell= is CRITICAL only for a truthy CONSTANT; shell=<variable> is not
     resolved. Receiver taint counts only for path methods (open, unlink,
-    write_text, write_bytes).
+    write_text, write_bytes). Written content does not taint a pure delete
+    sink (os.remove, unlink, shutil.rmtree) whose argument IS the written path
+    (bare name or literal): deletion depends on the path only, and path taint
+    is still checked. Compound arguments (e.g. os.remove(open(f).read())) keep
+    the content check.
   * YAML exemptions require unambiguous module-scope PyYAML imports; visible
     rebinding anywhere in the file fails closed, even in unrelated scopes.
     Custom safe subclasses, factories, and runtime mutations are not resolved.
@@ -224,6 +228,17 @@ def _dotted(node: ast.AST) -> str:
     if isinstance(node, ast.Call):
         return _dotted(node.func)
     return ""
+
+
+def _label(node: ast.AST, limit: int = 60) -> str:
+    """Source text of an expression for a finding label (reporting only)."""
+    text = ast.unparse(node)
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+# Sinks whose effect depends only on WHICH path is acted on, never on the
+# file's content, so written-content taint (F-011) is irrelevant to them.
+_PATH_ONLY_DELETE_SINKS: Set[str] = {"os.remove", "unlink", "shutil.rmtree"}
 
 
 def _match_sink(dotted: str) -> Optional[Tuple[str, Severity, str]]:
@@ -399,10 +414,11 @@ class FunctionTracer(ast.NodeVisitor):
             if isinstance(sub, ast.Subscript):
                 base = _dotted(sub.value).split(".")[0]
                 if base in TAINT_CONTAINERS or base in self.tainted:
-                    key = ""
-                    if isinstance(sub.slice, ast.Constant):
-                        key = str(sub.slice.value)
-                    return f"{base}[{key!r}]" if key else f"{base}[...]"
+                    # Label only: render the real expression (plan.steps[0],
+                    # not plan['0']). Detection is decided above by `base`.
+                    key = (repr(sub.slice.value) if isinstance(sub.slice, ast.Constant)
+                           else "...")
+                    return f"{_label(sub.value)}[{key}]"
             if isinstance(sub, ast.Call):
                 callee = _dotted(sub.func)
                 method = callee.rsplit(".", 1)[-1] if "." in callee else ""
@@ -412,7 +428,8 @@ class FunctionTracer(ast.NodeVisitor):
                         key = ""
                         if sub.args and isinstance(sub.args[0], ast.Constant):
                             key = str(sub.args[0].value)
-                        return f"{base}.{method}({key!r})"
+                        receiver = callee.rsplit(".", 1)[0]
+                        return f"{receiver}.{method}({key!r})"
             if isinstance(sub, ast.Attribute):
                 base = _dotted(sub).split(".")[0]
                 if base in self.tainted:
@@ -491,7 +508,12 @@ class FunctionTracer(ast.NodeVisitor):
         for sub in ast.walk(node):
             key = self._path_key(sub)
             if key in self.file_content:
-                return f"{self.file_content[key]} -> path {ast.unparse(sub)} -> this call"
+                written = self.file_content[key]
+                used = f" -> path {ast.unparse(sub)}"
+                # Label only: do not repeat the path when it is spelled the same.
+                if written.endswith(used):
+                    used = ""
+                return f"{written}{used} -> this call"
         return None
 
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -603,7 +625,16 @@ class FunctionTracer(ast.NodeVisitor):
             pattern, sev, note = sink
             why = None
             for arg in list(node.args) + [kw.value for kw in node.keywords]:
-                why = self._taint_reason(arg) or self._file_reason(arg)
+                # Skip written-content taint ONLY when a delete sink's argument
+                # IS the written path itself (bare Name/Constant). A compound
+                # argument (os.remove(open(f).read())) can derive the target
+                # from the content, so it keeps the content check.
+                bare_written_path = (
+                    pattern in _PATH_ONLY_DELETE_SINKS
+                    and isinstance(arg, (ast.Name, ast.Constant))
+                    and self._path_key(arg) in self.file_content)
+                why = self._taint_reason(arg) or (
+                    None if bare_written_path else self._file_reason(arg))
                 if why:
                     break
             # Path-object methods act on their receiver: Path(p).open("w").

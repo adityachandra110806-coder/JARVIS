@@ -280,7 +280,8 @@ def test_taint_through_get_and_subscript_and_attribute(tmp_path):
     findings, _ = scan_file(p)
     assert [f.line for f in findings] == [4, 5, 6]
     assert findings[0].tainted_by == "step.get('cmd')"
-    assert findings[1].tainted_by == "args['0']"
+    # Label fix 2026-12-08: an integer key renders as args[0] (was args['0']).
+    assert findings[1].tainted_by == "args[0]"
     assert findings[2].tainted_by == "parameter 'step'"
 
 
@@ -684,3 +685,117 @@ def test_bom_prefixed_file_is_still_analysed(tmp_path):
                encoding="utf-8-sig")
     findings, _ = scan_file(p)
     assert any(f.sink == "os.system" for f in findings)
+
+
+# ---------------------------------------- false-positive fixes (2026-12-08)
+# Source: R-trace-high-retriage-1207-r1 "scanner false-positive patterns".
+# Only changes that cannot hide a true positive: (a) written content no longer
+# taints PURE DELETE sinks (path taint still checked); (b) label fixes.
+# Before = behaviour at 999b809.
+
+
+def test_label_renders_real_subscript_expression(tmp_path):
+    # Before: plan['0'] (head name + stringified key). After: plan.steps[0].
+    p = _write(tmp_path, "l.py", """
+        import os
+        def go(plan):
+            step = plan.steps[0]
+            os.system(step)
+            os.system(plan.steps["k"])
+    """)
+    findings, _ = scan_file(p)
+    assert [(f.line, f.tainted_by) for f in findings] == [
+        (5, "plan.steps[0]"), (6, "plan.steps['k']")]
+
+
+def test_label_renders_full_accessor_receiver(tmp_path):
+    # Before: step.get('cmd') for step.args.get("cmd"). After: the real receiver.
+    p = _write(tmp_path, "l.py", """
+        import os
+        def go(step):
+            os.system(step.args.get("cmd"))
+    """)
+    findings, _ = scan_file(p)
+    assert [f.tainted_by for f in findings] == ["step.args.get('cmd')"]
+
+
+def test_written_content_label_does_not_repeat_the_path(tmp_path):
+    # Before: '... -> path script_path -> path script_path -> this call'.
+    p = _write(tmp_path, "w.py", """
+        import subprocess
+        def handler(payload):
+            script_path = "/tmp/job.sh"
+            with open(script_path, "w") as f:
+                f.write(payload["body"])
+            subprocess.run(["bash", script_path])
+    """)
+    findings, _ = scan_file(p)
+    (hit,) = [f for f in findings if f.sink == "subprocess.run"]
+    assert hit.tainted_by == ("written content from payload['body'] via f.write at line 6"
+                              " -> path script_path -> this call")
+
+
+def test_written_content_does_not_taint_a_pure_delete_of_that_path(tmp_path):
+    # Before: os.remove/unlink/rmtree of a fixed path were HIGH merely because
+    # tainted CONTENT had been written there. Deletion depends only on the path.
+    p = _write(tmp_path, "d.py", """
+        import os, shutil
+        def handler(payload):
+            script_path = "/tmp/job.py"
+            with open(script_path, "w") as f:
+                f.write(payload["code"])
+            os.remove(script_path)
+            os.unlink(script_path)
+            shutil.rmtree(script_path)
+    """)
+    findings, _ = scan_file(p)
+    assert findings == []
+
+
+def test_delete_sinks_still_flag_tainted_paths_and_content_still_flags_execution(tmp_path):
+    # True-positive variants of the case above must stay reported.
+    p = _write(tmp_path, "d.py", """
+        import os, shutil, pathlib, subprocess, sys
+        def handler(payload):
+            script_path = "/tmp/job.py"
+            with open(script_path, "w") as f:
+                f.write(payload["code"])
+            os.remove(payload["p"])
+            os.unlink(script_path + payload["suffix"])
+            shutil.rmtree(payload["dir"])
+            pathlib.Path(payload["p"]).unlink()
+            os.chmod(script_path, 0o755)
+            shutil.move(script_path, "/etc/cron.d/job")
+            subprocess.run([sys.executable, script_path])
+    """)
+    findings, _ = scan_file(p)
+    assert sorted(_sinks(findings), key=lambda s: s[2]) == [
+        (Severity.HIGH.value, "os.remove", 7),
+        (Severity.HIGH.value, "unlink", 8),
+        (Severity.HIGH.value, "shutil.rmtree", 9),
+        (Severity.HIGH.value, "unlink", 10),
+        (Severity.HIGH.value, "os.chmod", 11),
+        (Severity.HIGH.value, "shutil.move", 12),
+        (Severity.HIGH.value, "subprocess.run", 13),
+    ]
+
+
+@pytest.mark.parametrize("delete_call, sink", [
+    ('os.remove(open(f).read())', "os.remove"),
+    ('shutil.rmtree(os.path.join("/srv", open(f).read().strip()))', "shutil.rmtree"),
+], ids=["remove-of-read-content", "rmtree-of-joined-content"])
+def test_delete_target_derived_from_written_content_is_still_flagged(tmp_path, delete_call, sink):
+    # Review R-scanfp probes: only a BARE written path skips the content check;
+    # a target computed from the written content stays HIGH (as at 999b809).
+    p = _write(tmp_path, "c.py", f"""
+        import os, shutil
+        def handler(payload):
+            f = "/tmp/x"
+            with open(f, "w") as h:
+                h.write(payload["c"])
+            {delete_call}
+    """)
+    findings, _ = scan_file(p)
+    hits = [x for x in findings if x.sink == sink]
+    assert [(x.severity, x.line) for x in hits] == [(Severity.HIGH.value, 7)]
+    assert "written content from payload['c']" in hits[0].tainted_by
