@@ -1,0 +1,154 @@
+{
+  "contract": "jarvis-local-api",
+  "version": "1",
+  "note": "Single source of truth for response shapes shared by jarvis_platform/api/server.py and apps/desktop/src/api.ts. Schema dialect: a small JSON-Schema subset (type incl. type lists, properties, required, items, enum, additionalProperties, $ref into definitions). Checked by tests/platform/api/test_api_contract_p7.py (server side) and by the same test's api.ts field check (client side). Unlisted extra properties are allowed unless additionalProperties is false.",
+  "auth": {"header": "X-Jarvis-Token", "unauthorized": 401},
+  "definitions": {
+    "Gate": {"enum": ["killswitch", "autonomy", "scope", "recovery", "audit"]},
+    "Level": {"enum": ["OBSERVE", "PROPOSE", "APPROVE_TO_ACT", "ACT_AND_REPORT"]},
+    "GateResult": {
+      "type": "object", "required": ["result"],
+      "properties": {
+        "result": {"enum": ["pass", "deny", "not_reached"]},
+        "reason": {"type": "string"}
+      }
+    },
+    "Gates": {
+      "type": "object",
+      "required": ["killswitch", "autonomy", "scope", "recovery", "audit"],
+      "properties": {
+        "killswitch": {"$ref": "GateResult"}, "autonomy": {"$ref": "GateResult"},
+        "scope": {"$ref": "GateResult"}, "recovery": {"$ref": "GateResult"},
+        "audit": {"$ref": "GateResult"}
+      }
+    },
+    "Step": {
+      "type": "object", "required": ["index", "step_id", "status", "reason", "gates"],
+      "properties": {
+        "index": {"type": "integer"}, "step_id": {"type": "string"},
+        "status": {"type": "string"}, "reason": {"type": "string"},
+        "gates": {"$ref": "Gates"}
+      }
+    },
+    "MissionSummary": {
+      "type": "object", "required": ["id", "goal", "state", "reason", "updated_at"],
+      "properties": {
+        "id": {"type": "string"}, "goal": {"type": "string"}, "state": {"type": "string"},
+        "reason": {"type": "string"}, "updated_at": {"type": "number"}
+      }
+    },
+    "Mission": {
+      "type": "object", "required": ["id", "goal", "state", "reason", "steps"],
+      "properties": {
+        "id": {"type": "string"}, "goal": {"type": "string"}, "state": {"type": "string"},
+        "reason": {"type": "string"}, "steps": {"type": "array", "items": {"$ref": "Step"}}
+      }
+    },
+    "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}}
+  },
+  "endpoints": {
+    "GET /api/state": {
+      "200": {
+        "type": "object",
+        "required": ["daemon", "halted", "autonomy", "current_mission", "queue", "notices", "objection_log"],
+        "properties": {
+          "daemon": {"type": "string"},
+          "halted": {"type": "boolean"},
+          "objection_log": {"type": "string", "note": "owner decision 6: \"ON\" or \"OFF (<reason>)\" (\"unknown\" when no daemon snapshot); both apps show it"},
+          "missions_blocked": {"type": ["string", "null"]},
+          "preflight_blockers": {"type": "array", "items": {"type": "string"}},
+          "autonomy": {"$ref": "Level"},
+          "current_mission": {
+            "type": ["object", "null"],
+            "properties": {"queue_id": {"type": ["integer", "string"]}, "goal": {"type": "string"},
+                           "mission_id": {"type": "string"}}
+          },
+          "queue": {
+            "type": "object", "required": ["counts", "head"],
+            "properties": {"counts": {"type": "object"}, "head": {"type": "array"}}
+          },
+          "notices": {
+            "type": "array",
+            "items": {"type": "object", "required": ["kind", "key", "message"],
+                      "properties": {"kind": {"type": "string"}, "key": {"type": "string"},
+                                     "message": {"type": "string"}, "severity": {"type": "string"},
+                                     "proposal": {"type": "string"}, "at": {"type": "number"}}}
+          }
+        }
+      }
+    },
+    "POST /api/chat": {
+      "200": {"type": "object", "required": ["reply"],
+              "properties": {"reply": {"type": "string"}, "mission_id": {"type": "string"}}},
+      "400": {"$ref": "Error"}, "503": {"$ref": "Error"}
+    },
+    "GET /api/missions": {
+      "200": {"type": "object", "required": ["missions"],
+              "properties": {"missions": {"type": "array", "items": {"$ref": "MissionSummary"}}}}
+    },
+    "GET /api/missions/{id}": {"200": {"$ref": "Mission"}, "404": {"$ref": "Error"}},
+    "GET /api/audit": {
+      "200": {
+        "type": "object", "required": ["rows"],
+        "properties": {"rows": {"type": "array", "items": {
+          "type": "object",
+          "required": ["seq", "correlation_id", "phase", "actor", "tool", "decision", "reason",
+                       "risk_tier", "recorded_at"],
+          "properties": {
+            "seq": {"type": "integer"}, "correlation_id": {"type": ["string", "null"]},
+            "phase": {"type": "string"}, "actor": {"type": ["string", "null"]},
+            "tool": {"type": ["string", "null"]}, "decision": {"type": ["string", "null"]},
+            "reason": {"type": ["string", "null"]}, "risk_tier": {"type": ["integer", "null"]},
+            "recorded_at": {"type": ["number", "string", "null"]}
+          }}}}
+      }
+    },
+    "GET /api/autonomy": {"200": {"type": "object", "required": ["level"], "properties": {"level": {"$ref": "Level"}}}},
+    "POST /api/autonomy": {
+      "200": {"type": "object", "required": ["level"], "properties": {"level": {"$ref": "Level"}}},
+      "400": {"$ref": "Error"}, "403": {"$ref": "Error"}
+    },
+    "POST /api/halt": {"200": {"type": "object", "required": ["halted"], "properties": {"halted": {"type": "boolean"}}}},
+    "GET /api/approvals": {
+      "200": {"type": "object", "required": ["approvals", "broker"],
+              "properties": {"approvals": {"type": "array", "items": {
+                               "type": "object",
+                               "properties": {"id": {"type": "string"}, "challenge_id": {"type": "string"},
+                                              "action": {"type": "string"}, "tier": {"type": "integer"},
+                                              "reason": {"type": "string"}, "mission_id": {"type": "string"}}}},
+                             "broker": {"type": "boolean"}, "error": {"type": "string"}}}
+    },
+    "POST /api/approvals/{id}": {"409": {"$ref": "Error"}, "501": {"$ref": "Error"}},
+    "GET /api/memory": {
+      "200": {"type": "object", "required": ["items"],
+              "properties": {"items": {"type": "array", "items": {
+                "type": "object", "required": ["type", "key", "value"],
+                "properties": {"type": {"type": "string"}, "key": {"type": "string"}}}}}}
+    }
+  },
+  "sse": {
+    "endpoint": "GET /api/events",
+    "frame": "event: <type>\\ndata: <json>\\n\\n ; comment frames (': connected', ': ping') carry no event",
+    "event_data": {
+      "type": "object", "required": ["id", "type", "source", "ts", "correlation_id", "data"],
+      "properties": {
+        "id": {"type": "string"}, "type": {"type": "string"}, "source": {"type": "string"},
+        "ts": {"type": ["number", "string"]}, "correlation_id": {"type": "string"},
+        "data": {"type": "object"}
+      }
+    },
+    "types": {
+      "gate.result": {
+        "type": "object", "required": ["mission_id", "step_id", "gate", "result", "reason"],
+        "properties": {
+          "mission_id": {"type": "string"}, "step_id": {"type": "string"},
+          "gate": {"$ref": "Gate"}, "result": {"enum": ["pass", "deny", "not_reached"]},
+          "reason": {"type": "string"}
+        }
+      },
+      "mission.*": {"type": "object", "required": ["mission_id"], "properties": {"mission_id": {"type": "string"}}},
+      "initiative.notice": {"type": "object"},
+      "schedule.due": {"type": "object"}
+    }
+  }
+}
