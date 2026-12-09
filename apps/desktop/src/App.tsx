@@ -56,6 +56,11 @@ export default function App() {
         <b>JARVIS</b>
         <span className={"pill " + (state?.halted ? "deny" : "pass")}>{state?.halted ? "HALTED" : state ? "RUNNING" : "OFFLINE"}</span>
         <span className="pill">autonomy: {state?.autonomy ?? "?"}</span>
+        {/* owner decision 6: an objection log that is off must be visible, never silent */}
+        <span className={"pill " + (state?.objection_log === "ON" ? "pass" : state ? "deny" : "")}
+              title="Objection log ('disagree loudly'): records only, never blocks">
+          objection log: {state?.objection_log ?? "?"}
+        </span>
         <span className={"pill " + (live ? "pass" : "")}>events: {live ? "live" : "off"}</span>
         {isMock() && <span className="pill warn">MOCK</span>}
         <span className="spacer" />

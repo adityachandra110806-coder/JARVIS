@@ -50,10 +50,11 @@
     "GET /api/state": {
       "200": {
         "type": "object",
-        "required": ["daemon", "halted", "autonomy", "current_mission", "queue", "notices"],
+        "required": ["daemon", "halted", "autonomy", "current_mission", "queue", "notices", "objection_log"],
         "properties": {
           "daemon": {"type": "string"},
           "halted": {"type": "boolean"},
+          "objection_log": {"type": "string", "note": "owner decision 6: \"ON\" or \"OFF (<reason>)\" (\"unknown\" when no daemon snapshot); both apps show it"},
           "missions_blocked": {"type": ["string", "null"]},
           "preflight_blockers": {"type": "array", "items": {"type": "string"}},
           "autonomy": {"$ref": "Level"},

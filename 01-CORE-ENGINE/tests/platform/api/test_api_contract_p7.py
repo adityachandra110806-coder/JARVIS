@@ -248,3 +248,18 @@ def test_client_api_ts_uses_contract_names():
     for field in ("rows", "missions", "approvals", "items", "broker"):
         assert re.search(rf"\b{field}\b", ts), field
     assert "api-contract.json" in ts   # the client names its source of truth
+
+
+def test_objection_log_status_is_in_the_contract_and_shown_by_both_apps(env):
+    """Owner decision 6 / review 2026-12-10 problem 2: /api/state carries `objection_log` and BOTH
+    apps render it (the desktop header pill and the phone status block)."""
+    st = CONTRACT["endpoints"]["GET /api/state"]["200"]
+    assert "objection_log" in st["required"] and st["properties"]["objection_log"]["type"] == "string"
+    code, body = call(env, "GET", "/api/state")
+    assert code == 200 and isinstance(body["objection_log"], str)
+    ts = open(API_TS, encoding="utf-8").read()
+    assert re.search(r"\bobjection_log\s*:\s*string\b", ts)
+    app = open(os.path.join(ROOT, "apps", "desktop", "src", "App.tsx"), encoding="utf-8").read()
+    assert "state?.objection_log" in app and "objection log:" in app
+    phone = open(os.path.join(ROOT, "apps", "phone", "app.js"), encoding="utf-8").read()
+    assert "s.objection_log" in phone and "objection log:" in phone

@@ -12,6 +12,7 @@ export const LEVELS: Level[] = ["OBSERVE", "PROPOSE", "APPROVE_TO_ACT", "ACT_AND
 export type Notice = { kind: string; key: string; message: string; severity?: string; proposal?: string; at?: number };
 export type State = {
   daemon: string; halted: boolean; autonomy: Level;
+  objection_log: string; // owner decision 6: "ON" | "OFF (<reason>)"; shown in the header
   current_mission: { queue_id: number | string; goal: string; mission_id?: string } | null;
   queue: { counts: Record<string, number>; head: unknown[] }; notices: Notice[];
 };

@@ -14,8 +14,10 @@ async function api(path, opts) {
 async function refresh() {
   try {
     const s = await api("/api/state");
-    $("state").textContent = JSON.stringify({ daemon: s.daemon, halted: s.halted, autonomy: s.autonomy,
-      current_mission: s.current_mission, queue: s.queue }, null, 1);
+    // owner decision 6: the objection log status ("ON" / "OFF (<reason>)") is always shown
+    $("state").textContent = "objection log: " + (s.objection_log || "unknown") + "\n" +
+      JSON.stringify({ daemon: s.daemon, halted: s.halted, autonomy: s.autonomy,
+      objection_log: s.objection_log, current_mission: s.current_mission, queue: s.queue }, null, 1);
     $("notices").textContent = JSON.stringify(s.notices, null, 1);
     $("appr").textContent = JSON.stringify((await api("/api/approvals")).approvals, null, 1);
     $("err").textContent = "";

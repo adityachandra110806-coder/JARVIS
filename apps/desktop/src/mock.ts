@@ -21,7 +21,7 @@ const rank: Level[] = ["OBSERVE", "PROPOSE", "APPROVE_TO_ACT", "ACT_AND_REPORT"]
 
 export async function mockRequest(method: string, path: string, body?: any): Promise<unknown> {
   await new Promise((r) => setTimeout(r, 120));
-  if (path === "/api/state") return { daemon: "mock", halted, autonomy: level, current_mission: { queue_id: 1, goal: mission.goal, mission_id: "m-1" }, queue: { counts: {}, head: [] }, notices: [{ kind: "mock", key: "mock", message: "Mock mode: no backend", severity: "info" }] };
+  if (path === "/api/state") return { daemon: "mock", halted, autonomy: level, objection_log: "ON",current_mission: { queue_id: 1, goal: mission.goal, mission_id: "m-1" }, queue: { counts: {}, head: [] }, notices: [{ kind: "mock", key: "mock", message: "Mock mode: no backend", severity: "info" }] };
   if (path === "/api/chat") return { reply: `(mock) You said: ${body.message}`, mission_id: "m-1" };
   if (path === "/api/missions") return { missions: [{ id: mission.id, goal: mission.goal, state: mission.state, reason: mission.reason, updated_at: Date.now() / 1000 }] };
   if (path.startsWith("/api/missions/")) return mission;
