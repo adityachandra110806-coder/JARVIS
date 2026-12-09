@@ -1,0 +1,286 @@
+﻿"""Mission Engine: CREATED -> PLANNED -> RUNNING -> (REVISING) -> DONE|FAILED|CANCELLED.
+
+Every step is executed by MissionRunner.run_step() (injected via `runner_factory`);
+the engine adds persistence, bus events, ledger records, a kill-switch check before
+every step, and bounded revision. It never dispatches anything itself and a gate
+refusal (DENIED/BLOCKED/ESCALATED) fails the mission: it is never revised around.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, Callable, Dict, List, Optional, Protocol
+
+from core.identity import EntityType, new_id
+from core.mission_runner import StepStatus, next_index
+from core.plan_safety import PlanRejected, validate_plan_graph
+from core.safety import SystemHalted
+from core.objection import ObjectionCategory
+
+from jarvis_platform.bus import Envelope, new_correlation_id
+from .objection_hook import ObjectionHook
+
+
+class MissionError(RuntimeError):
+    pass
+
+
+class MissionState(str, Enum):
+    CREATED = "created"
+    PLANNED = "planned"
+    RUNNING = "running"
+    REVISING = "revising"
+    DONE = "done"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+TERMINAL = {MissionState.DONE, MissionState.FAILED, MissionState.CANCELLED}
+_ALLOWED = {
+    MissionState.CREATED: {MissionState.PLANNED, MissionState.FAILED, MissionState.CANCELLED},
+    MissionState.PLANNED: {MissionState.RUNNING, MissionState.FAILED, MissionState.CANCELLED},
+    MissionState.RUNNING: {MissionState.DONE, MissionState.FAILED, MissionState.REVISING,
+                           MissionState.CANCELLED},
+    MissionState.REVISING: {MissionState.RUNNING, MissionState.FAILED, MissionState.CANCELLED},
+    MissionState.DONE: set(), MissionState.FAILED: set(), MissionState.CANCELLED: set(),
+}
+
+
+class PlannerLike(Protocol):
+    def plan(self, goal: str, context: Dict[str, Any]) -> Dict[str, Any]: ...
+
+
+class StepRunnerLike(Protocol):
+    def run_step(self, step: Dict[str, Any], index: int = 0) -> Any: ...
+
+
+@dataclass(frozen=True)
+class MissionRecord:
+    mission_id: str
+    goal: str
+    state: MissionState
+    correlation_id: str
+    plan: Optional[Dict[str, Any]]
+    retries: int
+    reason: str
+    created_at: float
+    updated_at: float
+
+
+class MissionStore:
+    def __init__(self, path: str = ":memory:") -> None:
+        self._lock = threading.RLock()
+        self._c = sqlite3.connect(path, check_same_thread=False)
+        self._c.executescript("""
+        CREATE TABLE IF NOT EXISTS missions (
+          mission_id TEXT PRIMARY KEY, goal TEXT NOT NULL, state TEXT NOT NULL,
+          correlation_id TEXT NOT NULL, plan_json TEXT, retries INTEGER NOT NULL DEFAULT 0,
+          reason TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, updated_at REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS mission_steps (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT, mission_id TEXT NOT NULL, idx INTEGER NOT NULL,
+          step_id TEXT, status TEXT NOT NULL, reason TEXT, at REAL NOT NULL);
+        """)
+        self._c.commit()
+
+    def create(self, mission_id: str, goal: str, correlation_id: str) -> None:
+        now = time.time()
+        with self._lock:
+            self._c.execute("INSERT INTO missions (mission_id,goal,state,correlation_id,created_at,updated_at)"
+                            " VALUES (?,?,?,?,?,?)",
+                            (mission_id, goal, MissionState.CREATED.value, correlation_id, now, now))
+            self._c.commit()
+
+    def get(self, mission_id: str) -> Optional[MissionRecord]:
+        with self._lock:
+            r = self._c.execute("SELECT mission_id,goal,state,correlation_id,plan_json,retries,reason,"
+                                "created_at,updated_at FROM missions WHERE mission_id=?",
+                                (mission_id,)).fetchone()
+        if not r:
+            return None
+        return MissionRecord(r[0], r[1], MissionState(r[2]), r[3], json.loads(r[4]) if r[4] else None,
+                             r[5], r[6], r[7], r[8])
+
+    def update(self, mission_id: str, **fields: Any) -> None:
+        cols = {"state": lambda v: v.value, "plan": None, "retries": None, "reason": None}
+        sets, vals = ["updated_at=?"], [time.time()]
+        for k, v in fields.items():
+            if k not in cols:
+                raise KeyError(k)
+            if k == "plan":
+                sets.append("plan_json=?"); vals.append(json.dumps(v, sort_keys=True, default=str))
+            elif k == "state":
+                sets.append("state=?"); vals.append(v.value)
+            else:
+                sets.append(f"{k}=?"); vals.append(v)
+        vals.append(mission_id)
+        with self._lock:
+            self._c.execute(f"UPDATE missions SET {','.join(sets)} WHERE mission_id=?", vals)
+            self._c.commit()
+
+    def log_step(self, mission_id: str, idx: int, step_id: str, status: str, reason: str) -> None:
+        with self._lock:
+            self._c.execute("INSERT INTO mission_steps (mission_id,idx,step_id,status,reason,at)"
+                            " VALUES (?,?,?,?,?,?)", (mission_id, idx, step_id, status, reason, time.time()))
+            self._c.commit()
+
+    def steps(self, mission_id: str) -> List[tuple]:
+        with self._lock:
+            return self._c.execute("SELECT idx,step_id,status,reason FROM mission_steps "
+                                   "WHERE mission_id=? ORDER BY seq", (mission_id,)).fetchall()
+
+    def list(self, state: Optional[MissionState] = None) -> List[str]:
+        with self._lock:
+            q, a = "SELECT mission_id FROM missions", ()
+            if state:
+                q, a = q + " WHERE state=?", (state.value,)
+            return [r[0] for r in self._c.execute(q + " ORDER BY created_at", a)]
+
+
+class MissionEngine:
+    def __init__(self, *, rt: Any, planner: PlannerLike,
+                 runner_factory: Callable[[str], StepRunnerLike],
+                 store: Optional[MissionStore] = None, bus: Any = None, ledger: Any = None,
+                 objections: Optional[ObjectionHook] = None, max_retries: int = 2,
+                 source: str = "mission_engine") -> None:
+        self.rt, self.planner, self.runner_factory = rt, planner, runner_factory
+        self.store = store or MissionStore()
+        self.bus, self.ledger = bus, ledger
+        self.objections = objections or ObjectionHook(None)
+        self.max_retries = max(0, int(max_retries))
+        self.source = source
+        self._cancel: set = set()
+
+    # ------------------------------------------------------------ helpers
+    def _emit(self, rec_corr: str, etype: str, payload: Dict[str, Any]) -> None:
+        if self.bus is None:
+            return
+        try:
+            self.bus.publish(Envelope(type=etype, source=self.source, correlation_id=rec_corr,
+                                      payload=payload).validate())
+        except Exception:  # eventing must never change mission outcome
+            pass
+
+    def _ledger(self, decision_id: str, payload: Dict[str, Any]) -> None:
+        if self.ledger is None:
+            return
+        rec = self.ledger.propose(decision_id, payload)
+        self.ledger.commit(rec.decision_key)
+
+    def _move(self, mid: str, new: MissionState, **extra: Any) -> MissionRecord:
+        rec = self.store.get(mid)
+        if rec is None:
+            raise MissionError(f"unknown mission {mid}")
+        if new not in _ALLOWED[rec.state]:
+            raise MissionError(f"illegal transition {rec.state.value} -> {new.value}")
+        self.store.update(mid, state=new, **extra)
+        self._emit(rec.correlation_id, f"mission.{new.value}",
+                   {"mission_id": mid, "from": rec.state.value, **{k: v for k, v in extra.items()
+                                                                  if k == "reason"}})
+        return self.store.get(mid)
+
+    @staticmethod
+    def _steps_of(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
+        steps = plan.get("steps") if isinstance(plan, dict) else None
+        if not isinstance(steps, list):
+            raise PlanRejected("plan has no steps list")
+        return steps
+
+    # ------------------------------------------------------------ lifecycle
+    def create(self, goal: str) -> str:
+        if not isinstance(goal, str) or not goal.strip():
+            raise MissionError("goal required")
+        mid = new_id(EntityType.MISSION)
+        corr = new_correlation_id()
+        self.store.create(mid, goal, corr)
+        self._emit(corr, "mission.created", {"mission_id": mid})
+        return mid
+
+    def plan(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
+        rec = self.store.get(mid)
+        try:
+            plan = self.planner.plan(rec.goal, dict(context or {}))
+            validate_plan_graph(self._steps_of(plan))
+        except Exception as exc:
+            return self._move(mid, MissionState.FAILED, reason=f"planning failed: {type(exc).__name__}")
+        self._ledger(f"{mid}:plan", {"mission_id": mid, "plan": plan})
+        return self._move(mid, MissionState.PLANNED, plan=plan)
+
+    def cancel(self, mid: str) -> None:
+        self._cancel.add(mid)
+        rec = self.store.get(mid)
+        if rec and rec.state not in TERMINAL and rec.state is not MissionState.RUNNING:
+            self._move(mid, MissionState.CANCELLED, reason="cancelled by operator")
+
+    def run(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
+        """Plan if needed, then execute to a terminal state. Gate refusals are final."""
+        rec = self.store.get(mid)
+        if rec is None:
+            raise MissionError(f"unknown mission {mid}")
+        if rec.state is MissionState.CREATED:
+            rec = self.plan(mid, context)
+        if rec.state is not MissionState.PLANNED:
+            return rec
+        rec = self._move(mid, MissionState.RUNNING)
+        runner = self.runner_factory(mid)
+        steps = list(self._steps_of(rec.plan))
+        retries, revision = rec.retries, 0
+        index = 0
+        while True:
+            if mid in self._cancel:
+                return self._finish(mid, MissionState.CANCELLED, "cancelled by operator")
+            if index is None or index >= len(steps):
+                return self._finish(mid, MissionState.DONE, "all steps completed")
+            step = steps[index]
+            try:  # kill switch before EVERY step (run_step re-checks it too)
+                self.rt.kill_switch.assert_running(f"mission {mid} step {index}")
+                outcome = runner.run_step(step, index)
+            except SystemHalted:
+                return self._finish(mid, MissionState.FAILED, "halted by kill switch")
+            except Exception as exc:
+                return self._finish(mid, MissionState.FAILED, f"runner error: {type(exc).__name__}")
+            self.store.log_step(mid, index, outcome.step_id, outcome.status.value, outcome.reason)
+            self._emit(rec.correlation_id, "mission.step",
+                       {"mission_id": mid, "index": index, "step_id": outcome.step_id,
+                        "status": outcome.status.value})
+            if outcome.status in (StepStatus.DISPATCHED, StepStatus.SKIPPED):
+                index = next_index(step, index, outcome, len(steps))
+                continue
+            if outcome.status is StepStatus.FAILED and retries < self.max_retries:
+                retries += 1
+                revision += 1
+                self._move(mid, MissionState.REVISING, retries=retries, reason=outcome.reason)
+                try:
+                    new_plan = self.planner.plan(rec.goal, {
+                        "revision": retries, "failed_step": step, "failed_index": index,
+                        "failure_reason": outcome.reason})
+                    new_steps = self._steps_of(new_plan)
+                    validate_plan_graph(new_steps)
+                except Exception as exc:
+                    return self._finish(mid, MissionState.FAILED,
+                                        f"revision failed: {type(exc).__name__}")
+                steps = []
+                for i, s in enumerate(new_steps):
+                    s = dict(s)
+                    s.setdefault("step_id", f"rev{retries}-{i}")
+                    steps.append(s)
+                self._ledger(f"{mid}:revision{retries}", {"mission_id": mid, "plan": new_plan})
+                self.store.update(mid, plan={"steps": steps})
+                self._move(mid, MissionState.RUNNING)
+                index = 0
+                continue
+            # DENIED / BLOCKED / ESCALATED, or retries exhausted: final. Never route around a gate.
+            if outcome.status is not StepStatus.FAILED:
+                self.objections.record(
+                    mid, rec.correlation_id, ObjectionCategory.AUTHORITY_VIOLATION,
+                    f"step {index} {outcome.status.value}: {outcome.reason}")
+            return self._finish(mid, MissionState.FAILED,
+                                f"step {index} {outcome.status.value}: {outcome.reason}")
+
+    def _finish(self, mid: str, state: MissionState, reason: str) -> MissionRecord:
+        rec = self._move(mid, state, reason=reason)
+        self._ledger(f"{mid}:final", {"mission_id": mid, "state": state.value, "reason": reason})
+        return rec
