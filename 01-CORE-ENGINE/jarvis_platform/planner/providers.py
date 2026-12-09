@@ -101,17 +101,20 @@ class ClaudeProvider(PlannerProvider):
             self._client = anthropic.Anthropic(api_key=key)
         return self._client
 
-    def plan(self, goal, context=None):
+    def complete(self, system: str, user: str) -> str:
+        """Raw text completion (used by the build RoleLLM adapter)."""
         client = self._get_client()
-        system = build_system_prompt(allowed_tools(context), (context or {}).get("lessons_block", ""))
         try:
             resp = client.messages.create(
                 model=self.model, max_tokens=self.max_tokens, system=system,
-                messages=[{"role": "user", "content": f"GOAL: {goal}"}])
+                messages=[{"role": "user", "content": user}])
         except Exception as exc:  # never include request headers/keys
             raise ProviderError(f"claude call failed: {type(exc).__name__}") from None
-        text = "".join(getattr(b, "text", "") for b in resp.content)
-        return parse_plan_json(text)
+        return "".join(getattr(b, "text", "") for b in resp.content)
+
+    def plan(self, goal, context=None):
+        system = build_system_prompt(allowed_tools(context), (context or {}).get("lessons_block", ""))
+        return parse_plan_json(self.complete(system, f"GOAL: {goal}"))
 
 
 class OllamaProvider(PlannerProvider):
@@ -124,9 +127,13 @@ class OllamaProvider(PlannerProvider):
 
     def plan(self, goal, context=None):
         system = build_system_prompt(allowed_tools(context), (context or {}).get("lessons_block", ""))
+        return parse_plan_json(self.complete(system, f"GOAL: {goal}"))
+
+    def complete(self, system: str, user: str) -> str:
+        """Raw text completion (used by the build RoleLLM adapter)."""
         body = json.dumps({"model": self.model, "stream": False, "format": "json",
                            "messages": [{"role": "system", "content": system},
-                                        {"role": "user", "content": f"GOAL: {goal}"}]}).encode()
+                                        {"role": "user", "content": user}]}).encode()
         req = urllib.request.Request(self.url + "/api/chat", data=body,
                                      headers={"Content-Type": "application/json"})
         try:
@@ -134,4 +141,4 @@ class OllamaProvider(PlannerProvider):
                 data = json.loads(r.read().decode())
         except Exception as exc:
             raise ProviderError(f"ollama call failed: {type(exc).__name__}") from None
-        return parse_plan_json((data.get("message") or {}).get("content", ""))
+        return (data.get("message") or {}).get("content", "")

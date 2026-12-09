@@ -1,11 +1,13 @@
-﻿"""app_builder: describe -> scaffold web app -> test -> run locally (stdlib http.server app)."""
+"""app_builder: describe -> scaffold web app -> test -> run locally (stdlib http.server app)."""
 from __future__ import annotations
 
 import os
 import re
 import sys
 
-from ._common import ToolError, confine, need, run_cmd, workspace
+import shutil
+
+from ._common import ToolError, confine, isolated_env, need, run_cmd, scratch_dir, workspace
 
 _runner = None
 _NAME = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
@@ -52,9 +54,20 @@ def scaffold(params: dict) -> dict:
 
 
 def test(params: dict) -> dict:
+    """Run the app's tests on a COPY in a scratch dir with a minimal env and POSIX limits.
+    Best-effort isolation, NOT a full sandbox (see _common): sockets/other readable files are not
+    blocked, Windows has no resource limits. The workspace copy is never modified by the run."""
     d = _dir(params)
-    return run_cmd([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=d,
-                   timeout=60, runner=_runner)
+    if not os.path.isdir(d):
+        raise ToolError("app dir missing (scaffold first)")
+    scratch = scratch_dir("jarvis_apptest_")
+    try:
+        work = os.path.join(scratch, "app")
+        shutil.copytree(d, work, symlinks=False, ignore=shutil.ignore_patterns("__pycache__", ".git"))
+        return run_cmd([sys.executable, "-I", "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=work,
+                       timeout=60, runner=_runner, env=isolated_env(scratch), isolate=True)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def serve(params: dict) -> dict:
@@ -73,7 +86,7 @@ TOOLS = [
     {"action": "app_scaffold", "tier": 1, "scopes": ["fs.workspace.write"], "run": scaffold,
      "description": "Scaffold a small web app in the workspace."},
     {"action": "app_test", "tier": 3, "scopes": ["proc.spawn"], "run": test,
-     "description": "Run the scaffolded app's tests."},
+     "description": "Run the scaffolded app's tests on a scratch copy (best-effort isolation; not a full sandbox)."},
     {"action": "app_run", "tier": 3, "scopes": ["proc.spawn", "net.listen.local"], "run": serve,
      "description": "Run the app locally on 127.0.0.1."},
 ]

@@ -22,6 +22,7 @@ from core.safety import SystemHalted
 from core.objection import ObjectionCategory
 
 from jarvis_platform.bus import Envelope, new_correlation_id
+from . import gates as _gates
 from .objection_hook import ObjectionHook
 
 
@@ -82,8 +83,11 @@ class MissionStore:
           reason TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, updated_at REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS mission_steps (
           seq INTEGER PRIMARY KEY AUTOINCREMENT, mission_id TEXT NOT NULL, idx INTEGER NOT NULL,
-          step_id TEXT, status TEXT NOT NULL, reason TEXT, at REAL NOT NULL);
+          step_id TEXT, status TEXT NOT NULL, reason TEXT, at REAL NOT NULL, gates_json TEXT);
         """)
+        cols = [r[1] for r in self._c.execute("PRAGMA table_info(mission_steps)")]
+        if "gates_json" not in cols:  # databases created before per-gate recording
+            self._c.execute("ALTER TABLE mission_steps ADD COLUMN gates_json TEXT")
         self._c.commit()
 
     def create(self, mission_id: str, goal: str, correlation_id: str) -> None:
@@ -121,16 +125,26 @@ class MissionStore:
             self._c.execute(f"UPDATE missions SET {','.join(sets)} WHERE mission_id=?", vals)
             self._c.commit()
 
-    def log_step(self, mission_id: str, idx: int, step_id: str, status: str, reason: str) -> None:
+    def log_step(self, mission_id: str, idx: int, step_id: str, status: str, reason: str,
+                 gates: Optional[Dict[str, Any]] = None) -> None:
         with self._lock:
-            self._c.execute("INSERT INTO mission_steps (mission_id,idx,step_id,status,reason,at)"
-                            " VALUES (?,?,?,?,?,?)", (mission_id, idx, step_id, status, reason, time.time()))
+            self._c.execute("INSERT INTO mission_steps (mission_id,idx,step_id,status,reason,at,gates_json)"
+                            " VALUES (?,?,?,?,?,?,?)",
+                            (mission_id, idx, step_id, status, reason, time.time(),
+                             json.dumps(gates, sort_keys=True) if gates is not None else None))
             self._c.commit()
 
     def steps(self, mission_id: str) -> List[tuple]:
         with self._lock:
             return self._c.execute("SELECT idx,step_id,status,reason FROM mission_steps "
                                    "WHERE mission_id=? ORDER BY seq", (mission_id,)).fetchall()
+
+    def step_gates(self, mission_id: str) -> List[Optional[Dict[str, Any]]]:
+        """Per-gate results recorded with each step (same order as steps()); None for old rows."""
+        with self._lock:
+            rows = self._c.execute("SELECT gates_json FROM mission_steps WHERE mission_id=? ORDER BY seq",
+                                   (mission_id,)).fetchall()
+        return [json.loads(r[0]) if r[0] else None for r in rows]
 
     def list(self, state: Optional[MissionState] = None) -> List[str]:
         with self._lock:
@@ -164,6 +178,11 @@ class MissionEngine:
                                       payload=payload).validate())
         except Exception:  # eventing must never change mission outcome
             pass
+
+    def _emit_gates(self, corr: str, mid: str, step_id: str, gates: Dict[str, Any]) -> None:
+        for g, r in gates.items():
+            self._emit(corr, "gate.result", {"mission_id": mid, "step_id": step_id, "gate": g,
+                                              "result": r["result"], "reason": r.get("reason", "")})
 
     def _ledger(self, decision_id: str, payload: Dict[str, Any]) -> None:
         if self.ledger is None:
@@ -240,10 +259,14 @@ class MissionEngine:
                 self.rt.kill_switch.assert_running(f"mission {mid} step {index}")
                 outcome = runner.run_step(step, index)
             except SystemHalted:
+                self.store.log_step(mid, index, str(step.get("step_id", f"step-{index}")), "blocked",
+                                    "halted by kill switch", _gates.halted_gates())
                 return self._finish(mid, MissionState.FAILED, "halted by kill switch")
             except Exception as exc:
                 return self._finish(mid, MissionState.FAILED, f"runner error: {type(exc).__name__}")
-            self.store.log_step(mid, index, outcome.step_id, outcome.status.value, outcome.reason)
+            gates = _gates.gates_for(outcome.status.value, outcome.reason)
+            self.store.log_step(mid, index, outcome.step_id, outcome.status.value, outcome.reason, gates)
+            self._emit_gates(rec.correlation_id, mid, outcome.step_id, gates)
             self._reflect(mid, step, outcome)
             self._emit(rec.correlation_id, "mission.step",
                        {"mission_id": mid, "index": index, "step_id": outcome.step_id,

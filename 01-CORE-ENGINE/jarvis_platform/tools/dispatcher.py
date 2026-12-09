@@ -1,4 +1,4 @@
-﻿"""ToolDispatcher: the production dispatcher MissionRunner calls as dispatcher(step)."""
+"""ToolDispatcher: the production dispatcher MissionRunner calls as dispatcher(step)."""
 from __future__ import annotations
 
 import importlib
@@ -82,7 +82,7 @@ class ToolDispatcher:
         raise ToolRefused("no recovery dispatch in the tool dispatcher: refused")
 
 
-def build_production_daemon(strict_preflight: bool = True):
+def build_production_daemon():
     """Daemon wired with the real ToolDispatcher (replaces RefusingDispatcher)."""
     from jarvis_platform.__main__ import build_daemon
-    return build_daemon(dispatcher=ToolDispatcher(), strict_preflight=strict_preflight)
+    return build_daemon(dispatcher=ToolDispatcher())

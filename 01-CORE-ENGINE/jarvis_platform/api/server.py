@@ -18,13 +18,9 @@ from urllib.parse import parse_qs, urlparse
 DEFAULT_HOST, DEFAULT_PORT = "127.0.0.1", 8765
 TOKEN_HEADER = "X-Jarvis-Token"
 MAX_BODY = 64 * 1024
-SSE_PATTERNS = ("mission.*", "gate.*", "notice.*", "schedule.due")
+SSE_PATTERNS = ("mission.*", "gate.*", "notice.*", "schedule.due", "initiative.notice")
 _ORIGIN_OK = re.compile(r"^(tauri://localhost|https?://tauri\.localhost|"
                         r"https?://(localhost|127\.0\.0\.1)(:\d+)?)$")
-GATES = ("killswitch", "autonomy", "scope", "audit", "recovery")
-_GATE_WORDS = {"killswitch": ("halt", "kill"), "autonomy": ("autonomy", "approval", "approve", "tier"),
-               "scope": ("scope", "path", "forbidden", "governance"), "audit": ("audit",),
-               "recovery": ("recovery", "blast", "service", "circuit")}
 
 
 def load_or_create_token(data_dir: str) -> str:
@@ -145,15 +141,26 @@ class _Handler(BaseHTTPRequestHandler):
         got = self.headers.get(TOKEN_HEADER, "")
         return hmac.compare_digest(got.encode("utf-8"), self.ctx.token.encode("utf-8"))
 
-    def _body(self) -> Optional[dict]:
+    def _read_raw(self) -> Optional[bytes]:
+        """Read the request body exactly once, up front (even for requests that are refused before
+        they look at it): an unread body on a keep-alive connection makes some clients see the
+        connection abort instead of the status code."""
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
+            self.close_connection = True
             return None
         if n < 0 or n > MAX_BODY:
+            self.close_connection = True
+            return None
+        return self.rfile.read(n) if n else b""
+
+    def _body(self) -> Optional[dict]:
+        raw = getattr(self, "_raw", None)
+        if raw is None:
             return None
         try:
-            v = json.loads(self.rfile.read(n) or b"{}")
+            v = json.loads(raw or b"{}")
         except ValueError:
             return None
         return v if isinstance(v, dict) else None
@@ -177,6 +184,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._static(path)
         if not path.startswith("/api/"):
             return self._send(404, {"error": "not found"})
+        self._raw = self._read_raw() if method == "POST" else b""
         if not self._authed():
             return self._send(401, {"error": "unauthorized"})
         try:
@@ -246,7 +254,7 @@ class _Handler(BaseHTTPRequestHandler):
             lvl = "OBSERVE"
         return {"daemon": snap.get("phase", "unknown"), "halted": self._halted() or bool(snap.get("halted")),
                 "autonomy": lvl, "current_mission": snap.get("current_mission"),
-                "queue": {"counts": snap.get("queue_counts", {}), "head": snap.get("queue_head", [])},
+                "queue": snap.get("queue") or {"counts": {}, "head": []},
                 "notices": snap.get("notices", [])}
 
     def _missions(self) -> list:
@@ -261,27 +269,20 @@ class _Handler(BaseHTTPRequestHandler):
                             "updated_at": r.updated_at})
         return out
 
-    @staticmethod
-    def _gates(status: str, reason: str) -> dict:
-        s, rs = (status or "").lower(), (reason or "").lower()
-        denied = s in ("denied", "refused", "blocked", "failed", "escalated")
-        res = {g: {"result": "pass", "reason": ""} for g in GATES}
-        if denied:
-            hit = next((g for g, ws in _GATE_WORDS.items() if any(w in rs for w in ws)), None)
-            if hit is None:
-                hit = "autonomy"
-            res[hit] = {"result": "deny", "reason": reason or status}
-        return res
-
     def _mission(self, mid: str) -> Optional[dict]:
+        from jarvis_platform.mission.gates import gates_for
         e = self.ctx.engine
         r = e.store.get(mid) if e is not None else None
         if r is None:
             return None
-        steps = [{"index": i, "step_id": sid, "status": st, "reason": rs, "gates": self._gates(st, rs or "")}
-                 for (i, sid, st, rs) in e.store.steps(mid)]
+        recorded = e.store.step_gates(mid)
+        steps = []
+        for n, (i, sid, st, rs) in enumerate(e.store.steps(mid)):
+            g = recorded[n] if n < len(recorded) else None
+            if g is None:   # row written before per-gate recording existed
+                g = gates_for(st, rs or "")
+            steps.append({"index": i, "step_id": sid, "status": st, "reason": rs or "", "gates": g})
         return {"id": mid, "goal": r.goal, "state": r.state.value, "reason": r.reason, "steps": steps}
-
     def _audit(self, limit: int) -> list:
         conn = self.ctx.rt.audit.conn
         rows = conn.execute("SELECT seq, correlation_id, phase, actor, tool, decision, reason, risk_tier, "
@@ -364,7 +365,7 @@ class _Handler(BaseHTTPRequestHandler):
                 for d in got:
                     ev = d.envelope
                     data = json.dumps({"id": ev.id, "type": ev.type, "source": ev.source, "ts": ev.ts,
-                                       "correlation_id": ev.correlation_id, "payload": ev.payload},
+                                       "correlation_id": ev.correlation_id, "data": ev.payload},
                                       default=str)
                     self.wfile.write(f"event: {ev.type}\ndata: {data}\n\n".encode("utf-8"))
                     bus.ack(d)
@@ -410,21 +411,43 @@ def _int(q: Dict[str, List[str]], key: str, default: int, lo: int, hi: int) -> i
         return default
 
 
-def run_from_env(argv: Optional[list] = None) -> int:
-    """`python -m jarvis_platform api`: builds the daemon wiring and serves the API."""
-    from jarvis_platform.__main__ import build_daemon
-    argv = list(argv or [])
-    lan = os.environ.get("JARVIS_API_BIND_LAN", "0") == "1"
-    host = "0.0.0.0" if lan else DEFAULT_HOST
-    port = int(os.environ.get("JARVIS_API_PORT", DEFAULT_PORT))
-    d = build_daemon(strict_preflight="--no-strict" not in argv)
+def build_api_context(d: Any, extra_origins: tuple = ()) -> ApiContext:
+    """ApiContext over a built daemon's own objects (same bus, state, queue, engine)."""
     from jarvis_platform.executive import ExecutiveAgent
     ex = ExecutiveAgent(engine=d.engine, memory=d.memory)
     lst, fwd = default_approval_hooks()
     static = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "apps", "phone"))
-    ctx = ApiContext(rt=d.rt, token=load_or_create_token(d.rt.data), engine=d.engine, executive=ex,
-                     bus=d.bus, memory=d.memory, state=d.state, queue=d.queue, approvals_list=lst,
-                     approvals_forward=fwd, static_dir=static if os.path.isdir(static) else None)
+    return ApiContext(rt=d.rt, token=load_or_create_token(d.rt.data), engine=d.engine, executive=ex,
+                      bus=d.bus, memory=d.memory, state=d.state, queue=d.queue, approvals_list=lst,
+                      approvals_forward=fwd, extra_origins=extra_origins,
+                      static_dir=static if os.path.isdir(static) else None)
+
+
+def _bind() -> tuple:
+    lan = os.environ.get("JARVIS_API_BIND_LAN", "0") == "1"
+    return ("0.0.0.0" if lan else DEFAULT_HOST), int(os.environ.get("JARVIS_API_PORT", DEFAULT_PORT))
+
+
+def start_api_in_daemon(d: Any, host: Optional[str] = None, port: Optional[int] = None) -> ApiServer:
+    """`python -m jarvis_platform daemon --api`: serve the API from a thread INSIDE the daemon
+    process, so it shares the daemon's bus (SSE sees real events), state and queue. Returns the
+    running server; the caller shuts it down."""
+    h, p = _bind()
+    ctx = build_api_context(d)
+    srv = make_server(ctx, host or h, p if port is None else port)
+    threading.Thread(target=srv.serve_forever, name="jarvis-api", daemon=True).start()
+    print(f"jarvis api (in-daemon) on {srv.server_address[0]}:{srv.server_address[1]} "
+          f"(token file: {os.path.join(d.rt.data, 'api_token')})", flush=True)
+    return srv
+
+
+def run_from_env(argv: Optional[list] = None) -> int:
+    """`python -m jarvis_platform api`: STANDALONE api with its own daemon wiring (separate
+    process: its in-memory bus does NOT see a running daemon's events; prefer `daemon --api`)."""
+    from jarvis_platform.__main__ import build_daemon
+    host, port = _bind()
+    d = build_daemon()
+    ctx = build_api_context(d)
     srv = make_server(ctx, host, port)
     print(f"jarvis api on {host}:{port} (token file: {os.path.join(d.rt.data, 'api_token')})")
     try:

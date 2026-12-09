@@ -1,17 +1,29 @@
 // Typed client for the local JARVIS API. `?mock=1` runs without a backend.
-export type Gate = "killswitch" | "autonomy" | "scope" | "audit" | "recovery";
-export const GATES: Gate[] = ["killswitch", "autonomy", "scope", "audit", "recovery"];
-export type GateResult = { result: "pass" | "deny"; reason?: string };
-export type Step = { id: string; action: string; service?: string; gates: Partial<Record<Gate, GateResult>>; status?: string };
-export type Mission = { id: string; title?: string; status: string; steps: Step[] };
+// Shapes follow apps/contract/api-contract.json (single source of truth, also used by the server
+// tests). Change that file first, then this one; tests/platform/api/test_api_contract_p7.py checks both.
+export type Gate = "killswitch" | "autonomy" | "scope" | "recovery" | "audit";
+export const GATES: Gate[] = ["killswitch", "autonomy", "scope", "recovery", "audit"];
+export type GateResult = { result: "pass" | "deny" | "not_reached"; reason?: string };
+export type Step = { index: number; step_id: string; status: string; reason: string; gates: Partial<Record<Gate, GateResult>> };
+export type MissionSummary = { id: string; goal: string; state: string; reason: string; updated_at: number };
+export type Mission = { id: string; goal: string; state: string; reason: string; steps: Step[] };
 export type Level = "OBSERVE" | "PROPOSE" | "APPROVE_TO_ACT" | "ACT_AND_REPORT";
 export const LEVELS: Level[] = ["OBSERVE", "PROPOSE", "APPROVE_TO_ACT", "ACT_AND_REPORT"];
-export type State = { daemon: string; halted: boolean; autonomy: Level; current_mission: string | null; queue: unknown[]; notices: string[] };
-export type AuditRow = { id: number | string; ts: string; phase: string; action: string; status: string };
-export type Approval = { id: string; action: string; tier: number; reason?: string; mission_id?: string };
-export type MemoryItem = { id: string; kind?: string; text: string };
+export type Notice = { kind: string; key: string; message: string; severity?: string; proposal?: string; at?: number };
+export type State = {
+  daemon: string; halted: boolean; autonomy: Level;
+  current_mission: { queue_id: number | string; goal: string; mission_id?: string } | null;
+  queue: { counts: Record<string, number>; head: unknown[] }; notices: Notice[];
+};
+export type AuditRow = {
+  seq: number; correlation_id: string | null; phase: string; actor: string | null; tool: string | null;
+  decision: string | null; reason: string | null; risk_tier: number | null; recorded_at: number | string | null;
+};
+// Broker-defined pending item (shape owned by the approval broker; only these are read here).
+export type Approval = { id?: string; challenge_id?: string; action?: string; tier?: number; reason?: string; mission_id?: string };
+export type MemoryItem = { type: string; key: string; value: string };
+// SSE frame data: {id, type, source, ts, correlation_id, data:{...}}; `data` is the event payload.
 export type ApiEvent = { type: string; data: any };
-
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
@@ -52,15 +64,15 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 export const api = {
   state: () => req<State>("GET", "/api/state"),
   chat: (message: string) => req<{ reply: string; mission_id?: string }>("POST", "/api/chat", { message }),
-  missions: () => req<Mission[]>("GET", "/api/missions"),
+  missions: async () => (await req<{ missions: MissionSummary[] }>("GET", "/api/missions")).missions,
   mission: (id: string) => req<Mission>("GET", `/api/missions/${encodeURIComponent(id)}`),
-  audit: (limit = 100) => req<AuditRow[]>("GET", `/api/audit?limit=${limit}`),
+  audit: async (limit = 100) => (await req<{ rows: AuditRow[] }>("GET", `/api/audit?limit=${limit}`)).rows,
   autonomy: () => req<{ level: Level }>("GET", "/api/autonomy"),
   setAutonomy: (level: Level) => req<{ level: Level }>("POST", "/api/autonomy", { level }),
   halt: () => req<{ halted: boolean }>("POST", "/api/halt"),
-  approvals: () => req<Approval[]>("GET", "/api/approvals"),
+  approvals: async () => (await req<{ approvals: Approval[]; broker: boolean }>("GET", "/api/approvals")).approvals,
   decide: (id: string, decision: "approve" | "deny") => req<unknown>("POST", `/api/approvals/${encodeURIComponent(id)}`, { decision }),
-  memory: (q = "") => req<MemoryItem[]>("GET", `/api/memory?q=${encodeURIComponent(q)}`),
+  memory: async (q = "") => (await req<{ items: MemoryItem[] }>("GET", `/api/memory?q=${encodeURIComponent(q)}`)).items,
 };
 
 // SSE. EventSource cannot set headers, so we stream with fetch.
@@ -95,7 +107,7 @@ export function subscribe(onEvent: (e: ApiEvent) => void, onStatus: (ok: boolean
             }
             if (!data) continue;
             let parsed: any = data; try { parsed = JSON.parse(data); } catch { /* keep text */ }
-            onEvent({ type: parsed?.type ?? type, data: parsed });
+            onEvent({ type: parsed?.type ?? type, data: parsed?.data ?? {} });
           }
         }
       } catch { /* retry */ }

@@ -1,4 +1,11 @@
-﻿"""code: write / run / read-error / fix loop in a sandbox temp dir (not a security sandbox)."""
+"""code: write / run / read-error / fix loop in a scratch temp dir.
+
+BEST-EFFORT ISOLATION, NOT A FULL SANDBOX: separate temp dir (also HOME/TMP), minimal environment
+(no inherited secrets), proxy vars pointed at a dead port, `python -I`, timeout, output cap, and
+POSIX resource limits (CPU, memory, file size, processes, open files; setsid). It does NOT block
+sockets or reads of other files the daemon user can read, and Windows gets no resource limits.
+The tier-3 approval gate is the real control; real containment is not built.
+"""
 from __future__ import annotations
 
 import os
@@ -7,7 +14,7 @@ import sys
 import tempfile
 from typing import Callable, Optional
 
-from ._common import ToolError, need, run_cmd
+from ._common import ToolError, isolated_env, need, run_cmd
 
 _fixer: Optional[Callable] = None  # fixer(source, error_text) -> new source
 _runner = None  # injectable subprocess.run
@@ -25,7 +32,8 @@ def _exec(src: str, timeout: float) -> dict:
         p = os.path.join(d, "main.py")
         with open(p, "w", encoding="utf-8") as f:
             f.write(src)
-        return run_cmd([sys.executable, "-I", p], cwd=d, timeout=timeout, runner=_runner)
+        return run_cmd([sys.executable, "-I", p], cwd=d, timeout=timeout, runner=_runner,
+                       env=isolated_env(d), isolate=True)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -66,7 +74,7 @@ TOOLS = [
     {"action": "code_write", "tier": 1, "scopes": ["code.check"], "run": write,
      "description": "Syntax-check source without running it."},
     {"action": "code_run", "tier": 3, "scopes": ["proc.spawn"], "run": run,
-     "description": "Run Python source in a temp dir (timeout). Not a sandbox."},
+     "description": "Run Python source in a scratch dir, minimal env, limits (best-effort; not a full sandbox)."},
     {"action": "code_fix_loop", "tier": 3, "scopes": ["proc.spawn"], "run": loop,
      "description": "Run, read the error, fix, retry (bounded)."},
 ]

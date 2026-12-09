@@ -204,6 +204,7 @@ class JarvisDaemon:
         try:
             mid = self.engine.create(item.goal)
             self.queue.set_mission(item.id, mid)
+            self.state.set_current({"queue_id": item.id, "goal": item.goal, "mission_id": mid})
             rec = self.engine.run(mid)
             ok = getattr(rec.state, "value", str(rec.state)) == "DONE"
             reason = getattr(rec, "reason", "")

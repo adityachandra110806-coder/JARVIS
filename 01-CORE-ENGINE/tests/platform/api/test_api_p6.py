@@ -120,7 +120,7 @@ def test_sse_delivers_bus_event(api):
                                      correlation_id=new_correlation_id(), payload={"a": 1}))
         lines = [r.readline().decode() for _ in range(2)]
     assert lines[0].strip() == "event: mission.created"
-    assert json.loads(lines[1][len("data: "):])["payload"] == {"a": 1}
+    assert json.loads(lines[1][len("data: "):])["data"] == {"a": 1}
 
 
 def test_sse_requires_token(api):

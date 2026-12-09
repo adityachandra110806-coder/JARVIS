@@ -1,4 +1,4 @@
-﻿"""The five build agents. Each reacts to a bus event, publishes the next one (same
+"""The five build agents. Each reacts to a bus event, publishes the next one (same
 correlation id, causation chain), and acts ONLY through gated steps (self._act)."""
 from __future__ import annotations
 
@@ -61,10 +61,10 @@ class SoftwareArchitect(_Stage):
 
 class EngineeringAgent(_Stage):
     name = "build_engineering"
-    tier = 1
+    tier = 2
     capabilities = ("build.engineering", "code.write")
     subscriptions = (ARCH_READY, REVISE)
-    tool_tiers = {"app_scaffold": 1, "app_write_files": 1, "code_write": 1}
+    tool_tiers = {"app_scaffold": 1, "app_write_files": 2, "code_write": 1}
 
     def __init__(self, *a: Any, **kw: Any) -> None:
         super().__init__(*a, **kw)

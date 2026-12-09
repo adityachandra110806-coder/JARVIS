@@ -35,7 +35,8 @@ def snapshot_path(env: Optional[dict] = None) -> str:
     return os.path.join(e.get("JARVIS_DATA", "."), "daemon_state.json")
 
 
-def build_daemon(dispatcher: Optional[Callable] = None, strict_preflight: bool = True):
+def build_daemon(dispatcher: Optional[Callable] = None):
+    """Always strict (fail-closed): preflight blockers refuse startup. There is no bypass flag."""
     from core.bootstrap import Runtime
     from core.idempotency import IdempotencyLedger
     from core.mission_runner import MissionRunner, ledger_path
@@ -64,18 +65,30 @@ def build_daemon(dispatcher: Optional[Callable] = None, strict_preflight: bool =
     from jarvis_platform.tools.batch2 import scheduling
     scheduler = scheduling.Scheduler(os.path.join(data, "platform_schedule.db"), bus=bus)
     scheduling.configure(scheduler)
+    from jarvis_platform.ops_wiring import configure_ops
+    configure_ops(memory=memory, reflection=reflection, mission_store=engine.store)
     state = DaemonState()
     return JarvisDaemon(
         rt=rt, engine=engine, queue=queue, bus=bus, memory=memory, reflection=reflection,
         initiative=InitiativeEngine(bus=bus, memory=memory, queue=queue, world=world),
-        state=state, identity=Identity(memory), strict_preflight=strict_preflight, scheduler=scheduler,
+        state=state, identity=Identity(memory), strict_preflight=True, scheduler=scheduler,
         snapshot_path=snapshot_path())
+
+
+USAGE = "usage: python -m jarvis_platform daemon [--api]|status|once|api"
 
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = argv[0] if argv else "status"
-    strict = "--no-strict" not in argv
+    flags = argv[1:]
+    # Fail closed: the old `--no-strict` preflight bypass was removed; any unknown flag is refused.
+    allowed = {"daemon": {"--api"}, "status": set(), "once": set(), "api": set()}
+    if cmd not in allowed or any(f not in allowed[cmd] for f in flags):
+        if "--no-strict" in flags:
+            print("refused: --no-strict was removed; preflight is always strict")
+        print(USAGE)
+        return 64
     if cmd == "status":
         p = snapshot_path()
         try:
@@ -85,29 +98,34 @@ def main(argv=None) -> int:
         except OSError:
             print(json.dumps({"phase": "not running", "snapshot": p}))
             return 1
-    if cmd in ("daemon", "once"):
-        from jarvis_platform.daemon import DaemonRefused
-        try:
-            d = build_daemon(strict_preflight=strict)
-            if cmd == "daemon":
-                d.run()
-            else:
-                d.start()
-                res = d.tick()
-                d.stop()
-                print(json.dumps(res, default=str))
-        except DaemonRefused as exc:
-            print(f"refused: {exc}")
-            return 2
-        except Exception as exc:
-            print(f"failed: {type(exc).__name__}: {exc}")
-            return 1
-        return 0
     if cmd == "api":
         from jarvis_platform.api.server import run_from_env
-        return run_from_env(argv[1:])
-    print("usage: python -m jarvis_platform daemon|status|once|api [--no-strict]")
-    return 64
+        return run_from_env([])
+    from jarvis_platform.daemon import DaemonRefused
+    srv = None
+    try:
+        d = build_daemon()
+        if cmd == "daemon":
+            if "--api" in flags:
+                from jarvis_platform.api.server import start_api_in_daemon
+                srv = start_api_in_daemon(d)
+            d.run()
+        else:
+            d.start()
+            res = d.tick()
+            d.stop()
+            print(json.dumps(res, default=str))
+    except DaemonRefused as exc:
+        print(f"refused: {exc}")
+        return 2
+    except Exception as exc:
+        print(f"failed: {type(exc).__name__}: {exc}")
+        return 1
+    finally:
+        if srv is not None:
+            srv.shutdown()
+            srv.server_close()
+    return 0
 
 
 if __name__ == "__main__":

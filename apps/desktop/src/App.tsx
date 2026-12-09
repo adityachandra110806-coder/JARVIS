@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api, subscribe, getSetting, setSetting, isMock, GATES, LEVELS,
   type Approval, type ApiEvent, type AuditRow, type Gate, type GateResult, type Level,
-  type MemoryItem, type Mission, type State,
+  type MemoryItem, type Mission, type MissionSummary, type State,
 } from "./api";
 
 type Tab = "chat" | "mission" | "audit" | "autonomy" | "memory" | "settings";
@@ -102,12 +102,12 @@ function Modal(p: { title: string; onClose: () => void; children: React.ReactNod
 function ApprovalPopup({ a, onDone }: { a: Approval; onDone: () => void }) {
   const [msg, setMsg] = useState("");
   async function decide(d: "approve" | "deny") {
-    try { await api.decide(a.id, d); setMsg(""); onDone(); }
+    try { await api.decide(a.id ?? a.challenge_id ?? "", d); setMsg(""); onDone(); }
     catch (e) { setMsg(errMsg(e)); }
   }
   return (
-    <Modal title={`Tier ${a.tier} approval requested`} onClose={() => {}}>
-      <p><b>{a.action}</b>{a.reason ? ` - ${a.reason}` : ""}{a.mission_id ? ` (mission ${a.mission_id})` : ""}</p>
+    <Modal title={`Tier ${a.tier ?? "?"} approval requested`} onClose={() => {}}>
+      <p><b>{a.action ?? a.id ?? a.challenge_id}</b>{a.reason ? ` - ${a.reason}` : ""}{a.mission_id ? ` (mission ${a.mission_id})` : ""}</p>
       {msg && <p className="err">{msg}{msg.includes("broker") ? " (this host has no approval broker, so approval cannot be given here)" : ""}</p>}
       <button onClick={() => decide("approve")}>Approve</button>{" "}
       <button onClick={() => decide("deny")}>Deny</button>
@@ -165,24 +165,24 @@ function GateBadge({ g, r }: { g: Gate; r?: GateResult }) {
 }
 
 function MissionView({ state, gateLive, events }: { state: State | null; gateLive: Record<string, GateResult>; events: ApiEvent[] }) {
-  const [missions, setMissions] = useState<Mission[]>([]);
+  const [missions, setMissions] = useState<MissionSummary[]>([]);
   const [sel, setSel] = useState<string>("");
   const [detail, setDetail] = useState<Mission | null>(null);
   const [err, setErr] = useState("");
-  useEffect(() => { api.missions().then((m) => { setMissions(m); if (!sel) setSel(state?.current_mission ?? m[0]?.id ?? ""); }).catch((e) => setErr(errMsg(e))); }, [events.length, state?.current_mission]); // eslint-disable-line
+  useEffect(() => { api.missions().then((m) => { setMissions(m); if (!sel) setSel(state?.current_mission?.mission_id ?? m[0]?.id ?? ""); }).catch((e) => setErr(errMsg(e))); }, [events.length, state?.current_mission?.mission_id]); // eslint-disable-line
   useEffect(() => { if (sel) api.mission(sel).then(setDetail).catch((e) => setErr(errMsg(e))); }, [sel, events.length]);
   return (
     <section>
       {err && <p className="err">{err}</p>}
       <select value={sel} onChange={(e) => setSel(e.target.value)}>
         <option value="">(select mission)</option>
-        {missions.map((m) => <option key={m.id} value={m.id}>{m.id} {m.title ?? ""} [{m.status}]</option>)}
+        {missions.map((m) => <option key={m.id} value={m.id}>{m.id} {m.goal} [{m.state}]</option>)}
       </select>
       {detail?.steps.map((s) => (
-        <div className="step" key={s.id}>
-          <b>{s.action}</b> {s.service && <span className="dim">({s.service})</span>}
-          <div>{GATES.map((g) => <GateBadge key={g} g={g} r={gateLive[`${detail.id}|${s.id}|${g}`] ?? s.gates[g]} />)}</div>
-          {GATES.map((g) => { const r = gateLive[`${detail.id}|${s.id}|${g}`] ?? s.gates[g]; return r?.result === "deny" ? <div key={g} className="err">{g}: {r.reason}</div> : null; })}
+        <div className="step" key={`${s.index}|${s.step_id}`}>
+          <b>{s.step_id}</b> <span className="dim">[{s.status}] {s.reason}</span>
+          <div>{GATES.map((g) => <GateBadge key={g} g={g} r={gateLive[`${detail.id}|${s.step_id}|${g}`] ?? s.gates[g]} />)}</div>
+          {GATES.map((g) => { const r = gateLive[`${detail.id}|${s.step_id}|${g}`] ?? s.gates[g]; return r?.result === "deny" ? <div key={g} className="err">{g}: {r.reason}</div> : null; })}
         </div>
       ))}
       <h4>Live events</h4>
@@ -199,8 +199,8 @@ function Audit() {
   return (
     <section>
       <button onClick={load}>Reload</button> {err && <span className="err">{err}</span>}
-      <table><thead><tr><th>#</th><th>Time</th><th>Phase</th><th>Action</th><th>Status</th></tr></thead>
-        <tbody>{rows.map((r) => <tr key={r.id}><td>{r.id}</td><td>{r.ts}</td><td>{r.phase}</td><td>{r.action}</td><td>{r.status}</td></tr>)}</tbody></table>
+      <table><thead><tr><th>#</th><th>Time</th><th>Phase</th><th>Tool</th><th>Decision</th><th>Reason</th></tr></thead>
+        <tbody>{rows.map((r) => <tr key={r.seq}><td>{r.seq}</td><td>{String(r.recorded_at ?? "")}</td><td>{r.phase}</td><td>{r.tool}</td><td>{r.decision}</td><td>{r.reason}</td></tr>)}</tbody></table>
     </section>
   );
 }
@@ -241,7 +241,7 @@ function Memory() {
     <section>
       <div className="row"><input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} placeholder="Search memory" /><button onClick={go}>Search</button></div>
       {err && <p className="err">{err}</p>}
-      {items.map((m) => <p key={m.id}><span className="dim">{m.kind ?? "item"}</span> {m.text}</p>)}
+      {items.map((m) => <p key={m.type + "|" + m.key}><span className="dim">{m.type}/{m.key}</span> {m.value}</p>)}
     </section>
   );
 }
@@ -263,7 +263,7 @@ function Settings({ state }: { state: State | null }) {
       <p className="dim">Status display only. Connector availability depends on the host; unavailable ones are real gaps, not simulated.</p>
       <ul>{CONNECTORS.map((c) => <li key={c}>{c}: <span className="dim">unknown (no connector endpoint in API v1)</span></li>)}</ul>
       <h4>Notices</h4>
-      <ul>{(state?.notices ?? []).map((n, i) => <li key={i}>{n}</li>)}</ul>
+      <ul>{(state?.notices ?? []).map((n, i) => <li key={i}>[{n.severity ?? n.kind}] {n.message}</li>)}</ul>
     </section>
   );
 }

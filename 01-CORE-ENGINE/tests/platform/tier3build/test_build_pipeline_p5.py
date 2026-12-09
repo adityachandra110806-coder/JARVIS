@@ -1,4 +1,4 @@
-﻿"""P5-A tests: fake-LLM build pipeline through the REAL MissionRunner and ToolDispatcher."""
+"""P5-A tests: fake-LLM build pipeline through the REAL MissionRunner and ToolDispatcher."""
 import os
 
 import pytest
@@ -37,6 +37,15 @@ class FakeLLM:
         app_src = self.first_app if context["revision"] == 0 else self.fixed_app
         return {"files": [{"path": "app.py", "content": app_src},
                           {"path": "test_app.py", "content": GOOD_TEST}]}
+
+
+@pytest.fixture(autouse=True)
+def _ws_root(tmp_path):
+    # app_write_files is path-contained under ONE configured root (P7): pin it to the test tmp dir
+    from jarvis_platform.tier3.build import tools as build_tools
+    build_tools.configure(str(tmp_path))
+    yield
+    build_tools.configure(None)
 
 
 def make(rt, ws, approver, llm=None, **kw):
