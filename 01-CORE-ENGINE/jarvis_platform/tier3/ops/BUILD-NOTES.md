@@ -1,0 +1,11 @@
+# tier3/ops BUILD-NOTES (P5-B, UNVERIFIED BUILD)
+Part 1 wiring
+- `__main__.production_dispatcher()` = `ToolDispatcher(discover_tools() + ops_specs())`; `build_daemon` uses it by default (RefusingDispatcher class kept, no longer default). Strict preflight remains the default. Recovery steps are still refused (no recovery dispatcher).
+- `build_daemon` creates a `Scheduler` (data/platform_schedule.db, shared bus) and `scheduling.configure()`s it so tools and daemon share one store. `JarvisDaemon(scheduler=...)`: `tick()` calls `check_due()` (skipped when halted) and publishes `schedule.due` {items}; result has `due`.
+- `MissionEngine(reflection=...)`: after every step, if the step declares an allowlisted `strategy`, the outcome is recorded in ReflectionEngine (DISPATCHED/SKIPPED = success, else failure). Steps without `strategy` are not recorded (honest: no guessing). Never alters mission outcome.
+Part 2 (all actions are tool specs, reachable only via MissionRunner -> ToolDispatcher)
+- learning: learning.propose (1), learning.apply (3), learning.rollback (3), learning.log (0). Proposals from ReflectionEngine rules (allowlist only; min samples/confidence). Before/after change log + one-call rollback (uses reflection.revert).
+- communication: comm.draft (1), comm.tone (0), comm.context (0), comm.send_email (3); WhatsApp sending is the existing whatsapp.send (3); draft returns a suggested step with risk_tier 3. Contacts = SEMANTIC memory namespace `contacts` (metadata: phone, email, tone). ToneAnalyzer rules + optional LLM (output must be an allowed label).
+- infrastructure: infra.health (1); infra.heal/scale/provision (3) additionally require `reviewed_by` in args; only services named in config; scale = docker only; no provisioner configured by default.
+- cto: cto.report (1) Markdown; costs/roadmap/test summary are configured or injected; unknowns reported as unknown.
+Gaps: each module needs `configure(...)` at startup (only scheduler is auto-configured by `build_daemon`; ops modules are NOT configured there, so their tools return a not-configured error until wired); email has no real backend; systemctl/docker commands untested live; `reviewed_by` is a string, not a verified identity (the tier 3 approval gate is the real control); tier3/__init__.py created empty.

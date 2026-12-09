@@ -1,4 +1,4 @@
-﻿"""Mission Engine: CREATED -> PLANNED -> RUNNING -> (REVISING) -> DONE|FAILED|CANCELLED.
+"""Mission Engine: CREATED -> PLANNED -> RUNNING -> (REVISING) -> DONE|FAILED|CANCELLED.
 
 Every step is executed by MissionRunner.run_step() (injected via `runner_factory`);
 the engine adds persistence, bus events, ledger records, a kill-switch check before
@@ -144,13 +144,14 @@ class MissionEngine:
     def __init__(self, *, rt: Any, planner: PlannerLike,
                  runner_factory: Callable[[str], StepRunnerLike],
                  store: Optional[MissionStore] = None, bus: Any = None, ledger: Any = None,
-                 objections: Optional[ObjectionHook] = None, max_retries: int = 2,
+                 objections: Optional[ObjectionHook] = None, max_retries: int = 2, reflection: Any = None,
                  source: str = "mission_engine") -> None:
         self.rt, self.planner, self.runner_factory = rt, planner, runner_factory
         self.store = store or MissionStore()
         self.bus, self.ledger = bus, ledger
         self.objections = objections or ObjectionHook(None)
         self.max_retries = max(0, int(max_retries))
+        self.reflection = reflection
         self.source = source
         self._cancel: set = set()
 
@@ -243,6 +244,7 @@ class MissionEngine:
             except Exception as exc:
                 return self._finish(mid, MissionState.FAILED, f"runner error: {type(exc).__name__}")
             self.store.log_step(mid, index, outcome.step_id, outcome.status.value, outcome.reason)
+            self._reflect(mid, step, outcome)
             self._emit(rec.correlation_id, "mission.step",
                        {"mission_id": mid, "index": index, "step_id": outcome.step_id,
                         "status": outcome.status.value})
@@ -279,6 +281,20 @@ class MissionEngine:
                     f"step {index} {outcome.status.value}: {outcome.reason}")
             return self._finish(mid, MissionState.FAILED,
                                 f"step {index} {outcome.status.value}: {outcome.reason}")
+
+    def _reflect(self, mid: str, step: Dict[str, Any], outcome: Any) -> None:
+        """Feed a step outcome to the ReflectionEngine. Only a step-declared strategy that is in
+        the allowlist is recorded (the engine refuses anything else); never alters the mission."""
+        if self.reflection is None or not isinstance(step, dict):
+            return
+        strategy = step.get("strategy")
+        if not isinstance(strategy, str):
+            return
+        try:
+            ok = outcome.status in (StepStatus.DISPATCHED, StepStatus.SKIPPED)
+            self.reflection.record_outcome(mid, strategy, ok)
+        except Exception:
+            pass
 
     def _finish(self, mid: str, state: MissionState, reason: str) -> MissionRecord:
         rec = self._move(mid, state, reason=reason)
