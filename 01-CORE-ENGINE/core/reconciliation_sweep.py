@@ -71,7 +71,7 @@ import os
 import time
 from typing import Any, Dict
 
-from core.bootstrap import Runtime
+from core.bootstrap import AuditConfigurationError, Runtime
 from core.mission_runner import RECOVERY_GUARD_FILENAME
 from infrastructure.guards import RecoveryReservationStore
 from infrastructure.persistent_guards import (
@@ -180,7 +180,15 @@ def run_one_sweep(rt: Any) -> Dict[str, Any]:
 
 
 def main(argv=None) -> int:
-    rt = Runtime()
+    try:
+        rt = Runtime()
+    except AuditConfigurationError as exc:
+        # F-109: refused before any Runtime resource, preflight, store open
+        # or heartbeat write.
+        print(json.dumps({"preflight": {"go": False, "code": exc.code,
+                                        "blockers": [exc.message]},
+                          "swept": False}))
+        return 2
     result = run_one_sweep(rt)
     print(json.dumps(result, default=str))
     return 0 if result.get("swept", False) else 2
