@@ -1,0 +1,145 @@
+"""Unix-socket approval broker. Linux only; refuses to run elsewhere.
+
+Verbs: PROPOSE, STATUS, CONSUME (request socket), SHOW, LIST (operator socket).
+There is no decision verb, no RAISE, no clear-HALT, no dispatch.
+"""
+from __future__ import annotations
+
+import os
+import socket
+import struct
+import threading
+from typing import Callable, Iterable
+
+from .decide import Enrollment, render
+from .errors import ApprovalError, BusyError, ProtocolError, StoreError, UnavailableError
+from .protocol import Request, encode_frame, read_frame
+from .store import DecisionStore
+
+REQUEST_VERBS = frozenset({"PROPOSE", "STATUS", "CONSUME"})
+OPERATOR_VERBS = frozenset({"SHOW", "LIST"})
+IO_TIMEOUT_S = 10.0
+
+
+def platform_supported() -> bool:
+    return hasattr(socket, "AF_UNIX") and hasattr(socket, "SO_PEERCRED")
+
+
+def peer_uid(sock: socket.socket) -> int:
+    raw = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    _pid, uid, _gid = struct.unpack("3i", raw)
+    return uid
+
+
+class BrokerServer:
+    def __init__(self, store: DecisionStore, socket_path: str, *,
+                 enrollment: Enrollment,
+                 halt_present: Callable[[], bool],
+                 verbs: Iterable[str] = REQUEST_VERBS,
+                 allowed_peer_uids: Iterable[int] | None = None,
+                 supported: bool | None = None):
+        if not (platform_supported() if supported is None else supported):
+            raise UnavailableError("approval broker unavailable on this platform")
+        self.store = store
+        self.path = socket_path
+        self.enrollment = enrollment
+        self.halt_present = halt_present
+        self.verbs = frozenset(verbs)
+        self.allowed = None if allowed_peer_uids is None else frozenset(allowed_peer_uids)
+        self._sock: socket.socket | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+
+    # -- request logic (platform independent, directly testable) ----------
+    def handle(self, raw: object, uid: int) -> dict:
+        try:
+            req = Request.from_dict(raw)
+            if req.verb not in self.verbs:
+                raise ProtocolError("verb not served here")
+            if req.verb == "PROPOSE":
+                cid, digest = self.store.propose(dict(req.body), uid)
+                return {"ok": True, "challenge_id": cid, "digest": digest}
+            if req.verb == "STATUS":
+                return {"ok": True, "state": self.store.status(req.challenge_id)}
+            if req.verb == "CONSUME":
+                ok, info, principal = self.store.consume(
+                    req.challenge_id, req.body_digest, req.gate,
+                    generation_live=self.enrollment.generation_live,
+                    halt_present=self.halt_present)
+                if ok:
+                    return {"ok": True, "approved": True, "decision_id": info,
+                            "principal": principal}
+                return {"ok": True, "approved": False, "reason": info}
+            if req.verb == "LIST":
+                return {"ok": True, "pending": self.store.list_pending()}
+            if req.verb == "SHOW":
+                row = self.store.get(req.challenge_id)
+                if row is None:
+                    raise StoreError("unknown challenge")
+                return {"ok": True, "rendered": render(row), "state": row["state"]}
+            raise ProtocolError("unreachable")
+        except BusyError:
+            return {"ok": False, "err": "busy"}
+        except ApprovalError as exc:
+            return {"ok": False, "err": f"{type(exc).__name__}: {exc}"}
+        except Exception:
+            return {"ok": False, "err": "internal"}  # no state change claimed
+
+    # -- socket plumbing --------------------------------------------------
+    def _serve_conn(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(IO_TIMEOUT_S)
+            uid = peer_uid(conn)
+            if self.allowed is not None and uid not in self.allowed:
+                reply = {"ok": False, "err": "peer not allowed"}
+            else:
+                try:
+                    raw = read_frame(conn.recv)
+                    reply = self.handle(raw, uid)
+                except ProtocolError as exc:
+                    reply = {"ok": False, "err": f"ProtocolError: {exc}"}
+            conn.sendall(encode_frame(reply))
+        except (OSError, ApprovalError):
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def bind(self) -> None:
+        if os.path.exists(self.path):
+            os.unlink(self.path)
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind(self.path)
+        s.listen(16)
+        s.settimeout(0.2)
+        self._sock = s
+
+    def serve_forever(self) -> None:
+        if self._sock is None:
+            self.bind()
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
+
+    def start(self) -> None:
+        self.bind()
+        self._thread = threading.Thread(target=self.serve_forever, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=2)
+        if self._sock:
+            self._sock.close()
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
