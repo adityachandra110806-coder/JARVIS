@@ -1,4 +1,4 @@
-﻿"""python -m jarvis_platform daemon|status|once"""
+"""python -m jarvis_platform daemon|status|once"""
 from __future__ import annotations
 
 import json
@@ -12,6 +12,13 @@ class RefusingDispatcher:
 
     def __call__(self, step: Any) -> Any:
         raise RuntimeError("no production dispatcher is wired; step refused")
+
+
+def production_dispatcher():
+    """The real ToolDispatcher: tools + batch2 + tier3 ops tools (all gated by MissionRunner)."""
+    from jarvis_platform.tier3.ops import ops_specs
+    from jarvis_platform.tools.dispatcher import ToolDispatcher, discover_tools
+    return ToolDispatcher(discover_tools() + ops_specs())
 
 
 class _PlannerAdapter:
@@ -43,7 +50,7 @@ def build_daemon(dispatcher: Optional[Callable] = None, strict_preflight: bool =
 
     rt = Runtime()
     data = rt.data
-    disp = dispatcher or RefusingDispatcher()
+    disp = dispatcher or production_dispatcher()
     led = IdempotencyLedger(ledger_path(rt))
     bus = InMemoryBus()
     memory = SQLiteMemory(os.path.join(data, "platform_memory.db"))
@@ -52,12 +59,16 @@ def build_daemon(dispatcher: Optional[Callable] = None, strict_preflight: bool =
     world = WorldModel()
     engine = MissionEngine(rt=rt, planner=_PlannerAdapter(get_provider()),
                            runner_factory=lambda mid: MissionRunner(rt, mid, disp, ledger=led),
-                           store=MissionStore(os.path.join(data, "platform_missions.db")), bus=bus)
+                           store=MissionStore(os.path.join(data, "platform_missions.db")), bus=bus,
+                           reflection=reflection)
+    from jarvis_platform.tools.batch2 import scheduling
+    scheduler = scheduling.Scheduler(os.path.join(data, "platform_schedule.db"), bus=bus)
+    scheduling.configure(scheduler)
     state = DaemonState()
     return JarvisDaemon(
         rt=rt, engine=engine, queue=queue, bus=bus, memory=memory, reflection=reflection,
         initiative=InitiativeEngine(bus=bus, memory=memory, queue=queue, world=world),
-        state=state, identity=Identity(memory), strict_preflight=strict_preflight,
+        state=state, identity=Identity(memory), strict_preflight=strict_preflight, scheduler=scheduler,
         snapshot_path=snapshot_path())
 
 

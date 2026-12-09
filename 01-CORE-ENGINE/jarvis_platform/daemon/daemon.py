@@ -1,4 +1,4 @@
-﻿"""JarvisDaemon: the always-on loop. tick() is the unit of work; run() just repeats it."""
+"""JarvisDaemon: the always-on loop. tick() is the unit of work; run() just repeats it."""
 from __future__ import annotations
 
 import signal
@@ -28,11 +28,12 @@ class JarvisDaemon:
                  clock: Callable[[], float] = time.time,
                  sleep: Callable[[float], None] = time.sleep,
                  poll_interval: float = 1.0, heartbeat_interval: float = 30.0,
-                 initiative_interval: float = 60.0, reflect_interval: float = 3600.0,
+                 initiative_interval: float = 60.0, reflect_interval: float = 3600.0, scheduler: Any = None,
                  max_missions_per_tick: int = 1, strict_preflight: bool = True,
                  snapshot_path: Optional[str] = None, source: str = "daemon") -> None:
         self.rt, self.engine, self.queue, self.bus = rt, engine, queue, bus
         self.memory, self.reflection = memory, reflection
+        self.scheduler = scheduler
         self.initiative, self.identity = initiative, identity
         self.state = state or DaemonState(clock)
         self.clock, self.sleep = clock, sleep
@@ -145,7 +146,7 @@ class JarvisDaemon:
     # ---- the unit of work
     def tick(self) -> Dict[str, Any]:
         res: Dict[str, Any] = {"ran": [], "notices": [], "heartbeat": False, "reflected": False,
-                               "halted": False}
+                               "halted": False, "due": []}
         if not self._started:
             raise RuntimeError("start() first")
         if self._stop.is_set():
@@ -183,6 +184,14 @@ class JarvisDaemon:
                                                "queue": self.queue.counts(),
                                                "phase": self.state.phase})
             res["heartbeat"] = True
+        if self.scheduler is not None and not self._latched:
+            try:
+                due = list(self.scheduler.check_due())
+            except Exception:
+                due = []
+            if due:
+                res["due"] = due
+                self._publish("schedule.due", {"items": due})
         self._refresh_queue_view()
         self.state.tick_done()
         self._snapshot_out()
