@@ -138,5 +138,8 @@ def _look(p: dict) -> dict:
 TOOLS = [
     tool("vision.describe_image", 0, ["vision", "fs.read"], _img, "Describe an image file via Claude vision."),
     tool("vision.describe_video", 0, ["vision", "fs.read"], _vid, "Sample frames from a video and describe."),
-    tool("vision.look", 2, ["vision", "camera"], _look, "Capture a webcam frame and describe it."),
+    # tier 3 (audit 2026-12-10): a live camera frame leaves the machine for a remote API, so a human
+    # approves each capture. File-based describe_* stay tier 0 (workspace-contained paths only).
+    tool("vision.look", 3, ["vision", "camera"], _look,
+         "Capture a webcam frame and send it to the remote vision API (tier 3, needs approval)."),
 ]

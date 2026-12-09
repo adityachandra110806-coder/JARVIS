@@ -3,9 +3,15 @@
 check_due(now) atomically claims due items (state pending -> fired), publishes
 `schedule.fired` on the bus, and re-arms recurring items. Fixes F-130's never-fires gap
 in new code. Optional ICS import (icalendar, lazy; minimal fallback parser).
+
+Audit 2026-12-10 (FIX-P4B): `repeat_s`/`due` are validated when stored (numeric, finite,
+MIN_REPEAT_S..MAX_REPEAT_S); the next due time is computed arithmetically (no loop); a row
+that cannot be processed is marked `failed`, reported (`last_errors`, `schedule.error`) and
+does not stop the other rows from firing.
 """
 from __future__ import annotations
 
+import math
 import sqlite3
 import threading
 import time
@@ -14,12 +20,50 @@ from typing import Any, Callable, Dict, List, Optional
 from ._common import fail, ok, publish, safe, tool
 
 FIRED_EVENT = "schedule.fired"
+ERROR_EVENT = "schedule.error"
+MIN_REPEAT_S = 60.0                      # nothing recurs faster than once a minute
+MAX_REPEAT_S = 10 * 366 * 86400.0        # ... or slower than once in ten years
+MAX_TEXT = 2000
+
+
+def _number(v: Any, name: str) -> float:
+    """A real, finite number (numeric strings accepted); anything else is a ValueError."""
+    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+        raise ValueError(f"{name} must be a number")
+    try:
+        f = float(v)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"{name} must be a number") from None
+    if not math.isfinite(f):
+        raise ValueError(f"{name} must be finite")
+    return f
+
+
+def valid_repeat(v: Any) -> Optional[float]:
+    """None (no repeat) or a period in [MIN_REPEAT_S, MAX_REPEAT_S] seconds; else ValueError."""
+    if v is None:
+        return None
+    f = _number(v, "repeat_s")
+    if not MIN_REPEAT_S <= f <= MAX_REPEAT_S:
+        raise ValueError(f"repeat_s must be between {MIN_REPEAT_S:g} and {MAX_REPEAT_S:g} seconds")
+    return f
+
+
+def next_due(due: float, rep: float, now: float) -> float:
+    """First due + k*rep strictly after now, computed arithmetically (never a loop)."""
+    if now < due:
+        return due + rep
+    nxt = due + (math.floor((now - due) / rep) + 1) * rep
+    if not math.isfinite(nxt) or nxt <= now:      # float rounding at extreme magnitudes
+        nxt = now + rep
+    return nxt
 
 
 class Scheduler:
     def __init__(self, path: str = ":memory:", bus: Any = None,
                  clock: Callable[[], float] = time.time) -> None:
         self.bus, self.clock = bus, clock
+        self.last_errors: List[Dict[str, Any]] = []   # row errors from the latest check_due()
         self._lock = threading.RLock()
         self._c = sqlite3.connect(path, check_same_thread=False)
         self._c.executescript("""
@@ -36,6 +80,12 @@ class Scheduler:
             raise ValueError("kind must be reminder or todo")
         if kind == "reminder" and due is None:
             raise ValueError("reminder needs due")
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
+            raise ValueError(f"text must be a non-empty string of at most {MAX_TEXT} characters")
+        due = None if due is None else _number(due, "due")
+        repeat_s = valid_repeat(repeat_s)
+        if repeat_s is not None and due is None:
+            raise ValueError("repeat_s needs due")
         with self._lock:
             cur = self._c.execute("INSERT OR IGNORE INTO items (kind,text,due,repeat_s,created,uid) "
                                   "VALUES (?,?,?,?,?,?)",
@@ -63,30 +113,46 @@ class Scheduler:
         return [dict(zip(keys, r)) for r in rows]
 
     def check_due(self, now: Optional[float] = None) -> List[Dict[str, Any]]:
-        """Claim and fire everything due. Safe to call every daemon tick; never double-fires."""
-        now = self.clock() if now is None else now
+        """Claim and fire everything due. Safe to call every daemon tick; never double-fires.
+
+        Bounded work per row (no loop over missed periods). A row that cannot be processed
+        (e.g. a repeat_s stored before validation existed) is marked `failed` and listed in
+        `self.last_errors`; the remaining rows still fire."""
+        now = _number(self.clock() if now is None else now, "now")
         fired: List[Dict[str, Any]] = []
+        errors: List[Dict[str, Any]] = []
         with self._lock:
+            # typeof filter: a non-numeric due sorts above every number in SQLite and would never match
             rows = self._c.execute("SELECT id,kind,text,due,repeat_s FROM items WHERE state='pending' "
-                                   "AND due IS NOT NULL AND due<=? ORDER BY due,id", (now,)).fetchall()
+                                   "AND due IS NOT NULL AND typeof(due) IN ('real','integer') AND due<=? "
+                                   "ORDER BY due,id", (now,)).fetchall()
             for i, kind, text, due, rep in rows:
-                if rep and rep > 0:
-                    nxt = due + rep
-                    while nxt <= now:
-                        nxt += rep
-                    self._c.execute("UPDATE items SET due=?, fired_at=? WHERE id=?", (nxt, now, i))
-                else:
-                    self._c.execute("UPDATE items SET state='fired', fired_at=? WHERE id=?", (now, i))
-                fired.append({"id": i, "kind": kind, "text": text, "due": due})
+                try:
+                    rep = valid_repeat(rep)
+                    if rep is not None:
+                        self._c.execute("UPDATE items SET due=?, fired_at=? WHERE id=?",
+                                        (next_due(float(due), rep, now), now, i))
+                    else:
+                        self._c.execute("UPDATE items SET state='fired', fired_at=? WHERE id=?", (now, i))
+                    fired.append({"id": i, "kind": kind, "text": text, "due": due})
+                except Exception as exc:  # isolate: one bad row must not block the others
+                    errors.append({"id": i, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+                    try:
+                        self._c.execute("UPDATE items SET state='failed' WHERE id=?", (i,))
+                    except Exception:
+                        pass
             self._c.commit()
+            self.last_errors = errors
         for f in fired:
             publish(self.bus, FIRED_EVENT, "scheduling", f)
+        for e in errors:
+            publish(self.bus, ERROR_EVENT, "scheduling", e)
         return fired
 
     def import_ics(self, data: str) -> int:
         n = 0
         for uid, summary, start in parse_ics(data):
-            self.add("reminder", summary, due=start, uid=uid)
+            self.add("reminder", (str(summary).strip() or "event")[:MAX_TEXT], due=start, uid=uid)
             n += 1
         return n
 
@@ -141,9 +207,8 @@ def _s() -> Scheduler:
 def _add(p: dict) -> dict:
     due = p.get("due")
     if due is None and p.get("in_seconds") is not None:
-        due = _s().clock() + float(p["in_seconds"])
-    return ok(id=_s().add(str(p.get("kind", "reminder")), str(p["text"]),
-                          None if due is None else float(due), p.get("repeat_s")))
+        due = _s().clock() + _number(p["in_seconds"], "in_seconds")
+    return ok(id=_s().add(str(p.get("kind", "reminder")), str(p["text"]), due, p.get("repeat_s")))
 
 
 @safe
@@ -163,7 +228,8 @@ def _import(p: dict) -> dict:
 
 @safe
 def _tick(p: dict) -> dict:
-    return ok(fired=_s().check_due())
+    s = _s()
+    return ok(fired=s.check_due(), errors=list(s.last_errors))
 
 
 TOOLS = [
