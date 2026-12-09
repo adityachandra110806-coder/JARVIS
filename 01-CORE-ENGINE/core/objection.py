@@ -462,19 +462,31 @@ class ObjectionLog:
             fields = {"seq": seq, **self._fields(objection)}
             previous = rows[-1]["row_hash"] if rows else GENESIS
             row_hash = _hash(previous, fields)
+            had_tip_orphan = len(checkpoints) > (rows[-1]["seq"] if rows else 0)
             try:
                 self._stage_pending(seq, previous, row_hash, objection)
                 self._append_checkpoint(seq, row_hash, checkpoints)
                 self._commit_row(conn, seq, objection, previous, row_hash, len(rows))
             except BaseException:
-                # A caught failure was reported to the caller as not recorded;
-                # only a process kill leaves pending behind for replay.
-                try:
-                    self._clear_pending()
-                except OSError:
-                    pass
+                # A first caught failure is reported as not recorded: pending is
+                # cleared and one legacy orphan is skipped. If a tip orphan already
+                # existed, clearing would leave a second one and wedge the log
+                # (F-111), so pending is kept and replayed exactly once by the next
+                # open or append. Accepted meaning: a call reported as sequence=None
+                # may still be recorded later by replay (never duplicated by this
+                # module; a caller retry may add a second row with the same
+                # correlation_id).
+                if not had_tip_orphan:
+                    try:
+                        self._clear_pending()
+                    except OSError:
+                        pass
                 raise
-            self._clear_pending()  # only after COMMIT
+            try:
+                self._clear_pending()  # only after COMMIT
+            except OSError:
+                # Committed; reconcile treats a committed pending as done.
+                logger.debug("objection pending clear deferred for sequence %d", seq)
             return seq, row_hash, repair
 
     def _append(self, objection):

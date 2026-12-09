@@ -8,6 +8,7 @@ log and checks recovery. Runs on both Windows and POSIX.
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import textwrap
@@ -318,3 +319,89 @@ def test_truncation_and_replacement_detection_preserved(directory):
     path.write_text(json.dumps(forged) + "\n" + json.dumps(second) + "\n", encoding="utf-8")
     assert "replacement" in log.verify_chain()["reason"]
     assert log.raise_objection(objection(2)).sequence is None
+
+
+def _trigger(log, on=True):
+    with sqlite3.connect(log.db_path) as conn:
+        if on:
+            conn.execute("CREATE TRIGGER fail_commit BEFORE INSERT ON objections "
+                         "BEGIN SELECT RAISE(ABORT, 'injected'); END")
+        else:
+            conn.execute("DROP TRIGGER fail_commit")
+
+
+@pytest.mark.parametrize("fault", ["insert_trigger", "begin_immediate"])
+def test_two_consecutive_caught_failures_do_not_wedge(directory, monkeypatch, fault):
+    """F-111 as registered: caught post-checkpoint faults (not kills), repeated."""
+    log = ObjectionLog(directory)
+    assert log.raise_objection(objection(0)).sequence == 1
+    if fault == "insert_trigger":
+        _trigger(log)
+    else:
+        real = ObjectionLog._commit_row
+        state = {"fail": True}
+
+        def flaky(self, conn, *a, **k):
+            if state["fail"]:
+                raise sqlite3.OperationalError("database is locked")  # as a failed BEGIN
+            return real(self, conn, *a, **k)
+
+        monkeypatch.setattr(ObjectionLog, "_commit_row", flaky)
+    assert log.raise_objection(objection(1)).sequence is None  # first: legacy orphan
+    assert log.raise_objection(objection(2)).sequence is None  # second: pending kept
+    before = checkpoint_count(directory)
+    assert log.raise_objection(objection(5)).sequence is None  # fault persists: refused
+    assert checkpoint_count(directory) == before  # no checkpoint, no stage
+    if fault == "insert_trigger":
+        _trigger(log, False)
+    else:
+        state["fail"] = False
+    assert log.raise_objection(objection(3)).sequence is not None
+    reopened = ObjectionLog(directory)
+    assert reopened.verify_chain()["intact"], reopened.verify_chain()
+    assert [o.correlation_id for o in reopened.history()] == [
+        "cor_existing_0", "cor_existing_2", "cor_existing_3"]
+    assert not pending_file(directory).exists()
+
+
+def test_caught_failure_then_kill_after_checkpoint_recovers(child_script, directory):
+    log = ObjectionLog(directory)
+    assert log.raise_objection(objection(0)).sequence == 1
+    _trigger(log)
+    assert log.raise_objection(objection(1)).sequence is None  # legacy orphan seq 2
+    _trigger(log, False)
+    kill_at(child_script, directory, "ckpt_done", 2)  # seq 3 witnessed, then killed
+    log = ObjectionLog(directory)
+    assert log.verify_chain()["intact"], log.verify_chain()
+    assert [o.correlation_id for o in log.history()] == ["cor_existing_0", "cor_existing_2"]
+
+
+def test_witnessed_pending_conflicting_checkpoint_refuses(directory):
+    log = ObjectionLog(directory)
+    _trigger(log)
+    assert log.raise_objection(objection(9)).sequence is None  # orphan checkpoint seq 1
+    _trigger(log, False)
+    fields = {**vars(objection(0)), "primary_category": "SAFETY_RISK"}
+    row_hash = module._hash(module.GENESIS, {"seq": 1, **fields})
+    pending_file(directory).write_text(json.dumps(
+        {"seq": 1, "previous": module.GENESIS, "row_hash": row_hash, "fields": fields}),
+        encoding="utf-8")
+    log = ObjectionLog(directory)
+    assert not log.verify_chain()["intact"]
+    assert log.raise_objection(objection(1)).sequence is None
+    assert pending_file(directory).exists()
+
+
+def test_post_commit_clear_failure_is_contained_and_not_duplicated(directory, monkeypatch):
+    log = ObjectionLog(directory)
+
+    def boom():
+        raise OSError("clear failed")
+
+    monkeypatch.setattr(log, "_clear_pending", boom)
+    assert log.raise_objection(objection(0)).sequence == 1  # committed; clear failure logged
+    monkeypatch.undo()
+    reopened = ObjectionLog(directory)
+    assert reopened.history() == (objection(0),)
+    assert not pending_file(directory).exists()
+    assert reopened.verify_chain()["intact"]
