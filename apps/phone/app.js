@@ -43,5 +43,71 @@ async function stream() {
   } catch (e) { /* retry below */ }
   setTimeout(stream, 5000);
 }
+// ---- Sync panel: pull/push signed changes through GET/POST /api/sync/changes (token + HMAC).
+// The sync key is kept in sessionStorage only (gone when the tab closes); the local copy of the
+// synced items, the outbox and the last seen seq are in localStorage.
+const S = window.JarvisSync;
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
+const keep = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+let syncKey = sessionStorage.getItem("jarvis_sync_key") || "";
+$("skey").value = syncKey;
+$("sdev").value = localStorage.getItem("jarvis_sync_device") || "phone";
+function syncShow(msg) {
+  const items = load("jarvis_sync_items", {}), out = load("jarvis_sync_outbox", []);
+  const live = {};
+  Object.keys(items).sort().forEach((k) => { if (!items[k].deleted) live[k] = items[k].value; });
+  $("sitems").textContent = JSON.stringify(live, null, 1);
+  $("sstat").textContent = (msg ? msg + "\n" : "") + "last seq " + load("jarvis_sync_since", 0) +
+    ", outbox " + out.length;
+}
+function syncReady() {
+  syncKey = $("skey").value; sessionStorage.setItem("jarvis_sync_key", syncKey);
+  localStorage.setItem("jarvis_sync_device", $("sdev").value.trim() || "phone");
+  if (syncKey.length < 16) throw new Error("sync key must be at least 16 characters (the desktop sync_key)");
+  return $("sdev").value.trim() || "phone";
+}
+function syncLocal(c) {
+  const items = load("jarvis_sync_items", {});
+  if (S.newer(c, items[c.key])) { items[c.key] = c; keep("jarvis_sync_items", items); return true; }
+  return false;
+}
+async function syncPull() {
+  syncReady();
+  let since = load("jarvis_sync_since", 0), got = 0, bad = 0, used = 0;
+  for (let page = 0; page < 50; page++) {
+    const b = await api("/api/sync/changes?since=" + since);
+    for (const c of b.changes) {
+      got++;
+      if (!(await S.verifyChange(syncKey, c))) { bad++; continue; }   // never applied unverified
+      if (syncLocal(c)) used++;
+    }
+    if (b.last_seq === since || !b.changes.length) break;
+    since = b.last_seq; keep("jarvis_sync_since", since);
+  }
+  syncShow("pulled " + got + " change(s): " + used + " applied, " + bad + " failed signature check");
+}
+async function syncPush() {
+  syncReady();
+  const out = load("jarvis_sync_outbox", []);
+  if (!out.length) return syncShow("nothing to push");
+  const r = await api("/api/sync/changes", { method: "POST", body: JSON.stringify({ changes: out }) });
+  keep("jarvis_sync_outbox", []);
+  syncShow("pushed " + out.length + ": " + r.applied + " applied (" + r.results.join(", ") + ")");
+}
+async function syncPut(deleted) {
+  const dev = syncReady(), k = $("sk").value.trim();
+  if (!k) throw new Error("key required");
+  const c = await S.makeChange(syncKey, dev, k, $("sv").value, deleted);
+  syncLocal(c);
+  const out = load("jarvis_sync_outbox", []); out.push(c); keep("jarvis_sync_outbox", out);
+  await syncPush();
+}
+const guard = (fn) => async () => { try { await fn(); } catch (e) { syncShow("sync error: " + (e.message || e)); } };
+$("spull").onclick = guard(syncPull);
+$("spush").onclick = guard(syncPush);
+$("sput").onclick = guard(() => syncPut(false));
+$("sdel").onclick = guard(() => syncPut(true));
+syncShow("");
+
 refresh(); setInterval(refresh, 10000); stream();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");

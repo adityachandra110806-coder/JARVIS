@@ -142,6 +142,8 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     scheduling.configure(scheduler)
     from jarvis_platform.ops_wiring import configure_ops
     configure_ops(memory=memory, reflection=reflection, mission_store=engine.store)
+    from jarvis_platform.batch2_wiring import configure_voice_and_self_improve
+    configure_voice_and_self_improve(engine=engine, memory=memory, reflection=reflection)
     state = DaemonState()
     state.objection_log = objection_status(objections)   # shown in status / the app (decision 6)
     return JarvisDaemon(

@@ -1,5 +1,6 @@
 """Local API: http.server + SSE. Never executes tools; everything goes through the
-Executive / MissionEngine / MissionRunner. No un-halt endpoint, no autonomy raise."""
+Executive / MissionEngine / MissionRunner. No un-halt endpoint, no autonomy raise.
+/api/sync/changes reads/writes the desktop sync data store (signed changes, no tool runs)."""
 from __future__ import annotations
 
 import hmac
@@ -67,6 +68,9 @@ class ApiContext:
     mission_gate: Optional[Callable[[], Optional[str]]] = None
     extra_origins: tuple = ()
     static_dir: Optional[str] = None
+    # () -> the desktop sync.SyncStore (phone sync endpoints). None, or a provider that raises
+    # (e.g. no sync_key secret), makes /api/sync/changes answer 503 "sync unavailable: ...".
+    sync_store: Optional[Callable[[], Any]] = None
     stop: threading.Event = field(default_factory=threading.Event)
 
 
@@ -76,6 +80,13 @@ APPROVAL_DECISION_UNSUPPORTED = ("approval decisions not supported yet (F-102 pe
 
 class BrokerUnavailable(RuntimeError):
     """The approval broker could not be asked, or it refused the verb."""
+
+
+class SyncUnavailable(RuntimeError):
+    """No desktop SyncStore could be obtained (not configured, or no/short sync_key secret)."""
+
+
+SYNC_PAGE = 200     # most changes one GET returns / one POST may carry
 
 
 def enrich_pending(item: dict, rendered: Optional[str] = None) -> dict:
@@ -303,7 +314,11 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"items": self._memory((q.get("q") or [""])[0])})
             if path == "/api/events":
                 return self._sse()
+            if path == "/api/sync/changes":
+                return self._sync_get(q)
             return self._send(404, {"error": "not found"})
+        if path == "/api/sync/changes":
+            return self._sync_post()
         if path == "/api/chat":
             b = self._body()
             msg = b.get("message") if b else None
@@ -460,6 +475,76 @@ class _Handler(BaseHTTPRequestHandler):
             pass
         self._send(501, out)
 
+    # ----------------------------------------------------------------- sync
+    # Phone side of cross-device sync (AUDIT-P4-CAPABILITIES-2 issue 9). Two layers of auth: the
+    # API token (like every /api route) AND the per-change HMAC (sync_key), checked by the same
+    # sync.verify the desktop store uses. Loopback-only like the rest of the API (no LAN until
+    # HTTPS). A POST is refused while halted, writes one AuditLog row BEFORE it applies anything
+    # (no row, no write), and is refused whole if any change has a bad signature.
+    def _sync(self) -> Any:
+        prov = self.ctx.sync_store
+        if prov is None:
+            raise SyncUnavailable("sync not configured")
+        try:
+            return prov()
+        except Exception as exc:
+            raise SyncUnavailable(str(exc)[:120] or type(exc).__name__) from None
+
+    def _sync_get(self, q: Dict[str, List[str]]) -> None:
+        raw = (q.get("since") or ["0"])[0]
+        if not re.fullmatch(r"\d{1,15}", raw or ""):
+            return self._send(400, {"error": "since must be a non-negative integer"})
+        try:
+            store = self._sync()
+        except SyncUnavailable as exc:
+            return self._send(503, {"error": f"sync unavailable: {exc}"})
+        page =store.changes_page(int(raw), SYNC_PAGE)
+        return self._send(200, {"device": store.device, "changes": page["changes"],
+                                "last_seq": page["last_seq"]})
+
+    def _sync_post(self) -> None:
+        from jarvis_platform.tools.batch2.sync import verify
+        b = self._body()
+        changes = b.get("changes") if b else None
+        if not isinstance(changes, list) or not changes or len(changes) > SYNC_PAGE:
+            return self._send(400, {"error": f"changes must be a list of 1-{SYNC_PAGE} signed changes"})
+        if self._halted():
+            return self._send(503, {"error": "halted: sync writes refused"})
+        try:
+            store = self._sync()
+        except SyncUnavailable as exc:
+            return self._send(503, {"error": f"sync unavailable: {exc}"})
+        for i, ch in enumerate(changes):
+            if not isinstance(ch, dict) or not verify(store.key, ch):
+                self._audit_sync("deny", f"bad signature on change {i}; nothing applied")
+                return self._send(400, {"error": f"bad signature on change {i}: nothing applied",
+                                        "rejected_index": i})
+            ts = ch.get("ts")
+            if isinstance(ts, int) and not isinstance(ts, bool):
+                # stored as REAL, an integer ts would come back as 5.0 and its signature (over "5")
+                # would no longer verify at the next peer: refuse it now, visibly.
+                return self._send(400, {"error": f"change {i}: ts must be a number with a fractional "
+                                                 "part (seconds as float)", "rejected_index": i})
+        devices = sorted({str(ch.get("device"))[:40] for ch in changes})
+        if not self._audit_sync("allow", f"applying {len(changes)} signed change(s) from "
+                                         f"{','.join(devices)[:200]}"):
+            return self._send(503, {"error": "audit log not writable: sync write refused"})
+        results = [store.apply(ch) for ch in changes]
+        return self._send(200, {"results": results, "applied": results.count("applied"),
+                                "last_seq": store.last_seq()})
+
+    def _audit_sync(self, decision: str, detail: str) -> bool:
+        audit = getattr(self.ctx.rt, "audit", None)
+        if audit is None:
+            return True     # in-process test doubles without an audit log
+        try:
+            from core.identity import EntityType, new_id
+            audit.record_authorization(new_id(EntityType.CORRELATION), decision,
+                                       f"api.sync.changes: {detail}"[:500], actor="api")
+            return True
+        except Exception:
+            return False
+
     # ------------------------------------------------------------------ SSE
     def _sse(self) -> None:
         bus = self.ctx.bus
@@ -554,7 +639,15 @@ def build_api_context(d: Any, extra_origins: tuple = ()) -> ApiContext:
     return ApiContext(rt=d.rt, token=load_or_create_token(d.rt.data), engine=d.engine, executive=ex,
                       bus=d.bus, memory=d.memory, state=d.state, queue=d.queue, approvals_list=lst,
                       approvals_forward=fwd, mission_gate=mission_gate, extra_origins=extra_origins,
-                      static_dir=static if os.path.isdir(static) else None)
+                      static_dir=static if os.path.isdir(static) else None,
+                      sync_store=_desktop_sync_store)
+
+
+def _desktop_sync_store() -> Any:
+    """The same desktop SyncStore the sync.* tools use (lazily built from the sync_key secret;
+    raises when the secret is missing or too short -> the endpoints answer 503)."""
+    from jarvis_platform.tools.batch2 import sync
+    return sync._s()
 
 
 class LanBindRefused(RuntimeError):

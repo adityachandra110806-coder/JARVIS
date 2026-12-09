@@ -44,7 +44,15 @@
         "reason": {"type": "string"}, "steps": {"type": "array", "items": {"$ref": "Step"}}
       }
     },
-    "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}}
+    "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}},
+    "SyncChange": {
+      "type": "object", "required": ["key", "value", "ts", "device", "deleted", "sig"],
+      "note": "sig = HMAC-SHA256(sync_key, canonical JSON of {key,value,ts,device,deleted}: sorted keys, separators ',' ':', non-ASCII as \\uXXXX), hex. ts = seconds (float with a fractional part when sent by a client).",
+      "properties": {
+        "key": {"type": "string"}, "ts": {"type": "number"}, "device": {"type": "string"},
+        "deleted": {"type": "boolean"}, "sig": {"type": "string"}
+      }
+    }
   },
   "endpoints": {
     "GET /api/state": {
@@ -124,6 +132,21 @@
               "properties": {"items": {"type": "array", "items": {
                 "type": "object", "required": ["type", "key", "value"],
                 "properties": {"type": {"type": "string"}, "key": {"type": "string"}}}}}}
+    },
+    "GET /api/sync/changes": {
+      "note": "query since=<last_seq from the previous call> (default 0); at most 200 changes per call; loopback-only like every route",
+      "200": {"type": "object", "required": ["device", "changes", "last_seq"],
+              "properties": {"device": {"type": "string"},
+                             "changes": {"type": "array", "items": {"$ref": "SyncChange"}},
+                             "last_seq": {"type": "integer"}}},
+      "400": {"$ref": "Error"}, "503": {"$ref": "Error"}
+    },
+    "POST /api/sync/changes": {
+      "note": "body {\"changes\": [SyncChange, ...]} (1-200). Any bad signature refuses the whole batch (400, nothing applied). Refused while halted (503). One AuditLog row per accepted batch, written before anything is applied.",
+      "200": {"type": "object", "required": ["results", "applied", "last_seq"],
+              "properties": {"results": {"type": "array", "items": {"enum": ["applied", "stale", "rejected", "denied"]}},
+                             "applied": {"type": "integer"}, "last_seq": {"type": "integer"}}},
+      "400": {"$ref": "Error"}, "503": {"$ref": "Error"}
     }
   },
   "sse": {
