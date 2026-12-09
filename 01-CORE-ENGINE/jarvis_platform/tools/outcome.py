@@ -7,6 +7,9 @@ not modified) and turns an `ok is False` result into an exception, so the kernel
 
   * `ToolSafetyRefused` (a `ToolRefused`): the tool itself refused (the result says so). Final; the
     Mission Engine never re-plans around it.
+  * `ToolOutcomeUnknown`: the result marks a side effect that MAY have happened (`delivery ==
+    "UNCONFIRMED"`, `side_effect_unknown: True` or `final: True`). Final: never re-run or re-planned,
+    since a retry could repeat the side effect (e.g. send a WhatsApp message twice).
   * `ToolFailed`: an ordinary failure (non-zero exit, fetch error, ...). Retriable by revision.
 
 `NON_RETRIABLE_ERRORS` are the exception class names (as MissionRunner writes them into
@@ -28,9 +31,27 @@ class ToolSafetyRefused(ToolRefused):
     """The tool reported that it refused the request (`ok: False` with a refusal marker). Final."""
 
 
+class ToolOutcomeUnknown(RuntimeError):
+    """The tool reported failure, but its side effect MAY have happened (e.g. a WhatsApp message
+    was submitted and no delivery evidence was seen). Final: re-running or re-planning could do
+    the side effect twice (owner decision 5, 2026-12-10). A human must check before any retry."""
+
+
+# Result keys by which a tool marks "the side effect may have happened" on an ok=False result.
+UNKNOWN_DELIVERY = "UNCONFIRMED"
+
+
+def side_effect_unknown(result: Dict[str, Any]) -> bool:
+    """True when an ok=False result says its side effect may have happened (never retry it)."""
+    return (result.get("delivery") == UNKNOWN_DELIVERY or result.get("side_effect_unknown") is True
+            or result.get("final") is True)
+
+
 # ToolRefused: dispatcher refusal (unknown action, tier below floor, scopes, malformed step).
 # ToolError: a tool's own validation/containment/allowlist refusal.
-NON_RETRIABLE_ERRORS = ("ToolRefused", "ToolSafetyRefused", "ToolError")
+# ToolOutcomeUnknown: a possibly-completed side effect (not a refusal; final all the same).
+NON_RETRIABLE_ERRORS = ("ToolRefused", "ToolSafetyRefused", "ToolError", "ToolOutcomeUnknown")
+OUTCOME_UNKNOWN_ERRORS = ("ToolOutcomeUnknown",)
 _REFUSAL_MARKERS = ("refused", "permissionerror", "toolerror", "toolrefused", "not permitted",
                     "not allowed", "not authorized", "not authorised", "denied")
 _DETAIL_KEYS = ("error", "detail", "reason", "status", "message")
@@ -43,6 +64,13 @@ def is_non_retriable(error: Optional[str]) -> bool:
         return False
     name = error.split(":", 1)[0].strip()
     return name in NON_RETRIABLE_ERRORS
+
+
+def is_outcome_unknown(error: Optional[str]) -> bool:
+    """True when a StepOutcome.error string says the step's side effect may have happened."""
+    if not isinstance(error, str):
+        return False
+    return error.split(":", 1)[0].strip() in OUTCOME_UNKNOWN_ERRORS
 
 
 def _detail(result: Dict[str, Any]) -> str:
@@ -65,6 +93,9 @@ def check_result(action: Any, result: Any) -> Any:
     if not isinstance(result, dict) or result.get("ok") is not False:
         return result
     detail = _detail(result)
+    if side_effect_unknown(result):
+        # checked first: "may have happened" must never become a retriable ToolFailed
+        raise ToolOutcomeUnknown(f"{action}: outcome unknown, not retried: {detail}")
     low = detail.lower()
     refused = result.get("refused") is True or any(m in low for m in _REFUSAL_MARKERS)
     if refused:

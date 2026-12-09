@@ -126,8 +126,10 @@ class ToolDispatcher:
 
 
 def build_production_daemon():
-    """Daemon wired with the real ToolDispatcher (replaces RefusingDispatcher)."""
-    from jarvis_platform.__main__ import build_daemon
-    from jarvis_platform.tier3.ops import ops_specs
-    return build_daemon(dispatcher=ToolDispatcher(discover_tools() + ops_specs(),
-                                                  principal=daemon_principal()))
+    """Daemon wired with the real ToolDispatcher (replaces RefusingDispatcher).
+
+    One source of truth: the dispatcher is __main__.production_dispatcher() (tools + batch2 +
+    tier3 ops + build tools, principal=daemon_principal()), the same one build_daemon() uses by
+    default, so the two "production" wirings cannot drift apart (review 2026-12-10 problem 4)."""
+    from jarvis_platform.__main__ import build_daemon, production_dispatcher
+    return build_daemon(dispatcher=production_dispatcher())

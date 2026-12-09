@@ -74,12 +74,20 @@ def _compose_text(box: Any, after_send: bool = False) -> str:
         raise
 
 
-def deliver(page: Any, timeout_ms: int, confirm_ms: int) -> str:
+class DeliveryUnknown(RuntimeError):
+    """Raised by a sender when something failed AFTER the message may have been submitted (the
+    Enter press). The send must be reported UNCONFIRMED (final, never retried), not as a plain
+    failure: a retry could send the message twice (owner decision 5, 2026-12-10)."""
+
+
+def deliver(page: Any, timeout_ms: int, confirm_ms: int, state: Optional[dict] = None) -> str:
     """On an opened chat page with the text prefilled: focus, press Enter, look for evidence.
 
     Returns SENT only when a new outgoing bubble appeared, nothing is pending and the compose
     box emptied within confirm_ms; UNCONFIRMED otherwise. Raises (nothing sent) when the
-    compose box never shows up or never gets the prefilled text.
+    compose box never shows up or never gets the prefilled text. Any exception from the Enter
+    press onwards raises DeliveryUnknown instead (the message may have gone). `state`, when
+    given, gets state["submitted"] = True just before the Enter press.
     """
     box = page.wait_for_selector(COMPOSE_SEL, timeout=timeout_ms)
     if box is None:
@@ -92,16 +100,21 @@ def deliver(page: Any, timeout_ms: int, confirm_ms: int) -> str:
         waited += POLL_MS
     before = page.locator(OUT_SEL).count()
     box.click()                                   # focus the compose box before Enter
-    page.keyboard.press("Enter")
-    waited = 0
-    while True:
-        if page.locator(OUT_SEL).count() > before and page.locator(PENDING_SEL).count() == 0 \
-                and not _compose_text(box, after_send=True):
-            return SENT
-        if waited >= confirm_ms:
-            return UNCONFIRMED
-        page.wait_for_timeout(POLL_MS)
-        waited += POLL_MS
+    if state is not None:
+        state["submitted"] = True
+    try:
+        page.keyboard.press("Enter")
+        waited = 0
+        while True:
+            if page.locator(OUT_SEL).count() > before and page.locator(PENDING_SEL).count() == 0 \
+                    and not _compose_text(box, after_send=True):
+                return SENT
+            if waited >= confirm_ms:
+                return UNCONFIRMED
+            page.wait_for_timeout(POLL_MS)
+            waited += POLL_MS
+    except Exception as exc:
+        raise DeliveryUnknown(f"{type(exc).__name__} after the message was submitted") from exc
 
 
 def playwright_sender(profile_dir: str, headless: bool = DEFAULT_HEADLESS, timeout_ms: int = 60000,
@@ -111,14 +124,26 @@ def playwright_sender(profile_dir: str, headless: bool = DEFAULT_HEADLESS, timeo
     def send(phone: str, text: str) -> str:
         _check_browser_mode(headless, base_url)
         from playwright.sync_api import sync_playwright  # lazy
-        with sync_playwright() as pw:
-            ctx = pw.chromium.launch_persistent_context(profile_dir, headless=headless)
-            try:
-                page = ctx.new_page()
-                page.goto(f"{base_url.rstrip('/')}/send?phone={phone}&text={quote(text)}")
-                return deliver(page, timeout_ms, confirm_ms)
-            finally:
-                ctx.close()
+        state: dict = {}
+        outcome: list = []
+        try:
+            with sync_playwright() as pw:
+                ctx = pw.chromium.launch_persistent_context(profile_dir, headless=headless)
+                try:
+                    page = ctx.new_page()
+                    page.goto(f"{base_url.rstrip('/')}/send?phone={phone}&text={quote(text)}")
+                    outcome.append(deliver(page, timeout_ms, confirm_ms, state))
+                finally:
+                    ctx.close()
+        except DeliveryUnknown:
+            raise
+        except Exception as exc:
+            if outcome:              # deliver() already decided; a later close/teardown error
+                return outcome[0]    # does not change what happened to the message
+            if state.get("submitted"):
+                raise DeliveryUnknown(f"{type(exc).__name__} after the message was submitted") from exc
+            raise                    # failed before the Enter press: nothing was sent
+        return outcome[0]
     return send
 
 
@@ -144,11 +169,18 @@ def _send(p: dict) -> dict:
     if not text.strip() or len(text) > MAX_LEN:
         return fail("empty or too long message")
     sender = _SENDER or playwright_sender(default_profile_dir())
-    res = sender(phone, text)
+    try:
+        res = sender(phone, text)
+    except DeliveryUnknown as exc:
+        # failed after the message may have been submitted: unknown delivery, never a plain
+        # (retriable) failure. delivery=UNCONFIRMED makes the dispatch boundary treat it as final.
+        return fail(f"UNCONFIRMED: {str(exc)[:120]}; the message may have been sent; check the "
+                    "chat before retrying (a retry may send it twice)",
+                    delivery=UNCONFIRMED, side_effect_unknown=True, to=phone)
     if not (isinstance(res, str) and res == SENT):
         return fail("UNCONFIRMED: the message was submitted but no delivery evidence was seen; "
                     "check the chat before retrying (a retry may send it twice)",
-                    delivery=UNCONFIRMED, to=phone)
+                    delivery=UNCONFIRMED, side_effect_unknown=True, to=phone)
     return ok(to=phone, chars=len(text), delivery=SENT)
 
 

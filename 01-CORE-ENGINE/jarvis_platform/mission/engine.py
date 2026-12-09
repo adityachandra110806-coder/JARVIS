@@ -288,6 +288,17 @@ class MissionEngine:
             if outcome.status in (StepStatus.DISPATCHED, StepStatus.SKIPPED):
                 index = next_index(step, index, outcome, len(steps))
                 continue
+            unknown = self._outcome_unknown(outcome)
+            if unknown:
+                # The step's side effect MAY have happened (e.g. a WhatsApp message submitted with no
+                # delivery evidence). Re-running or re-planning could repeat it (owner decision 5):
+                # final, recorded, never retried. A human must check before any retry.
+                self.objections.record(
+                    mid, rec.correlation_id, ObjectionCategory.UNRESOLVED_UNCERTAINTY,
+                    f"step {index} outcome unknown (side effect may have happened): {unknown}")
+                return self._finish(mid, MissionState.FAILED,
+                                    f"step {index} outcome unknown (not retried; check the result, "
+                                    f"e.g. check the chat, before retrying): {unknown}"[:500])
             refusal = self._safety_refusal(outcome)
             if refusal:
                 # The dispatcher / tool REFUSED the step (unknown action, tier below the tool floor,
@@ -343,6 +354,15 @@ class MissionEngine:
             return ""
         err = getattr(outcome, "error", None)
         return err if _is_non_retriable(err) else ""
+
+    @staticmethod
+    def _outcome_unknown(outcome: Any) -> str:
+        """The error text when a FAILED outcome's side effect may have happened, else ''."""
+        if outcome.status is not StepStatus.FAILED:
+            return ""
+        err = getattr(outcome, "error", None)
+        from jarvis_platform.tools.outcome import is_outcome_unknown
+        return err if is_outcome_unknown(err) else ""
 
     @staticmethod
     def _failure_text(outcome: Any) -> str:
