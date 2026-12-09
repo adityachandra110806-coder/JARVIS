@@ -93,17 +93,21 @@ def confine(root: str, path: str) -> str:
     return full
 
 
-# ---- best-effort isolation for model-authored code (code_run / code_fix_loop / app_test) ----
-# NOT A FULL SANDBOX. This reduces accident blast radius only: it does not stop a hostile program
-# from opening sockets, reading files the daemon user can read, or (on Windows) using unlimited
-# CPU/memory. Real containment (namespaces/seccomp/containers) is not built. The tier-3 approval
-# gate remains the real control.
+# ---- best-effort containment for model-authored code ----
+# code_run / code_fix_loop / app_test(_bound) / app_run / the approved pytest: see tools/containment.py.
+# "best-effort, NOT a security sandbox": a private per-run dir inside the workspace, a scrubbed env,
+# OS resource limits on the whole child tree (Windows Job Object / POSIX rlimits, FAIL CLOSED), and
+# a Python audit-hook policy in the child (no network, no reads outside the workspace, no writes
+# outside the private dir, no process start, no ctypes) that determined native code can bypass.
+# Real isolation (WSL2/Docker/namespaces/seccomp) is NOT built (named resource gap). The tier-3
+# approval gate remains the real control.
 CPU_SECONDS = 20
 ADDRESS_SPACE = 512 * 1024 * 1024
 FILE_SIZE = 8 * 1024 * 1024
 MAX_PROCS = 32
 MAX_OPEN_FILES = 64
 OUTPUT_CAP = 8000
+RUNS_DIR = ".jarvis_runs"
 
 
 def isolated_env(home: str) -> Dict[str, str]:
@@ -120,51 +124,78 @@ def isolated_env(home: str) -> Dict[str, str]:
     return env
 
 
-def posix_limits() -> Optional[Any]:
-    """preexec_fn applying resource limits on POSIX; None on Windows (no equivalent used)."""
-    if os.name != "posix":
-        return None
-    import resource
+def default_limits(cpu: bool = True):
+    """The standard containment limits (cpu=False for long-running servers: app_run)."""
+    from .containment import Limits
+    return Limits(memory_bytes=ADDRESS_SPACE, cpu_seconds=CPU_SECONDS if cpu else None,
+                  max_processes=MAX_PROCS, file_size=FILE_SIZE, open_files=MAX_OPEN_FILES)
 
-    def apply() -> None:
-        for res, val in ((resource.RLIMIT_CPU, CPU_SECONDS), (resource.RLIMIT_AS, ADDRESS_SPACE),
-                         (resource.RLIMIT_FSIZE, FILE_SIZE), (resource.RLIMIT_NOFILE, MAX_OPEN_FILES),
-                         (getattr(resource, "RLIMIT_NPROC", None), MAX_PROCS)):
-            if res is None:
-                continue
-            try:
-                resource.setrlimit(res, (val, val))
-            except (ValueError, OSError):
-                pass
-        os.setsid()
-    return apply
+
+def run_dir(prefix: str = "jarvis_run_") -> str:
+    """A fresh private per-run directory INSIDE the configured workspace root
+    (<root>/.jarvis_runs/<prefix>XXXX). Refuses (ToolError) when no workspace is configured."""
+    root = workspace_root()
+    base = contained(root, os.path.join(root, RUNS_DIR), "run dir")
+    os.makedirs(base, exist_ok=True)
+    d = tempfile.mkdtemp(prefix=prefix, dir=contained(root, base, "run dir"))
+    return contained(root, d, "run dir")
+
+
+def contained_python(target: List[str], private: str, extra_write: Optional[List[str]] = None,
+                     net: str = "none", syspath0: Optional[str] = None,
+                     containment: bool = True) -> List[str]:
+    """argv for `python -I <target>` under the child-side policy (tools/_containment_boot.py):
+    reads only inside the workspace root (+ the Python runtime), writes only inside `private`
+    (+ `extra_write`, each of which must lie inside the workspace root), network per `net`.
+    containment=False (trusted wiring only) gives the plain `python -I <target>`."""
+    if containment is not True:
+        return [sys.executable, "-I"] + list(target)
+    from .containment import python_argv
+    root = workspace_root()
+    writes = [contained(root, private, "run dir")]
+    writes += [contained(root, w, "write root") for w in (extra_write or [])]
+    return python_argv(list(target), [root], writes, net=net, syspath0=syspath0)
 
 
 def scratch_dir(prefix: str = "jarvis_iso_") -> str:
-    return tempfile.mkdtemp(prefix=prefix)
+    """Kept for callers: now the same as run_dir (private dir inside the workspace root)."""
+    return run_dir(prefix)
 
 
 def run_cmd(argv: List[str], cwd: Optional[str] = None, timeout: float = 30.0,
-            runner=None, env: Optional[Dict[str, str]] = None, isolate: bool = False) -> Dict[str, Any]:
+            runner=None, env: Optional[Dict[str, str]] = None, isolate: bool = False,
+            limits=None, containment: bool = True) -> Dict[str, Any]:
     """subprocess without a shell, with timeout. `runner` is injectable for tests.
-    isolate=True: minimal `env` is required and POSIX resource limits are applied (real runs only).
-    Output is truncated to OUTPUT_CAP chars per stream (the pipe itself is not capped)."""
+
+    isolate=True (model-written code): the child tree runs under OS resource limits
+    (tools/containment.py: Windows Job Object / POSIX rlimits) and is killed as a whole on timeout.
+    FAIL CLOSED: if the limits cannot be applied this raises ToolError and nothing runs, unless
+    trusted wiring code passed containment=False (never taken from a step). The result carries
+    "containment": "best-effort, NOT a security sandbox".
+    Output is truncated to OUTPUT_CAP chars per stream."""
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise ToolError("argv must be a non-empty list of strings")
+    from . import containment as cm
+    if isolate and runner is None and containment is True:
+        try:
+            return cm.run(argv, cwd=cwd, timeout=timeout, env=env,
+                          limits=limits or default_limits(), output_cap=OUTPUT_CAP)
+        except cm.ContainmentUnavailable as exc:
+            raise ToolError(f"containment could not be applied ({exc}): refused, nothing was run") from None
     run = runner or subprocess.run
     kw: Dict[str, Any] = dict(cwd=cwd, capture_output=True, text=True, timeout=timeout, shell=False)
     if env is not None:
         kw["env"] = env
     if isolate and runner is None:
-        pre = posix_limits()
-        if pre is not None:
-            kw["preexec_fn"] = pre
         kw["errors"] = "replace"
     try:
         p = run(argv, **kw)
     except subprocess.TimeoutExpired:
-        return {"ok": False, "returncode": None, "stdout": "", "stderr": "timeout",
-                "timed_out": True}
-    return {"ok": p.returncode == 0, "returncode": p.returncode,
-            "stdout": (p.stdout or "")[-OUTPUT_CAP:], "stderr": (p.stderr or "")[-OUTPUT_CAP:],
-            "timed_out": False}
+        res = {"ok": False, "returncode": None, "stdout": "", "stderr": "timeout", "timed_out": True}
+    else:
+        res = {"ok": p.returncode == 0, "returncode": p.returncode,
+               "stdout": (p.stdout or "")[-OUTPUT_CAP:], "stderr": (p.stderr or "")[-OUTPUT_CAP:],
+               "timed_out": False}
+    if isolate:
+        res["containment"] = cm.LABEL if containment is True else cm.DISABLED_LABEL
+    return res
