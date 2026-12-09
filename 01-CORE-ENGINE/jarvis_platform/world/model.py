@@ -29,6 +29,8 @@ class WorldModel:
         self._lock = threading.RLock()
         self._e: Dict[tuple, Entity] = {}
         self._applied: set = set()
+        self._bus = None
+        self._group = GROUP
 
     def apply(self, env: Envelope) -> bool:
         """Apply one event; returns True if state changed. Duplicates (same event id) are ignored."""
@@ -44,6 +46,8 @@ class WorldModel:
                 ent.attrs.update(attrs)
                 ent.updated_at, ent.last_event_id = env.ts, env.id
             elif env.type == EVENT_REMOVED:
+                if p.get("kind") not in KINDS or not p.get("entity_id"):
+                    raise ValueError("world removal needs kind and entity_id")
                 self._e.pop((p.get("kind"), p.get("entity_id")), None)
             else:
                 return False
@@ -56,6 +60,8 @@ class WorldModel:
 
     def pump(self, count: int = 100) -> int:
         """Drain pending bus events into the model (failures retry/dead-letter via the bus)."""
+        if self._bus is None:
+            raise RuntimeError("WorldModel.pump() called before attach(bus)")
         return self._bus.process(self._group, self.apply, count)
 
     def get(self, kind: str, entity_id: str) -> Optional[Entity]:
