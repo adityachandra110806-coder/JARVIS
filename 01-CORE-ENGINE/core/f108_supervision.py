@@ -12,10 +12,11 @@ import os
 import secrets
 import sqlite3
 import time
-from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
+from core import f108_clock
+from core.f108_clock import ClockUnavailable, DeadlineTuple, InvalidDeadline
 from core.f108_errors import UncertainDispatch
 from core.idempotency import intent_key, payload_hash
 from core.mission_runner import step_id_for, step_payload
@@ -26,16 +27,23 @@ MAX_RESULT_BYTES = 1024 * 1024
 POLL_SECONDS = 0.02
 CLEANUP_GRACE_SECONDS = 5.0
 ROUTE_OVERHEAD_SECONDS = 30.0
+STORE_VERSION = 2
+LEGACY_COLUMNS = ("intent_key", "attempt_id", "request_digest", "request_json", "state",
+                  "created_wall", "deadline_wall", "result_json", "containment")
+# Static statements only: the seven F-115 columns, nullable on a migrated store.
+_V2_ADD_COLUMNS = (
+    "ALTER TABLE attempts ADD COLUMN clock_id TEXT",
+    "ALTER TABLE attempts ADD COLUMN boot_id TEXT",
+    "ALTER TABLE attempts ADD COLUMN time_ns TEXT",
+    "ALTER TABLE attempts ADD COLUMN start_tick INTEGER",
+    "ALTER TABLE attempts ADD COLUMN duration_ticks INTEGER",
+    "ALTER TABLE attempts ADD COLUMN deadline_tick INTEGER",
+    "ALTER TABLE attempts ADD COLUMN wall_cap REAL",
+)
 
-# Set only by an explicit in-process worker test seam. Never persisted or
-# inherited by the independently launched worker process.
-_worker_wall_clock: ContextVar[Callable[[], float] | None] = ContextVar(
-    "f108_worker_wall_clock", default=None)
 
-
-def _worker_wall_now() -> float:
-    clock = _worker_wall_clock.get()
-    return time.time() if clock is None else clock()
+class StoreVersionError(Exception):
+    """The attempt store is not the F-115 v2 schema; admission refuses."""
 
 
 def canonical(value: Any) -> bytes:
@@ -112,8 +120,46 @@ def initialize_store(data_dir: str) -> None:
         intent_key TEXT PRIMARY KEY, attempt_id TEXT UNIQUE NOT NULL,
         request_digest TEXT NOT NULL, request_json BLOB NOT NULL,
         state TEXT NOT NULL, created_wall REAL NOT NULL, deadline_wall REAL NOT NULL,
-        result_json BLOB, containment TEXT NOT NULL DEFAULT 'unverified')""")
+        result_json BLOB, containment TEXT NOT NULL DEFAULT 'unverified',
+        clock_id TEXT NOT NULL, boot_id TEXT NOT NULL, time_ns TEXT NOT NULL,
+        start_tick INTEGER NOT NULL CHECK(typeof(start_tick)='integer'),
+        duration_ticks INTEGER NOT NULL CHECK(typeof(duration_ticks)='integer'),
+        deadline_tick INTEGER NOT NULL CHECK(typeof(deadline_tick)='integer'),
+        wall_cap REAL NOT NULL)""")
+    connection.execute("PRAGMA user_version=2")
     connection.close()
+
+
+def migrate_store_v2(data_dir: str) -> None:
+    """Separate, operator-gated F-115 migration; never called by route or launcher.
+
+    Precondition (runbook, not detectable here): the launcher service is
+    stopped and no route parent is running. One BEGIN EXCLUSIVE transaction:
+    refuse unless version 0 with exactly the legacy columns; add the seven
+    nullable clock columns; end every active row ``uncertain``; set
+    ``user_version=2``. Legacy rows never receive clock fields.
+    """
+    connection = _connect(data_dir)
+    try:
+        connection.execute("BEGIN EXCLUSIVE")
+        try:
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            columns = tuple(row[1] for row in
+                            connection.execute("PRAGMA table_info(attempts)").fetchall())
+            if version != 0 or columns != LEGACY_COLUMNS:
+                raise StoreVersionError("attempt store is not the legacy v0 schema")
+            for statement in _V2_ADD_COLUMNS:
+                connection.execute(statement)
+            connection.execute("UPDATE attempts SET state='uncertain' "
+                               "WHERE state IN ('requested','launching','go')")
+            connection.execute("PRAGMA user_version=2")
+            connection.execute("COMMIT")
+        except BaseException:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+    finally:
+        connection.close()
 
 
 def _key_path(data_dir: str, attempt_id: str) -> Path:
@@ -121,7 +167,12 @@ def _key_path(data_dir: str, attempt_id: str) -> Path:
 
 
 def admit(connection: sqlite3.Connection, data_dir: str, payload: dict,
-          deadline_wall: float) -> tuple[str, str, bool]:
+          deadline: DeadlineTuple) -> tuple[str, str, bool]:
+    # Typed refusals before any secret is created.
+    f108_clock.validate_deadline(deadline)
+    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    if version != STORE_VERSION:
+        raise StoreVersionError(f"attempt store version {version!r} is not {STORE_VERSION}")
     step_id = step_id_for(payload["step"], int(payload.get("index", 0)))
     key = intent_key(payload["mission_id"], step_id,
                      payload_hash(step_payload(payload["step"], step_id)))
@@ -146,10 +197,12 @@ def admit(connection: sqlite3.Connection, data_dir: str, payload: dict,
             connection.execute("ROLLBACK")
             secret_path.unlink()
             return existing[0], digest, False
+        # deadline_wall is the 0.0 sentinel: every pre-F-115 reader refuses it.
         connection.execute("""INSERT INTO attempts
-            (intent_key,attempt_id,request_digest,request_json,state,created_wall,deadline_wall)
-            VALUES (?,?,?,?,'requested',?,?)""",
-            (key, attempt_id, digest, request, time.time(), deadline_wall))
+            (intent_key,attempt_id,request_digest,request_json,state,created_wall,deadline_wall,
+             clock_id,boot_id,time_ns,start_tick,duration_ticks,deadline_tick,wall_cap)
+            VALUES (?,?,?,?,'requested',?,0.0,?,?,?,?,?,?,?)""",
+            (key, attempt_id, digest, request, time.time(), *deadline.as_row()))
         connection.execute("COMMIT")
         return attempt_id, digest, True
     except BaseException:
@@ -176,10 +229,11 @@ def assert_release() -> None:
     data_dir = os.environ["JARVIS_F108_DATA"]
     with _connect(data_dir) as connection:
         row = connection.execute(
-            "SELECT state,request_digest,deadline_wall FROM attempts WHERE attempt_id=?",
+            "SELECT state,request_digest,clock_id,boot_id,time_ns,start_tick,"
+            "duration_ticks,deadline_tick,wall_cap FROM attempts WHERE attempt_id=?",
             (attempt_id,)).fetchone()
     if (row is None or row[0] != "go" or row[1] != os.environ.get("JARVIS_F108_DIGEST")
-            or _worker_wall_now() >= row[2]):
+            or not f108_clock.open_now(row[2:])):
         raise UncertainDispatch("F-108 release fence closed")
 
 
@@ -190,6 +244,12 @@ def supervise(payload: dict, rt: Any = None) -> dict:
     process creation is performed here. An unresponsive local store or parent
     scheduler voids the in-host response bound.
     """
+    try:
+        # F-115: boot-bound start sample, before started and before Runtime().
+        start_sample = f108_clock.sample()
+    except ClockUnavailable:
+        return {"status": "refused", "dispatched": False,
+                "reason": "deadline clock unavailable"}
     started = time.monotonic()
     config = payload.get("dispatcher") or {}
     try:
@@ -202,8 +262,15 @@ def supervise(payload: dict, rt: Any = None) -> dict:
     deadline_s = ROUTE_OVERHEAD_SECONDS + dispatcher_s + CLEANUP_GRACE_SECONDS
     deadline = started + deadline_s
     if rt is None:
-        from core.bootstrap import Runtime
-        rt = Runtime()
+        from core.bootstrap import AuditConfigurationError, Runtime
+        try:
+            rt = Runtime()
+        except AuditConfigurationError as exc:
+            # F-109: refused before any Runtime resource, preflight,
+            # validation or attempt-store access.
+            return {"preflight": {"go": False, "code": exc.code,
+                                  "blockers": [exc.message]},
+                    "dispatched": False}
     preflight = rt.preflight()
     if not preflight["go"]:
         return {"preflight": preflight, "dispatched": False}
@@ -216,14 +283,17 @@ def supervise(payload: dict, rt: Any = None) -> dict:
     attempt_id = "unallocated"
     try:
         with _connect(rt.data) as connection:
-            admitted = admit(connection, rt.data, payload,
-                             time.time() + max(0.0, deadline - time.monotonic()))
+            deadline_tuple = f108_clock.make_deadline(
+                start_sample, deadline_s,
+                time.time() + max(0.0, deadline - time.monotonic()))
+            admitted = admit(connection, rt.data, payload, deadline_tuple)
             attempt_id, digest, fresh = admitted
             if not fresh:
                 return {"status": "escalated", "dispatched": False,
                         "attempt_id": attempt_id,
                         "reason": "prior F-108 attempt requires independent reconciliation"}
-            while time.monotonic() < deadline:
+            while (time.monotonic() < deadline
+                   and f108_clock.parent_boot_open(deadline_tuple)):
                 row = connection.execute(
                     "SELECT state,result_json,containment FROM attempts WHERE attempt_id=?",
                     (attempt_id,)).fetchone()
@@ -250,6 +320,10 @@ def supervise(payload: dict, rt: Any = None) -> dict:
                 (attempt_id,))
             connection.execute("COMMIT")
             return uncertain(attempt_id, "route deadline elapsed", deadline_s, started)
+    except (InvalidDeadline, StoreVersionError) as exc:
+        # Raised before any secret or row is created.
+        return {"status": "refused", "dispatched": False,
+                "reason": f"F-115 admission refused: {type(exc).__name__}"}
     except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
         return uncertain(attempt_id, f"attempt evidence unavailable: {type(exc).__name__}",
                          deadline_s, started)
