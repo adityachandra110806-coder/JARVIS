@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import socket
+import stat
 import struct
 import threading
 from typing import Callable, Iterable
@@ -19,6 +20,7 @@ from .store import DecisionStore
 REQUEST_VERBS = frozenset({"PROPOSE", "STATUS", "CONSUME"})
 OPERATOR_VERBS = frozenset({"SHOW", "LIST"})
 IO_TIMEOUT_S = 10.0
+DEFAULT_SOCKET_MODE = 0o600  # owner only; a deployment may add group access explicitly
 
 
 def platform_supported() -> bool:
@@ -37,21 +39,42 @@ class BrokerServer:
                  halt_present: Callable[[], bool],
                  verbs: Iterable[str] = REQUEST_VERBS,
                  allowed_peer_uids: Iterable[int] | None = None,
+                 socket_mode: int = DEFAULT_SOCKET_MODE,
                  supported: bool | None = None):
+        """`allowed_peer_uids=None` (the default) admits ONLY the broker's own effective
+        uid; where that cannot be read, nobody is admitted. Other accounts (for example the
+        daemon's) must be listed explicitly. The socket file is created with `socket_mode`
+        (default 0600, owner only); a mode that grants anything to "other" is refused."""
         if not (platform_supported() if supported is None else supported):
             raise UnavailableError("approval broker unavailable on this platform")
+        if isinstance(socket_mode, bool) or not isinstance(socket_mode, int) \
+                or socket_mode & ~0o770 or not socket_mode & 0o600 == 0o600:
+            raise ValueError("socket_mode must be owner rw, optional group, nothing for other")
         self.store = store
         self.path = socket_path
         self.enrollment = enrollment
         self.halt_present = halt_present
         self.verbs = frozenset(verbs)
-        self.allowed = None if allowed_peer_uids is None else frozenset(allowed_peer_uids)
+        if allowed_peer_uids is None:
+            geteuid = getattr(os, "geteuid", None)
+            self.allowed = frozenset({geteuid()}) if geteuid is not None else frozenset()
+        else:
+            uids = list(allowed_peer_uids)
+            if any(isinstance(u, bool) or not isinstance(u, int) or u < 0 for u in uids):
+                raise ValueError("allowed_peer_uids must be non-negative integers")
+            self.allowed = frozenset(uids)
+        self.socket_mode = socket_mode
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
 
+    def peer_allowed(self, uid: object) -> bool:
+        return isinstance(uid, int) and not isinstance(uid, bool) and uid in self.allowed
+
     # -- request logic (platform independent, directly testable) ----------
     def handle(self, raw: object, uid: int) -> dict:
+        if not self.peer_allowed(uid):
+            return {"ok": False, "err": "peer not allowed"}
         try:
             req = Request.from_dict(raw)
             if req.verb not in self.verbs:
@@ -60,10 +83,11 @@ class BrokerServer:
                 cid, digest = self.store.propose(dict(req.body), uid)
                 return {"ok": True, "challenge_id": cid, "digest": digest}
             if req.verb == "STATUS":
-                return {"ok": True, "state": self.store.status(req.challenge_id)}
+                return {"ok": True,
+                        "state": self.store.status(req.challenge_id, peer_uid=uid)}
             if req.verb == "CONSUME":
                 ok, info, principal = self.store.consume(
-                    req.challenge_id, req.body_digest, req.gate,
+                    req.challenge_id, req.body_digest, req.gate, peer_uid=uid,
                     generation_live=self.enrollment.generation_live,
                     halt_present=self.halt_present)
                 if ok:
@@ -90,7 +114,7 @@ class BrokerServer:
         try:
             conn.settimeout(IO_TIMEOUT_S)
             uid = peer_uid(conn)
-            if self.allowed is not None and uid not in self.allowed:
+            if not self.peer_allowed(uid):
                 reply = {"ok": False, "err": "peer not allowed"}
             else:
                 try:
@@ -108,10 +132,29 @@ class BrokerServer:
                 pass
 
     def bind(self) -> None:
-        if os.path.exists(self.path):
+        """Create the socket file owner-only. It is created under umask 0177 (so it is never
+        briefly wider) and then set to `socket_mode`. A stale SOCKET at the path is replaced;
+        anything else there (a file, a directory, a symlink) is refused, never unlinked.
+        The umask change is process-wide for the duration of bind(): call it at start-up."""
+        try:
+            st = os.lstat(self.path)
+        except FileNotFoundError:
+            st = None
+        if st is not None:
+            if not stat.S_ISSOCK(st.st_mode):
+                raise UnavailableError("socket path exists and is not a socket: refused")
             os.unlink(self.path)
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.bind(self.path)
+        try:
+            old = os.umask(0o177)
+            try:
+                s.bind(self.path)
+            finally:
+                os.umask(old)
+            os.chmod(self.path, self.socket_mode)
+        except BaseException:
+            s.close()
+            raise
         s.listen(16)
         s.settimeout(0.2)
         self._sock = s
