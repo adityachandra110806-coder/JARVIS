@@ -2,8 +2,10 @@
 scheduling.py length/type/format gates (exact boundaries, OS never reached on
 rejection), task_exists() error classification, documents._pdf_escape()
 literal-string breakout, ProductMemory forget/all_for scoping, and one
-LocalDispatcher error-contract gap kept as xfail(strict=True)
-(was FINDING-CANDIDATE A3-FC-4; now registered as F-122).
+LocalDispatcher error-contract gap (was FINDING-CANDIDATE A3-FC-4, registered
+as F-122). Its Windows tests were xfail(strict=True) until PR #22 fixed
+F-122 and are now ordinary regression tests. The POSIX variant keeps its
+strict xfail until it gets its own disposition.
 
 PROPOSAL tests: new file only; no product code changed. No wall clock: the
 scheduling module's datetime is replaced by a fixed clock, and
@@ -217,11 +219,9 @@ def dispatcher(tmp_path):
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows device-name syntax")
 @pytest.mark.parametrize("path", ["AUX:", "sub/AUX:"])
-@pytest.mark.xfail(strict=True, raises=OSError, reason=(
-    "F-122 (registered OPEN candidate; was A3-FC-4): write_file's pre-existing-destination stat "
-    "(local_dispatcher.py:839-842) catches only FileNotFoundError, so other "
-    "OSErrors (here WinError 123 for 'AUX:') leak raw instead of "
-    "LocalDispatchError, against the module's error contract"))
+# F-122 regression (fixed by PR #22, c588ea9): this was xfail(strict=True)
+# while write_file's destination stat let raw OSErrors (WinError 123 for
+# 'AUX:') escape. It now passes and must keep passing.
 def test_write_file_wraps_every_os_error(dispatcher, path):
     with pytest.raises(LocalDispatchError):
         dispatcher({"action": "write_file", "args": {"path": path, "content": "x"}})
