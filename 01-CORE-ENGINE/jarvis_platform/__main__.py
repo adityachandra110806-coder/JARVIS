@@ -76,6 +76,38 @@ def build_daemon(dispatcher: Optional[Callable] = None):
 
 USAGE = "usage: python -m jarvis_platform daemon [--api]|status|once|api"
 
+# Exit codes (deploy/systemd/jarvis-platform.service lists the "do not restart" ones in
+# RestartPreventExitStatus: restarting cannot fix a refusal, a halt or a bad configuration).
+EXIT_OK, EXIT_FAILED, EXIT_REFUSED, EXIT_HALTED, EXIT_USAGE, EXIT_CONFIG = 0, 1, 2, 3, 64, 78
+
+
+def planner_config_error(env: Optional[dict] = None) -> Optional[str]:
+    """A clear message when JARVIS_PLANNER_PROVIDER names no known provider, else None."""
+    from jarvis_platform.planner.factory import PROVIDERS
+    e = os.environ if env is None else env
+    raw = (e.get("JARVIS_PLANNER_PROVIDER") or "").strip()
+    if raw.lower() in PROVIDERS:
+        return None
+    shown = repr(raw) if raw else "unset"
+    return (f"config error: JARVIS_PLANNER_PROVIDER is {shown}; it must be one of "
+            f"{', '.join(sorted(PROVIDERS))} ('fake' = offline, plans nothing real). "
+            "Fix the environment file (/etc/jarvis/jarvis-platform.env on a deployed host). "
+            f"Not started; exit code {EXIT_CONFIG} is not restarted by the systemd unit.")
+
+
+def status_exit_code(text: str) -> int:
+    """`status` is 0 only for a daemon whose last snapshot says running (or api-only)."""
+    try:
+        snap = json.loads(text)
+        phase = snap.get("phase") if isinstance(snap, dict) else None
+    except ValueError:
+        return EXIT_FAILED
+    if isinstance(snap, dict) and snap.get("halted") is True or phase == "halted":
+        return EXIT_HALTED
+    if phase == "refused":
+        return EXIT_REFUSED
+    return EXIT_OK if phase in ("running", "api-only") else EXIT_FAILED
+
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -92,15 +124,21 @@ def main(argv=None) -> int:
         p = snapshot_path()
         try:
             with open(p, encoding="utf-8") as f:
-                print(f.read())
-            return 0
+                text = f.read()
+            print(text)
+            return status_exit_code(text)
         except OSError:
             print(json.dumps({"phase": "not running", "snapshot": p}))
             return 1
+    bad = planner_config_error()
+    if bad:
+        print(bad)
+        return EXIT_CONFIG
     if cmd == "api":
         from jarvis_platform.api.server import run_from_env
         return run_from_env([])
     from jarvis_platform.daemon import DaemonRefused
+    from jarvis_platform.daemon.daemon import DaemonHaltedAtStart
     srv = None
     try:
         d = build_daemon()
@@ -108,15 +146,20 @@ def main(argv=None) -> int:
             if "--api" in flags:
                 from jarvis_platform.api.server import start_api_in_daemon
                 srv = start_api_in_daemon(d)
-            d.run()
+            # With the API in-process a halt must not take the API down (the UI would show
+            # OFFLINE instead of HALTED): keep idling, run nothing, until SIGTERM/SIGINT.
+            d.run(hold_on_halt=srv is not None)
         else:
             d.start()
             res = d.tick()
             d.stop()
             print(json.dumps(res, default=str))
+    except DaemonHaltedAtStart as exc:
+        print(f"refused: {exc}")
+        return EXIT_HALTED
     except DaemonRefused as exc:
         print(f"refused: {exc}")
-        return 2
+        return EXIT_REFUSED
     except Exception as exc:
         print(f"failed: {type(exc).__name__}: {exc}")
         return 1

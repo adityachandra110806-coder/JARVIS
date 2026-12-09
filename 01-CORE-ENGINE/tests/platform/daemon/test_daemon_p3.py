@@ -266,7 +266,8 @@ def test_run_loop_exits_on_halt():
         rt.halted = True
     d.sleep = sleep
     d.run(install_signals=False)
-    assert d.state.halted and d.state.phase == "stopped"
+    # the halt stays visible after the loop ends (it used to be overwritten by "stopped")
+    assert d.state.halted and d.state.phase == "halted"
 
 
 def test_kill_switch_read_error_fails_closed():
