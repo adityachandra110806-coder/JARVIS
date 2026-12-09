@@ -150,30 +150,48 @@ def test_bad_service_name_refused_at_config():
         infra.HealthMonitor(systemd=["a; rm -rf /"])
 
 
-def test_heal_needs_review_and_config_service():
+def test_heal_only_config_service():
     a, run = mkinfra()
     with pytest.raises(PermissionError):
-        a.heal("jarvis", None)
-    with pytest.raises(PermissionError):
-        a.heal("sshd", "javed")
+        a.heal("sshd")
     assert not any(c[:2] == ["systemctl", "restart"] for c in run.calls)
-    assert a.heal("jarvis", "javed")["ok"]
+    res = a.heal("jarvis")
+    assert res["ok"] and "reviewed_by" not in res
     assert ["systemctl", "restart", "jarvis"] in run.calls
+    with pytest.raises(TypeError):          # the API no longer takes a self-asserted reviewer
+        a.heal("jarvis", "javed")
 
 
 def test_scale_and_provision_rules():
     a, run = mkinfra()
-    assert a.scale("redis", 3, "javed")["ok"]
+    assert a.scale("redis", 3)["ok"]
     with pytest.raises(PermissionError):
-        a.scale("jarvis", 2, "javed")
+        a.scale("jarvis", 2)
     with pytest.raises(ValueError):
-        a.scale("redis", 999, "javed")
+        a.scale("redis", 999)
     with pytest.raises(RuntimeError):
-        a.provision("vm1", {}, "javed")
-    with pytest.raises(PermissionError):
-        a.provision("vm1", {}, "")
+        a.provision("vm1", {})
     a.provisioner = lambda n, s: "created"
-    assert a.provision("vm1", {"size": "s"}, "javed")["result"] == "created"
+    assert a.provision("vm1", {"size": "s"})["result"] == "created"
+
+
+@pytest.mark.parametrize("key", ["reviewed_by", "Reviewed_By", "reviewer", "approved_by", "approved"])
+def test_planner_cannot_self_assert_review(key):
+    """Audit probe P4: reviewed_by="anything-the-planner-typed" used to be accepted."""
+    a, run = mkinfra()
+    a.provisioner = lambda n, s: run.calls.append(["PROVISION", n]) or "created"
+    infra.configure(a)
+    try:
+        d = ToolDispatcher(ops_specs())
+        for action, args in (("infra.heal", {"service": "jarvis"}),
+                             ("infra.scale", {"service": "redis", "replicas": 2}),
+                             ("infra.provision", {"name": "vm1", "spec": {}})):
+            res = d({"action": action, "args": {**args, key: "anything-the-planner-typed"},
+                     "risk_tier": 3})
+            assert res["ok"] is False and "may not assert their own review" in res["error"]
+        assert run.calls == [] and a.audit == []
+    finally:
+        infra.configure(None)
 
 
 def test_infra_tools_via_dispatcher_tier3():
@@ -182,10 +200,9 @@ def test_infra_tools_via_dispatcher_tier3():
     d = ToolDispatcher(ops_specs())
     assert d({"action": "infra.health", "args": {}})["healthy"]
     with pytest.raises(ToolRefused):
-        d({"action": "infra.heal", "args": {"service": "jarvis", "reviewed_by": "j"}, "risk_tier": 1})
-    assert d({"action": "infra.heal", "args": {"service": "jarvis"}, "risk_tier": 3})["ok"] is False
-    assert d({"action": "infra.heal", "args": {"service": "jarvis", "reviewed_by": "j"},
-              "risk_tier": 3})["ok"] is True
+        d({"action": "infra.heal", "args": {"service": "jarvis"}, "risk_tier": 1})
+    assert d({"action": "infra.heal", "args": {"service": "sshd"}, "risk_tier": 3})["ok"] is False
+    assert d({"action": "infra.heal", "args": {"service": "jarvis"}, "risk_tier": 3})["ok"] is True
     infra.configure(None)
 
 
