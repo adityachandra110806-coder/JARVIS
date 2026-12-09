@@ -1,4 +1,4 @@
-﻿"""terminal: allowlisted commands only. No shell. Higher-risk commands need higher-tier actions."""
+"""terminal: allowlisted commands only. No shell. Higher-risk commands need higher-tier actions."""
 from __future__ import annotations
 
 import os

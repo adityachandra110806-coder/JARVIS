@@ -1,4 +1,4 @@
-﻿import pytest
+import pytest
 
 from core.decision_ledger import DecisionLedger, DecisionState
 from core.mission_runner import StepStatus

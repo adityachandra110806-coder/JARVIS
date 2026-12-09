@@ -1,4 +1,4 @@
-﻿"""Initiative rules: raise notices unasked. Notices are proposals on the bus; they never act."""
+"""Initiative rules: raise notices unasked. Notices are proposals on the bus; they never act."""
 from __future__ import annotations
 
 import time

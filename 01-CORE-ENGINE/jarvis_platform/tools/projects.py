@@ -1,4 +1,4 @@
-﻿"""projects: autonomous project mode (goal -> tasks) through the Mission Engine."""
+"""projects: autonomous project mode (goal -> tasks) through the Mission Engine."""
 from __future__ import annotations
 
 from typing import Callable, Optional

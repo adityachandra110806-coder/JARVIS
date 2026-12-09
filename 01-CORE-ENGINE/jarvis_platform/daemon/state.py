@@ -1,4 +1,4 @@
-﻿"""Visible internal state: what the daemon is doing and thinking. JSON snapshot API."""
+"""Visible internal state: what the daemon is doing and thinking. JSON snapshot API."""
 from __future__ import annotations
 
 import json

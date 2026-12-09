@@ -1,4 +1,4 @@
-﻿"""memory_recall: read-only search of platform memory."""
+"""memory_recall: read-only search of platform memory."""
 from __future__ import annotations
 
 import os

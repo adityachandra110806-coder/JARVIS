@@ -1,4 +1,4 @@
-﻿"""WhatsApp send via WhatsApp Web (Playwright, persistent profile). Tier 3 always.
+"""WhatsApp send via WhatsApp Web (Playwright, persistent profile). Tier 3 always.
 
 First-time QR scan is manual (run headed once). Playwright is lazily imported.
 """
@@ -27,14 +27,15 @@ def default_profile_dir() -> str:
     return os.environ.get(PROFILE_ENV) or os.path.join(os.path.expanduser("~"), ".jarvis", "whatsapp-profile")
 
 
-def playwright_sender(profile_dir: str, headless: bool = True, timeout_ms: int = 60000):
+def playwright_sender(profile_dir: str, headless: bool = True, timeout_ms: int = 60000,
+                      base_url: str = "https://web.whatsapp.com"):
     def send(phone: str, text: str) -> None:
         from playwright.sync_api import sync_playwright  # lazy
         with sync_playwright() as pw:
             ctx = pw.chromium.launch_persistent_context(profile_dir, headless=headless)
             try:
                 page = ctx.new_page()
-                page.goto(f"https://web.whatsapp.com/send?phone={phone}&text={quote(text)}")
+                page.goto(f"{base_url.rstrip('/')}/send?phone={phone}&text={quote(text)}")
                 box = page.wait_for_selector('footer div[contenteditable="true"]', timeout=timeout_ms)
                 if box is None:
                     raise RuntimeError("not logged in: scan QR manually once (headed profile)")

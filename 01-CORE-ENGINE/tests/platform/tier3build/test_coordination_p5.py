@@ -1,4 +1,4 @@
-﻿import time
+import time
 
 from jarvis_platform.agents.base import AgentResult
 from jarvis_platform.agents.sdk import SDKAgent

@@ -1,4 +1,4 @@
-﻿"""Live voice conversation loop: STT -> Executive.handle() -> TTS.
+"""Live voice conversation loop: STT -> Executive.handle() -> TTS.
 
 Backends are interfaces. Real ones (faster-whisper, pyttsx3) are lazily imported.
 Capture modes: push-to-talk (caller supplies audio per press) or VAD (energy based).

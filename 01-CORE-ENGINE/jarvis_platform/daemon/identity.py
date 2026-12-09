@@ -1,4 +1,4 @@
-﻿"""Persistent identity: persona plus recall of recent episodic memory at startup."""
+"""Persistent identity: persona plus recall of recent episodic memory at startup."""
 from __future__ import annotations
 
 import time

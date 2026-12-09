@@ -1,4 +1,4 @@
-﻿"""BuildPipeline: sentence -> spec -> architecture -> code -> tests -> (revise) -> deploy.
+"""BuildPipeline: sentence -> spec -> architecture -> code -> tests -> (revise) -> deploy.
 
 Stages hand off only through bus events (one correlation id per build). A conductor agent
 decides after each test: pass -> deploy/done, fail -> bounded revision, then failure.

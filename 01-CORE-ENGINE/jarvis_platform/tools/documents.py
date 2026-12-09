@@ -1,4 +1,4 @@
-﻿"""documents: PDF / pptx / xlsx output. Libraries imported lazily."""
+"""documents: PDF / pptx / xlsx output. Libraries imported lazily."""
 from __future__ import annotations
 
 import os

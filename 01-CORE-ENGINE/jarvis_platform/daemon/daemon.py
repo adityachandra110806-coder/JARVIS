@@ -29,7 +29,7 @@ class JarvisDaemon:
                  sleep: Callable[[float], None] = time.sleep,
                  poll_interval: float = 1.0, heartbeat_interval: float = 30.0,
                  initiative_interval: float = 60.0, reflect_interval: float = 3600.0, scheduler: Any = None,
-                 max_missions_per_tick: int = 1, strict_preflight: bool = True,
+                 max_missions_per_tick: int = 1, preflight: Optional[Callable[[], Dict[str, Any]]] = None,
                  snapshot_path: Optional[str] = None, source: str = "daemon") -> None:
         self.rt, self.engine, self.queue, self.bus = rt, engine, queue, bus
         self.memory, self.reflection = memory, reflection
@@ -40,12 +40,21 @@ class JarvisDaemon:
         self.poll_interval, self.heartbeat_interval = poll_interval, heartbeat_interval
         self.initiative_interval, self.reflect_interval = initiative_interval, reflect_interval
         self.max_missions_per_tick = max(1, int(max_missions_per_tick))
-        self.strict_preflight, self.snapshot_path, self.source = strict_preflight, snapshot_path, source
+        # Preflight is ALWAYS strict: any blocker refuses startup (owner decision 2026-12-09, no bypass).
+        # `preflight` is dependency injection for in-process test/sim callers only (default: the kernel
+        # Runtime.preflight). No CLI flag or environment variable reaches it.
+        self._preflight = preflight
+        self.snapshot_path, self.source = snapshot_path, source
         self._stop = threading.Event()
         self._latched = False   # set on first observed halt; cleared only by resume(operator=True)
         self._started = False
         self._last = {"heartbeat": None, "initiative": None, "reflect": None}
         self._corr = new_id(EntityType.CORRELATION)
+
+    @property
+    def strict_preflight(self) -> bool:
+        """Always True; read-only so callers/tests can assert it. There is no non-strict mode."""
+        return True
 
     # ---- helpers
     def _publish(self, etype: str, payload: Dict[str, Any]) -> None:
@@ -93,12 +102,12 @@ class JarvisDaemon:
             self._snapshot_out()
             raise DaemonRefused("kill switch is halted; operator action required")
         try:
-            report = self.rt.preflight()
+            report = (self._preflight or self.rt.preflight)()
             self.state.preflight_blockers = list(report.get("blockers", []))
         except Exception as exc:
             report = None
             self.state.preflight_blockers = [f"preflight failed: {type(exc).__name__}"]
-        if self.strict_preflight and self.state.preflight_blockers:
+        if self.state.preflight_blockers:
             self.state.set_phase("refused")
             self._snapshot_out()
             raise DaemonRefused("preflight blockers: " + "; ".join(self.state.preflight_blockers))
@@ -206,7 +215,7 @@ class JarvisDaemon:
             self.queue.set_mission(item.id, mid)
             self.state.set_current({"queue_id": item.id, "goal": item.goal, "mission_id": mid})
             rec = self.engine.run(mid)
-            ok = getattr(rec.state, "value", str(rec.state)) == "DONE"
+            ok = str(getattr(rec.state, "value", rec.state)).upper() == "DONE"
             reason = getattr(rec, "reason", "")
         except SystemHalted:
             ok, reason = False, "halted by kill switch"

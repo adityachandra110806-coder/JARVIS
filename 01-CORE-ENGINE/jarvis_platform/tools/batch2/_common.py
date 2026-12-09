@@ -1,4 +1,4 @@
-﻿"""Shared helpers for batch-2 tools."""
+"""Shared helpers for batch-2 tools."""
 from __future__ import annotations
 
 import json

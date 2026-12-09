@@ -1,4 +1,4 @@
-﻿"""Cross-device sync: signed change log over HTTP to a phone web app.
+"""Cross-device sync: signed change log over HTTP to a phone web app.
 
 Every change is HMAC-SHA256 signed (key from secrets: sync_key). Receiving applies
 last-writer-wins on (ts, device) and records losers in a conflict log. Every write goes

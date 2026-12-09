@@ -1,4 +1,4 @@
-﻿"""Executive Agent: persona, quick-answer vs mission decision, memory, visible status.
+"""Executive Agent: persona, quick-answer vs mission decision, memory, visible status.
 
 A disagreement is recorded (objection hook) but never overrides the operator: the
 request still proceeds through the mission engine and its gates.

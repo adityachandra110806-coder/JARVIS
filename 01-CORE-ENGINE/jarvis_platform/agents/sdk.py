@@ -1,4 +1,4 @@
-﻿"""Agent SDK (P5): lifecycle, capabilities, registry registration and bus helpers.
+"""Agent SDK (P5): lifecycle, capabilities, registry registration and bus helpers.
 
 Extracted by the rule of three from BaseAgent / SoftwareEngineeringAgent / ResearchAgent
 plus the Tier 3 build agents. It subclasses BaseAgent (the existing agent files are not

@@ -1,4 +1,4 @@
-﻿"""Batch-2 tools: voice, vision, scheduling, whatsapp, smarthome, sync, self_improve.
+"""Batch-2 tools: voice, vision, scheduling, whatsapp, smarthome, sync, self_improve.
 
 Each module exposes TOOLS = [{"action","tier","scopes","run","description"}].
 Real backends are lazily imported; tests inject fakes.

@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlparse
 DEFAULT_HOST, DEFAULT_PORT = "127.0.0.1", 8765
 TOKEN_HEADER = "X-Jarvis-Token"
 MAX_BODY = 64 * 1024
+MIN_TOKEN_LEN = 32
 SSE_PATTERNS = ("mission.*", "gate.*", "notice.*", "schedule.due", "initiative.notice")
 _ORIGIN_OK = re.compile(r"^(tauri://localhost|https?://tauri\.localhost|"
                         r"https?://(localhost|127\.0\.0\.1)(:\d+)?)$")
@@ -86,7 +87,9 @@ def default_approval_hooks() -> tuple:
 
 class ApiServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # On Windows SO_REUSEADDR lets a second process bind the SAME port and receive clients' requests
+    # (and their tokens); only use it where it means "reuse TIME_WAIT" (POSIX).
+    allow_reuse_address = os.name != "nt"
 
     def __init__(self, addr, ctx: ApiContext):
         self.ctx = ctx
@@ -138,8 +141,13 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _authed(self) -> bool:
+        # Fail closed on a missing/weak configured token: with an empty ctx.token an empty (absent)
+        # header would compare equal and every request would be authenticated (P7 integration fix).
+        want = self.ctx.token if isinstance(self.ctx.token, str) else ""
+        if len(want) < MIN_TOKEN_LEN:
+            return False
         got = self.headers.get(TOKEN_HEADER, "")
-        return hmac.compare_digest(got.encode("utf-8"), self.ctx.token.encode("utf-8"))
+        return hmac.compare_digest(got.encode("utf-8"), want.encode("utf-8"))
 
     def _read_raw(self) -> Optional[bytes]:
         """Read the request body exactly once, up front (even for requests that are refused before
@@ -254,7 +262,8 @@ class _Handler(BaseHTTPRequestHandler):
             lvl = "OBSERVE"
         return {"daemon": snap.get("phase", "unknown"), "halted": self._halted() or bool(snap.get("halted")),
                 "autonomy": lvl, "current_mission": snap.get("current_mission"),
-                "queue": snap.get("queue") or {"counts": {}, "head": []},
+                "queue": {"counts": (snap.get("queue") or {}).get("counts", {}),
+                          "head": (snap.get("queue") or {}).get("head", [])},
                 "notices": snap.get("notices", [])}
 
     def _missions(self) -> list:
@@ -389,7 +398,11 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         full = os.path.realpath(os.path.join(root, rel))
         rootr = os.path.realpath(root)
-        if os.path.commonpath([full, rootr]) != rootr or not os.path.isfile(full):
+        try:
+            inside = os.path.commonpath([full, rootr]) == rootr
+        except ValueError:   # e.g. /phone/C:/x on Windows: a different drive -> not inside (was an unhandled error)
+            inside = False
+        if not inside or not os.path.isfile(full):
             return self._send(404, {"error": "not found"})
         ext = os.path.splitext(full)[1].lower()
         ctype = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".json": "application/json",

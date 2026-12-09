@@ -1,2 +1,2 @@
-﻿from .engine import ReflectionEngine, StrategyRule
+from .engine import ReflectionEngine, StrategyRule
 

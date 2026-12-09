@@ -8,6 +8,7 @@ The tier-3 approval gate is the real control; real containment is not built.
 """
 from __future__ import annotations
 
+import ast
 import os
 import shutil
 import sys
@@ -47,7 +48,10 @@ def _timeout(params: dict) -> float:
 
 def write(params: dict) -> dict:
     src = need(params, "source")
-    compile(src, "<code_write>", "exec")  # syntax check only, never executes
+    try:
+        ast.parse(src, "<code_write>")  # syntax check only: parse to an AST, no code object, never executes
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+        raise ToolError(f"source does not parse: {type(exc).__name__}") from None
     return {"ok": True, "bytes": len(src)}
 
 

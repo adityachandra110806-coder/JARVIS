@@ -1,4 +1,4 @@
-﻿"""Multi-agent coordination: the Executive delegates sub-tasks to registered agents over
+"""Multi-agent coordination: the Executive delegates sub-tasks to registered agents over
 the bus, aggregates results, enforces timeouts, and isolates failures.
 
 Protocol: ``coord.task`` {task_id, target, task} -> worker -> ``coord.result``

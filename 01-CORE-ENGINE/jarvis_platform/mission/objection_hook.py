@@ -1,4 +1,4 @@
-﻿"""Objection hook: record a disagreement via core/objection.py. Never blocks, never overrides.
+"""Objection hook: record a disagreement via core/objection.py. Never blocks, never overrides.
 
 The hook only WRITES. It returns diagnostics, raises nothing, and nothing in the
 platform treats an objection as a veto or as permission: the operator's request

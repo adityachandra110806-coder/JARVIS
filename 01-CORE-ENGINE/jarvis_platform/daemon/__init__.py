@@ -1,4 +1,4 @@
-﻿"""Always-on JARVIS daemon: durable queue, initiative notices, visible state, identity."""
+"""Always-on JARVIS daemon: durable queue, initiative notices, visible state, identity."""
 from .queue import MissionQueue, QueueItem, QState
 from .state import DaemonState
 from .initiative import InitiativeEngine, Notice

@@ -1,4 +1,4 @@
-﻿import pytest
+import pytest
 
 from core.mission_runner import MissionRunner, StepStatus
 from core.objection import ObjectionCategory, ObjectionLog

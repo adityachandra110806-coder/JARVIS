@@ -1,4 +1,4 @@
-﻿"""Durable mission queue (SQLite). Higher priority first, then FIFO."""
+"""Durable mission queue (SQLite). Higher priority first, then FIFO."""
 from __future__ import annotations
 
 import sqlite3

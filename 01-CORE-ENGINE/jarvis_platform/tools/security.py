@@ -1,4 +1,4 @@
-﻿"""security: static scan of a path under an authorized root only. Never touches networks.
+"""security: static scan of a path under an authorized root only. Never touches networks.
 
 Authorized roots come from CONFIG ONLY: `configure(authorized_roots=[...])`, else the
 `JARVIS_SECURITY_AUTHORIZED` env var (os.pathsep-separated). A step can never supply or widen them:

@@ -1,4 +1,4 @@
-﻿import pytest
+import pytest
 
 from core.plan_safety import ALLOWED_STRATEGIES
 from jarvis_platform.reflection import ReflectionEngine

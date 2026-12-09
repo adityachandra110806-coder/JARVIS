@@ -1,4 +1,4 @@
-﻿import json
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -124,9 +124,17 @@ def test_refuses_start_when_halted_and_when_blockers():
     d2, *_ = mk(rt=FakeRt(blockers=["advisory"]))
     with pytest.raises(DaemonRefused):
         d2.start()
-    d3, *_ = mk(rt=FakeRt(blockers=["advisory"]), strict_preflight=False)
-    d3.start()
-    assert d3.state.preflight_blockers == ["advisory"]
+    # There is no non-strict mode (owner decision 2026-12-09): the constructor no longer accepts it.
+    with pytest.raises(TypeError):
+        mk(rt=FakeRt(blockers=["advisory"]), strict_preflight=False)
+    assert d2.strict_preflight is True
+    # An injected (test-only) preflight is enforced strictly too: its blockers refuse startup.
+    d3, *_ = mk(rt=FakeRt(), preflight=lambda: {"blockers": ["injected blocker"]})
+    with pytest.raises(DaemonRefused):
+        d3.start()
+    d4, *_ = mk(rt=FakeRt(blockers=["advisory"]), preflight=lambda: {"blockers": []})
+    d4.start()
+    assert d4.state.preflight_blockers == []
 
 
 def test_halt_latches_no_restart_without_operator():

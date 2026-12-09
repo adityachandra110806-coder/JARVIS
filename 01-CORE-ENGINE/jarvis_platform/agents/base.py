@@ -1,4 +1,4 @@
-﻿"""Minimal shared agent interface. Agents never act directly: they build steps and hand
+"""Minimal shared agent interface. Agents never act directly: they build steps and hand
 them to an injected runner (MissionRunner.run_step), so every action meets the gates."""
 from __future__ import annotations
 

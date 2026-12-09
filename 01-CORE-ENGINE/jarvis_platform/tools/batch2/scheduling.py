@@ -1,4 +1,4 @@
-﻿"""Scheduling that actually fires: SQLite store + due-checker the daemon calls each tick.
+"""Scheduling that actually fires: SQLite store + due-checker the daemon calls each tick.
 
 check_due(now) atomically claims due items (state pending -> fired), publishes
 `schedule.fired` on the bus, and re-arms recurring items. Fixes F-130's never-fires gap

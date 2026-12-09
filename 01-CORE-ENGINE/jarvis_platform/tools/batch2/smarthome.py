@@ -1,4 +1,4 @@
-﻿"""Home Assistant REST: list entities, call services. Token from secrets, never logged."""
+"""Home Assistant REST: list entities, call services. Token from secrets, never logged."""
 from __future__ import annotations
 
 import os

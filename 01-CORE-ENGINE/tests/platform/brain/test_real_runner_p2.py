@@ -1,4 +1,4 @@
-﻿"""One end-to-end test with a REAL MissionRunner on temporary DBs and a counting dispatcher."""
+"""One end-to-end test with a REAL MissionRunner on temporary DBs and a counting dispatcher."""
 from core.mission_runner import MissionRunner, ledger_path
 from core.idempotency import IdempotencyLedger
 from jarvis_platform.agents import SoftwareEngineeringAgent

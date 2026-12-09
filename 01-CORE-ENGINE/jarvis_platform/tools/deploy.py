@@ -1,4 +1,4 @@
-﻿"""deploy: build and publish to a local dir or an SSH target (tier 3). No shell."""
+"""deploy: build and publish to a local dir or an SSH target (tier 3). No shell."""
 from __future__ import annotations
 
 import os

@@ -1,4 +1,4 @@
-﻿"""research: multi-source fetch + synthesis. Fetcher and summarizer are injectable."""
+"""research: multi-source fetch + synthesis. Fetcher and summarizer are injectable."""
 from __future__ import annotations
 
 from typing import Callable, Optional

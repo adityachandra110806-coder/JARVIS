@@ -1,4 +1,4 @@
-﻿"""Build-chain value types and validators. LLM output is data: every field is checked."""
+"""Build-chain value types and validators. LLM output is data: every field is checked."""
 from __future__ import annotations
 
 import re

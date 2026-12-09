@@ -1,4 +1,4 @@
-﻿"""Self-improvement: propose strategy changes from reflection lessons; apply is tier 3.
+"""Self-improvement: propose strategy changes from reflection lessons; apply is tier 3.
 
 Proposals are derived only from ReflectionEngine rules (allowlisted strategy enums, never
 free text). Applying uses ReflectionEngine.set_strategies (logged) and is reversible.
