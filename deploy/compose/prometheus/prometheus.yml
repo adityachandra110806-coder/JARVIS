@@ -1,0 +1,16 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+  - job_name: minio
+    metrics_path: /minio/v2/metrics/cluster
+    static_configs:
+      - targets: ["minio:9000"]
+  # JARVIS daemon metrics (jarvis_platform.infra.metrics); reachable from the
+  # Docker host via host.docker.internal once the daemon exposes /metrics.
+  - job_name: jarvis
+    static_configs:
+      - targets: ["host.docker.internal:9108"]

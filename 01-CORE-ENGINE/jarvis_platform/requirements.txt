@@ -1,0 +1,6 @@
+psycopg[binary]
+redis
+minio
+prometheus_client
+keyring
+pgvector
