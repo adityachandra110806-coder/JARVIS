@@ -7,11 +7,8 @@ import os
 import sqlite3
 import sys
 import time
-from typing import Callable
-
-from core.f108_supervision import (
-    _connect, _key_path, _worker_wall_clock, _worker_wall_now, canonical, result_mac,
-)
+from core import f108_clock
+from core.f108_supervision import _connect, _key_path, canonical, result_mac
 from core.f108_errors import UncertainDispatch
 from core.identity import InvalidId
 from core.safety import SystemHalted
@@ -46,14 +43,18 @@ def legacy_cli_exception(exc: BaseException) -> dict | None:
 def _work(data_dir: str, attempt_id: str) -> int:
     with _connect(data_dir) as connection:
         row = connection.execute(
-            "SELECT request_json,request_digest,deadline_wall FROM attempts WHERE attempt_id=?",
+            "SELECT request_json,request_digest,clock_id,boot_id,time_ns,start_tick,"
+            "duration_ticks,deadline_tick,wall_cap FROM attempts WHERE attempt_id=?",
             (attempt_id,)).fetchone()
         if row is None:
             return 2
-        request, digest, deadline = row
+        request, digest, deadline = row[0], row[1], row[2:]
         if hashlib.sha256(request).hexdigest() != digest:
             return 9
-        while _worker_wall_now() < deadline:
+        while True:
+            # F-115: not open, or any clock error, refuses release.
+            if not f108_clock.open_now(deadline):
+                return 2
             state = connection.execute(
                 "SELECT state FROM attempts WHERE attempt_id=?",
                 (attempt_id,)).fetchone()
@@ -62,8 +63,6 @@ def _work(data_dir: str, attempt_id: str) -> int:
             if state != ("launching",):
                 return 2
             time.sleep(0.02)
-        else:
-            return 2
         if connection.execute(
             "SELECT state FROM attempts WHERE attempt_id=?", (attempt_id,)
         ).fetchone() != ("go",):
@@ -104,17 +103,18 @@ def _work(data_dir: str, attempt_id: str) -> int:
 
 
 def work(data_dir: str, attempt_id: str,
-         *, now_wall: Callable[[], float] | None = None) -> int:
-    """Also safe for in-process harness calls: worker markers never leak."""
+         *, clock: f108_clock.FakeClock | None = None) -> int:
+    """Also safe for in-process harness calls: worker markers never leak.
+
+    ``clock`` is a TEST-ONLY in-process seam; the launched worker never sets it.
+    """
     names = ("JARVIS_F108_WORKER", "JARVIS_F108_ATTEMPT",
              "JARVIS_F108_DATA", "JARVIS_F108_DIGEST")
     previous = {name: os.environ.get(name) for name in names}
-    clock_token = _worker_wall_clock.set(now_wall) if now_wall is not None else None
     try:
-        return _work(data_dir, attempt_id)
+        with f108_clock.seam(clock):
+            return _work(data_dir, attempt_id)
     finally:
-        if clock_token is not None:
-            _worker_wall_clock.reset(clock_token)
         for name, value in previous.items():
             if value is None:
                 os.environ.pop(name, None)
