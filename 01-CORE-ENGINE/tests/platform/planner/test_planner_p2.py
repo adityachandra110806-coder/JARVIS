@@ -104,7 +104,9 @@ def test_decompose_branch_keeps_dag():
                       {"action": "b", "on_success": 3}, {"action": "c", "next": 3}, {"action": "d"}]}
     tasks = decompose(plan)
     assert tasks[-1].depends_on  # join node depends on both branches
-    assert all(d < t.task_id or True for t in tasks for d in t.depends_on)
+    num = lambda tid: int(tid.split("-")[1])
+    assert all(num(d) < num(t.task_id) for t in tasks for d in t.depends_on)  # deps are earlier tasks
+    assert set(tasks[-1].depends_on) == {"task-1", "task-2"}
 
 
 def test_decompose_rejects_bad_plan():
@@ -116,6 +118,10 @@ def test_eval_harness(tmp_path):
     rep = run_eval({"fake": FakeProvider(max_steps=5)})
     r = rep["providers"]["fake"]
     assert r["validity"] == 1.0
+    assert r["status"] == "SCORED" and r["tool_correctness"] == 1.0 and r["mean_steps"] == 5.0
+    # 3 steps = the first three tools in sorted order: no task's expected tools are all present
+    r3 = run_eval({"fake": FakeProvider(max_steps=3)})["providers"]["fake"]
+    assert r3["validity"] == 1.0 and r3["tool_correctness"] == 0.0
     j, m = write_report(rep, str(tmp_path))
     assert json.load(open(j))["providers"]["fake"]["rows"] and "fake" in open(m).read()
 
@@ -124,6 +130,46 @@ def test_eval_cli(tmp_path):
     from jarvis_platform.eval.harness import main
     assert main(["--providers", "fake", "--out", str(tmp_path)]) == 0
     assert main(["--providers", "bogus", "--out", str(tmp_path)]) == 2
+
+
+def test_eval_unavailable_provider_is_not_scored_as_zero(tmp_path, monkeypatch, capsys):
+    """A provider that cannot be reached is UNAVAILABLE (n/a), never 0.00, and the CLI exits non-zero."""
+    from jarvis_platform.eval import harness
+    from jarvis_platform.planner.providers import ProviderUnavailable
+
+    class Down(FakeProvider):
+        def plan(self, goal, context=None):
+            raise ProviderUnavailable("anthropic SDK not installed")
+
+    class Garbage(FakeProvider):                # answered, but with a refused plan: a REAL zero
+        def plan(self, goal, context=None):
+            return {"steps": [{"action": "not_a_tool"}]}
+
+    rep = run_eval({"down": Down(), "garbage": Garbage(), "fake": FakeProvider(max_steps=5)})
+    down, garbage = rep["providers"]["down"], rep["providers"]["garbage"]
+    assert down["status"] == "UNAVAILABLE" and down["validity"] is None and down["tool_correctness"] is None
+    assert down["tasks_scored"] == 0 and all(r["unavailable"] for r in down["rows"])
+    assert garbage["status"] == "SCORED" and garbage["validity"] == 0.0
+    assert harness.not_scored(rep) == ["down"]
+    md = harness.to_markdown(rep)
+    assert "| down | UNAVAILABLE | 0/3 | n/a | n/a |" in md and "NOT SCORED" in md
+    assert "| garbage | SCORED | 3/3 | 0.00 |" in md
+
+    monkeypatch.setitem(harness.PROVIDERS, "down", Down)
+    assert harness.main(["--providers", "fake,down", "--out", str(tmp_path)]) == harness.EXIT_NOT_SCORED != 0
+    assert "NOT SCORED: down is UNAVAILABLE" in capsys.readouterr().out
+    assert json.load(open(tmp_path / "eval-report.json"))["providers"]["down"]["validity"] is None
+
+
+def test_eval_ollama_unreachable_is_unavailable():
+    rep = run_eval({"ollama": OllamaProvider(url="http://127.0.0.1:1", timeout=1)})
+    assert rep["providers"]["ollama"]["status"] == "UNAVAILABLE"
+
+
+def test_prompt_lists_tool_tiers():
+    s = build_system_prompt(["x", "y"], catalog={"x": {"tier": 3, "description": "Run the  app."},
+                                                 "y": {"tier": 0, "description": ""}})
+    assert "- x (tier 3): Run the app." in s and "- y (tier 0)" in s and "(none)" not in s
 
 
 @pytest.mark.live
