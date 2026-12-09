@@ -10,7 +10,7 @@ resolve outside the root (the app dir, an intermediate directory, or the target 
 `..` traversal and absolute paths are refused.
 
 app_test_bound / deploy_local_bound (TIER 3): the build flow's test and deploy steps. Each takes a
-required `content_sha256` argument -- the SHA-256 of the whole app tree (	ree_digest) -- so the
+required `content_sha256` argument -- the SHA-256 of the whole app tree (tree_digest) -- so the
 digest is part of the step args the kernel shows to, and binds to, the human approval. The tool
 recomputes the digest immediately before it runs and refuses if the tree changed after approval.
 The plain `app_test` / `deploy_local` tools (jarvis_platform/tools) are unchanged and unbound.
