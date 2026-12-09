@@ -46,6 +46,8 @@ class Envelope:
             raise EnvelopeError("source is required")
         if not isinstance(self.version, int) or self.version > SCHEMA_VERSION:
             raise EnvelopeError(f"unsupported version {self.version!r}")
+        if isinstance(self.attempt, bool) or not isinstance(self.attempt, int) or self.attempt < 1:
+            raise EnvelopeError(f"bad attempt {self.attempt!r}")
         if not isinstance(self.payload, dict):
             raise EnvelopeError("payload must be an object")
         if len(json.dumps(self.payload, default=str).encode()) > MAX_PAYLOAD_BYTES:
