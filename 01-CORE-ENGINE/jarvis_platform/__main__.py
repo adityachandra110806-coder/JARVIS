@@ -144,6 +144,10 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     configure_ops(memory=memory, reflection=reflection, mission_store=engine.store)
     from jarvis_platform.batch2_wiring import configure_voice_and_self_improve
     configure_voice_and_self_improve(engine=engine, memory=memory, reflection=reflection)
+    # computer control (owner decision 9) checks THIS runtime's kill switch before every action, so a
+    # halt held only in the runtime's in-memory latch is seen too (not just the halt file / safety DB)
+    from jarvis_platform.tools import computer
+    computer.configure(kill_switch=rt.kill_switch)
     state = DaemonState()
     state.objection_log = objection_status(objections)   # shown in status / the app (decision 6)
     return JarvisDaemon(
