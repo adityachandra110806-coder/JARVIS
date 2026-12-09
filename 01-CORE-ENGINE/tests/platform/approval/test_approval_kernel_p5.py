@@ -16,6 +16,7 @@ import pytest
 
 from _approval_helpers import ENROLL, approve, consume, make_body, make_store
 from core.autonomy import AutonomyLevel
+from jarvis_platform.permissions import Principal
 from core.bootstrap import Runtime
 from core.idempotency import IdempotencyLedger
 from core.identity import EntityType, new_id
@@ -71,7 +72,8 @@ class World:
         self.rt, self.ran = rt, []
         self.disp = ToolDispatcher([{"action": "p5.send", "tier": 3, "scopes": ["x"],
                                      "run": lambda a: self.ran.append(a) or {"ok": True},
-                                     "description": "tier-3 stand-in tool"}])
+                                     "description": "tier-3 stand-in tool"}],
+                                    principal=Principal(id="test-daemon", scopes=frozenset({"x"})))
         self.ledger = IdempotencyLedger(ledger_path(rt))
         self.mission = new_id(EntityType.MISSION)
 

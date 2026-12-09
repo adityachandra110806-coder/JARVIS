@@ -21,7 +21,7 @@ from jarvis_platform.memory import SQLiteMemory
 from jarvis_platform.reflection import ReflectionEngine
 from jarvis_platform.tier3.ops import communication as comm, infrastructure as infra, learning
 from jarvis_platform.tier3.ops import ops_specs
-from jarvis_platform.tools.dispatcher import ToolDispatcher
+from jarvis_platform.tools.dispatcher import ToolDispatcher, daemon_principal
 
 SIM_PRINCIPAL = "SIMULATED-operator"
 
@@ -62,7 +62,7 @@ def world(tmp_path, monkeypatch):
     learning.configure(lm)
     pid = lm.propose()["id"]
 
-    disp = ToolDispatcher(ops_specs())
+    disp = ToolDispatcher(ops_specs(), principal=daemon_principal())
     ledger = IdempotencyLedger(ledger_path(rt))
     n = [0]
 

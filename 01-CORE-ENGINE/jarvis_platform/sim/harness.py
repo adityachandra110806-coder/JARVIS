@@ -141,10 +141,17 @@ class Sim:
         from jarvis_platform.executive import ExecutiveAgent
         from jarvis_platform.tier3.build.tools import TOOLS as BUILD_TOOLS
         from jarvis_platform.tier3.ops import ops_specs
-        from jarvis_platform.tools.dispatcher import ToolDispatcher, discover_tools
+        from jarvis_platform.tools.dispatcher import ToolDispatcher, daemon_principal, discover_tools
+        from jarvis_platform.tools.outcome import CheckedDispatcher
 
-        self.inner = ToolDispatcher(discover_tools() + ops_specs() + list(BUILD_TOOLS))
+        # Wired like production (__main__.production_dispatcher / build_daemon), audit fixes 2026-12-10:
+        # the principal + scopes are bound at construction (P1-5), and ok:False results raise through
+        # CheckedDispatcher so the kernel records FAILED, not success (CROSSCUT-1). The recorder sits
+        # inside the checked wrapper so it still sees each raw tool result.
+        self.inner = ToolDispatcher(discover_tools() + ops_specs() + list(BUILD_TOOLS),
+                                    principal=daemon_principal())
         self.disp = RecordingDispatcher(self.inner)
+        self.checked = CheckedDispatcher(self.disp)
         # Preflight stays STRICT (there is no bypass). On a laptop the OS-enforcement checks are ADVISORY,
         # so the sim injects, in-process only, sim_preflight(): it runs the REAL kernel Runtime.preflight()
         # and waives only the host-OS blockers (HOST_OS_BLOCKER_PREFIXES); every other blocker (halted,
@@ -155,18 +162,22 @@ class Sim:
         self.memory, self.reflection = self.daemon.memory, self.daemon.reflection
         self.rt.autonomy.set_level(AutonomyLevel[self.autonomy], by="sim-operator", operator=True)
         self.provider = ScriptedProvider(self.inner.tier)
-        self.engine.planner = _PlannerAdapter(self.provider)
+        # plans are checked against the real tool catalog and tier floor, as in production (P2-1..3)
+        self.engine.planner = _PlannerAdapter(self.provider, self.checked)
         approver = None if self.approver_mode == "none" else self.operator
         # one ledger connection per mission: sqlite connections cannot cross the API handler threads
         self.engine.runner_factory = lambda mid: MissionRunner(
-            self.rt, mid, self.disp, ledger=IdempotencyLedger(ledger_path(self.rt)), approver=approver)
+            self.rt, mid, self.checked, ledger=IdempotencyLedger(ledger_path(self.rt)), approver=approver)
         self.executive = ExecutiveAgent(engine=self.engine, memory=self.memory,
                                         classifier=make_classifier(self.provider), answerer=scripted_answerer)
         self._configure_tools()
         self.daemon.start()
         self.token = load_or_create_token(data)
+        # the chat mission gate is set as build_api_context() sets it in production (P3-1/P6-1):
+        # after a halt, chat is refused (503) and no mission is created
         ctx = ApiContext(rt=self.rt, token=self.token, engine=self.engine, executive=self.executive,
-                         bus=self.bus, memory=self.memory, state=self.daemon.state, queue=self.daemon.queue)
+                         bus=self.bus, memory=self.memory, state=self.daemon.state, queue=self.daemon.queue,
+                         mission_gate=self.daemon.mission_refusal)
         self.api_ctx = ctx
         self.server = make_server(ctx, "127.0.0.1", 0)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -207,6 +218,8 @@ class Sim:
         self.phone = self._svc("phone", lambda: svc.SyncPeer(self.phone_store))
         sync_shim = svc.UrllibRequests()
         store = sync._S
+        # P4b-7: the sync destination is operator config, never a step argument (loopback http: sim only)
+        store.set_peer(self.phone.url + "/sync", allow_loopback_http=True)
         store.push = (lambda url, http=None, since=0, _p=store.push: _p(url, http or sync_shim, since))
         store.pull = (lambda url, http=None, _p=store.pull: _p(url, http or sync_shim))
         self.sync_store = store

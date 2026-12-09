@@ -189,6 +189,10 @@ class JarvisDaemon:
             self.state.set_phase("refused")
             self._snapshot_out()
             raise DaemonRefused("audit log not writable: daemon start could not be recorded")
+        ol = str(getattr(self.state, "objection_log", "unknown"))
+        if ol.startswith("OFF"):
+            # owner decision 6 (2026-12-10): an objection log that is off must be visible, never silent
+            self._audit("objection_log_off", "info", ol)
         n = self.queue.interrupt_running("daemon restarted while running; not re-run without operator")
         if n:
             self._audit("recovered", "info", f"{n} item(s) left RUNNING marked INTERRUPTED; not re-run")

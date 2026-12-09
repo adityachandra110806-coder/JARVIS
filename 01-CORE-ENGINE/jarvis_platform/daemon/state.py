@@ -62,7 +62,8 @@ class DaemonState:
                 "queue": {"counts": dict(self.queue_counts), "head": list(self.queue_head)},
                 "last_reflection": self.last_reflection, "notices": list(self.notices),
                 "ticks": self.ticks, "last_tick_at": self.last_tick_at,
-                "preflight_blockers": list(self.preflight_blockers), "at": self.clock(),
+                "preflight_blockers": list(self.preflight_blockers),
+                "objection_log": getattr(self, "objection_log", "unknown"), "at": self.clock(),
             }
 
     def to_json(self) -> str:

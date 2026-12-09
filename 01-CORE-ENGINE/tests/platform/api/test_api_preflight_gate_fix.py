@@ -230,7 +230,9 @@ def _broker(tmp_path):
     st = DecisionStore(str(tmp_path / "b.db"), clock=lambda: 1000.0, boot_id=lambda: "boot1",
                        epoch=lambda: "e1")
     enr = Enrollment({1001: ("op", 1)}, {"op": 1})
-    kw = dict(enrollment=enr, halt_present=lambda: False, supported=True)
+    # the API process (uid 1234) is a different account from the broker, so it must be admitted explicitly:
+    # since the P5 audit fix the broker admits only its own uid by default (approval/server.py)
+    kw = dict(enrollment=enr, halt_present=lambda: False, supported=True, allowed_peer_uids=[1234])
     req = BrokerServer(st, "unused-req", verbs=REQUEST_VERBS, **kw)
     op = BrokerServer(st, "unused-op", verbs=OPERATOR_VERBS, **kw)
     body = {"v": 1, "kind": "route-approval", "gate": "G4", "mission_id": "mis_1", "index": 0,

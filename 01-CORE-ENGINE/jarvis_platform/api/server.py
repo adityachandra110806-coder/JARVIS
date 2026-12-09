@@ -357,6 +357,7 @@ class _Handler(BaseHTTPRequestHandler):
         return {"daemon": snap.get("phase", "unknown"), "halted": self._halted() or bool(snap.get("halted")),
                 "missions_blocked": self._missions_blocked(),
                 "preflight_blockers": list(snap.get("preflight_blockers") or []),
+                "objection_log": snap.get("objection_log", "unknown"),   # "ON" | "OFF (<reason>)"
                 "autonomy": lvl, "current_mission": snap.get("current_mission"),
                 "queue": {"counts": (snap.get("queue") or {}).get("counts", {}),
                           "head": (snap.get("queue") or {}).get("head", [])},

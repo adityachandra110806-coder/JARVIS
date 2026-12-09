@@ -182,7 +182,7 @@ def test_planner_cannot_self_assert_review(key):
     a.provisioner = lambda n, s: run.calls.append(["PROVISION", n]) or "created"
     infra.configure(a)
     try:
-        d = ToolDispatcher(ops_specs())
+        d = ToolDispatcher(ops_specs(), principal=daemon_principal())
         for action, args in (("infra.heal", {"service": "jarvis"}),
                              ("infra.scale", {"service": "redis", "replicas": 2}),
                              ("infra.provision", {"name": "vm1", "spec": {}})):

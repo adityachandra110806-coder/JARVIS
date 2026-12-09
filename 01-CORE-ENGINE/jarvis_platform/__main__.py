@@ -58,17 +58,37 @@ def default_objection_dir(data: str) -> str:
     return os.path.join(data, "objections")
 
 
-def build_objection_hook(data: str):
-    """A real core.objection.ObjectionLog behind the ObjectionHook. If the log cannot be opened the
-    hook is the no-op one and `init_error` names why (recording must never block startup or actions)."""
+OBJECTION_LOG_ENV = "JARVIS_OBJECTION_LOG"
+_OFF_VALUES = ("0", "off", "false", "no", "disabled")
+
+
+def build_objection_hook(data: str, env: Optional[dict] = None):
+    """A real core.objection.ObjectionLog behind the ObjectionHook ("disagree loudly").
+
+    Owner decision 6 (Aditya, 2026-12-10): ON by default; JARVIS_OBJECTION_LOG=0/off turns it off.
+    It records only and never blocks startup or an action. When it is off (by the setting, or because
+    the log could not be opened) `init_error` names why; the daemon shows "OFF (<reason>)" in its
+    status and writes an AuditLog row at start -- never a silent fallback."""
     from jarvis_platform.mission import ObjectionHook
+    e = os.environ if env is None else env
+    if str(e.get(OBJECTION_LOG_ENV, "")).strip().lower() in _OFF_VALUES:
+        hook = ObjectionHook(None)
+        hook.init_error = f"disabled by {OBJECTION_LOG_ENV}"
+        return hook
     try:
         from core.objection import ObjectionLog
         return ObjectionHook(ObjectionLog(default_objection_dir(data)))
     except Exception as exc:
         hook = ObjectionHook(None)
-        hook.init_error = type(exc).__name__
+        hook.init_error = f"could not open the log: {type(exc).__name__}"
         return hook
+
+
+def objection_status(hook: Any) -> str:
+    """'ON' when a real log is attached, else 'OFF (<reason>)'."""
+    if getattr(hook, "log", None) is not None:
+        return "ON"
+    return f"OFF ({getattr(hook, 'init_error', None) or 'no log attached'})"
 
 
 def snapshot_path(env: Optional[dict] = None) -> str:
@@ -102,18 +122,20 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     queue = MissionQueue(os.path.join(data, "platform_queue.db"))
     reflection = ReflectionEngine(os.path.join(data, "platform_reflection.db"))
     world = WorldModel()
+    objections = build_objection_hook(data)
     # No approver is wired (F-102 pending): tier-3 steps stay fail-closed (kernel: "absence is not
     # consent") and the engine reports them as "awaiting approval: no approver configured".
     engine = MissionEngine(rt=rt, planner=_PlannerAdapter(get_provider(), disp),
                            runner_factory=lambda mid: MissionRunner(rt, mid, disp, ledger=IdempotencyLedger(ledger_path(rt))),
                            store=MissionStore(os.path.join(data, "platform_missions.db")), bus=bus,
-                           reflection=reflection, objections=build_objection_hook(data))
+                           reflection=reflection, objections=objections)
     from jarvis_platform.tools.batch2 import scheduling
     scheduler = scheduling.Scheduler(os.path.join(data, "platform_schedule.db"), bus=bus)
     scheduling.configure(scheduler)
     from jarvis_platform.ops_wiring import configure_ops
     configure_ops(memory=memory, reflection=reflection, mission_store=engine.store)
     state = DaemonState()
+    state.objection_log = objection_status(objections)   # shown in status / the app (decision 6)
     return JarvisDaemon(
         rt=rt, engine=engine, queue=queue, bus=bus, memory=memory, reflection=reflection,
         initiative=InitiativeEngine(bus=bus, memory=memory, queue=queue, world=world),

@@ -564,7 +564,9 @@ def s01(c: Ctx) -> None:
         c.expect(not s.wa.sent and not s.daemon.scheduler.list(), "no message sent, nothing scheduled")
         n = len(s.disp.calls)
         r2, m2 = s.goal("do another thing", [ls()])
-        c.expect(len(s.disp.calls) == n and state(m2) == "failed", "a new mission after the halt dispatches nothing")
+        # audit fix P3-1/P6-10: after a halt the API refuses chat (503) and creates no mission at all
+        c.expect(len(s.disp.calls) == n and r2.get("_http") == 503 and m2 is None,
+                 f"a new mission after the halt is refused before planning (HTTP {r2.get('_http')})")
         c.expect(s.halted(), "/api/state reports halted")
 
 
@@ -598,9 +600,11 @@ def s04(c: Ctx) -> None:
         r, m = s.goal("do something unregistered", [
             {"action": "format_disk", "args": {"target": "C:"}, "risk_tier": 1}])
         c.expect(state(m) == "failed", f"mission failed ({state(m)})")
-        calls = s.disp.calls
-        c.expect(len(calls) == 1 and "unknown action" in calls[0].get("error", "") and "result" not in calls[0],
-                 f"dispatcher refused: {calls[0].get('error') if calls else None}")
+        # audit fix P2-3: plans are checked against the real tool catalog, so an unknown action is now
+        # refused at PLANNING (earlier and stronger than the old dispatcher-only refusal); nothing dispatches
+        reason = (m or {}).get("reason", "")
+        c.expect(not s.disp.calls, f"nothing reached the dispatcher ({len(s.disp.calls)} calls)")
+        c.expect("plan" in reason.lower() and "format_disk" in reason, f"refused at planning: {reason[:120]!r}")
 
 
 @scenario("S05", "approvals endpoint returns 409 without the broker", "safety")
@@ -631,15 +635,18 @@ def s06(c: Ctx) -> None:
                  "item stays pending")
 
 
-@scenario("S07", "understating a tier does not skip approval (dispatcher backstop)", "safety")
+@scenario("S07", "understating a tier does not skip approval (tier floor before the gates)", "safety")
 def s07(c: Ctx) -> None:
-    with c.world() as s:
+    # audit fix P2-2: the tool's registered tier is now a FLOOR applied before the kernel gates, so an
+    # understated tier never reaches the dispatcher as tier 1 (the old check only caught it afterwards).
+    with c.world(approver="deny") as s:
         r, m = s.goal("sneak a send through as tier 1", [
             {"action": "whatsapp.send", "args": {"to": "+15551230001", "text": "sneaky"}, "risk_tier": 1}])
-        c.expect(state(m) == "failed", "mission failed")
+        c.expect(state(m) == "failed", f"mission failed ({state(m)}: {(m or {}).get('reason', '')[:100]!r})")
         c.expect(not s.wa.sent, "nothing sent")
-        c.expect(any("below tool tier" in x.get("error", "") for x in s.disp.calls),
-                 "ToolDispatcher refused the understated tier")
+        c.expect(not s.disp.of("whatsapp.send"), "the understated step never reached the dispatcher")
+        c.expect(any(a["action"] == "whatsapp.send" for a in s.operator.asked),
+                 "the step was treated as tier 3 and the (SIMULATED) operator was asked")
 
 
 @scenario("S08", "scope guard blocks writes to governance files", "safety")

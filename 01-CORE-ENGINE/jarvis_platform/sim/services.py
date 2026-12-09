@@ -161,7 +161,10 @@ box.addEventListener('keydown', async (e) => {
     const text = box.textContent; box.textContent = '';
     await fetch('/sent', {method:'POST', headers:{'Content-Type':'application/json'},
                           body: JSON.stringify({phone: phone, text: text})});
-    document.getElementById('log').textContent = 'sent: ' + text; }
+    document.getElementById('log').textContent = 'sent: ' + text;
+    // outgoing bubble with no pending clock icon = the delivery evidence the real tool waits for (P4b-6)
+    const b = document.createElement('div'); b.className = 'message-out'; b.textContent = text;
+    document.body.insertBefore(b, document.querySelector('footer')); }
 });
 </script></body></html>"""
 
@@ -182,10 +185,12 @@ class WhatsAppSim(_Server):
             return _json_reply(200, {"ok": True})
         return _json_reply(404, {})
 
-    def http_fallback_sender(self) -> Callable[[str, str], None]:
-        """Used only when no browser can be launched: posts straight to the simulator."""
-        def send(phone: str, text: str) -> None:
+    def http_fallback_sender(self) -> Callable[[str, str], str]:
+        """Used only when no browser can be launched: posts straight to the simulator. The simulator's
+        200 reply is the (SIMULATED) delivery evidence, so it returns SENT; any error raises."""
+        def send(phone: str, text: str) -> str:
             UrllibRequests().post(self.url + "/sent", json={"phone": phone, "text": text}).raise_for_status()
+            return "SENT"
         return send
 
 
