@@ -1,0 +1,38 @@
+# JARVIS platform daemon (P3 build, NOT AUTHORIZED for deployment: F-093/F-094).
+# Do not install, enable or start until the verify stage clears the kernel remedy.
+[Unit]
+Description=JARVIS platform daemon (ambient autonomous assistant)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jarvis
+Group=jarvis
+EnvironmentFile=/etc/jarvis/jarvis.env
+WorkingDirectory=/srv/jarvis/app
+
+# OS-level redundancy to the in-code KillSwitch: refuse to start while halted.
+ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present" >&2; exit 3; fi'
+ExecStart=/srv/jarvis/venv/bin/python -m jarvis_platform daemon
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/jarvis/data
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+PrivateDevices=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
