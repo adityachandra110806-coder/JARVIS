@@ -1,4 +1,11 @@
-"""Fail-closed CP-07/08 admission and a one-way, independently durable trip."""
+"""Fail-closed CP-07/08 admission and a one-way, independently durable trip.
+
+F-146: the protected HALT reads "absent" only when its pinned anchor is an
+existing, verified directory and the entry itself is truly absent. A missing
+or mistyped anchor directory, an anchor that is not a directory, and a
+dangling (or any) HALT symlink all fail closed, and enforcement_report()
+never reports ENFORCED for a relative halt path or a missing halt directory.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +13,7 @@ import logging
 import os
 import platform
 import sqlite3
+import stat
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -469,27 +477,62 @@ class KillSwitch:
 
     def enforcement_report(self) -> dict:
         enforced = False
+        halt_dir_writable = None
         try:
             current = self._current_binding()
             current.require_daemon()
             current.halt_present()
-            enforced = not binding.writable(current.halt.parent)
+            halt_dir_writable = binding.writable(current.halt.parent)
+            enforced = not halt_dir_writable
         except Exception:
             pass
+        # F-146: ENFORCED also requires an absolute halt path whose parent is
+        # an existing directory. A failed check can only lower the verdict.
+        try:
+            halt_path_absolute = os.path.isabs(self.halt_file)
+            halt_dir = os.path.dirname(self.halt_file) or os.curdir
+        except Exception:  # noqa: BLE001 - unusable path -> not enforced
+            halt_path_absolute, halt_dir = False, None
+        try:
+            halt_dir_exists = stat.S_ISDIR(os.stat(halt_dir).st_mode)
+        except Exception:  # noqa: BLE001 - cannot establish -> not enforced
+            halt_dir_exists = False
+        enforced = enforced and halt_path_absolute and halt_dir_exists
         try:
             os.stat(self.db_path)
             db_writable = binding.writable(self.db_path)
         except (OSError, TypeError):
             db_writable = True
+        if enforced:
+            verdict = "ENFORCED: protected HALT passed local identity and writability checks"
+        elif not halt_path_absolute:
+            verdict = (
+                f"ADVISORY ONLY: halt path not absolute: {self.halt_file}. "
+                "The kill switch is not enforced. Configure an absolute halt "
+                "path in a root-owned directory before running autonomously."
+            )
+        elif not halt_dir_exists:
+            verdict = (
+                "ADVISORY ONLY: halt directory does not exist or is not a "
+                f"directory: {halt_dir}. The kill switch is not enforced. "
+                "Create the root-owned halt directory before running "
+                "autonomously."
+            )
+        elif halt_dir_writable:
+            verdict = (
+                "ADVISORY ONLY: this process can modify its own halt file. "
+                "The kill switch is not enforced. Move the halt file to a "
+                "root-owned directory before running autonomously."
+            )
+        else:
+            verdict = "ADVISORY ONLY: protected HALT enforcement is unverified"
         return {
             "halt_file": self.halt_file,
+            "halt_dir_exists": halt_dir_exists,
             "halt_dir_writable_by_this_process": not enforced,
             "safety_db_writable_by_this_process": db_writable,
             "os_enforced": enforced,
-            "verdict": (
-                "ENFORCED: protected HALT passed local identity and writability checks"
-                if enforced else "ADVISORY ONLY: protected HALT enforcement is unverified"
-            ),
+            "verdict": verdict,
         }
 
 
