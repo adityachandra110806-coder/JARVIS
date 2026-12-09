@@ -279,12 +279,12 @@ def test_build_dispatch_makes_defaults_explicit():
 
 
 def test_full_digest_binds_every_broker_field():
-    base = dict(body_digest=H1, nonce="n" * 32, boot_id="boot-1",
+    base = dict(body_digest=H1, nonce="a" * 32, boot_id="boot-1",
                 epoch="epoch-1", expires_boottime=1000.5)
     ref = full_digest(**base)
     assert len(ref) == 64 and ref != H1
     assert full_digest(**base) == ref
-    for name, value in (("body_digest", H2), ("nonce", "m" * 32), ("boot_id", "boot-2"),
+    for name, value in (("body_digest", H2), ("nonce", "b" * 32), ("boot_id", "boot-2"),
                         ("epoch", "epoch-2"), ("expires_boottime", 1000.6)):
         assert full_digest(**dict(base, **{name: value})) != ref, name
     with pytest.raises(ProtocolError):
@@ -372,7 +372,7 @@ def test_int_and_float_timeout_cannot_produce_different_digests():
     b = make_body(dispatch=ap.build_dispatch("/usr/bin/codex", timeout_seconds=600.0))
     assert a.digest() == b.digest() == make_body().digest()
     # same for the broker-added expiry (SQLite may hand back an int)
-    base = dict(body_digest=H1, nonce="n" * 32, boot_id="b", epoch="e")
+    base = dict(body_digest=H1, nonce="a" * 32, boot_id="b", epoch="e")
     assert full_digest(expires_boottime=1000, **base) == full_digest(expires_boottime=1000.0, **base)
     for bad in ("1000", True, None):
         with pytest.raises(ProtocolError):
@@ -466,3 +466,153 @@ def test_nesting_depth_limit():
     # and a hostile deep payload on the parse side fails closed
     with pytest.raises(ProtocolError):
         parse_strict(b"[" * 200000 + b"]" * 200000)
+
+
+# ---- Review B fixes (B-1 .. B-7) --------------------------------------------
+
+def test_b1_mapping_proxy_step_and_dispatch_are_copied_not_aliased():
+    from types import MappingProxyType
+    inner_args = {"code": "x", "n": [1, 2]}
+    nested_proxy = MappingProxyType(inner_args)
+    step_src = {"action": "run_python", "args": nested_proxy, "write_paths": ["a"]}
+    step = MappingProxyType(step_src)  # as core/coordinator.py builds steps
+    dd = ap.build_dispatch("/usr/bin/codex")
+    dispatch = MappingProxyType(dd)
+    body = make_body(step=step, dispatch=dispatch)
+    before_bytes, before = body.canonical_bytes(), body.digest()
+    # mutate every caller-owned object behind the proxies
+    step_src["action"] = "evil"
+    step_src["extra"] = 1
+    inner_args["code"] = "evil"
+    inner_args["n"].append(3)
+    step_src["write_paths"].append("b")
+    dd["executable"] = "/tmp/evil"
+    assert body.canonical_bytes() == before_bytes and body.digest() == before
+    assert body.dispatch["executable"] == "/usr/bin/codex"
+    assert body.step["args"]["code"] == "x"
+    # the body owns its containers: none of them is the caller's object
+    assert body.step is not step and body.dispatch is not dispatch
+    assert body.step["args"] is not nested_proxy
+    # and the digest equals the plain-dict body's digest
+    plain = make_body(step={"action": "run_python", "args": {"code": "x", "n": [1, 2]},
+                            "write_paths": ["a"]})
+    assert plain.digest() == before
+
+
+def test_b1_generic_sequence_in_step_is_copied():
+    from collections import UserList
+    seq = UserList([1, 2])
+    body = make_body(step={"action": "a", "args": {"n": seq}})
+    before = body.digest()
+    seq.append(3)
+    assert body.digest() == before
+    assert body.step["args"]["n"] == (1, 2)
+    # str/bytes are never treated as sequences
+    with pytest.raises(ProtocolError):
+        make_body(step={"action": "a", "args": {"b": b"xy"}})
+
+
+def test_b2_parser_rejects_overflowing_numbers():
+    for raw in (b'{"a":1e400}', b'[-1e400]', b'{"a":{"b":[1E999]}}', b'1e309'):
+        with pytest.raises(ProtocolError):
+            parse_strict(raw)
+    for raw in (b'{"a":NaN}', b'{"a":Infinity}', b'[-Infinity]'):
+        with pytest.raises(ProtocolError):
+            parse_strict(raw)
+    # the same through the framing layer (S4 handlers never see inf)
+    payload = b'{"a":1e400}'
+    with pytest.raises(ProtocolError):
+        read_frame(io.BytesIO(struct.pack(">I", len(payload)) + payload).read)
+    # ordinary finite floats still parse exactly
+    assert parse_strict(b'{"a":1.5e3,"b":-0.25}') == {"a": 1500.0, "b": -0.25}
+
+
+@pytest.mark.parametrize("over", [
+    {"mission_id": "m\ud800"},
+    {"step": {"action": "a", "args": {"s": "\udfff"}}},
+    {"step": {"action": "a", "args": {"big": 10 ** 5000}}},
+    {"reasons": ("ok\ud800",)},
+])
+def test_b3_undigestable_body_refused_at_construction(over):
+    with pytest.raises(ProtocolError):
+        make_body(**over)
+
+
+def test_b3_wire_lone_surrogate_refused_at_from_bytes():
+    raw = make_body().canonical_bytes().replace(b'"mission-1"', b'"\\ud800"')
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_bytes(raw)
+
+
+_FD_BASE = dict(body_digest=H1, nonce="0123456789abcdef" * 2, boot_id="boot-1",
+                epoch="epoch-1", expires_boottime=1000.5)
+
+
+@pytest.mark.parametrize("name,bad", [
+    ("nonce", None), ("nonce", 5), ("nonce", ""), ("nonce", "n" * 32), ("nonce", "A" * 32),
+    ("nonce", "a" * 31), ("nonce", "a" * 33), ("nonce", ["a" * 32]), ("nonce", "a" * 32 + "\n"),
+    ("boot_id", None), ("boot_id", 5), ("boot_id", ""), ("boot_id", "b\n"), ("boot_id", ["b"]),
+    ("boot_id", "x" * (ap.MAX_ID_CHARS + 1)),
+    ("epoch", None), ("epoch", ["e"]), ("epoch", ""), ("epoch", "e\x00"), ("epoch", 1),
+    ("expires_boottime", 10 ** 400), ("expires_boottime", -1), ("expires_boottime", -0.5),
+    ("expires_boottime", float("inf")), ("expires_boottime", float("nan")),
+    ("expires_boottime", "1000"), ("expires_boottime", True), ("expires_boottime", None),
+    ("expires_boottime", [1.0]),
+])
+def test_b4_full_digest_type_and_range_checks_raise_protocol_error(name, bad):
+    with pytest.raises(ProtocolError):
+        full_digest(**dict(_FD_BASE, **{name: bad}))
+
+
+def test_b4_full_digest_accepts_real_values():
+    import secrets
+    full_digest(**dict(_FD_BASE, nonce=secrets.token_hex(16)))
+    full_digest(**dict(_FD_BASE, expires_boottime=0))
+    full_digest(**dict(_FD_BASE, expires_boottime=10 ** 12))
+    full_digest(**dict(_FD_BASE, boot_id="x" * ap.MAX_ID_CHARS))
+
+
+@pytest.mark.parametrize("field,bad", [
+    ("mission_id", "m\x7f1"), ("step_id", "a\x7fb"), ("reasons", ["ok", "bad\x7f"]),
+])
+def test_b6_del_character_rejected(field, bad):
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(dict(make_body().to_dict(), **{field: bad}))
+    kwargs = make_body().to_dict()
+    kwargs.pop("v"), kwargs.pop("kind")
+    kwargs[field] = bad
+    with pytest.raises(ProtocolError):
+        ChallengeBody(**kwargs)
+    with pytest.raises(ProtocolError):
+        make_body(dispatch=dict(ap.build_dispatch("/usr/bin/codex"), executable="/x\x7f"))
+
+
+def test_b7_body_is_unhashable_by_design():
+    body = make_body()
+    assert ChallengeBody.__hash__ is None
+    with pytest.raises(TypeError):
+        hash(body)
+    with pytest.raises(TypeError):
+        {body}
+    # why: == is Python value equality (1 == 1.0) but the digest is
+    # type-exact, so hashing/equality must not stand in for digest identity
+    a = make_body(step={"action": "a", "args": {"n": 1}})
+    b = make_body(step={"action": "a", "args": {"n": 1.0}})
+    assert a == b and a.digest() != b.digest()
+
+
+@pytest.mark.parametrize("ch", ["\u009b", "\u0085", "‮", " ", "​"])
+def test_b5_s3_todo_c1_bidi_currently_accepted_in_text(ch):
+    """PINNED CURRENT BEHAVIOUR (review B, B-5): S1 rejects only C0 and DEL.
+    C1, bidi, line-separator and zero-width characters pass `_text`, and
+    `step` content is not character-filtered at all. The S3 renderer
+    (approval_decide) MUST escape every non-printable character of the whole
+    body. If S1 is ever widened, update this test deliberately."""
+    body = make_body(mission_id="m" + ch + "1")
+    assert ch in body.mission_id
+    assert "S3-TODO (B-5)" in ap.__doc__
+
+
+def test_b5_s3_todo_escape_sequences_in_step_currently_accepted():
+    body = make_body(step={"action": "a", "args": {"code": "\x1b[2J\x1b[1A"}})
+    assert "\x1b" in body.step["args"]["code"]

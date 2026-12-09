@@ -14,6 +14,16 @@ What lives here (and nothing else):
 
 The constants below are deliberately module constants, not configurable from
 the environment or from any payload (owner answers Q5, 2026-12-09).
+
+S3-TODO (B-5) (review B, 2026-12-10): the S1 text check rejects only C0
+controls and DEL. C1 controls (e.g. U+009B, U+0085), bidi overrides
+(U+202E), U+2028/U+2029 and zero-width characters (U+200B) are accepted, and
+`step` content is not character-filtered at all (ESC sequences pass). The
+digest binds the exact bytes, so this is not a binding weakness, but it is a
+display-spoofing risk: the S3 renderer (approval_decide) MUST escape every
+non-printable character of the whole body, step included, before showing it
+to the operator. tests/test_approval_protocol.py pins the current behaviour
+(test_b5_s3_todo_*).
 """
 from __future__ import annotations
 
@@ -23,6 +33,7 @@ import re
 import struct
 from dataclasses import dataclass
 from types import MappingProxyType
+from collections.abc import Sequence
 from typing import Any, Callable, Mapping
 
 # Decision TTL: 900 s of CLOCK_BOOTTIME. Pending TTL: 600 s. Caps: 8 per peer
@@ -61,6 +72,7 @@ BODY_KEYS = frozenset({
 DISPATCH_KEYS = frozenset({"executable", "model", "sandbox_mode", "timeout_seconds"})
 
 SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+NONCE_RE = re.compile(r"\A[0-9a-f]{32}\Z")  # secrets.token_hex(16)
 
 
 class ProtocolError(ValueError):
@@ -123,13 +135,23 @@ def _reject_constant(name):
     raise ProtocolError(f"non-finite constant not allowed: {name}")
 
 
+def _finite_float(text: str) -> float:
+    """parse_float hook: an overflowing literal such as 1e400 would otherwise
+    silently become Infinity."""
+    value = float(text)
+    if value != value or value in (float("inf"), float("-inf")):
+        raise ProtocolError(f"non-finite number not allowed: {text[:32]}")
+    return value
+
+
 def parse_strict(raw: bytes | str) -> Any:
-    """Parse JSON rejecting duplicate keys, NaN/Infinity and invalid UTF-8."""
+    """Parse JSON rejecting duplicate keys, NaN/Infinity (literal or by
+    overflow, e.g. 1e400) and invalid UTF-8."""
     try:
         text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
         return json.loads(
             text, object_pairs_hook=_no_duplicate_keys,
-            parse_constant=_reject_constant,
+            parse_constant=_reject_constant, parse_float=_finite_float,
         )
     except ProtocolError:
         raise
@@ -161,19 +183,30 @@ def build_dispatch(executable: str, **overrides: Any) -> dict:
     return out
 
 
+_NOT_SEQUENCES = (str, bytes, bytearray, memoryview)
+
+
+def _is_sequence(obj: Any) -> bool:
+    return isinstance(obj, Sequence) and not isinstance(obj, _NOT_SEQUENCES)
+
+
 def _freeze(obj: Any) -> Any:
-    """Deep-immutable copy: dict -> read-only mapping, list/tuple -> tuple."""
-    if isinstance(obj, dict):
+    """Deep-immutable owned copy: every Mapping (dict, MappingProxyType, ...)
+    -> a read-only mapping over a fresh dict; every Sequence other than
+    str/bytes -> tuple. Nothing of the caller's containers is kept."""
+    if isinstance(obj, Mapping):
         return MappingProxyType({k: _freeze(v) for k, v in obj.items()})
-    if isinstance(obj, (list, tuple)):
+    if _is_sequence(obj):
         return tuple(_freeze(v) for v in obj)
     return obj
 
 
 def _thaw(obj: Any) -> Any:
+    """Plain owned copy: every Mapping -> dict, every Sequence other than
+    str/bytes -> list."""
     if isinstance(obj, Mapping):
         return {k: _thaw(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
+    if _is_sequence(obj):
         return [_thaw(v) for v in obj]
     return obj
 
@@ -194,7 +227,8 @@ class ChallengeBody:
 
     Validated and deep-frozen at construction (direct construction and
     from_dict alike), so the digest cannot change afterwards and a caller's
-    later mutation of the dicts/lists it passed in has no effect.
+    later mutation of any Mapping/Sequence it passed in (including a
+    MappingProxyType over a live dict) has no effect.
     """
 
     gate: str
@@ -238,15 +272,22 @@ class ChallengeBody:
 
         if isinstance(self.reasons, (str, bytes)) or not isinstance(self.reasons, (list, tuple)):
             raise ProtocolError("reasons must be a list")
-        if not self.reasons:
+        reasons = tuple(self.reasons)  # owned copy: validate what is stored
+        if not reasons:
             raise ProtocolError("reasons must not be empty")
-        for reason in self.reasons:
+        for reason in reasons:
             _text("reason", reason, MAX_REASON_CHARS)
 
         if not isinstance(self.step, Mapping):
             raise ProtocolError("step must be an object")
-        d = self.dispatch
-        if not isinstance(d, Mapping) or set(d) != DISPATCH_KEYS:
+        if not isinstance(self.dispatch, Mapping):
+            raise ProtocolError("dispatch keys must match exactly")
+        # Owned plain copies, taken once (any Mapping/Sequence, including a
+        # MappingProxyType over a live caller dict). Everything below checks
+        # and freezes these copies, never the caller's objects.
+        step = _thaw(self.step)
+        d = _thaw(self.dispatch)
+        if set(d) != DISPATCH_KEYS:
             raise ProtocolError("dispatch keys must match exactly")
         _text("dispatch.executable", d["executable"], MAX_PATH_CHARS)
         if d["model"] is not None:
@@ -261,11 +302,19 @@ class ChallengeBody:
 
         # Plain-JSON check on the whole body before freezing (non-string keys,
         # NaN/Infinity, unsupported types, nesting depth).
-        _check_plain({"step": _thaw(self.step), "dispatch": _thaw(d),
-                      "reasons": list(self.reasons)})
-        sset("step", _freeze(self.step))
+        _check_plain({"step": step, "dispatch": d, "reasons": list(reasons)})
+        sset("step", _freeze(step))
         sset("dispatch", _freeze(d))
-        sset("reasons", tuple(self.reasons))
+        sset("reasons", reasons)
+        # B-3: a body that cannot be canonically encoded (lone surrogates,
+        # ints beyond the int-to-str limit) is refused here, not at digest().
+        canonical_json(self.to_dict())
+
+    # Unhashable by design (B-7): == is dataclass value equality, under
+    # which 1 == 1.0 == True, while the digest is type-exact. A hash/set/dict
+    # key would therefore conflate bodies with different digests. Compare
+    # digest() for identity.
+    __hash__ = None  # type: ignore[assignment]
 
     def to_dict(self) -> dict:
         return {
@@ -313,18 +362,31 @@ def full_digest(body_digest: str, nonce: str, boot_id: str, epoch: str,
     """SHA-256 over the body digest plus the broker-added fields (R2).
 
     expires_boottime is normalized to float so a value that round-trips
-    through SQLite as an int cannot change the digest.
+    through SQLite as an int cannot change the digest. Every malformed field
+    raises ProtocolError (never OverflowError/TypeError): nonce is 32
+    lowercase hex (128-bit, R2), boot_id/epoch are bounded control-free
+    strings, expires_boottime is a finite number >= 0.
     """
     if not (isinstance(body_digest, str) and SHA256_RE.match(body_digest)):
         raise ProtocolError("body_digest must be full sha256 hex")
+    if not (isinstance(nonce, str) and NONCE_RE.match(nonce)):
+        raise ProtocolError("nonce must be 32 lowercase hex")
+    _text("boot_id", boot_id, MAX_ID_CHARS)
+    _text("epoch", epoch, MAX_ID_CHARS)
     if not _is_number(expires_boottime):
         raise ProtocolError("expires_boottime must be a number")
+    try:
+        expires = float(expires_boottime)
+    except OverflowError as exc:
+        raise ProtocolError("expires_boottime out of range") from exc
+    if expires != expires or expires in (float("inf"), float("-inf")) or expires < 0:
+        raise ProtocolError("expires_boottime must be finite and >= 0")
     payload = canonical_json({
         "body_sha256": body_digest,
         "nonce": nonce,
         "boot_id": boot_id,
         "epoch": epoch,
-        "expires_boottime": float(expires_boottime),
+        "expires_boottime": expires,
     })
     return hashlib.sha256(payload).hexdigest()
 
