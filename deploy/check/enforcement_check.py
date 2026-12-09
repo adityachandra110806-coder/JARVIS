@@ -2,6 +2,22 @@
 """Run `python -m core.bootstrap preflight` and `status`; summarize ENFORCED / ADVISORY.
 
 Standard library only. Exit 0 = ENFORCED and preflight ok, 1 = ADVISORY or blockers, 2 = could not run.
+
+core.bootstrap has no JSON output, so this parses the text its main() really prints
+(01-CORE-ENGINE/core/bootstrap.py):
+
+    preflight:  halted:   False
+                autonomy: OBSERVE
+                  [ok  ] kill_switch_os_enforced = True      (one line per check; [FAIL] when bad)
+                BLOCKERS:                                     (only when there are blockers)
+                  - kill switch is advisory: ...
+                Preflight passed. ...                         (only when there are none; exit 0)
+    status:     halted:   False  (<detail>)
+                autonomy: OBSERVE
+                audit:    {'intact': True, ...}
+
+Fail closed: ENFORCED needs every positive marker below. Anything missing, unparseable or
+contradictory is ADVISORY. The word "ENFORCED" in the output is never trusted by itself.
 """
 from __future__ import annotations
 
@@ -9,7 +25,14 @@ import argparse
 import re
 import subprocess
 import sys
-from typing import List, Tuple
+from typing import Dict, List, Tuple
+
+# Checks that must be present AND marked ok for an ENFORCED verdict.
+REQUIRED_OK = ("kill_switch_os_enforced", "scope_guard_os_enforced", "audit_chain_intact",
+               "workspace_writable", "data_writable", "executable_identity_bound")
+PASS_LINE = "Preflight passed."
+_CHECK = re.compile(r"^\s*\[(ok  |FAIL)\] (\w+) = (True|False)\s*$")
+_HALTED = re.compile(r"^halted:\s+(True|False)\b")
 
 
 def run_bootstrap(engine: str, sub: str, python: str = sys.executable) -> Tuple[int, str]:
@@ -21,23 +44,79 @@ def run_bootstrap(engine: str, sub: str, python: str = sys.executable) -> Tuple[
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
+def parse_checks(pre_out: str) -> Dict[str, Tuple[bool, str]]:
+    """{check name: (marked ok, printed value)} from the preflight check lines."""
+    out: Dict[str, Tuple[bool, str]] = {}
+    for line in pre_out.splitlines():
+        m = _CHECK.match(line)
+        if m:
+            out[m.group(2)] = (m.group(1) == "ok  ", m.group(3))
+    return out
+
+
+def parse_blockers(pre_out: str) -> List[str]:
+    """The '  - ...' lines of the BLOCKERS: section."""
+    out: List[str] = []
+    inside = False
+    for line in pre_out.splitlines():
+        if line.strip() == "BLOCKERS:":
+            inside = True
+        elif inside and line.startswith("  - "):
+            out.append(line[4:].strip())
+        elif inside and line.strip() and not line.startswith(" "):
+            inside = False
+    return out
+
+
+def _halted(text: str):
+    """True/False from the first 'halted:' line, None when there is none."""
+    for line in text.splitlines():
+        m = _HALTED.match(line)
+        if m:
+            return m.group(1) == "True"
+    return None
+
+
 def summarize(pre_rc: int, pre_out: str, st_rc: int, st_out: str) -> Tuple[str, List[str]]:
     """Return (verdict, blockers). Fail-closed: anything unclear is ADVISORY."""
-    text = pre_out + "\n" + st_out
-    blockers: List[str] = []
     if pre_rc == 2 and "could not run" in pre_out:
         return "UNKNOWN", [pre_out.strip()]
+    if st_rc == 2 and "could not run" in st_out:
+        return "UNKNOWN", [st_out.strip()]
+    blockers: List[str] = list(parse_blockers(pre_out))
+    if "BLOCKERS:" in pre_out and not blockers:
+        blockers.append("preflight printed BLOCKERS: but none could be read")
     if pre_rc != 0:
         blockers.append(f"preflight exit code {pre_rc}")
-    for line in text.splitlines():
-        if re.search(r"\b(ADVISORY|HALT|HALTED|DENIED|FAIL(ED)?|BLOCK(ED|ER)?|MISSING)\b", line):
-            blockers.append(line.strip())
-    has_enforced = re.search(r"\bENFORCED\b", text) is not None
+    checks = parse_checks(pre_out)
+    for name, (ok, value) in checks.items():
+        if not ok:
+            blockers.append(f"check failed: {name} = {value}")
+    for name in REQUIRED_OK:
+        if name not in checks:
+            blockers.append(f"check missing from preflight output: {name}")
+        elif checks[name] != (True, "True"):
+            b = f"check failed: {name} = {checks[name][1]}"
+            if b not in blockers:
+                blockers.append(b)
+    if checks.get("running_as_root", (True, "False"))[1] != "False":
+        blockers.append("running as root")
+    if not any(line.startswith(PASS_LINE) for line in pre_out.splitlines()):
+        blockers.append("preflight did not print 'Preflight passed.'")
+    for label, text in (("preflight", pre_out), ("status", st_out)):
+        h = _halted(text)
+        if h is None:
+            blockers.append(f"{label}: no 'halted:' line")
+        elif h:
+            blockers.append(f"{label}: halted")
     if st_rc != 0:
         blockers.append(f"status exit code {st_rc}")
-    if has_enforced and not blockers:
-        return "ENFORCED", []
-    return "ADVISORY", blockers or ["no ENFORCED marker in bootstrap output"]
+    audit = [line for line in st_out.splitlines() if line.startswith("audit:")]
+    if not audit or "'intact': True" not in audit[0]:
+        blockers.append("status: audit chain not reported intact")
+    if blockers:
+        return "ADVISORY", blockers
+    return "ENFORCED", []
 
 
 def main(argv=None) -> int:
