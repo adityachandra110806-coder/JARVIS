@@ -19,9 +19,24 @@ New files only; nothing under `core/` or `security/` was touched.
   unclassifiable replies. Server refuses on platforms without AF_UNIX + SO_PEERCRED.
 - Tests: `tests/platform/approval/` (real-socket tests are Linux-only and skip on Windows).
 
+## 2026-12-10 audit fixes (P5)
+- `BrokerApprover` now works with the kernel's real call `approver(step, reasons)`: it rebuilds the
+  challenge body from the step and reasons plus a construction-time `ApproverBinding` (mission, index,
+  gate, route digest, dispatch) via `client.build_context` and sends CONSUME. Tested through the real
+  `MissionRunner` over the loopback transport with the test decide helper (SIMULATED operator).
+  The proposer must build the body with the same `build_context`. Still not wired into production.
+- `DecisionStore.consume` requires the peer uid and only the proposing uid can spend or read (STATUS)
+  a challenge; others get "unknown challenge" and cannot invalidate it. The proposing uid cannot
+  decide its own challenge.
+- `BrokerServer`: default admits only the broker's own uid (list others explicitly); socket file is
+  created 0600 (`socket_mode`, group bits optional, "other" refused); a non-socket at the path is
+  not unlinked. A deployment where the daemon and broker are different accounts must pass
+  `allowed_peer_uids` and a group `socket_mode`.
+
 ## Deferred to the verify stage
 - S2: `mission_runner.py` extraction (`effective_risk_tier`, `gate4_reasons`, `ApprovalContext`);
-  the approver is not yet called with context by the runner.
+  the runner still does not pass a context (the approver now builds it itself, see above); the
+  body's `effective_risk_tier` is the step's declared tier unless the proposer supplies another.
 - S5: `core/approval_propose.py`, `route_entrypoint.py` wiring (strict `approval` ingress,
   FixedApprover to test double), route test rewrites.
 - S6: `deploy/approval/*`, runbook stage, installed evidence on a disposable VM clone.
