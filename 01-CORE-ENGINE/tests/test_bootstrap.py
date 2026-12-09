@@ -1006,6 +1006,11 @@ def test_f109_supplied_runtime_keeps_bindings_and_normal_preflight(env, monkeypa
 
 # ------------------------- released worker: both publication orderings
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="F-115 R4: Windows never releases a worker by design; "
+           "gated on Linux (owner decision 2026-12-09)",
+)
 @pytest.mark.parametrize("ordering", ["publication_first", "deadline_first"])
 def test_f109_released_worker_blank_audit_orderings(ordering, env, monkeypatch, capsys):
     monkeypatch.setattr(f108, "ROUTE_OVERHEAD_SECONDS", 0.05)
