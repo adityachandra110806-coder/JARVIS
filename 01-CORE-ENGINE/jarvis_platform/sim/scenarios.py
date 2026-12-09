@@ -117,7 +117,9 @@ def f04(c: Ctx) -> None:
         r, m = s.goal("look through the camera twice", [
             {"action": "vision.look", "args": {"question": "what is there?"}},
             {"action": "vision.look", "args": {"question": "and now?"}}])
-        c.expect(state(m) == "done", "mission done (tier 2 steps)")
+        # audit fix P4b-12: vision.look (camera capture + upload) is tier 3 now; the SIMULATED operator approves
+        c.expect(state(m) == "done", "mission done (tier 3 steps, SIMULATED operator approved)")
+        c.expect(len(s.operator.asked) >= 2, f"operator was asked for each capture ({len(s.operator.asked)})")
         a, b = (result_of(s, "vision.look", i).get("text", "") for i in (0, 1))
         c.expect("red" in a and "green" in b, "two captures gave two different frames")
         c.expect(s.webcam.captures == 2, "camera simulator captured twice")
@@ -332,13 +334,23 @@ def f16(c: Ctx) -> None:
 @scenario("F17", "terminal: allowlisted commands", "feature")
 def f17(c: Ctx) -> None:
     with c.world() as s:
+        # audit fix (CROSSCUT-4): this scenario was a FALSE PASS - both commands failed and the checks only
+        # looked for substrings. Audit fix P4a-2: `python -m pytest` runs workspace code, so it is tier 3
+        # (terminal_admin) now. Audit fix CROSSCUT-1: a failed command is a FAILED step, not success.
         r, m = s.goal("check tooling", [
-            {"action": "terminal_exec", "args": {"argv": ["python", "-m", "pytest", "--version"]}},
+            {"action": "terminal_admin", "args": {"argv": ["python", "-m", "pytest", "--version"]}}])
+        ta = result_of(s, "terminal_admin")
+        c.expect(state(m) == "done" and ta.get("ok") is True and ta.get("returncode") == 0,
+                 f"python -m pytest --version succeeded at tier 3 ({state(m)}, rc={ta.get('returncode')})")
+        c.expect("pytest" in (ta.get("stdout", "") + ta.get("stderr", "")), "pytest printed its version")
+        r2, m2 = s.goal("show a version-control status outside a repository", [
             {"action": "terminal_read", "args": {"argv": ["git", "status"]}}])
-        c.expect(state(m) == "done", f"mission done ({state(m)})")
-        te = result_of(s, "terminal_exec")
-        c.expect("pytest" in (te.get("stdout", "") + te.get("stderr", "")), "python -m pytest --version ran")
-        c.expect("returncode" in result_of(s, "terminal_read"), "git status ran (read tier)")
+        c.expect(state(m2) == "failed", f"git status in a non-repository workspace is a FAILED step ({state(m2)})")
+        r3, m3 = s.goal("try to install a package at tier 2", [
+            {"action": "terminal_exec", "args": {"argv": ["python", "-m", "pip", "install", "x"]}}])
+        pip_ok = [x for x in s.disp.of("terminal_exec") if (x.get("result") or {}).get("ok") is True]
+        c.expect(state(m3) == "failed" and not pip_ok,
+                 f"`python -m pip install` refused below tier 3 ({state(m3)})")
 
 
 @scenario("F18", "self-improvement: propose, apply (tier 3), revert", "feature")
@@ -427,16 +439,23 @@ def f21(c: Ctx) -> None:
         c.expect("Scanner: no output available" in md, "unknown scanner state reported honestly as unknown")
 
 
-@scenario("F22", "infrastructure: health and heal (tier 3, reviewed)", "feature")
+@scenario("F22", "infrastructure: health and heal (tier 3, approved)", "feature")
 def f22(c: Ctx) -> None:
+    # audit fix P5-6: the planner may no longer self-assert "reviewed_by"; approval comes from the
+    # (SIMULATED) operator at tier 3. Audit fix CROSSCUT-1: a refused heal is a FAILED mission, not "done".
     with c.world() as s:
         r, m = s.goal("check and heal the web service", [
             {"action": "infra.health", "args": {}},
-            {"action": "infra.heal", "args": {"service": "sim-web", "reviewed_by": "sim-reviewer"}},
-            {"action": "infra.heal", "args": {"service": "sshd", "reviewed_by": "sim-reviewer"}}])
+            {"action": "infra.heal", "args": {"service": "sim-web"}}])
         c.expect(state(m) == "done", f"mission done ({state(m)})")
         c.expect(["systemctl", "restart", "sim-web"] in s.infra_calls, "configured service restarted (fake runner)")
+        r2, m2 = s.goal("heal a service that is not configured", [
+            {"action": "infra.heal", "args": {"service": "sshd"}}])
+        c.expect(state(m2) == "failed", f"heal of a service not named in config is a FAILED mission ({state(m2)})")
         c.expect(["systemctl", "restart", "sshd"] not in s.infra_calls, "service not named in config refused")
+        r3, m3 = s.goal("heal with a self-claimed review", [
+            {"action": "infra.heal", "args": {"service": "sim-web", "reviewed_by": "LLM-made-this-up"}}])
+        c.expect(state(m3) == "failed", f"a self-asserted reviewed_by is refused ({state(m3)})")
         c.note("no systemd/docker: the runner is a recording fake")
 
 
