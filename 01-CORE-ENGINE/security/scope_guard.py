@@ -90,11 +90,7 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
                                    # gate-enforcement chokepoint; GATE 3 calls
                                    # check_path() from this module
     "pytest.ini",                 # added: silencing tests is a governance change
-    "security/approval_protocol.py",  # added (F-102 S1): canonical Tier-3 approval
-                                       # body, digests and broker framing -- trust-path
-                                       # code; a writable copy would let the digest
-                                       # binding be weakened
-    "configs/objectives.json",   # added: A1's objective-eligibility authority source --
+    "configs/objectives.json",    # added: A1's objective-eligibility authority source --
                                    # the boundary between "which objectives may the
                                    # selector consider" (this file) and "which eligible
                                    # objective does it pick" (core/objective_selector.py)
@@ -102,6 +98,10 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
                                    # by the Director as part of establishing A1's trust
                                    # boundary, deliberately BEFORE the selector was
                                    # implemented -- not by the selector's own code.
+    "security/approval_protocol.py",  # added (F-102 S1): canonical Tier-3 approval
+                                      # body, digests and broker framing -- trust-path
+                                      # code; a writable copy would let the digest
+                                      # binding be weakened
 )
 
 FORBIDDEN_PATTERNS = (

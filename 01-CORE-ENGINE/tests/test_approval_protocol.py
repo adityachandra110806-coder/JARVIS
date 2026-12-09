@@ -204,7 +204,7 @@ def test_body_digest_changes_on_each_field(case):
     import hashlib
     assert hashlib.sha256(changed_bytes).hexdigest() != base.digest()
     # and, where the value still validates, via the dataclass digest too
-    if field not in ("v", "kind"):
+    if field not in ("v", "kind") and case != "reasons.empty":
         kwargs = {k: v for k, v in d.items() if k not in ("v", "kind")}
         kwargs["reasons"] = tuple(kwargs["reasons"])
         assert ChallengeBody(**kwargs).digest() != base.digest()
@@ -219,7 +219,7 @@ def test_body_digest_changes_inside_nested_step_args():
         lambda s: s["write_paths"].append("c"),
         lambda s: s.update(risk_tier=1),
     ):
-        step = copy.deepcopy(dict(base.step))
+        step = copy.deepcopy(base.to_dict()["step"])
         mutate(step)
         assert make_body(step=step).digest() != base.digest()
 
@@ -269,6 +269,11 @@ def test_build_dispatch_makes_defaults_explicit():
     assert d == {"executable": "/x", "model": None,
                  "sandbox_mode": "workspace-write", "timeout_seconds": 600.0}
     assert ap.build_dispatch("/x", model="m")["model"] == "m"
+    assert ap.build_dispatch("/x", timeout_seconds=600)["timeout_seconds"] == 600.0
+    assert type(ap.build_dispatch("/x", timeout_seconds=600)["timeout_seconds"]) is float
+    for bad in ("600", True, None):
+        with pytest.raises(ProtocolError):
+            ap.build_dispatch("/x", timeout_seconds=bad)
     with pytest.raises(ProtocolError):
         ap.build_dispatch("/x", bogus="/y")
 
@@ -316,3 +321,148 @@ def test_protocol_module_is_registered_protected():
     from security.scope_guard import FORBIDDEN_RELATIVE
     assert "security/approval_protocol.py" in FORBIDDEN_RELATIVE
     assert "security/approval_protocol.py" in set(source_protected_relative_paths())
+
+
+# ---- Review A fixes (N1-N5) -------------------------------------------------
+
+def _with_dispatch(**over):
+    d = make_body().to_dict()
+    d["dispatch"] = dict(d["dispatch"], **over)
+    return d
+
+
+@pytest.mark.parametrize("member,bad", [
+    ("executable", 5), ("executable", ""), ("executable", None), ("executable", ["/x"]),
+    ("executable", "a\nb"), ("executable", "x" * (ap.MAX_PATH_CHARS + 1)),
+    ("model", 5), ("model", ""), ("model", {"a": 1}), ("model", ["m"]),
+    ("sandbox_mode", ["x"]), ("sandbox_mode", 5), ("sandbox_mode", ""), ("sandbox_mode", None),
+    ("timeout_seconds", "600"), ("timeout_seconds", True), ("timeout_seconds", False),
+    ("timeout_seconds", 600), ("timeout_seconds", None), ("timeout_seconds", [1.0]),
+    ("timeout_seconds", 0.0), ("timeout_seconds", -1.0),
+    ("timeout_seconds", float("nan")), ("timeout_seconds", float("inf")),
+])
+def test_from_dict_rejects_malformed_dispatch_members(member, bad):
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(_with_dispatch(**{member: bad}))
+    # and a wire-level body (strict parse path) is refused the same way
+    d = _with_dispatch(**{member: bad})
+    try:
+        raw = json.dumps(d, allow_nan=True).encode()
+    except (TypeError, ValueError):
+        return
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_bytes(raw)
+
+
+def test_dispatch_members_good_values_accepted():
+    for over in ({"model": "gpt-x"}, {"model": None}, {"sandbox_mode": "read-only"},
+                 {"timeout_seconds": 0.5}, {"executable": "codex"}):
+        ChallengeBody.from_dict(_with_dispatch(**over))
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(dict(make_body().to_dict(), dispatch=[]))
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(dict(make_body().to_dict(), step=[]))
+
+
+def test_int_and_float_timeout_cannot_produce_different_digests():
+    # 600 is refused outright, so only the float form can ever be digested
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(_with_dispatch(timeout_seconds=600))
+    a = make_body(dispatch=ap.build_dispatch("/usr/bin/codex", timeout_seconds=600))
+    b = make_body(dispatch=ap.build_dispatch("/usr/bin/codex", timeout_seconds=600.0))
+    assert a.digest() == b.digest() == make_body().digest()
+    # same for the broker-added expiry (SQLite may hand back an int)
+    base = dict(body_digest=H1, nonce="n" * 32, boot_id="b", epoch="e")
+    assert full_digest(expires_boottime=1000, **base) == full_digest(expires_boottime=1000.0, **base)
+    for bad in ("1000", True, None):
+        with pytest.raises(ProtocolError):
+            full_digest(expires_boottime=bad, **base)
+
+
+@pytest.mark.parametrize("field,bad", [
+    ("mission_id", ""), ("mission_id", "m\n1"), ("mission_id", "x" * 257), ("mission_id", 5),
+    ("step_id", ""), ("step_id", "hello world\n"), ("step_id", "a\x00b"), ("step_id", "x" * 257),
+    ("step_id", None),
+    ("effective_risk_tier", -7), ("effective_risk_tier", 4), ("effective_risk_tier", 10 ** 30),
+    ("effective_risk_tier", True), ("effective_risk_tier", 3.0), ("effective_risk_tier", "3"),
+    ("reasons", []), ("reasons", [""]), ("reasons", ["ok", "bad\x07"]),
+    ("reasons", ["x" * (ap.MAX_REASON_CHARS + 1)]), ("reasons", "tier 3"),
+    ("index", 2.0), ("index", "2"),
+])
+def test_from_dict_value_level_validation(field, bad):
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(dict(make_body().to_dict(), **{field: bad}))
+    # same rules for direct construction
+    kwargs = make_body().to_dict()
+    kwargs.pop("v"), kwargs.pop("kind")
+    kwargs[field] = bad
+    with pytest.raises(ProtocolError):
+        ChallengeBody(**kwargs)
+
+
+def test_value_level_validation_accepts_real_values():
+    for tier in (0, 1, 2, 3):
+        make_body(effective_risk_tier=tier)
+    make_body(step_id="step-0")
+    make_body(step_id="STEP0000000000000001", mission_id="mis_ABC1234567")
+    make_body(mission_id="x" * 256)
+
+
+def test_body_is_deeply_immutable_and_digest_is_stable():
+    step = {"action": "run_python", "args": {"code": "x", "n": [1, 2]}, "write_paths": ["a"]}
+    dispatch = ap.build_dispatch("/usr/bin/codex")
+    reasons = ["tier 3 requires human approval"]
+    body = make_body(step=step, dispatch=dispatch, reasons=reasons)
+    before_bytes, before = body.canonical_bytes(), body.digest()
+    # the caller's own objects, mutated after construction, change nothing
+    step["args"]["code"] = "evil"
+    step["args"]["n"].append(3)
+    step["write_paths"].append("b")
+    dispatch["executable"] = "/tmp/evil"
+    reasons.append("extra")
+    assert body.canonical_bytes() == before_bytes and body.digest() == before
+    # the body's own containers are read-only
+    with pytest.raises(TypeError):
+        body.step["action"] = "x"
+    with pytest.raises(TypeError):
+        body.step["args"]["code"] = "x"
+    with pytest.raises(TypeError):
+        body.dispatch["executable"] = "x"
+    assert isinstance(body.step["args"]["n"], tuple) and isinstance(body.step["write_paths"], tuple)
+    assert isinstance(body.reasons, tuple)
+    with pytest.raises(Exception):
+        body.gate = "G5"  # frozen dataclass
+    # to_dict hands out fresh copies: mutating them does not touch the body
+    out = body.to_dict()
+    out["step"]["args"]["code"] = "evil"
+    out["reasons"].append("x")
+    assert body.digest() == before
+    # from_dict copies too
+    raw = body.to_dict()
+    parsed = ChallengeBody.from_dict(raw)
+    raw["step"]["action"] = "other"
+    assert parsed.digest() == before
+    assert parsed == body
+
+
+def test_nesting_depth_limit():
+    def nest(k):
+        obj = 0
+        for _ in range(k):
+            obj = [obj]
+        return obj
+
+    canonical_json(nest(32))  # at the limit
+    with pytest.raises(ProtocolError, match="nesting"):
+        canonical_json(nest(33))
+    d = {"a": 0}
+    for _ in range(40):
+        d = {"a": d}
+    with pytest.raises(ProtocolError, match="nesting"):
+        canonical_json(d)
+    # a too-deep step is refused at body validation as well
+    with pytest.raises(ProtocolError, match="nesting"):
+        make_body(step={"action": "x", "args": nest(40)})
+    # and a hostile deep payload on the parse side fails closed
+    with pytest.raises(ProtocolError):
+        parse_strict(b"[" * 200000 + b"]" * 200000)

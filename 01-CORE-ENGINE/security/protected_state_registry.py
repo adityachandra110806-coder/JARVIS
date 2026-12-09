@@ -138,12 +138,12 @@ SOURCE_ARTIFACTS: Sequence[SourceArtifact] = (
                     "GATE 3 calls ScopeGuard.check_path() from this module."),
     SourceArtifact("pytest.ini", Classification.PROTECTED,
                     "silencing tests is a governance change"),
+    SourceArtifact("configs/objectives.json", Classification.PROTECTED,
+                    "A1's objective-eligibility authority source"),
     SourceArtifact("security/approval_protocol.py", Classification.PROTECTED,
                     "F-102 S1: canonical Tier-3 approval challenge body, digests "
                     "and broker framing; trust-path code that binds a human "
                     "approval to the exact step, reasons and dispatch config"),
-    SourceArtifact("configs/objectives.json", Classification.PROTECTED,
-                    "A1's objective-eligibility authority source"),
 )
 
 # tools/registry.py is deliberately NOT in SOURCE_ARTIFACTS: it is the stale
