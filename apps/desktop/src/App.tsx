@@ -108,7 +108,8 @@ function ApprovalPopup({ a, onDone }: { a: Approval; onDone: () => void }) {
   return (
     <Modal title={`Tier ${a.tier ?? "?"} approval requested`} onClose={() => {}}>
       <p><b>{a.action ?? a.id ?? a.challenge_id}</b>{a.reason ? ` - ${a.reason}` : ""}{a.mission_id ? ` (mission ${a.mission_id})` : ""}</p>
-      {msg && <p className="err">{msg}{msg.includes("broker") ? " (this host has no approval broker, so approval cannot be given here)" : ""}</p>}
+      <p>Approving or denying from this window is not supported yet (F-102 pending). Until then this step stays denied.</p>
+      {msg && <p className="err">Nothing was recorded: {msg}{msg.includes("broker required") ? " (this host has no approval broker)" : ""}</p>}
       <button onClick={() => decide("approve")}>Approve</button>{" "}
       <button onClick={() => decide("deny")}>Deny</button>
     </Modal>

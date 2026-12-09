@@ -8,7 +8,10 @@ Status: fast-build stage. Web part built; Tauri part written but NOT compiled (R
 - Tauri v2 capabilities/permissions file not added (custom commands registered via `invoke_handler` need none by default, but check on first build).
 - The UI was not tested against the real API server (parallel builder); only mock mode.
 - The SSE event payload shape is assumed: `{type, data: {mission_id, step_id, gate, result, reason}}` for `gate.*` events. Align with the server.
-- `GET /api/missions` and `/api/approvals` are assumed to return bare arrays.
+- `GET /api/missions` and `/api/approvals` return wrapped objects (`{missions: [...]}`, `{approvals: [...], broker}`); `api.ts` unwraps them.
+- Approve/Deny do nothing yet: the server answers 409 (no broker) or 501 (F-102 pending) and the pop-up shows that. No decision is recorded from the UI.
+- `read_token` (main.rs) was narrowed to files named `api_token` with token-shaped content; like the rest of `src-tauri/`, that change has not been compiled.
+- The installer build needs the icon, Rust and `node_modules`, and does not bundle the Python backend (see `deploy/installer/README.md`).
 
 ## Windows installer
 - Targets: NSIS and MSI (`bundle.targets`).

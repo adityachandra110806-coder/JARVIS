@@ -15,7 +15,9 @@ Add `?mock=1` to the URL to run against a built-in mock (no backend, no real saf
 
 Every API request sends `X-Jarvis-Token`. Set a token file path in Settings (read by the Tauri `read_token` command) or, in a browser during development only, paste the token (kept in localStorage).
 
-Approvals return 409 "broker required" on hosts without the F-102 broker; the UI shows that message.
+Approve/Deny are not functional yet (F-102 pending). The server never accepts a decision: it answers 409 "broker required" on hosts without the approval broker and 501 "approval decisions not supported yet" on hosts with one. The pop-up shows that message; Tier-3 steps stay denied.
+
+The token file path must point at a file named `api_token` (the file the API writes in its data folder); the `read_token` command refuses anything else.
 
 ## Desktop build
 
