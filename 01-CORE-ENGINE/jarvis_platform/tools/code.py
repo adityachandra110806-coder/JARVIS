@@ -1,0 +1,72 @@
+﻿"""code: write / run / read-error / fix loop in a sandbox temp dir (not a security sandbox)."""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import tempfile
+from typing import Callable, Optional
+
+from ._common import ToolError, need, run_cmd
+
+_fixer: Optional[Callable] = None  # fixer(source, error_text) -> new source
+_runner = None  # injectable subprocess.run
+MAX_ITERS = 5
+
+
+def configure(fixer: Optional[Callable] = None, runner=None) -> None:
+    global _fixer, _runner
+    _fixer, _runner = fixer, runner
+
+
+def _exec(src: str, timeout: float) -> dict:
+    d = tempfile.mkdtemp(prefix="jarvis_code_")
+    try:
+        p = os.path.join(d, "main.py")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(src)
+        return run_cmd([sys.executable, "-I", p], cwd=d, timeout=timeout, runner=_runner)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _timeout(params: dict) -> float:
+    t = params.get("timeout", 10)
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= 60:
+        raise ToolError("timeout must be in (0, 60]")
+    return float(t)
+
+
+def write(params: dict) -> dict:
+    src = need(params, "source")
+    compile(src, "<code_write>", "exec")  # syntax check only, never executes
+    return {"ok": True, "bytes": len(src)}
+
+
+def run(params: dict) -> dict:
+    return _exec(need(params, "source"), _timeout(params))
+
+
+def loop(params: dict) -> dict:
+    src, t = need(params, "source"), _timeout(params)
+    iters = min(int(params.get("max_iterations", 3)), MAX_ITERS)
+    history = []
+    for i in range(1, iters + 1):
+        r = _exec(src, t)
+        history.append({"iteration": i, "returncode": r["returncode"], "stderr": r["stderr"][-500:]})
+        if r["ok"]:
+            return {"ok": True, "source": src, "result": r, "history": history}
+        if _fixer is None or i == iters:
+            break
+        src = _fixer(src, r["stderr"])
+    return {"ok": False, "source": src, "history": history}
+
+
+TOOLS = [
+    {"action": "code_write", "tier": 1, "scopes": ["code.check"], "run": write,
+     "description": "Syntax-check source without running it."},
+    {"action": "code_run", "tier": 3, "scopes": ["proc.spawn"], "run": run,
+     "description": "Run Python source in a temp dir (timeout). Not a sandbox."},
+    {"action": "code_fix_loop", "tier": 3, "scopes": ["proc.spawn"], "run": loop,
+     "description": "Run, read the error, fix, retry (bounded)."},
+]
