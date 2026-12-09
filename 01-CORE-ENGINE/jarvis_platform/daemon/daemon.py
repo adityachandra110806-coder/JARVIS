@@ -205,7 +205,7 @@ class JarvisDaemon:
             mid = self.engine.create(item.goal)
             self.queue.set_mission(item.id, mid)
             rec = self.engine.run(mid)
-            ok = getattr(rec.state, "value", str(rec.state)) == "DONE"
+            ok = str(getattr(rec.state, "value", rec.state)).upper() == "DONE"
             reason = getattr(rec, "reason", "")
         except SystemHalted:
             ok, reason = False, "halted by kill switch"

@@ -246,7 +246,8 @@ class _Handler(BaseHTTPRequestHandler):
             lvl = "OBSERVE"
         return {"daemon": snap.get("phase", "unknown"), "halted": self._halted() or bool(snap.get("halted")),
                 "autonomy": lvl, "current_mission": snap.get("current_mission"),
-                "queue": {"counts": snap.get("queue_counts", {}), "head": snap.get("queue_head", [])},
+                "queue": {"counts": (snap.get("queue") or {}).get("counts", {}),
+                          "head": (snap.get("queue") or {}).get("head", [])},
                 "notices": snap.get("notices", [])}
 
     def _missions(self) -> list:

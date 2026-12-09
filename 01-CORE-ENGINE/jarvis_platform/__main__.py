@@ -58,7 +58,7 @@ def build_daemon(dispatcher: Optional[Callable] = None, strict_preflight: bool =
     reflection = ReflectionEngine(os.path.join(data, "platform_reflection.db"))
     world = WorldModel()
     engine = MissionEngine(rt=rt, planner=_PlannerAdapter(get_provider()),
-                           runner_factory=lambda mid: MissionRunner(rt, mid, disp, ledger=led),
+                           runner_factory=lambda mid: MissionRunner(rt, mid, disp, ledger=IdempotencyLedger(ledger_path(rt))),
                            store=MissionStore(os.path.join(data, "platform_missions.db")), bus=bus,
                            reflection=reflection)
     from jarvis_platform.tools.batch2 import scheduling
