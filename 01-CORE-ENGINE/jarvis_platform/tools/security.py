@@ -10,6 +10,7 @@ so traversal and symlinks resolving outside every root are refused.
 from __future__ import annotations
 
 import os
+import re
 from typing import List, Optional
 
 from security import path_containment as pc
@@ -17,6 +18,7 @@ from security import path_containment as pc
 from ._common import ToolError, need
 
 _ROOTS: Optional[List[str]] = None
+_SCAN_SUFFIXES = (".py", ".env", ".yaml", ".yml", ".json", ".md", ".txt", ".toml", ".ini", ".cfg", ".sh")
 
 
 def configure(authorized_roots: Optional[List[str]] = None) -> None:
@@ -53,10 +55,57 @@ def run(params: dict) -> dict:
                 p = pc.resolve(os.path.join(cur, n))
                 if not any(pc.is_within(p, r) for r in roots):
                     raise ToolError("target tree contains an entry resolving outside the authorized roots: refused")
-    from capabilities.security_assistant import scan_for_hardcoded_secrets
-    found = scan_for_hardcoded_secrets(target)
-    return {"ok": True, "count": len(found),
-            "findings": [{"path": f.path, "line": f.line, "kind": f.kind} for f in found[:200]]}
+    found = scan(target)
+    return {"ok": True, "count": len(found), "findings": found[:200]}
+
+
+# Extra patterns on top of capabilities.security_assistant's (that module is reused, not edited):
+#  * its generic pattern needs a word boundary before `token`/`secret`/..., so `GITHUB_TOKEN="..."`
+#    or `DB_PASSWORD = '...'` (keyword after an underscore) was missed;
+#  * well-known token shapes are reported wherever they appear.
+_EXTRA_PATTERNS = [
+    ("generic_assigned_secret", re.compile(
+        r"(?i)[A-Za-z0-9_\-]*(?:api[_-]?key|secret|password|passwd|token)[A-Za-z0-9_\-]*['\"]?\s*[:=]\s*"
+        r"['\"][^'\"\s]{12,}['\"]")),
+    ("github_token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")),
+]
+_MAX_FILE_BYTES = 5 * 1024 * 1024
+
+
+def _scan_file(full: str, shown: str, patterns, out: list) -> None:
+    try:
+        if os.path.getsize(full) > _MAX_FILE_BYTES:
+            return
+        with open(full, "r", encoding="utf-8", errors="ignore") as f:
+            for lineno, line in enumerate(f, start=1):
+                kinds = []
+                for kind, pattern in patterns:
+                    if kind not in kinds and pattern.search(line):
+                        kinds.append(kind)
+                out.extend({"path": shown, "line": lineno, "kind": k} for k in kinds)
+    except OSError:
+        return
+
+
+def scan(target: str) -> list:
+    """Secret findings ({path, line, kind}; excerpts withheld) for a directory tree OR a single file.
+    A single file is scanned whatever its extension (os.walk on a file yields nothing, which used to
+    report a secret-bearing file as clean)."""
+    from capabilities import security_assistant as sa
+    patterns = list(sa._SECRET_PATTERNS) + _EXTRA_PATTERNS
+    out: list = []
+    if os.path.isfile(target):
+        _scan_file(target, os.path.basename(target), patterns, out)
+        return out
+    for dirpath, dirnames, filenames in os.walk(target):
+        dirnames[:] = [d for d in dirnames
+                       if not d.startswith(sa._SKIP_DIR_PREFIXES) and d not in sa._SKIP_DIR_NAMES
+                       and not d.startswith(".pytest_tmp")]
+        for name in sorted(filenames):
+            if name.endswith(_SCAN_SUFFIXES):
+                full = os.path.join(dirpath, name)
+                _scan_file(full, os.path.relpath(full, target), patterns, out)
+    return out
 
 
 TOOLS = [{"action": "security_scan", "tier": 1, "scopes": ["fs.read", "security.scan"], "run": run,

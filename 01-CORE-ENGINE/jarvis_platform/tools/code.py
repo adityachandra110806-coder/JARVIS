@@ -61,7 +61,10 @@ def run(params: dict) -> dict:
 
 def loop(params: dict) -> dict:
     src, t = need(params, "source"), _timeout(params)
-    iters = min(int(params.get("max_iterations", 3)), MAX_ITERS)
+    iters = params.get("max_iterations", 3)
+    if isinstance(iters, bool) or not isinstance(iters, int) or iters < 1:
+        raise ToolError("max_iterations must be an integer >= 1")
+    iters = min(iters, MAX_ITERS)
     history = []
     for i in range(1, iters + 1):
         r = _exec(src, t)

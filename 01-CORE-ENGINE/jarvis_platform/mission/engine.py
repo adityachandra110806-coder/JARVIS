@@ -30,6 +30,16 @@ class MissionError(RuntimeError):
     pass
 
 
+# MissionRunner._ask_approval's wording when no approver is injected (pinned by a platform test).
+NO_APPROVER_MARK = "no approver configured"
+AWAITING_APPROVAL = "awaiting approval: no approver configured (F-102 pending)"
+
+
+def _is_non_retriable(error: Any) -> bool:
+    from jarvis_platform.tools.outcome import is_non_retriable
+    return is_non_retriable(error)
+
+
 class MissionState(str, Enum):
     CREATED = "created"
     PLANNED = "planned"
@@ -225,7 +235,10 @@ class MissionEngine:
             plan = self.planner.plan(rec.goal, dict(context or {}))
             validate_plan_graph(self._steps_of(plan))
         except Exception as exc:
-            return self._move(mid, MissionState.FAILED, reason=f"planning failed: {type(exc).__name__}")
+            why = f"planning failed: {type(exc).__name__}"
+            if type(exc).__name__ in ("PlanRefused", "PlanRejected"):   # validator text, bounded
+                why += f": {str(exc)[:200]}"
+            return self._move(mid, MissionState.FAILED, reason=why)
         self._ledger(f"{mid}:plan", {"mission_id": mid, "plan": plan})
         return self._move(mid, MissionState.PLANNED, plan=plan)
 
@@ -247,6 +260,7 @@ class MissionEngine:
         rec = self._move(mid, MissionState.RUNNING)
         runner = self.runner_factory(mid)
         steps = list(self._steps_of(rec.plan))
+        base_context = dict(context or {})   # the original goal context is kept for every revision
         retries, revision = rec.retries, 0
         index = 0
         while True:
@@ -274,14 +288,25 @@ class MissionEngine:
             if outcome.status in (StepStatus.DISPATCHED, StepStatus.SKIPPED):
                 index = next_index(step, index, outcome, len(steps))
                 continue
+            refusal = self._safety_refusal(outcome)
+            if refusal:
+                # The dispatcher / tool REFUSED the step (unknown action, tier below the tool floor,
+                # scope, containment ...). That is a safety refusal like a gate's: final, recorded,
+                # never re-planned around and never re-run.
+                self.objections.record(
+                    mid, rec.correlation_id, ObjectionCategory.AUTHORITY_VIOLATION,
+                    f"step {index} refused at dispatch: {refusal}")
+                return self._finish(mid, MissionState.FAILED,
+                                    f"step {index} refused (not retried): {refusal}"[:500])
             if outcome.status is StepStatus.FAILED and retries < self.max_retries:
                 retries += 1
                 revision += 1
                 self._move(mid, MissionState.REVISING, retries=retries, reason=outcome.reason)
                 try:
                     new_plan = self.planner.plan(rec.goal, {
+                        **base_context,
                         "revision": retries, "failed_step": step, "failed_index": index,
-                        "failure_reason": outcome.reason})
+                        "failure_reason": self._failure_text(outcome)})
                     new_steps = self._steps_of(new_plan)
                     validate_plan_graph(new_steps)
                 except Exception as exc:
@@ -302,8 +327,30 @@ class MissionEngine:
                 self.objections.record(
                     mid, rec.correlation_id, ObjectionCategory.AUTHORITY_VIOLATION,
                     f"step {index} {outcome.status.value}: {outcome.reason}")
+            if outcome.status is StepStatus.DENIED and NO_APPROVER_MARK in (outcome.reason or ""):
+                # Still fail-closed (nothing ran, nothing is auto-approved); say WHY in plain words
+                # instead of a generic failure: nobody can approve yet.
+                return self._finish(mid, MissionState.FAILED,
+                                    f"{AWAITING_APPROVAL}; step {index} was not run "
+                                    f"({outcome.status.value}: {outcome.reason})"[:500])
             return self._finish(mid, MissionState.FAILED,
-                                f"step {index} {outcome.status.value}: {outcome.reason}")
+                                f"step {index} {outcome.status.value}: {self._failure_text(outcome)}")
+
+    @staticmethod
+    def _safety_refusal(outcome: Any) -> str:
+        """The refusal text when a FAILED outcome is a dispatcher/tool safety refusal, else ''."""
+        if outcome.status is not StepStatus.FAILED:
+            return ""
+        err = getattr(outcome, "error", None)
+        return err if _is_non_retriable(err) else ""
+
+    @staticmethod
+    def _failure_text(outcome: Any) -> str:
+        """Reason plus the (bounded) dispatch error MissionRunner recorded, when there is one."""
+        err = getattr(outcome, "error", None)
+        if outcome.status is StepStatus.FAILED and isinstance(err, str) and err:
+            return f"{outcome.reason}: {err}"[:400]
+        return outcome.reason
 
     def _reflect(self, mid: str, step: Dict[str, Any], outcome: Any) -> None:
         """Feed a step outcome to the ReflectionEngine. Only a step-declared strategy that is in
