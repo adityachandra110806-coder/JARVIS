@@ -165,8 +165,18 @@ class JarvisDaemon:
             self.state.preflight_blockers = ["audit log not writable"]
             self.state.set_phase("refused")
             raise DaemonRefused("audit log not writable: lifecycle event could not be recorded")
+        self._audit_objection_log_off()
         self._authorized = True
         self.state.set_phase("api-only")
+
+    def _audit_objection_log_off(self) -> bool:
+        """Owner decision 6 (2026-12-10): an objection log that is off must be visible, never silent.
+        Called by every path that lets missions run (start() and the standalone API's
+        authorize_missions()). Records only; never blocks. True when a row was written."""
+        ol = str(getattr(self.state, "objection_log", "unknown"))
+        if ol.startswith("OFF"):
+            return self._audit("objection_log_off", "info", ol)
+        return False
 
     def mission_refusal(self) -> Optional[str]:
         """None when missions may run in this process; otherwise the reason they may not.
@@ -189,11 +199,8 @@ class JarvisDaemon:
             self.state.set_phase("refused")
             self._snapshot_out()
             raise DaemonRefused("audit log not writable: daemon start could not be recorded")
-        ol = str(getattr(self.state, "objection_log", "unknown"))
-        if ol.startswith("OFF"):
-            # owner decision 6 (2026-12-10): an objection log that is off must be visible, never silent
-            self._audit("objection_log_off", "info", ol)
-        n = self.queue.interrupt_running("daemon restarted while running; not re-run without operator")
+        self._audit_objection_log_off()
+        n =self.queue.interrupt_running("daemon restarted while running; not re-run without operator")
         if n:
             self._audit("recovered", "info", f"{n} item(s) left RUNNING marked INTERRUPTED; not re-run")
         if self.identity is not None:
