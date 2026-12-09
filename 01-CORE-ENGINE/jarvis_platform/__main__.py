@@ -103,7 +103,10 @@ def main(argv=None) -> int:
             print(f"failed: {type(exc).__name__}: {exc}")
             return 1
         return 0
-    print("usage: python -m jarvis_platform daemon|status|once [--no-strict]")
+    if cmd == "api":
+        from jarvis_platform.api.server import run_from_env
+        return run_from_env(argv[1:])
+    print("usage: python -m jarvis_platform daemon|status|once|api [--no-strict]")
     return 64
 
 
