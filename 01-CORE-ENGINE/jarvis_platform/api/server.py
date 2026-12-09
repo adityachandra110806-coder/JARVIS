@@ -436,9 +436,19 @@ def build_api_context(d: Any, extra_origins: tuple = ()) -> ApiContext:
                       static_dir=static if os.path.isdir(static) else None)
 
 
+class LanBindRefused(RuntimeError):
+    """LAN (Wi-Fi) access was requested but HTTPS is not available."""
+
+
 def _bind() -> tuple:
-    lan = os.environ.get("JARVIS_API_BIND_LAN", "0") == "1"
-    return ("0.0.0.0" if lan else DEFAULT_HOST), int(os.environ.get("JARVIS_API_PORT", DEFAULT_PORT))
+    # Owner decision 2026-12-10: phone/LAN access stays OFF until the API serves HTTPS.
+    # This server speaks plain HTTP only, so a LAN bind would send the token unencrypted:
+    # refuse it outright instead of binding 0.0.0.0.
+    if os.environ.get("JARVIS_API_BIND_LAN", "0") not in ("", "0"):
+        raise LanBindRefused(
+            "JARVIS_API_BIND_LAN is refused: the API has no HTTPS yet, so LAN access would "
+            "send the token unencrypted (owner decision 2026-12-10). Unset it to bind 127.0.0.1.")
+    return DEFAULT_HOST, int(os.environ.get("JARVIS_API_PORT", DEFAULT_PORT))
 
 
 def start_api_in_daemon(d: Any, host: Optional[str] = None, port: Optional[int] = None) -> ApiServer:
