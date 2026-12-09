@@ -15,7 +15,11 @@ New files only, under `jarvis_platform/{mission,executive,agents,reflection}` an
 - **mission/objection_hook.py**: writes to `core.objection.ObjectionLog`; never raises, never blocks the operator.
 
 ## Gaps
-- The runner/dispatcher actually used in production is not wired (needs the verify stage); a real MissionRunner is only
-  tested with a counting dispatcher on temp DBs. Executive `Decision` classifier/answerer are injected (no LLM wired).
+- Production wiring (audit fix 2026-12-10): `build_daemon` wires the real ToolDispatcher (behind `CheckedDispatcher`), the
+  planner adapter with the tool catalog, and a real `core.objection.ObjectionLog` under `<JARVIS_DATA>/objections`.
+  No approver is wired (F-102 pending): tier-3 steps fail closed with reason "awaiting approval: no approver configured
+  (F-102 pending)". Dispatcher/tool refusals (`ToolRefused`, `ToolSafetyRefused`, `ToolError`) are final: never re-planned.
+  Executive `Decision` classifier/answerer are injected (no LLM wired). The SWE/Research agents still name actions that
+  are not production tools.
 - No live Postgres memory test; reflection is not yet fed automatically from the engine (caller records outcomes).
 - Revised plans re-use step ids only via a `revN-i` default; planner output with colliding ids is not deduplicated.
