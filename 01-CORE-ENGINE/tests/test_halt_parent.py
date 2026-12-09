@@ -259,6 +259,20 @@ def test_report_parent_stat_error_not_enforced(tmp_path, monkeypatch):
     assert rep["verdict"].startswith("ADVISORY ONLY")
 
 
+def test_report_parent_not_a_directory_not_enforced(tmp_path, monkeypatch):
+    # F-146 review A, N1: the parent exists (stat succeeds) but is a regular
+    # file. os.access is patched False so only the S_ISDIR check can stop
+    # a false "ENFORCED" (kills mutation RA1).
+    parent = str(tmp_path / "notadir")
+    halt = os.path.join(parent, "HALT")
+    ks = _ks(tmp_path, halt)
+    _patch_stat(monkeypatch, {parent: _stat_result(stat.S_IFREG | 0o644)})
+    _patch_access(monkeypatch, lambda path, mode: False)
+    rep = ks.enforcement_report()
+    assert rep["os_enforced"] is False
+    assert rep["halt_dir_exists"] is False
+    assert rep["verdict"].startswith("ADVISORY ONLY")
+
 def test_report_enforced_only_for_existing_unwritable_dir(tmp_path, monkeypatch):
     halt_dir = tmp_path / "etcjarvis"
     halt_dir.mkdir()
