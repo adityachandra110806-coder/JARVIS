@@ -1,4 +1,8 @@
-"""app_builder: describe -> scaffold web app -> test -> run locally (stdlib http.server app)."""
+"""app_builder: describe -> scaffold web app -> test -> run locally (stdlib http.server app).
+
+All three tools are confined to the ONE configured workspace root (`_common.workspace_root`): a
+step-supplied `workspace` may only name a directory inside it, the app dir must resolve inside it,
+and app_test / app_run refuse an app tree containing a symlink that resolves outside it."""
 from __future__ import annotations
 
 import os
@@ -7,7 +11,7 @@ import sys
 
 import shutil
 
-from ._common import ToolError, confine, isolated_env, need, run_cmd, scratch_dir, workspace
+from ._common import ToolError, check_tree, confine, isolated_env, need, run_cmd, scratch_dir, workspace
 
 _runner = None
 _NAME = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
@@ -46,6 +50,7 @@ def scaffold(params: dict) -> dict:
     desc = need(params, "description")
     d = _dir(params)
     os.makedirs(d, exist_ok=True)
+    check_tree(d, "app dir")   # a pre-planted app.py symlink must not redirect the write
     with open(os.path.join(d, "app.py"), "w", encoding="utf-8") as f:
         f.write(_APP.format(title=params["name"], desc=desc[:500]))
     with open(os.path.join(d, "test_app.py"), "w", encoding="utf-8") as f:
@@ -60,6 +65,7 @@ def test(params: dict) -> dict:
     d = _dir(params)
     if not os.path.isdir(d):
         raise ToolError("app dir missing (scaffold first)")
+    check_tree(d, "app dir")
     scratch = scratch_dir("jarvis_apptest_")
     try:
         work = os.path.join(scratch, "app")
@@ -74,6 +80,9 @@ def serve(params: dict) -> dict:
     """Start the app on 127.0.0.1 only; returns pid. Caller stops it."""
     import subprocess
     d = _dir(params)
+    if not os.path.isdir(d):
+        raise ToolError("app dir missing (scaffold first)")
+    check_tree(d, "app dir")
     port = params.get("port", 8080)
     if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
         raise ToolError("port must be 1024-65535")

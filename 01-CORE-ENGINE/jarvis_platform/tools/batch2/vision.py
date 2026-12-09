@@ -1,4 +1,4 @@
-﻿"""Vision: Claude vision API (anthropic, lazy) + webcam capture (opencv, lazy)."""
+"""Vision: Claude vision API (anthropic, lazy) + webcam capture (opencv, lazy)."""
 from __future__ import annotations
 
 import base64
@@ -7,6 +7,7 @@ import os
 from typing import Any, Callable, List, Optional
 
 from ._common import fail, ok, safe, tool
+from jarvis_platform.tools._common import contained, workspace
 from jarvis_platform.infra.secrets import get_secret
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
@@ -112,14 +113,20 @@ def _vis() -> Vision:
     return _V or Vision()
 
 
+def _media_path(p: dict) -> str:
+    """The step's `path` must resolve inside the ONE configured workspace root (owner decision
+    2026-12-09): no reading arbitrary files and sending them to a remote vision API."""
+    return contained(workspace(p), str(p.get("path", "")), "path")
+
+
 @safe
 def _img(p: dict) -> dict:
-    return ok(text=_vis().describe_image(str(p["path"]), str(p.get("question", "Describe this image."))))
+    return ok(text=_vis().describe_image(_media_path(p), str(p.get("question", "Describe this image."))))
 
 
 @safe
 def _vid(p: dict) -> dict:
-    return ok(text=_vis().describe_video(str(p["path"]), str(p.get("question", "Describe what happens.")),
+    return ok(text=_vis().describe_video(_media_path(p), str(p.get("question", "Describe what happens.")),
                                          int(p.get("frames", 4))))
 
 

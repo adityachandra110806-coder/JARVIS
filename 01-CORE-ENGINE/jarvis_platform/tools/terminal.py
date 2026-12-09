@@ -1,9 +1,12 @@
 ﻿"""terminal: allowlisted commands only. No shell. Higher-risk commands need higher-tier actions."""
 from __future__ import annotations
 
+import os
 from typing import Dict, List, Tuple
 
-from ._common import ToolError, need, run_cmd, workspace
+from security import path_containment as pc
+
+from ._common import ToolError, need, run_cmd, workspace, workspace_root
 
 _runner = None
 
@@ -28,6 +31,19 @@ def configure(runner=None) -> None:
     _runner = runner
 
 
+def _check_path_args(args: List[str], cwd: str) -> None:
+    """Best-effort: an argument (or `--opt=value` value) that resolves outside the workspace root is
+    refused, so `cat /etc/passwd` or `ls ../..` cannot read outside the confined folder. Arguments
+    are not parsed per program; a path hidden in a short-option cluster (`-o/x`) is not detected."""
+    root = workspace_root()
+    for a in args:
+        val = a.split("=", 1)[1] if a.startswith("--") and "=" in a else a
+        if not val or (val.startswith("-") and val is a):
+            continue
+        if not pc.is_within(pc.resolve(os.path.expanduser(val), cwd), root):
+            raise ToolError(f"argument resolves outside the workspace root: {a!r} refused")
+
+
 def _make(table):
     def run(params: dict) -> dict:
         argv = need(params, "argv", list)
@@ -41,7 +57,9 @@ def _make(table):
             raise ToolError(f"command not in allowlist for this tier: {prog} {first}".strip())
         if prog == "python" and first == "-m" and (len(argv) < 3 or argv[2] not in ("pytest", "pip")):
             raise ToolError("python -m only for pytest")
-        return run_cmd(argv, cwd=workspace(params), timeout=float(min(params.get("timeout", 30), 120)),
+        cwd = workspace(params)
+        _check_path_args(argv[1:], cwd)
+        return run_cmd(argv, cwd=cwd, timeout=float(min(params.get("timeout", 30), 120)),
                        runner=_runner)
     return run
 

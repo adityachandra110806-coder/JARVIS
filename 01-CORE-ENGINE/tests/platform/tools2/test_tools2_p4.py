@@ -90,8 +90,13 @@ def test_vision(tmp_path):
     assert vision.sample_indices(100, 4) == [0, 33, 66, 99]
     assert vision.sample_indices(0, 4) == []
     vision.configure(v)
-    assert vision.TOOLS[0]["run"]({"path": str(p)}) == {"ok": True, "text": "a cat"}
-    vision.configure(None)
+    from jarvis_platform.tools import _common   # P7: the tool's path must lie inside the workspace root
+    _common.configure_workspace_root(str(tmp_path))
+    try:
+        assert vision.TOOLS[0]["run"]({"path": str(p)}) == {"ok": True, "text": "a cat"}
+    finally:
+        _common.configure_workspace_root(None)
+        vision.configure(None)
 
 
 def test_vision_missing_key_is_clean_error(monkeypatch):

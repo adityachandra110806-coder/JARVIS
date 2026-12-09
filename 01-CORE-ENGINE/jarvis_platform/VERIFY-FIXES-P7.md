@@ -56,8 +56,8 @@ on Linux or against real services; the real-resource checks stay open (see end).
   `ProviderRoleLLM(provider)` adapts providers exposing raw `complete(system, user)` (Claude, Ollama gained it;
   Fake does not and is refused) to the build `RoleLLM`; output is still validated by `tier3/build/spec.py`.
   Not run against a real provider (no key / Ollama here).
-- `app_scaffold` / `app_test` / `app_run` / `deploy_local` still honour a step-supplied `workspace` argument
-  (only `app_write_files` was in scope). Worth a follow-up.
+- ~~`app_scaffold` / `app_test` / `app_run` / `deploy_local` still honour a step-supplied `workspace` argument~~
+  Fixed in item 7 below.
 
 ## Test evidence (Windows host)
 `python -m pytest -q tests/platform -p no:cacheprovider` : see the final report for counts. Skips: 3 symlink-creation
@@ -68,3 +68,36 @@ New tests: `test_api_contract_p7.py`, `test_build_tools_p7.py`, `test_wiring_p7.
 ## Still open (cannot be verified here)
 Linux run of the symlink/rlimit tests; real Claude/Ollama role output; live desktop UI against the in-daemon API;
 Tauri compile; broker-backed approvals.
+## 7. Containment for ALL path-taking tools (owner decision Aditya 2026-12-09) -- done, UNVERIFIED on Linux
+
+Decision: file/app tools are confined to ONE configured workspace folder; symlink and traversal attempts are refused.
+
+- One shared root + helper in `tools/_common.py`: `configure_workspace_root()` (else `JARVIS_WORKSPACE`, else a
+  temp default), `workspace_root()`, `contained(root, path)` (kernel `security.path_containment.resolve` +
+  `is_within`, imported not edited), `workspace(params)` (a step `workspace` may only name a dir INSIDE the root),
+  `confine()` (now path_containment-based and re-checked against the root), `check_tree()` (refuses a tree with any
+  entry resolving outside the root, used before copytree/scp/serve/scaffold writes). `tier3/build/tools.configure()`
+  now sets this same root, so `app_write_files` and every other tool share one root.
+- Tools fixed: `app_scaffold`, `app_test`, `app_run` (workspace + app dir contained, tree symlink check);
+  `deploy_local` (source AND `dest_dir` must lie inside the root -- previously dest was unconfined "by design");
+  `deploy_ssh` (source contained, tree check since scp follows links); `doc_pdf`/`doc_pptx`/`doc_xlsx`;
+  `terminal_read`/`exec`/`admin` (cwd contained; path-like argv arguments and `--opt=value` values resolving outside
+  the root refused); `vision.describe_image`/`describe_video` (`path` was unconfined -- any readable file could be sent
+  to the vision API); `security_scan` (coordinator add-on): authorized roots come from `security.configure()` or
+  `JARVIS_SECURITY_AUTHORIZED` ONLY; a step-supplied `authorized_roots` is refused (even a narrowing one); `path` must
+  resolve inside a configured root; a scanned tree containing an escaping link is refused.
+- Not path params (checked, unchanged): `whatsapp.probe(screenshot_path)` is not a registered tool; `CtoReport.scanner_output`
+  and the scheduling/sync DB paths are constructor config, not step params; tier3 agents only forward `workspace` /
+  `deploy_dest`, which the tools now enforce.
+- Tests: new `tests/platform/tools1/test_containment_all_p7.py` (27 tests, 25 ran + 2 skipped here: outside / traversal / symlink / in-root per tool,
+  plus security_scan step-roots refusal); new `tests/platform/tools1/conftest.py` pins the root to tmp_path; updated
+  `test_tools1_p4.py::test_security_authorized_only` (roots via configure) and `test_tools2_p4.py::test_vision` (root pinned).
+  Directory-escape cases use a symlink, or an NTFS junction where symlinks are not permitted, so they RAN on this Windows
+  host; the 2 file-symlink cases (planted `app.py`, leak file inside the app tree) SKIP here and must run on Linux.
+- `python -m pytest -q tests/platform -p no:cacheprovider --basetemp=D:\jarvis-work\build\p7fix2-tmp` (Windows):
+  323 passed, 12 skipped, 2 deselected.
+- Honest limits: terminal argv checking is best-effort (a path inside a short-option cluster like `-o/x`, or a program
+  that reads paths from config/stdin, is not detected; `git`/`pip` may still touch their own global config); containment
+  is a check-then-use (a race that swaps a directory for a link between the check and the write is not prevented --
+  OS ownership of the workspace remains the real boundary); `code_run`/`code_fix_loop` take source, not paths, and are
+  unchanged (best-effort isolation, item 3).

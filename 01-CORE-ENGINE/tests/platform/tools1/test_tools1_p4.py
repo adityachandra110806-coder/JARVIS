@@ -173,12 +173,17 @@ def test_memory_recall_fake():
 
 def test_security_authorized_only(tmp_path):
     (tmp_path / "a.py").write_text("x = 1\n")
-    assert security.run({"path": str(tmp_path), "authorized_roots": [str(tmp_path)]})["ok"]
+    # roots come from configuration only (step-supplied authorized_roots is refused, P7 containment)
+    security.configure([str(tmp_path)])
+    assert security.run({"path": str(tmp_path)})["ok"]
     with pytest.raises(ToolError):
-        security.run({"path": str(tmp_path), "authorized_roots": []})
+        security.run({"path": str(tmp_path), "authorized_roots": [str(tmp_path)]})
     other = tmp_path.parent
     with pytest.raises(ToolError):
-        security.run({"path": str(other), "authorized_roots": [str(tmp_path)]})
+        security.run({"path": str(other)})
+    security.configure([])
+    with pytest.raises(ToolError):
+        security.run({"path": str(tmp_path)})
 
 
 def test_app_builder(tmp_path):

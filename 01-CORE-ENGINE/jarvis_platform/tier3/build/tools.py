@@ -12,29 +12,24 @@ resolve outside the root (the app dir, an intermediate directory, or the target 
 from __future__ import annotations
 
 import os
-import tempfile
 from typing import List, Optional
 
 from security import path_containment as pc
+from jarvis_platform.tools import _common
 from jarvis_platform.tools._common import ToolError, need
 from jarvis_platform.tools.dispatcher import ToolDispatcher, discover_tools
 
 from .spec import BuildError, safe_path, MAX_FILE_BYTES, MAX_FILES, NAME_RE
 
 
-_ROOT: Optional[str] = None
-
-
 def configure(workspace_root: Optional[str] = None) -> None:
-    """Pin the workspace root (None = JARVIS_WORKSPACE env, else a temp default)."""
-    global _ROOT
-    _ROOT = workspace_root
+    """Pin the ONE workspace root shared by every file/app tool (None = JARVIS_WORKSPACE env,
+    else a temp default). Delegates to `tools._common.configure_workspace_root`."""
+    _common.configure_workspace_root(workspace_root)
 
 
 def workspace_root() -> str:
-    base = _ROOT or os.environ.get("JARVIS_WORKSPACE") or os.path.join(tempfile.gettempdir(), "jarvis_ws")
-    os.makedirs(base, exist_ok=True)
-    return pc.resolve(base)
+    return _common.workspace_root()
 
 
 def _contained(root: str, path: str, what: str) -> str:

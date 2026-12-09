@@ -21,19 +21,71 @@ def need(params: Any, key: str, typ: type = str):
     return v
 
 
-def workspace(params: Optional[dict] = None) -> str:
-    base = (params or {}).get("workspace") or os.environ.get("JARVIS_WORKSPACE") \
-        or os.path.join(tempfile.gettempdir(), "jarvis_ws")
+# ---- workspace containment (owner decision 2026-12-09) ----
+# Every file/app tool is confined to ONE configured workspace root: configure_workspace_root(),
+# else JARVIS_WORKSPACE, else a temp default. A step-supplied `workspace` (or any path param) may
+# only name a location INSIDE that root; it can never widen it. Containment uses the shared kernel
+# primitive `security.path_containment` (realpath + component-aware is_within), so `..` traversal,
+# absolute paths outside the root and symlinks resolving outside the root are all refused.
+_WS_ROOT: Optional[str] = None
+
+
+def configure_workspace_root(root: Optional[str] = None) -> None:
+    """Pin the single workspace root (None = JARVIS_WORKSPACE env, else a temp default)."""
+    global _WS_ROOT
+    _WS_ROOT = root
+
+
+def workspace_root() -> str:
+    from security import path_containment as pc
+    base = _WS_ROOT or os.environ.get("JARVIS_WORKSPACE") or os.path.join(tempfile.gettempdir(), "jarvis_ws")
     os.makedirs(base, exist_ok=True)
-    return os.path.realpath(base)
+    return pc.resolve(base)
+
+
+def contained(root: str, path: str, what: str = "path") -> str:
+    """Resolve `path` (relative paths join onto `root`) and refuse anything outside `root`."""
+    from security import path_containment as pc
+    if not isinstance(path, str) or not path.strip() or "\x00" in path:
+        raise ToolError(f"{what} must be a non-empty string")
+    root = pc.resolve(root)
+    full = pc.resolve(path, root)
+    if not pc.is_within(full, root):
+        raise ToolError(f"{what} escapes the workspace root: {path!r} refused")
+    return full
+
+
+def workspace(params: Optional[dict] = None) -> str:
+    """The configured workspace root, or a step-named directory INSIDE it (never outside)."""
+    root = workspace_root()
+    req = (params or {}).get("workspace")
+    if req in (None, ""):
+        return root
+    full = contained(root, req, "workspace")
+    os.makedirs(full, exist_ok=True)
+    return contained(root, full, "workspace")   # re-check after creation
+
+
+def check_tree(d: str, what: str = "dir") -> None:
+    """Refuse a directory tree containing any entry (file, dir or symlink) that resolves outside the
+    configured workspace root -- used before copying/serving a tree, since copytree follows links."""
+    from security import path_containment as pc
+    root = workspace_root()
+    for cur, dirs, files in os.walk(d):
+        for n in dirs + files:
+            p = os.path.join(cur, n)
+            if not pc.is_within(pc.resolve(p), root):
+                raise ToolError(f"{what} contains an entry resolving outside the workspace root: "
+                                f"{os.path.relpath(p, d)!r} refused")
 
 
 def confine(root: str, path: str) -> str:
-    """Resolve path under root; refuse escape (component-aware)."""
-    root = os.path.realpath(root)
-    full = os.path.realpath(os.path.join(root, path))
-    if os.path.commonpath([root, full]) != root:
-        raise ToolError(f"path escapes workspace: {path!r}")
+    """Resolve path under root; refuse escape (component-aware, symlink-aware). Kept for callers;
+    additionally re-checks that the result lies inside the configured workspace root."""
+    full = contained(root, path, "path")
+    from security import path_containment as pc
+    if not pc.is_within(full, workspace_root()):
+        raise ToolError(f"path escapes the workspace root: {path!r} refused")
     return full
 
 
