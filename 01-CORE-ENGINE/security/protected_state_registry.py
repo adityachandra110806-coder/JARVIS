@@ -44,6 +44,7 @@ from typing import Callable, List, Optional, Sequence, Set, Tuple
 
 from core.mission_runner import LEDGER_FILENAME, RECOVERY_GUARD_FILENAME
 from core.persistent_recovery_authorizer import RECOVERY_AUTHORIZER_STATE_FILENAME
+from core import safety_binding
 from infrastructure.persistent_guards import RECOVERY_CLAIM_STATE_FILENAME
 
 
@@ -91,6 +92,8 @@ SOURCE_ARTIFACTS: Sequence[SourceArtifact] = (
                     "AutonomyDial implementation"),
     SourceArtifact("core/safety.py", Classification.PROTECTED,
                     "KillSwitch implementation"),
+    SourceArtifact("core/safety_binding.py", Classification.PROTECTED,
+                   "CP-07/08 fixed-anchor and identity validation"),
     SourceArtifact("core/identity.py", Classification.PROTECTED,
                     "ID scheme is a Fixed contract"),
     SourceArtifact("core/audit_log.py", Classification.PROTECTED,
@@ -235,6 +238,17 @@ def audit_checkpoint_paths(audit_db_path: str) -> List[str]:
     """
     checkpoint_path = f"{audit_db_path}.checkpoint"
     return [checkpoint_path, f"{checkpoint_path}.lock"]
+
+
+def safety_protected_paths(bound: Optional[safety_binding.SafetyBinding]) -> List[str]:
+    anchor = bound.manifest.parent if bound else safety_binding.ANCHOR
+    paths = [anchor / name for name in (
+        safety_binding.MANIFEST, "HALT", "RESTART_BLOCK", "INSTALLED",
+    )]
+    if bound:
+        paths.extend((bound.db, bound.witness))
+        paths.extend(f"{bound.db}{suffix}" for suffix in safety_binding.SIDECARS)
+    return [str(path) for path in paths]
 
 
 def resolve_runtime_protected_paths(data_dir: str) -> List[str]:

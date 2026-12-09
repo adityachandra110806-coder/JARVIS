@@ -1,0 +1,339 @@
+#!/usr/bin/python3 -I
+"""Draft CP-07/08 offline safety-state operations."""
+
+import hashlib
+import os
+import secrets
+import sqlite3
+import stat
+import sys
+import time
+import types
+from contextlib import closing
+from pathlib import Path
+
+
+def _load_installed_core():
+    app = Path("/srv/jarvis/app")
+    for path in (*reversed(app.parents), app, app / "core"):
+        info = path.lstat()
+        if info.st_uid != 0 or info.st_mode & 0o022 or not stat.S_ISDIR(info.st_mode):
+            raise RuntimeError(f"unprotected helper import directory: {path}")
+    # Load only the validated source. Isolated Python must never consume
+    # service-writable bytecode or an ambient PYTHONPATH as root.
+    package = types.ModuleType("core")
+    package.__path__ = []
+    sys.modules["core"] = package
+    for name in ("safety_binding", "safety"):
+        path = app / "core" / f"{name}.py"
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if (info.st_uid != 0 or info.st_mode & 0o022 or info.st_nlink != 1
+                    or not stat.S_ISREG(info.st_mode)):
+                raise RuntimeError(f"unprotected helper import source: {path}")
+            code = compile(handle.read(), str(path), "exec")
+        module = types.ModuleType(f"core.{name}")
+        sys.modules[module.__name__] = module
+        setattr(package, name, module)
+        exec(code, module.__dict__)
+
+
+if __name__ in ("__main__", "_cp0708_installed"):
+    _load_installed_core()
+
+from core import safety, safety_binding as binding
+
+
+def manifest_bytes(db, uid, gid):
+    """Offline prepublication only. Archive these exact bytes and the ID."""
+    return binding.canonical(dict(zip(binding.MANIFEST_FIELDS, (
+        1, secrets.token_hex(16), str(db), f"{db}.witness", str(binding.ANCHOR / "HALT"),
+        uid, gid, binding.SELF_BIND,
+    ))))
+
+
+def assert_flag(name, fields):
+    """Create or durably reassert a root flag. Never replace an existing flag."""
+    raw = binding.canonical(fields)
+    with binding.pin_directory(binding.ANCHOR) as directory:
+        try:
+            fd = directory.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            fd = directory.checked_open(name, uid=0, gid=0, mode=0o644)
+        else:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
+                handle.flush()
+                directory.set_policy(handle.fileno(), 0, 0, 0o644)
+                os.fsync(handle.fileno())
+            fd = directory.checked_open(name, uid=0, gid=0, mode=0o644)
+        try:
+            os.fsync(fd)
+            directory.sync()
+            if not binding.verified_flag(directory, name):
+                raise binding.BindingError(f"flag absent at read-back: {name}")
+        finally:
+            os.close(fd)
+
+
+def _digest(handle):
+    return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def inventory(current):
+    """Hash files through pinned paths and record object identity."""
+    entries = {}
+    with current.store() as directory:
+        for path in (current.db, *(Path(f"{current.db}{s}") for s in binding.SIDECARS),
+                     current.witness):
+            policy = {"uid": 0 if path == current.db else current.uid, "gid": current.gid,
+                      "mode": 0o640 if path == current.witness else 0o660}
+            try:
+                first = directory.stat(path.name)
+            except FileNotFoundError:
+                continue
+            with os.fdopen(directory.checked_open(path.name, **policy), "rb") as handle:
+                digest = _digest(handle)
+                last = directory.stat(path.name)
+                if (binding.identity(first), first.st_size, first.st_mtime_ns) != (
+                        binding.identity(last), last.st_size, last.st_mtime_ns):
+                    raise binding.BindingError("live inventory changed")
+                entries[path.name] = (last.st_size, last.st_uid, last.st_gid,
+                                      stat.S_IMODE(last.st_mode), *binding.identity(last), digest)
+    return entries
+
+
+def fold_backup(current, entries, backup, work):
+    """Archive the original set and replay the WAL on a distinct working copy."""
+    files = {f"{current.db.name}{suffix}" for suffix in ("", "-wal")}
+    with (current.store() as directory,
+          binding.pin_directory(backup, private=True) as archive,
+          binding.pin_directory(work, private=True) as working):
+        for name, entry in entries.items():
+            with os.fdopen(directory.open(name, os.O_RDONLY), "rb") as source:
+                if binding.identity(os.fstat(source.fileno())) != entry[4:6]:
+                    raise binding.BindingError("source replaced during backup")
+                for target in (archive, working) if name in files else (archive,):
+                    source.seek(0)
+                    fd = target.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL)
+                    with os.fdopen(fd, "w+b") as destination:
+                        while chunk := source.read(1024 * 1024):
+                            destination.write(chunk)
+                        destination.flush()
+                        os.fsync(destination.fileno())
+                        destination.seek(0)
+                        if _digest(destination) != entry[-1]:
+                            raise binding.BindingError("backup hash mismatch")
+        archive.sync()
+        working.sync()
+    folded = work / current.db.name
+    with closing(sqlite3.connect(f"{folded.as_uri()}?mode=rw", uri=True)) as connection:
+        if connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] != 0:
+            raise binding.BindingError("working-copy WAL fold busy")
+    wal = work / f"{current.db.name}-wal"
+    if wal.exists() and wal.stat().st_size:
+        raise binding.BindingError("working-copy WAL is still live")
+    return folded
+
+
+def _legacy_rows(connection):
+    expected = [
+        ("index", "sqlite_autoindex_safety_state_1", "safety_state", None),
+        ("table", "safety_state", "safety_state", safety.LEGACY_STATE_SCHEMA),
+    ]
+    if (connection.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+            or connection.execute("PRAGMA user_version").fetchall() != [(0,)]
+            or connection.execute(
+                "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name"
+            ).fetchall() != expected):
+        raise binding.BindingError("unexpected legacy schema or integrity")
+    rows = connection.execute(
+        "SELECT key,value,updated_at,updated_by FROM safety_state"
+    ).fetchall()
+    if len(rows) > 1 or any(
+            key != safety.KEY_KILL_SWITCH or value not in (safety.ARMED, safety.TRIPPED)
+            or type(timestamp) is not float or type(actor) is not str
+            for key, value, timestamp, actor in rows):
+        raise binding.BindingError("invalid legacy row")
+    return rows
+
+
+def classify(current, entries, folded=None, *, backup=None, custody_confirmed=False,
+             prior_install=True):
+    """Classify from offline evidence. The default for absent evidence is X."""
+    db, witness = current.db.name, current.witness.name
+    if not entries:
+        if custody_confirmed is not True or prior_install is not False:
+            return "X", None
+        try:
+            with current.anchor() as directory:
+                if binding.verified_flag(directory, "INSTALLED"):
+                    return "X", None
+            if inventory(current):
+                return "X", None
+        except (OSError, binding.BindingError):
+            return "X", None
+        return "N", None
+    if (db not in entries or f"{db}-journal" in entries
+            or (f"{db}-shm" in entries and f"{db}-wal" not in entries)
+            or any(entries[name][4] != entries[db][4] for name in entries)
+            or folded is None):
+        return "X", None
+    try:
+        with closing(sqlite3.connect(f"{folded.as_uri()}?mode=ro&immutable=1", uri=True)) as conn:
+            if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                return "X", None
+            if conn.execute("PRAGMA user_version").fetchall() == [(0,)] and witness not in entries:
+                return "L0", _legacy_rows(conn)
+            snapshot = safety._snapshot(conn, current)
+        if backup is None or witness not in entries:
+            return "X", None
+        with binding.pin_directory(backup, private=True) as archive:
+            raw = archive.read(witness, 256, uid=0, gid=0, mode=0o600)
+        if hashlib.sha256(raw).hexdigest() != entries[witness][-1]:
+            return "X", None
+        record = current.parse_witness(raw)
+        if snapshot[0] == record["epoch"] and snapshot[1] == "ACTIVE":
+            return "V1", snapshot
+    except (OSError, sqlite3.Error, ValueError, binding.BindingError):
+        pass
+    return "X", None
+
+
+def record_intent(current, operation, host_key, utc, acknowledge):
+    """Write-ahead primitive. The caller supplies the reviewed off-host adapter."""
+    if operation not in ("P1", "M1") or not host_key or not utc:
+        raise binding.BindingError("invalid maintenance intent")
+    entry = {"event": "INTENT", "operation": operation, "installation_id": current.installation_id,
+             "host_key": host_key, "utc": utc, "manifest_sha256": current.digest}
+    if acknowledge(entry) is not True:
+        raise binding.BindingError("off-host INTENT acknowledgment is required")
+    assert_flag("INSTALLED", entry)
+    with current.anchor() as directory:
+        if directory.read("INSTALLED", 4096, uid=0, gid=0, mode=0o644) != binding.canonical(entry):
+            raise binding.BindingError("different maintenance intent is already recorded")
+
+
+def stage_armed_witness(current, epoch):
+    """P2/C2 primitive for an already halted, exclusively controlled store."""
+    if safety._read_db(current) != (epoch, "PENDING", safety.TRIPPED):
+        raise binding.BindingError("witness staging requires a matching pending DB")
+    if not current.halt_present():
+        raise binding.BindingError("maintenance requires protected HALT")
+    with current.anchor() as directory:
+        if not binding.verified_flag(directory, "RESTART_BLOCK"):
+            raise binding.BindingError("maintenance requires a restart block")
+    with current.store() as directory:
+        def verify_epoch():
+            try:
+                existing = current.read_witness(directory)
+            except FileNotFoundError:
+                if epoch == 1:
+                    return
+                raise
+            if existing["epoch"] != epoch - 1:
+                raise binding.BindingError("witness epoch is not the previous epoch")
+
+        record = dict(zip(binding.WITNESS_FIELDS, (
+            1, current.installation_id, epoch, safety.ARMED,
+        )))
+        directory.publish(current.witness.name, binding.canonical(record),
+                          uid=current.uid, gid=current.gid, mode=0o640,
+                          before_replace=verify_epoch)
+
+
+def _one(cursor):
+    if cursor.rowcount != 1:
+        raise binding.BindingError("maintenance query must affect one row")
+
+
+def _transition(conn, current, operation, *, expected=None, epoch=1):
+    """Apply one reviewed transaction. Caller controls HP gates and durability."""
+    if conn.execute("PRAGMA journal_mode").fetchone() != ("wal",):
+        raise binding.BindingError("maintenance requires WAL mode")
+    if type(epoch) is not int or not 0 < epoch <= binding.MAX_EPOCH:
+        raise binding.BindingError("invalid maintenance epoch")
+    if operation in ("P1", "M1") and epoch != 1:
+        raise binding.BindingError("initial enrollment requires epoch 1")
+    conn.execute("PRAGMA synchronous=FULL")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        values = (current.installation_id, epoch)
+        if operation in ("P1", "M1"):
+            if operation == "P1":
+                if conn.execute("SELECT name FROM sqlite_master").fetchall():
+                    raise binding.BindingError("P1 requires a new SQLite store")
+                conn.execute(safety.STATE_SCHEMA)
+            elif _legacy_rows(conn) != expected:
+                raise binding.BindingError("legacy classification changed before M1")
+            conn.execute(safety.ENROLLMENT_SCHEMA)
+            _one(conn.execute("INSERT INTO safety_enrollment VALUES (1,1,?,?,'PENDING')", values))
+            if operation == "M1" and expected:
+                if expected[0][1] == safety.ARMED:
+                    _one(conn.execute(
+                        "UPDATE safety_state SET value='TRIPPED', updated_at=?, "
+                        "updated_by='HP-migration-M1' WHERE key='KILL_SWITCH' AND value='ARMED'",
+                        (time.time(),),
+                    ))
+            else:
+                actor = "HP-maintenance" if operation == "P1" else "HP-migration-M1-empty-legacy"
+                _one(conn.execute("INSERT INTO safety_state VALUES ('KILL_SWITCH','TRIPPED',?,?)",
+                                  (time.time(), actor)))
+            conn.execute("PRAGMA user_version=1")
+            desired = (epoch, "PENDING", safety.TRIPPED)
+        else:
+            old_epoch, phase, value = safety._snapshot(conn, current)
+            if operation == "C1" and phase == "ACTIVE" and old_epoch < binding.MAX_EPOCH:
+                if epoch != old_epoch + 1:
+                    raise binding.BindingError("clear epoch must increment exactly once")
+                with current.store() as directory:
+                    witness = current.read_witness(directory)
+                if witness["epoch"] != old_epoch:
+                    raise binding.BindingError("clear requires a matching enrolled pair")
+                _one(conn.execute(
+                    "UPDATE safety_enrollment SET epoch=?, phase='PENDING' WHERE singleton=1 "
+                    "AND epoch=? AND phase='ACTIVE'", (epoch, old_epoch),
+                ))
+                target = ("PENDING", safety.TRIPPED)
+            elif operation == "ACTIVE" and (old_epoch, phase, value) == (
+                    epoch, "PENDING", safety.TRIPPED):
+                with current.store() as directory:
+                    witness = current.read_witness(directory)
+                    if witness["epoch"] != epoch or witness["state"] != safety.ARMED:
+                        raise binding.BindingError("activation requires staged ARMED witness")
+                _one(conn.execute(
+                    "UPDATE safety_enrollment SET phase='ACTIVE' WHERE singleton=1 AND epoch=? "
+                    "AND phase='PENDING'", (epoch,),
+                ))
+                target = ("ACTIVE", safety.ARMED)
+            else:
+                raise binding.BindingError("invalid maintenance transition")
+            _one(conn.execute("UPDATE safety_state SET value=?, updated_at=?, "
+                              "updated_by='HP-maintenance' WHERE key='KILL_SWITCH' AND value=?",
+                              (target[1], time.time(), value)))
+            desired = (epoch, *target)
+        if safety._snapshot(conn, current) != desired:
+            raise binding.BindingError("maintenance transaction read-back disagrees")
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return desired
+
+
+def main():
+    # Draft entry point intentionally offers only offline prepublication.
+    # Live transactions require a reviewed per-host B0 and HP evidence adapter.
+    if len(sys.argv) == 5 and sys.argv[1] == "prepublication":
+        db = binding._absolute(sys.argv[2])
+        uid, gid = map(int, sys.argv[3:5])
+        sys.stdout.buffer.write(manifest_bytes(db, uid, gid))
+        return 0
+    print("CP-07/08 draft: live maintenance is unavailable", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
