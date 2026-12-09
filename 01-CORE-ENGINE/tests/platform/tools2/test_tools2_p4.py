@@ -149,7 +149,7 @@ def test_scheduler_ics_and_tool():
 # ---- whatsapp
 def test_whatsapp():
     sent = []
-    whatsapp.configure(lambda ph, tx: sent.append((ph, tx)))
+    whatsapp.configure(lambda ph, tx: sent.append((ph, tx)) or whatsapp.SENT)   # sender reports evidence
     run = whatsapp.TOOLS[0]["run"]
     assert run({"to": "+1 (555) 123-4567", "text": "hi"})["ok"]
     assert sent == [("15551234567", "hi")]
@@ -226,7 +226,7 @@ def test_sync_gate_and_transport():
     with pytest.raises(PermissionError):
         s.put("x", 1)
     assert seen == ["sync.write"]
-    s2 = sync.SyncStore("A", k)
+    s2 = sync.SyncStore("A", k, peer_url="https://p")      # push/pull only to the configured peer
     s2.put("x", 1)
     s2.put("y", 2, deleted=True)
     assert s2.get("y") is None
@@ -243,9 +243,9 @@ def test_sync_gate_and_transport():
             return Resp(self.body)
 
     h = H()
-    assert s2.push("http://p", h) == 2
-    r = sync.SyncStore("B", k)
-    assert r.pull("http://p", h) == {"applied": 2}
+    assert s2.push("https://p", h) == 2
+    r = sync.SyncStore("B", k, peer_url="https://p")
+    assert r.pull("https://p", h) == {"applied": 2}
     assert r.get("x") == 1
 
 

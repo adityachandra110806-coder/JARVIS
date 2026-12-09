@@ -26,6 +26,9 @@ def safe(fn: Callable[[dict], dict]) -> Callable[[dict], dict]:
     def run(params: dict) -> dict:
         try:
             return fn(params or {})
+        except KeyError as exc:
+            # a tool body reading p["name"]: say which parameter, not a raw KeyError repr
+            return fail(f"missing required parameter: {str(exc.args[0])[:80] if exc.args else '?'}")
         except Exception as exc:
             return fail(f"{type(exc).__name__}: {str(exc)[:200]}")
     run.__name__ = getattr(fn, "__name__", "run")

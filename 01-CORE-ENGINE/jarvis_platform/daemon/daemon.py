@@ -194,10 +194,23 @@ class JarvisDaemon:
                                                "phase": self.state.phase})
             res["heartbeat"] = True
         if self.scheduler is not None and not self._latched:
+            # A scheduler failure must not kill the tick, and must not be silent either (audit
+            # 2026-12-10): it is reported in the tick result; a check_due() exception also goes on the
+            # bus, once per distinct error (per-row errors are published by the Scheduler itself).
+            sched_err = raised = None
             try:
                 due = list(self.scheduler.check_due())
-            except Exception:
+                rows = getattr(self.scheduler, "last_errors", None)
+                if rows:
+                    sched_err = "; ".join(f"item {e.get('id')}: {e.get('error')}" for e in rows[:5])[:500]
+            except Exception as exc:
                 due = []
+                sched_err = raised = f"{type(exc).__name__}: {str(exc)[:200]}"
+            if sched_err:
+                res["scheduler_error"] = sched_err
+            if raised and raised != getattr(self, "_sched_raised", None):
+                self._publish("schedule.error", {"error": raised})
+            self._sched_raised = raised
             if due:
                 res["due"] = due
                 self._publish("schedule.due", {"items": due})
