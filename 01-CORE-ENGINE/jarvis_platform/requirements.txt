@@ -8,3 +8,11 @@ anthropic
 reportlab
 python-pptx
 openpyxl
+
+# batch2
+playwright
+opencv-python-headless
+faster-whisper
+pyttsx3
+requests
+icalendar
