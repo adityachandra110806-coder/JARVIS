@@ -11,6 +11,11 @@ class ProviderError(RuntimeError):
     pass
 
 
+class ProviderUnavailable(ProviderError):
+    """The provider could not be reached at all (SDK missing, no key, call/transport failure).
+    Distinct from a provider that answered with an unusable plan."""
+
+
 class PlannerProvider:
     name = "base"
 
@@ -29,16 +34,52 @@ def allowed_tools(context: Optional[Dict[str, Any]]) -> list:
     return []
 
 
-def build_system_prompt(tools: Iterable[str], lessons_block: str = "") -> str:
-    tl = "\n".join(f"- {t}" for t in sorted(set(tools))) or "- (none)"
+def tool_catalog_of(context: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Optional {tool: {"tier": int, "description": str}} from context['tool_catalog'] (informational)."""
+    cat = (context or {}).get("tool_catalog")
+    return cat if isinstance(cat, dict) else {}
+
+
+def _tool_line(name: str, catalog: Dict[str, Dict[str, Any]]) -> str:
+    info = catalog.get(name)
+    if not isinstance(info, dict):
+        return f"- {name}"
+    line = f"- {name} (tier {info.get('tier')})"
+    desc = info.get("description")
+    if isinstance(desc, str) and desc.strip():
+        line += f": {' '.join(desc.split())[:160]}"
+    return line
+
+
+def build_system_prompt(tools: Iterable[str], lessons_block: str = "",
+                        catalog: Optional[Dict[str, Dict[str, Any]]] = None) -> str:
+    """`catalog` adds each tool's registered risk tier (and description) to its line. The tier shown
+    is informational: the platform stamps the registered tier as a floor whatever the plan declares."""
+    cat = catalog or {}
+    tl = "\n".join(_tool_line(t, cat) for t in sorted(set(tools))) or "- (none)"
+    tiers = ("Each tool has a fixed risk tier (0 read-only .. 3 needs human approval). The platform "
+             "enforces the registered tier whatever a step declares; a tier-3 step waits for a human.\n"
+             if cat else "")
     return (
         "You are the JARVIS planner. Output ONLY one JSON object, no prose, no code fences.\n"
         'Schema: {"goal": str, "steps": [{"step_id": "step-N", "action": <tool name>, '
         '"args": {}}]}\n'
-        "Steps run in order. Use at most 25 steps, and at most 3 high-risk steps. "
-        "No cycles, no backward references.\n"
+        "Steps run in order. Use at most 25 steps, and at most 3 high-risk (tier 3) steps. "
+        "No cycles, no backward references.\n" + tiers +
         "ALLOWED TOOLS (use no others):\n" + tl + "\n" + lessons_block
     )
+
+
+def _revision_note(context: Optional[Dict[str, Any]]) -> str:
+    """One bounded line telling the model this is a re-plan after a failed step."""
+    ctx = context or {}
+    if "revision" not in ctx:
+        return ""
+    fs = ctx.get("failed_step")
+    action = fs.get("action") if isinstance(fs, dict) else None
+    return (f"\nREVISION {ctx.get('revision')}: step {ctx.get('failed_index')} "
+            f"(action {action!r}) failed: {str(ctx.get('failure_reason', ''))[:200]}. "
+            "Produce a complete new plan for the same goal.")
 
 
 def parse_plan_json(text: str) -> dict:
@@ -88,7 +129,7 @@ class ClaudeProvider(PlannerProvider):
             try:
                 import anthropic  # lazy
             except ImportError:
-                raise ProviderError("anthropic SDK not installed") from None
+                raise ProviderUnavailable("anthropic SDK not installed") from None
             key = os.environ.get("ANTHROPIC_API_KEY")
             if not key:
                 try:
@@ -97,7 +138,7 @@ class ClaudeProvider(PlannerProvider):
                 except Exception:
                     key = None
             if not key:
-                raise ProviderError("no Anthropic API key available")
+                raise ProviderUnavailable("no Anthropic API key available")
             self._client = anthropic.Anthropic(api_key=key)
         return self._client
 
@@ -109,12 +150,13 @@ class ClaudeProvider(PlannerProvider):
                 model=self.model, max_tokens=self.max_tokens, system=system,
                 messages=[{"role": "user", "content": user}])
         except Exception as exc:  # never include request headers/keys
-            raise ProviderError(f"claude call failed: {type(exc).__name__}") from None
+            raise ProviderUnavailable(f"claude call failed: {type(exc).__name__}") from None
         return "".join(getattr(b, "text", "") for b in resp.content)
 
     def plan(self, goal, context=None):
-        system = build_system_prompt(allowed_tools(context), (context or {}).get("lessons_block", ""))
-        return parse_plan_json(self.complete(system, f"GOAL: {goal}"))
+        system = build_system_prompt(allowed_tools(context), (context or {}).get("lessons_block", ""),
+                                     tool_catalog_of(context))
+        return parse_plan_json(self.complete(system, f"GOAL: {goal}" + _revision_note(context)))
 
 
 class OllamaProvider(PlannerProvider):
@@ -126,8 +168,9 @@ class OllamaProvider(PlannerProvider):
         self.timeout = timeout
 
     def plan(self, goal, context=None):
-        system = build_system_prompt(allowed_tools(context), (context or {}).get("lessons_block", ""))
-        return parse_plan_json(self.complete(system, f"GOAL: {goal}"))
+        system = build_system_prompt(allowed_tools(context), (context or {}).get("lessons_block", ""),
+                                     tool_catalog_of(context))
+        return parse_plan_json(self.complete(system, f"GOAL: {goal}" + _revision_note(context)))
 
     def complete(self, system: str, user: str) -> str:
         """Raw text completion (used by the build RoleLLM adapter)."""
@@ -140,5 +183,5 @@ class OllamaProvider(PlannerProvider):
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 data = json.loads(r.read().decode())
         except Exception as exc:
-            raise ProviderError(f"ollama call failed: {type(exc).__name__}") from None
+            raise ProviderUnavailable(f"ollama call failed: {type(exc).__name__}") from None
         return (data.get("message") or {}).get("content", "")

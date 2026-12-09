@@ -17,17 +17,56 @@ class RefusingDispatcher:
 def production_dispatcher():
     """The real ToolDispatcher: tools + batch2 + tier3 ops tools (all gated by MissionRunner)."""
     from jarvis_platform.tier3.ops import ops_specs
+    from jarvis_platform.tier3.build.tools import TOOLS as build_tools
     from jarvis_platform.tools.dispatcher import ToolDispatcher, discover_tools
-    return ToolDispatcher(discover_tools() + ops_specs())
+    # build_tools = app_write_files (tier 2, confined to the one workspace root)
+    return ToolDispatcher(discover_tools() + ops_specs() + list(build_tools))
 
 
 class _PlannerAdapter:
-    def __init__(self, provider: Any) -> None:
+    """Planner as the Mission Engine sees it.
+
+    With a `dispatcher` (production): every plan and every revision is planned against that
+    dispatcher's real tool catalog (names + registered tiers) via `plan_with_catalog`: unknown
+    actions are refused at planning, the high-risk cap uses tier >= 3 tools, and each step's
+    risk_tier is floored at the tool's registered tier before the kernel gates see it.
+    Without one (test/sim callers that supply their own tools in the context): validation only.
+    """
+
+    def __init__(self, provider: Any, dispatcher: Any = None) -> None:
         self.provider = provider
+        self.dispatcher = dispatcher
+
+    def catalog(self) -> Optional[dict]:
+        if self.dispatcher is None:
+            return None
+        from jarvis_platform.tools.outcome import tool_catalog
+        return tool_catalog(self.dispatcher)
 
     def plan(self, goal: str, context: dict) -> dict:
-        from jarvis_platform.planner.factory import plan_and_validate
-        return plan_and_validate(self.provider, goal, context)
+        from jarvis_platform.planner.factory import plan_and_validate, plan_with_catalog
+        catalog = self.catalog()
+        if catalog is None:
+            return plan_and_validate(self.provider, goal, context)
+        return plan_with_catalog(self.provider, goal, context, catalog)
+
+
+def default_objection_dir(data: str) -> str:
+    """Dedicated directory for core.objection.ObjectionLog (it must share no file with other logs)."""
+    return os.path.join(data, "objections")
+
+
+def build_objection_hook(data: str):
+    """A real core.objection.ObjectionLog behind the ObjectionHook. If the log cannot be opened the
+    hook is the no-op one and `init_error` names why (recording must never block startup or actions)."""
+    from jarvis_platform.mission import ObjectionHook
+    try:
+        from core.objection import ObjectionLog
+        return ObjectionHook(ObjectionLog(default_objection_dir(data)))
+    except Exception as exc:
+        hook = ObjectionHook(None)
+        hook.init_error = type(exc).__name__
+        return hook
 
 
 def snapshot_path(env: Optional[dict] = None) -> str:
@@ -51,16 +90,22 @@ def build_daemon(dispatcher: Optional[Callable] = None):
 
     rt = Runtime()
     data = rt.data
-    disp = dispatcher or production_dispatcher()
+    from jarvis_platform.tools.outcome import CheckedDispatcher
+    raw = dispatcher or production_dispatcher()
+    # A tool result with ok=False raises at the dispatch boundary, so the kernel records FAILED
+    # (never "dispatched"/audit ok) and the mission cannot end `done` on a failed or refused tool.
+    disp = CheckedDispatcher(raw)
     bus = InMemoryBus()
     memory = SQLiteMemory(os.path.join(data, "platform_memory.db"))
     queue = MissionQueue(os.path.join(data, "platform_queue.db"))
     reflection = ReflectionEngine(os.path.join(data, "platform_reflection.db"))
     world = WorldModel()
-    engine = MissionEngine(rt=rt, planner=_PlannerAdapter(get_provider()),
+    # No approver is wired (F-102 pending): tier-3 steps stay fail-closed (kernel: "absence is not
+    # consent") and the engine reports them as "awaiting approval: no approver configured".
+    engine = MissionEngine(rt=rt, planner=_PlannerAdapter(get_provider(), disp),
                            runner_factory=lambda mid: MissionRunner(rt, mid, disp, ledger=IdempotencyLedger(ledger_path(rt))),
                            store=MissionStore(os.path.join(data, "platform_missions.db")), bus=bus,
-                           reflection=reflection)
+                           reflection=reflection, objections=build_objection_hook(data))
     from jarvis_platform.tools.batch2 import scheduling
     scheduler = scheduling.Scheduler(os.path.join(data, "platform_schedule.db"), bus=bus)
     scheduling.configure(scheduler)

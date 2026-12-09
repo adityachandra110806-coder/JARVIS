@@ -140,8 +140,12 @@ class ExecutiveAgent:
         self._set(f"running mission {mid}")
         rec = self.engine.run(mid, {"history": self._history()})
         ok = rec.state is MissionState.DONE
-        text = (f"{self.persona['name']}: mission {rec.state.value}"
-                + (f" ({rec.reason})" if rec.reason else ""))
+        if not ok and (rec.reason or "").startswith("awaiting approval"):
+            # fail-closed, but not a generic failure: say that a human approval is what is missing
+            text = f"{self.persona['name']}: mission stopped, {rec.reason}"
+        else:
+            text = (f"{self.persona['name']}: mission {rec.state.value}"
+                    + (f" ({rec.reason})" if rec.reason else ""))
         if recorded:
             text += " [objection recorded; proceeding as instructed]"
         self._remember(MemoryType.EPISODIC, f"mission-{mid}",

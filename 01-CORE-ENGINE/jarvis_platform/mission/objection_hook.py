@@ -17,6 +17,7 @@ class ObjectionHook:
     def __init__(self, log: Optional[ObjectionLog] = None) -> None:
         self.log = log
         self.recorded = 0
+        self.init_error: Optional[str] = None   # set by the wiring when a real log could not be opened
 
     def record(self, mission_id: str, correlation_id: str,
                category: ObjectionCategory, evidence: str) -> RecordingResult:
