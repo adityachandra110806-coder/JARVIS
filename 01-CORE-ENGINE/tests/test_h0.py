@@ -306,8 +306,10 @@ def test_scope_report_stat_error_is_not_enforced(tmp, monkeypatch, absolute, err
 def test_scope_report_checks_runtime_target_and_parent(tmp, monkeypatch, exists):
     repo = os.path.join(tmp, "app")
     os.mkdir(repo)
-    state = os.path.join(tmp, "state")
-    os.mkdir(state)
+    os.mkdir(os.path.join(tmp, "state"))
+    # Resolve after creation so `state` matches the real path ScopeGuard reports, even when
+    # tmp contains a Windows 8.3 short name (e.g. C:\Users\RUNNER~1\... on CI runners).
+    state = os.path.realpath(os.path.join(tmp, "state"))
     target = os.path.realpath(os.path.join(state, "runtime.db"))
     if exists:
         with open(target, "w") as stream:
