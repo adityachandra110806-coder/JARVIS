@@ -23,7 +23,9 @@ def need(params: Any, key: str, typ: type = str):
 
 # ---- workspace containment (owner decision 2026-12-09) ----
 # Every file/app tool is confined to ONE configured workspace root: configure_workspace_root(),
-# else JARVIS_WORKSPACE, else a temp default. A step-supplied `workspace` (or any path param) may
+# else JARVIS_WORKSPACE. With neither set the tools REFUSE (fail closed): there is no shared-temp
+# default any more (a world-writable /tmp/jarvis_ws could be pre-created or symlinked by another
+# local user). A step-supplied `workspace` (or any path param) may
 # only name a location INSIDE that root; it can never widen it. Containment uses the shared kernel
 # primitive `security.path_containment` (realpath + component-aware is_within), so `..` traversal,
 # absolute paths outside the root and symlinks resolving outside the root are all refused.
@@ -31,14 +33,16 @@ _WS_ROOT: Optional[str] = None
 
 
 def configure_workspace_root(root: Optional[str] = None) -> None:
-    """Pin the single workspace root (None = JARVIS_WORKSPACE env, else a temp default)."""
+    """Pin the single workspace root (None = JARVIS_WORKSPACE env; neither set = tools refuse)."""
     global _WS_ROOT
     _WS_ROOT = root
 
 
 def workspace_root() -> str:
     from security import path_containment as pc
-    base = _WS_ROOT or os.environ.get("JARVIS_WORKSPACE") or os.path.join(tempfile.gettempdir(), "jarvis_ws")
+    base = _WS_ROOT or os.environ.get("JARVIS_WORKSPACE")
+    if not isinstance(base, str) or not base.strip():
+        raise ToolError("no workspace configured (JARVIS_WORKSPACE is unset): refused")
     os.makedirs(base, exist_ok=True)
     return pc.resolve(base)
 

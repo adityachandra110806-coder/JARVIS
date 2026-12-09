@@ -1,7 +1,18 @@
-"""terminal: allowlisted commands only. No shell. Higher-risk commands need higher-tier actions."""
+"""terminal: allowlisted commands only. No shell. Higher-risk commands need higher-tier actions.
+
+Every command runs with a scrubbed, allowlisted environment (`terminal_env`): the daemon's own
+variables (API keys, tokens, JARVIS_* paths) are never inherited by a spawned command.
+
+`python -m pytest` is TIER 3 (terminal_admin) only. pytest imports conftest.py and test modules from
+the workspace, i.e. it runs arbitrary workspace code; without a real sandbox (not built) that cannot
+be made safe at tier 2, so it is raised to the human-approved tier (fail closed). It is run as
+`<this python> -I -m pytest -p no:cacheprovider ...` with the scrubbed env. `python -m pip` is not
+allowed through `python -m` at any tier: installing is `pip install` (tier 3).
+"""
 from __future__ import annotations
 
 import os
+import sys
 from typing import Dict, List, Tuple
 
 from security import path_containment as pc
@@ -16,14 +27,31 @@ READ: Dict[Tuple[str, str], int] = {
     ("git", "status"): 1, ("git", "log"): 1, ("git", "diff"): 1,
 }
 EXEC: Dict[Tuple[str, str], int] = {
-    ("python", "-m"): 2, ("pip", "list"): 2, ("pip", "show"): 2, ("git", "add"): 2,
+    ("pip", "list"): 2, ("pip", "show"): 2, ("git", "add"): 2,
     ("git", "commit"): 2, ("mkdir", ""): 2, ("touch", ""): 2,
 }
 ADMIN: Dict[Tuple[str, str], int] = {
-    ("git", "push"): 3, ("pip", "install"): 3, ("systemctl", "status"): 3,
+    ("git", "push"): 3, ("pip", "install"): 3, ("python", "-m"): 3, ("systemctl", "status"): 3,
     ("systemctl", "restart"): 3,
 }
 _BAD = set(";&|`$<>\n\r")
+_ENV_KEEP = ("PATH", "PATHEXT", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "WINDIR",
+             "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "TZ")
+MAX_TIMEOUT = 120.0
+
+
+def terminal_env() -> Dict[str, str]:
+    """Allowlisted environment for spawned commands: nothing secret-bearing is inherited."""
+    env = {k: os.environ[k] for k in _ENV_KEEP if os.environ.get(k)}
+    env.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1", "GIT_TERMINAL_PROMPT": "0"})
+    return env
+
+
+def _timeout(params: dict) -> float:
+    t = params.get("timeout", 30)
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= MAX_TIMEOUT:
+        raise ToolError(f"timeout must be a number in (0, {int(MAX_TIMEOUT)}]")
+    return float(t)
 
 
 def configure(runner=None) -> None:
@@ -54,13 +82,24 @@ def _make(table):
         prog = argv[0]
         first = argv[1] if len(argv) > 1 else ""
         if (prog, first) not in table and (prog, "") not in table:
+            if prog == "python" and first == "-m":
+                raise ToolError("python -m (pytest) runs workspace code: refused below tier 3; "
+                                "use terminal_admin (human approval)")
             raise ToolError(f"command not in allowlist for this tier: {prog} {first}".strip())
-        if prog == "python" and first == "-m" and (len(argv) < 3 or argv[2] not in ("pytest", "pip")):
-            raise ToolError("python -m only for pytest")
+        if prog == "python" and first == "-m":
+            mod = argv[2] if len(argv) > 2 else ""
+            if mod == "pip":
+                raise ToolError("python -m pip refused: installing packages is `pip install` "
+                                "(terminal_admin, tier 3) only")
+            if mod != "pytest":
+                raise ToolError("python -m is allowed for pytest only (terminal_admin, tier 3)")
+        timeout = _timeout(params)
         cwd = workspace(params)
         _check_path_args(argv[1:], cwd)
-        return run_cmd(argv, cwd=cwd, timeout=float(min(params.get("timeout", 30), 120)),
-                       runner=_runner)
+        if prog == "python" and first == "-m":
+            # runs workspace code (conftest.py / tests): tier 3 only, isolated mode, no cache writes
+            argv = [sys.executable, "-I", "-m", "pytest", "-p", "no:cacheprovider"] + argv[3:]
+        return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=terminal_env())
     return run
 
 
@@ -70,5 +109,5 @@ TOOLS = [
     {"action": "terminal_exec", "tier": 2, "scopes": ["proc.spawn"], "run": _make(EXEC),
      "description": "Allowlisted state-changing commands in the workspace."},
     {"action": "terminal_admin", "tier": 3, "scopes": ["proc.spawn.admin"], "run": _make(ADMIN),
-     "description": "Allowlisted high-risk commands (push, install, service control)."},
+     "description": "Allowlisted high-risk commands (push, install, service control, python -m pytest)."},
 ]

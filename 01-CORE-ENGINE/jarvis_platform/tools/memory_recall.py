@@ -24,11 +24,14 @@ def _store():
 def run(params: dict) -> dict:
     from jarvis_platform.memory.base import MemoryType
     try:
-        mtype = MemoryType(params.get("type", "episodic"))
-    except ValueError as exc:
+        mtype = MemoryType((params or {}).get("type", "episodic") if isinstance(params, dict) else None)
+    except (ValueError, TypeError) as exc:
         raise ToolError("unknown memory type") from exc
     ns, q = need(params, "namespace"), need(params, "query")
-    limit = max(1, min(int(params.get("limit", 5)), 25))
+    limit = params.get("limit", 5)
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ToolError("limit must be an integer >= 1")
+    limit = min(limit, 25)
     items = _store().search(mtype, ns, q, limit)
     return {"ok": True, "items": [{"key": i.key, "value": i.value, "score": i.score} for i in items]}
 
