@@ -14,6 +14,8 @@ REQUESTED, SPEC_READY, ARCH_READY = "build.requested", "build.spec_ready", "buil
 CODE_READY, TESTED, REVISE = "build.code_ready", "build.tested", "build.revise"
 DEPLOY_REQ, DEPLOYED, DONE, FAILED = "build.deploy_requested", "build.deployed", "build.done", "build.failed"
 
+HUMAN_APPROVAL_TIER = 3   # the tier the kernel always puts to a human (GATE 4)
+
 
 class _Stage(SDKAgent):
     def __init__(self, llm: RoleLLM = None, **kw: Any) -> None:
@@ -27,6 +29,22 @@ class _Stage(SDKAgent):
     @staticmethod
     def refused(outcome: Any) -> bool:
         return getattr(getattr(outcome, "status", None), "value", "") in ("denied", "blocked", "escalated")
+
+    def act_or_request_approval(self, action: str, args: Dict[str, Any], description: str, **extra: Any):
+        """Run one gated step. If the kernel refuses it only because this tier needs a human at
+        the current autonomy level (e.g. a tier-2 write at APPROVE_TO_ACT), ask for that human:
+        re-submit the SAME step declared as tier 3, which the kernel puts to its approver with
+        the full step content. Over-declaring risk is always honoured by the kernel; nothing is
+        approved here. No approver, or a refusal, stays a refusal. A level that forbids all
+        execution (OBSERVE/PROPOSE) is never retried. Returns (ok, outcome, result, asked)."""
+        ok, o, res = self.act_result(action, args, description, **extra)
+        status = getattr(getattr(o, "status", None), "value", "")
+        reason = str(getattr(o, "reason", ""))
+        if ok or status != "blocked" or "requires approval at autonomy" not in reason:
+            return ok, o, res, False
+        ok, o, res = self.act_result(action, args, description + " (approval requested)",
+                                     **{**extra, "risk_tier": HUMAN_APPROVAL_TIER})
+        return ok, o, res, True
 
 
 class RequirementInterpreter(_Stage):
@@ -93,10 +111,13 @@ class EngineeringAgent(_Stage):
                                        f"scaffold {name}", side_effect_free=False)
             if not ok:
                 return self.fail(env, "engineering", f"scaffold {o.status.value}", self.refused(o))
-        ok, o, _ = self.act_result("app_write_files", {"name": name, "files": files, **base},
-                                   f"write {len(files)} generated files", side_effect_free=False)
+        ok, o, wres, asked = self.act_or_request_approval(
+            "app_write_files", {"name": name, "files": files, **base},
+            f"write {len(files)} generated files", side_effect_free=False)
         if not ok:
-            return self.fail(env, "engineering", f"write {o.status.value}: {o.reason}", self.refused(o))
+            what = "write awaiting approval" if asked and self.refused(o) else "write"
+            return self.fail(env, "engineering", f"{what} {o.status.value}: {o.reason}", self.refused(o))
+        digest = wres.get("content_sha256", "")
         syntax = ""
         for f in files:
             if f["path"].endswith(".py"):
@@ -107,7 +128,10 @@ class EngineeringAgent(_Stage):
                         return self.fail(env, "engineering", f"syntax check {o.status.value}", True)
                     syntax = f"{f['path']}: {o.reason}"
                     break
+        # content_sha256: digest of the tree the gated write step just produced. The test and
+        # deploy approvals are bound to exactly this content (see tools.test_bound).
         self.publish(CODE_READY, {**_carry(env), "name": name, "paths": [f["path"] for f in files],
+                                  "content_sha256": digest if isinstance(digest, str) else "",
                                   "syntax_error": syntax[:1000], "attempt": p.get("attempt", 0)}, cause=env)
 
 
@@ -117,7 +141,7 @@ class TestingAgent(_Stage):
     tier = 3
     capabilities = ("build.testing", "code.test")
     subscriptions = (CODE_READY,)
-    tool_tiers = {"app_test": 3}
+    tool_tiers = {"app_test_bound": 3}
 
     def on_event(self, env: Envelope) -> None:
         p = env.payload
@@ -125,16 +149,22 @@ class TestingAgent(_Stage):
             return self.publish(TESTED, {**_carry(env), "name": p["name"], "ok": False,
                                          "output": "syntax error: " + p["syntax_error"],
                                          "attempt": p.get("attempt", 0)}, cause=env)
-        args = {"name": p["name"]}
+        digest = p.get("content_sha256", "")
+        args = {"name": p["name"], "content_sha256": digest}
         if p.get("workspace"):
             args["workspace"] = p["workspace"]
-        ok, o, res = self.act_result("app_test", args, f"run tests for {p['name']}",
+        ok, o, res = self.act_result("app_test_bound", args,
+                                     f"run tests for {p['name']} (content sha256 {str(digest)[:16]})",
                                      side_effect_free=False)
         if self.refused(o):
             return self.fail(env, "testing", f"test run {o.status.value}: {o.reason}", True)
+        why = " ".join(str(getattr(o, a, "") or "") for a in ("reason", "error"))
+        if "changed after approval" in why or "content_sha256" in why:
+            # not a test failure to revise: the approved content is not what is on disk
+            return self.fail(env, "testing", f"test run refused: {why.strip()}", True)
         out = (res.get("stdout", "") + res.get("stderr", "") or o.reason)[-3000:]
         self.publish(TESTED, {**_carry(env), "name": p["name"], "ok": bool(ok), "output": out,
-                              "attempt": p.get("attempt", 0)}, cause=env)
+                              "content_sha256": digest, "attempt": p.get("attempt", 0)}, cause=env)
 
 
 class DeploymentAgent(_Stage):
@@ -142,14 +172,16 @@ class DeploymentAgent(_Stage):
     tier = 3
     capabilities = ("build.deployment", "deploy.local")
     subscriptions = (DEPLOY_REQ,)
-    tool_tiers = {"deploy_local": 3}
+    tool_tiers = {"deploy_local_bound": 3}
 
     def on_event(self, env: Envelope) -> None:
         p = env.payload
-        args = {"source_dir": p["name"], "dest_dir": p["deploy_dest"]}
+        digest = p.get("content_sha256", "")   # the digest of the tree that was tested
+        args = {"source_dir": p["name"], "dest_dir": p["deploy_dest"], "content_sha256": digest}
         if p.get("workspace"):
             args["workspace"] = p["workspace"]
-        ok, o, res = self.act_result("deploy_local", args, f"deploy {p['name']} (tier 3)",
+        ok, o, res = self.act_result("deploy_local_bound", args,
+                                     f"deploy {p['name']} (tier 3, content sha256 {str(digest)[:16]})",
                                      side_effect_free=False)
         if not ok:
             return self.fail(env, "deployment", f"deploy {o.status.value}: {o.reason}", self.refused(o))

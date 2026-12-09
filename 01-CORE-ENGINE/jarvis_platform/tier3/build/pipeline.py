@@ -59,7 +59,8 @@ class _Conductor(SDKAgent):
                 self._say("tests passed")
                 if p.get("deploy_dest"):
                     self._say("deploy requested (tier 3, needs approval)")
-                    self.publish(A.DEPLOY_REQ, {k: p[k] for k in ("name", "deploy_dest", "workspace")
+                    self.publish(A.DEPLOY_REQ, {k: p[k] for k in ("name", "deploy_dest", "workspace",
+                                                                  "content_sha256")
                                                 if k in p}, cause=env)
                 else:
                     self.publish(A.DONE, {"name": p["name"], "workspace": p.get("workspace", "")}, cause=env)
