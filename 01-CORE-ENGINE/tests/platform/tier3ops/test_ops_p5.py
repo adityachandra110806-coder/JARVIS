@@ -5,7 +5,7 @@ import pytest
 from jarvis_platform.memory import SQLiteMemory
 from jarvis_platform.reflection import ReflectionEngine
 from jarvis_platform.tier3.ops import communication as comm, cto, infrastructure as infra, learning
-from jarvis_platform.tools.dispatcher import ToolDispatcher, ToolRefused
+from jarvis_platform.tools.dispatcher import ToolDispatcher, ToolRefused, daemon_principal
 from jarvis_platform.tier3.ops import ops_specs
 
 
@@ -51,7 +51,7 @@ def test_learning_apply_unknown_and_twice():
 def test_learning_tools_tiers_and_dispatch():
     lm = learning.LearningManager(refl_with_history())
     learning.configure(lm)
-    d = ToolDispatcher(ops_specs())
+    d = ToolDispatcher(ops_specs(), principal=daemon_principal())
     assert d.tier("learning.apply") == 3 and d.tier("learning.rollback") == 3
     res = d({"action": "learning.propose", "args": {}})
     pid = res["proposal"]["id"]
@@ -97,7 +97,7 @@ def test_send_tools_are_tier3_and_email_needs_backend():
     agent = comm.CommunicationAgent(comm.RelationshipManager(SQLiteMemory()),
                                     email_sender=lambda *a: sent.append(a))
     comm.configure(agent)
-    d = ToolDispatcher(ops_specs())
+    d = ToolDispatcher(ops_specs(), principal=daemon_principal())
     assert d.tier("comm.send_email") == 3
     with pytest.raises(ToolRefused):
         d({"action": "comm.send_email", "args": {}, "risk_tier": 2})
@@ -179,7 +179,7 @@ def test_scale_and_provision_rules():
 def test_infra_tools_via_dispatcher_tier3():
     a, _ = mkinfra()
     infra.configure(a)
-    d = ToolDispatcher(ops_specs())
+    d = ToolDispatcher(ops_specs(), principal=daemon_principal())
     assert d({"action": "infra.health", "args": {}})["healthy"]
     with pytest.raises(ToolRefused):
         d({"action": "infra.heal", "args": {"service": "jarvis", "reviewed_by": "j"}, "risk_tier": 1})
@@ -216,7 +216,7 @@ def test_cto_tool_and_bad_scanner(tmp_path):
     bad.write_text("not json")
     cto.configure(cto.CtoReport(scanner_output=str(bad), clock=lambda: 0,
                                 test_summary=lambda: 1 / 0))
-    d = ToolDispatcher(ops_specs())
+    d = ToolDispatcher(ops_specs(), principal=daemon_principal())
     md = d({"action": "cto.report", "args": {}})["markdown"]
     assert "Tests: unknown" in md
     cto.configure(None)

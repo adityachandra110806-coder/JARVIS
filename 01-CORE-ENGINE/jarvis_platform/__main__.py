@@ -17,8 +17,8 @@ class RefusingDispatcher:
 def production_dispatcher():
     """The real ToolDispatcher: tools + batch2 + tier3 ops tools (all gated by MissionRunner)."""
     from jarvis_platform.tier3.ops import ops_specs
-    from jarvis_platform.tools.dispatcher import ToolDispatcher, discover_tools
-    return ToolDispatcher(discover_tools() + ops_specs())
+    from jarvis_platform.tools.dispatcher import ToolDispatcher, daemon_principal, discover_tools
+    return ToolDispatcher(discover_tools() + ops_specs(), principal=daemon_principal())
 
 
 class _PlannerAdapter:
