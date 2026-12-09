@@ -91,6 +91,15 @@ def objection_status(hook: Any) -> str:
     return f"OFF ({getattr(hook, 'init_error', None) or 'no log attached'})"
 
 
+def build_world_and_presence(data: str, bus: Any):
+    """P4: a persistent World Model (data/world_state.json) attached to the bus with its feed of
+    real signals (missions, scheduler, daemon health), plus AmbientPresence whose backends report
+    UNAVAILABLE when not configured. Returns (world_feed, presence)."""
+    from jarvis_platform.ambient import build_default_presence
+    from jarvis_platform.world import build_world_feed
+    return build_world_feed(data, bus), build_default_presence()
+
+
 def snapshot_path(env: Optional[dict] = None) -> str:
     e = os.environ if env is None else env
     return os.path.join(e.get("JARVIS_DATA", "."), "daemon_state.json")
@@ -108,7 +117,6 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     from jarvis_platform.mission import MissionEngine, MissionStore
     from jarvis_platform.planner.factory import get_provider
     from jarvis_platform.reflection import ReflectionEngine
-    from jarvis_platform.world import WorldModel
 
     rt = Runtime()
     data = rt.data
@@ -121,7 +129,7 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     memory = SQLiteMemory(os.path.join(data, "platform_memory.db"))
     queue = MissionQueue(os.path.join(data, "platform_queue.db"))
     reflection = ReflectionEngine(os.path.join(data, "platform_reflection.db"))
-    world = WorldModel()
+    world_feed, presence = build_world_and_presence(data, bus)
     objections = build_objection_hook(data)
     # No approver is wired (F-102 pending): tier-3 steps stay fail-closed (kernel: "absence is not
     # consent") and the engine reports them as "awaiting approval: no approver configured".
@@ -134,13 +142,19 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     scheduling.configure(scheduler)
     from jarvis_platform.ops_wiring import configure_ops
     configure_ops(memory=memory, reflection=reflection, mission_store=engine.store)
+    from jarvis_platform.batch2_wiring import configure_voice_and_self_improve
+    configure_voice_and_self_improve(engine=engine, memory=memory, reflection=reflection)
+    # computer control (owner decision 9) checks THIS runtime's kill switch before every action, so a
+    # halt held only in the runtime's in-memory latch is seen too (not just the halt file / safety DB)
+    from jarvis_platform.tools import computer
+    computer.configure(kill_switch=rt.kill_switch)
     state = DaemonState()
     state.objection_log = objection_status(objections)   # shown in status / the app (decision 6)
     return JarvisDaemon(
         rt=rt, engine=engine, queue=queue, bus=bus, memory=memory, reflection=reflection,
-        initiative=InitiativeEngine(bus=bus, memory=memory, queue=queue, world=world),
+        initiative=InitiativeEngine(bus=bus, memory=memory, queue=queue, world=world_feed.world),
         state=state, identity=Identity(memory), scheduler=scheduler,
-        snapshot_path=snapshot_path())
+        snapshot_path=snapshot_path(), world=world_feed, presence=presence)
 
 
 USAGE = "usage: python -m jarvis_platform daemon [--api]|status|once|api"

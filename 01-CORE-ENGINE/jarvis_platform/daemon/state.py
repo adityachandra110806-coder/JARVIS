@@ -63,7 +63,9 @@ class DaemonState:
                 "last_reflection": self.last_reflection, "notices": list(self.notices),
                 "ticks": self.ticks, "last_tick_at": self.last_tick_at,
                 "preflight_blockers": list(self.preflight_blockers),
-                "objection_log": getattr(self, "objection_log", "unknown"), "at": self.clock(),
+                "objection_log": getattr(self, "objection_log", "unknown"),
+                "world": getattr(self, "world", None), "ambient": getattr(self, "ambient", None),
+                "at": self.clock(),
             }
 
     def to_json(self) -> str:

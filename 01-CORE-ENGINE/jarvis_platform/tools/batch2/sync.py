@@ -14,7 +14,10 @@ Audit 2026-12-10 (FIX-P4B):
     rejected, so one signed "future" change cannot win last-writer-wins forever.
   * Malformed changes are 'rejected', never raised; an empty HMAC key is refused.
 The HMAC gives integrity, not confidentiality: the https requirement is what protects the
-content in transit. No phone-side app exists yet (only this desktop client).
+content in transit. Phone side (P4 voice-phone, 2026-12-10): the PWA in apps/phone pulls/pushes
+through the local API's token-authenticated GET/POST /api/sync/changes (api/server.py), which
+read/write this desktop store; the phone signs and verifies changes with the same HMAC scheme.
+The API stays loopback-only (no LAN until HTTPS), so today the phone panel works only on this host.
 """
 from __future__ import annotations
 
@@ -197,6 +200,21 @@ class SyncStore:
             rows = self._c.execute("SELECT key,value,ts,device,deleted,sig FROM kv WHERE seq>? ORDER BY seq",
                                    (seq,)).fetchall()
         return [self._as_change(r) for r in rows]
+
+    def changes_page(self, since: int = 0, limit: int = 500) -> Dict[str, Any]:
+        """Signed changes with seq > since (oldest first, at most `limit`) and `last_seq`, the
+        value to pass as `since` next time (unchanged when nothing new). Used by the local API's
+        GET /api/sync/changes for the phone app."""
+        with self._lock:
+            rows = self._c.execute("SELECT key,value,ts,device,deleted,sig,seq FROM kv WHERE seq>? "
+                                   "ORDER BY seq LIMIT ?", (int(since), int(limit))).fetchall()
+        last = rows[-1][6] if rows else int(since)
+        return {"changes": [self._as_change(r[:6]) for r in rows], "last_seq": int(last)}
+
+    def last_seq(self) -> int:
+        """The highest change seq in the store (0 when empty)."""
+        with self._lock:
+            return int(self._c.execute("SELECT COALESCE(MAX(seq), 0) FROM kv").fetchone()[0])
 
     def conflicts(self) -> List[Dict[str, Any]]:
         with self._lock:

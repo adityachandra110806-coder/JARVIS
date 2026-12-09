@@ -23,6 +23,7 @@ DAEMON_SCOPES = frozenset({
     "net.listen.local", "network", "proc.spawn", "proc.spawn.admin", "proc.spawn.read",
     "reflection", "schedule", "security.scan", "self_improve", "smarthome", "smarthome.secure",
     "sync", "vision", "voice",
+    "desktop.control",  # tools/computer.py, all tier 3: owner decision 9 (Aditya, 2026-12-10)
 })
 
 

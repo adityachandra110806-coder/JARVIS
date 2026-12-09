@@ -1,6 +1,10 @@
 """Postgres + pgvector memory backend. psycopg is imported lazily; pass `conn` to inject one.
 
 Requires the `vector` extension. Not exercised by hermetic tests (no Postgres here).
+
+pgvector needs a DENSE embedder, so this store still defaults to HashEmbedder (exact-token
+hashing: lexical, NOT semantic, weaker than the SQLite store's LexicalTfidfEmbedder). Pass a real
+dense embedding model as `embedder` for semantic search; none is available offline today.
 """
 from __future__ import annotations
 
