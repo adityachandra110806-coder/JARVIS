@@ -377,8 +377,8 @@ JARVIS_AUTORECOVER_SERVICES=
 JARVIS_BLAST_WIDTH=2
 JARVIS_BLAST_TOTAL=4
 
-# Planner: deterministic until the evaluation harness exists.
-JARVIS_PLANNER_PROVIDER=deterministic
+# Planner: fake (offline; plans nothing real) until an Anthropic API key exists, then claude.
+JARVIS_PLANNER_PROVIDER=fake
 
 PYTHONDONTWRITEBYTECODE=1
 PYTHONUNBUFFERED=1
