@@ -4,3 +4,4 @@ minio
 prometheus_client
 keyring
 pgvector
+anthropic

@@ -1,0 +1,6 @@
+# P2-A planner build notes (UNVERIFIED BUILD)
+- providers.py: PlannerProvider, Fake/Claude/Ollama. Claude: lazy anthropic import, key from ANTHROPIC_API_KEY or infra.secrets, strict JSON parse, errors never include the key. Ollama: urllib to JARVIS_OLLAMA_URL (/api/chat).
+- factory.py: get_provider (JARVIS_PLANNER_PROVIDER; unknown or unset refuses); plan_and_validate (allowed-tools check plus core.plan_safety.validate_plan_graph; rejected plans raise PlanRefused).
+- decomposer.py: groups pure-chain consecutive steps into tasks, derives dependencies from branch keys and fallthrough, rechecks depth/count caps.
+- eval/: suites.json, harness, CLI `python -m jarvis_platform.eval --providers fake,claude --out DIR`.
+Gaps: real Claude/Ollama untested (live tests only); plan shape is plan_safety's step dicts, not core.planner.Plan; high-risk set must be passed by the caller (not derived from registry tiers); tools in context come from caller-supplied list or registry Snapshot; Ollama model default llama3.1 is a guess; decomposer has a leftover no-op helper to tidy at verify.
