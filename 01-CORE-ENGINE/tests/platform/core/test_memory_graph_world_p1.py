@@ -98,3 +98,14 @@ def test_world_duplicate_and_bad_event():
     with pytest.raises(ValueError):
         w.apply(ev("world.device.updated", attrs={}))
     assert not w.apply(ev("other.thing"))
+
+def test_world_pump_before_attach_and_bad_removal():
+    w = WorldModel()
+    with pytest.raises(RuntimeError, match="attach"):
+        w.pump()
+    w.apply(ev("world.device.updated", entity_id="d", attrs={"a": 1}))
+    for payload in ({}, {"kind": "device"}, {"entity_id": "d"}, {"kind": "nope", "entity_id": "d"}):
+        with pytest.raises(ValueError):
+            w.apply(ev("world.entity.removed", **payload))
+    assert w.get("device", "d") is not None
+    assert w.apply(ev("world.entity.removed", kind="device", entity_id="d")) and w.get("device", "d") is None

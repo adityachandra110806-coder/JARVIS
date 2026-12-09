@@ -42,7 +42,8 @@ def test_step_tier_below_refused():
 
 
 def test_dispatch_returns_result():
-    d = ToolDispatcher()
+    from jarvis_platform.tools.dispatcher import daemon_principal
+    d = ToolDispatcher(principal=daemon_principal())
     assert d({"action": "code_write", "risk_tier": 1, "args": {"source": "x=1"}})["ok"]
 
 

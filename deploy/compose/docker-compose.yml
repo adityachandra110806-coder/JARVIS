@@ -61,6 +61,10 @@ services:
       - "--storage.tsdb.path=/prometheus"
     ports:
       - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    # Docker Engine on Linux does not define host.docker.internal by itself; the
+    # `jarvis` scrape job in prometheus/prometheus.yml needs it to reach the host.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus

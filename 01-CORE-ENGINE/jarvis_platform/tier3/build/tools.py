@@ -25,7 +25,7 @@ from typing import List, Optional
 from security import path_containment as pc
 from jarvis_platform.tools import _common
 from jarvis_platform.tools._common import ToolError, need
-from jarvis_platform.tools.dispatcher import ToolDispatcher, discover_tools
+from jarvis_platform.tools.dispatcher import ToolDispatcher, daemon_principal, discover_tools
 
 from .spec import BuildError, safe_path, MAX_FILE_BYTES, MAX_FILES, NAME_RE
 
@@ -180,4 +180,4 @@ TOOLS = [
 
 def build_dispatcher() -> ToolDispatcher:
     """The production ToolDispatcher plus the build tools."""
-    return ToolDispatcher(specs=discover_tools() + TOOLS)
+    return ToolDispatcher(specs=discover_tools() + TOOLS, principal=daemon_principal())

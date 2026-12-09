@@ -18,9 +18,11 @@ def production_dispatcher():
     """The real ToolDispatcher: tools + batch2 + tier3 ops tools (all gated by MissionRunner)."""
     from jarvis_platform.tier3.ops import ops_specs
     from jarvis_platform.tier3.build.tools import TOOLS as build_tools
-    from jarvis_platform.tools.dispatcher import ToolDispatcher, discover_tools
-    # build_tools = app_write_files (tier 2, confined to the one workspace root)
-    return ToolDispatcher(discover_tools() + ops_specs() + list(build_tools))
+    from jarvis_platform.tools.dispatcher import ToolDispatcher, daemon_principal, discover_tools
+    # build_tools = app_write_files (tier 2, confined to the one workspace root) plus the digest-bound
+    # app_test_bound / deploy_local_bound (tier 3). The principal (and its scopes) is bound here, at
+    # construction, never taken from a planner step (owner decision 3, 2026-12-10).
+    return ToolDispatcher(discover_tools() + ops_specs() + list(build_tools), principal=daemon_principal())
 
 
 class _PlannerAdapter:

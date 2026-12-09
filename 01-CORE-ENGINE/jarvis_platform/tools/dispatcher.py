@@ -5,10 +5,30 @@ import importlib
 import pkgutil
 from typing import Any, Callable, Dict, List, Optional
 
+from jarvis_platform.permissions import Principal
 from jarvis_platform.registry import Registry, RegistryEntry, RegistryError
 
 _SKIP = {"dispatcher", "_common", "__init__"}
 _KEYS = {"action", "tier", "scopes", "run", "description"}
+
+# Scopes held by the daemon's own dispatcher principal. This is an EXPLICIT list and is
+# never derived from the tool specs: a tool that declares a scope not listed here is
+# refused at dispatch until someone adds the scope on purpose. It currently equals the
+# scopes declared by today's tools (owner decision 2026-12-10); which of them the daemon
+# really needs is a separate, still-open owner decision.
+DAEMON_SCOPES = frozenset({
+    "camera", "code.check", "communication.draft", "cto.read", "deploy.local", "deploy.ssh",
+    "fs.read", "fs.workspace.write", "infra.read", "infra.write", "learning", "learning.apply",
+    "memory.read", "messaging.email", "messaging.whatsapp", "mission.create", "net.fetch",
+    "net.listen.local", "network", "proc.spawn", "proc.spawn.admin", "proc.spawn.read",
+    "reflection", "schedule", "security.scan", "self_improve", "smarthome", "smarthome.secure",
+    "sync", "vision", "voice",
+})
+
+
+def daemon_principal() -> Principal:
+    """The principal the production dispatcher runs as (scopes = DAEMON_SCOPES)."""
+    return Principal(id="jarvis-daemon", scopes=DAEMON_SCOPES)
 
 
 class ToolRefused(RuntimeError):
@@ -20,6 +40,9 @@ def _validate(spec: Any, where: str) -> dict:
         raise RegistryError(f"{where}: malformed tool spec")
     if not isinstance(spec["action"], str) or not spec["action"] or not callable(spec["run"]):
         raise RegistryError(f"{where}: bad action/run")
+    scopes = spec["scopes"]
+    if not isinstance(scopes, (list, tuple)) or not all(isinstance(x, str) and x for x in scopes):
+        raise RegistryError(f"{where}: scopes must be a list of non-empty strings")
     return spec
 
 
@@ -40,7 +63,19 @@ def discover_tools(packages=("jarvis_platform.tools", "jarvis_platform.tools.bat
 
 
 class ToolDispatcher:
-    def __init__(self, specs: Optional[List[dict]] = None, registry: Optional[Registry] = None) -> None:
+    """Dispatches a step to its tool. Scope enforcement is fail closed.
+
+    `principal` is bound here, by trusted wiring code, and is never read from the step
+    (a step is planner-controlled). A tool whose registry entry has required_scopes is
+    refused unless this principal holds every one of them; with no principal, every
+    scoped tool is refused.
+    """
+
+    def __init__(self, specs: Optional[List[dict]] = None, registry: Optional[Registry] = None,
+                 principal: Optional[Principal] = None) -> None:
+        if principal is not None and not isinstance(principal, Principal):
+            raise RegistryError("principal must be a permissions.Principal")
+        self.principal = principal
         self.registry = registry or Registry()
         self._tools: Dict[str, dict] = {}
         for s in (discover_tools() if specs is None else specs):
@@ -71,6 +106,14 @@ class ToolDispatcher:
         declared = step.get("risk_tier")
         if isinstance(declared, int) and not isinstance(declared, bool) and declared < spec["tier"]:
             raise ToolRefused(f"{action}: step tier {declared} below tool tier {spec['tier']}")
+        entry = self.registry.snapshot().get("tool", action)
+        if entry is None:
+            raise ToolRefused(f"{action}: no registry entry: refused")
+        held = self.principal.scopes if isinstance(self.principal, Principal) else frozenset()
+        missing = sorted(sc for sc in entry.required_scopes if sc not in held)
+        if missing:
+            who = self.principal.id if isinstance(self.principal, Principal) else "no principal"
+            raise ToolRefused(f"{action}: missing required scopes {missing} ({who}): refused")
         args = step.get("args")
         if args is None:
             args = {}
@@ -85,4 +128,6 @@ class ToolDispatcher:
 def build_production_daemon():
     """Daemon wired with the real ToolDispatcher (replaces RefusingDispatcher)."""
     from jarvis_platform.__main__ import build_daemon
-    return build_daemon(dispatcher=ToolDispatcher())
+    from jarvis_platform.tier3.ops import ops_specs
+    return build_daemon(dispatcher=ToolDispatcher(discover_tools() + ops_specs(),
+                                                  principal=daemon_principal()))
