@@ -20,6 +20,12 @@ class AmbientBackend:
     def send(self, state: str, message: str, spec: dict) -> bool:  # pragma: no cover
         raise NotImplementedError
 
+    def availability(self) -> Optional[str]:
+        """None when the backend is configured and could deliver; otherwise WHY it cannot (no
+        secret values in the text). Checked before every notice so nothing claims a delivery that
+        cannot happen."""
+        return None
+
 
 class ConsoleBackend(AmbientBackend):
     name = "console"
@@ -53,9 +59,25 @@ class TTSBackend(AmbientBackend):
     """Speak via pyttsx3 (uses Windows SAPI on Windows). Lazily imported; unavailable -> False."""
     name = "tts"
 
-    def __init__(self, engine_factory: Optional[Callable[[], object]] = None):
+    def __init__(self, engine_factory: Optional[Callable[[], object]] = None,
+                 require_opt_in: bool = False):
         self._factory = engine_factory
         self._engine = None
+        # Production: a background daemon must not start talking unless the operator turned it on.
+        self.require_opt_in = require_opt_in
+
+    def availability(self):
+        if self._factory is not None:
+            return None
+        if self.require_opt_in and os.environ.get("JARVIS_AMBIENT_TTS", "").strip().lower() not in (
+                "1", "on", "true", "yes"):
+            return "not enabled (set JARVIS_AMBIENT_TTS=1)"
+        import importlib.util
+        try:
+            found = importlib.util.find_spec("pyttsx3") is not None
+        except (ImportError, ValueError):
+            found = False
+        return None if found else "pyttsx3 not installed"
 
     def _get_engine(self):
         if self._engine is None:
@@ -96,6 +118,12 @@ class HomeAssistantLightBackend(AmbientBackend):
         self._url = url
         self._token = token
 
+    def availability(self):
+        missing = [n for n, v in (("ha_url secret", self._url or get_secret("ha_url")),
+                                  ("ha_token secret", self._token or get_secret("ha_token")),
+                                  ("JARVIS_AMBIENT_LIGHT_ENTITY", self.entity_id)) if not v]
+        return ("home assistant not configured (missing: " + ", ".join(missing) + ")") if missing else None
+
     def send(self, state, message, spec):
         light = spec.get("light")
         url = self._url or get_secret("ha_url")
@@ -127,6 +155,9 @@ class NtfyBackend(AmbientBackend):
     def __init__(self, poster: Callable[..., int] = _post, url: Optional[str] = None):
         self._poster = poster
         self._url = url
+
+    def availability(self):
+        return None if (self._url or get_secret("ntfy_url")) else "ntfy not configured (ntfy_url secret not set)"
 
     def send(self, state, message, spec):
         if not spec.get("notify"):
