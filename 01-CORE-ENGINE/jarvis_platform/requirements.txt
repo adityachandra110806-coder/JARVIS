@@ -5,3 +5,11 @@ prometheus_client
 keyring
 pgvector
 anthropic
+
+# batch2
+playwright
+opencv-python-headless
+faster-whisper
+pyttsx3
+requests
+icalendar
