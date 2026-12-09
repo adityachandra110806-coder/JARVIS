@@ -32,6 +32,7 @@ NEXT STEPS (manual):
  2. Enable systemd inside it: add [boot] / systemd=true to /etc/wsl.conf, then: wsl.exe --shutdown
  3. In the distro, run:  bash deploy/wsl/bootstrap-in-wsl.sh <path-to-repo-checkout>
  4. Then run:  bash deploy/check/enforcement-check.sh
-Kernel enforcement (root-owned HALT, file ownership) is real only inside Linux/WSL2,
-and only on the Linux filesystem (not /mnt/c).
+Kernel enforcement (root-owned HALT, file ownership) holds only inside Linux/WSL2,
+and only on the Linux filesystem (not /mnt/c). It binds the Linux 'jarvis' account only:
+any Windows process of your user can run 'wsl -u root' and remove HALT (see README.md).
 "@

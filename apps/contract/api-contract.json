@@ -54,6 +54,8 @@
         "properties": {
           "daemon": {"type": "string"},
           "halted": {"type": "boolean"},
+          "missions_blocked": {"type": ["string", "null"]},
+          "preflight_blockers": {"type": "array", "items": {"type": "string"}},
           "autonomy": {"$ref": "Level"},
           "current_mission": {
             "type": ["object", "null"],
@@ -108,9 +110,14 @@
     "POST /api/halt": {"200": {"type": "object", "required": ["halted"], "properties": {"halted": {"type": "boolean"}}}},
     "GET /api/approvals": {
       "200": {"type": "object", "required": ["approvals", "broker"],
-              "properties": {"approvals": {"type": "array"}, "broker": {"type": "boolean"}}}
+              "properties": {"approvals": {"type": "array", "items": {
+                               "type": "object",
+                               "properties": {"id": {"type": "string"}, "challenge_id": {"type": "string"},
+                                              "action": {"type": "string"}, "tier": {"type": "integer"},
+                                              "reason": {"type": "string"}, "mission_id": {"type": "string"}}}},
+                             "broker": {"type": "boolean"}, "error": {"type": "string"}}}
     },
-    "POST /api/approvals/{id}": {"409": {"$ref": "Error"}},
+    "POST /api/approvals/{id}": {"409": {"$ref": "Error"}, "501": {"$ref": "Error"}},
     "GET /api/memory": {
       "200": {"type": "object", "required": ["items"],
               "properties": {"items": {"type": "array", "items": {

@@ -55,34 +55,113 @@ class ApiContext:
     memory: Any = None
     state: Any = None                         # DaemonState
     queue: Any = None
-    # broker: None when unavailable. Callable (challenge_id, body) -> dict; may raise.
+    # broker: None when unavailable. approvals_list() -> pending items; may raise (then the API
+    # reports the broker as unavailable, never an empty list). approvals_forward(challenge_id, body)
+    # -> the broker's STATUS reply; it is a read-only lookup, NOT a decision (F-102 pending).
     approvals_list: Optional[Callable[[], List[dict]]] = None
     approvals_forward: Optional[Callable[[str, dict], dict]] = None
+    # None = missions may run; a string = why they may not. build_api_context() (every production
+    # path) always binds this to the daemon: strict preflight passed and not halted. Left unset
+    # (in-process library/test use only) the API adds no check of its own; the kernel gates in
+    # MissionRunner still apply to every step.
+    mission_gate: Optional[Callable[[], Optional[str]]] = None
     extra_origins: tuple = ()
     static_dir: Optional[str] = None
     stop: threading.Event = field(default_factory=threading.Event)
 
 
-def default_approval_hooks() -> tuple:
-    """(list_fn, forward_fn) bound to the F-102 broker client, or (None, None)."""
-    try:
-        from jarvis_platform.approval.client import UnixTransport, platform_supported
-        from jarvis_platform.approval.protocol import Request
-    except Exception:
-        return None, None
-    sock = os.environ.get("JARVIS_APPROVAL_SOCKET")
-    if not platform_supported() or not sock:
-        return None, None
-    tr = UnixTransport(sock)
+APPROVAL_DECISION_UNSUPPORTED = ("approval decisions not supported yet (F-102 pending): nothing was "
+                                 "approved or denied; Tier-3 steps stay denied")
+
+
+class BrokerUnavailable(RuntimeError):
+    """The approval broker could not be asked, or it refused the verb."""
+
+
+def enrich_pending(item: dict, rendered: Optional[str] = None) -> dict:
+    """One broker LIST row (challenge_id, gate, full_digest, expires) as the UI reads it: adds `id`
+    and, when the broker's SHOW text is available, `tier`, `mission_id`, `action` and `reason`.
+    Unparseable text adds nothing (the UI then shows the challenge id and 'Tier ?')."""
+    out = dict(item)
+    if isinstance(out.get("challenge_id"), str):
+        out["id"] = out["challenge_id"]
+    reasons: List[str] = []
+    for line in (rendered or "").splitlines():
+        m = re.fullmatch(r"gate: \S+  tier: (-?\d+)", line)
+        if m:
+            out["tier"] = int(m.group(1))
+            continue
+        m = re.fullmatch(r"mission: (\S+)  index: \d+  step_id: .*", line)
+        if m:
+            out["mission_id"] = m.group(1)
+            continue
+        try:
+            if line.startswith("step: "):
+                step = json.loads(line[len("step: "):])
+                if isinstance(step, dict) and isinstance(step.get("action"), str):
+                    out["action"] = step["action"]
+            elif re.match(r"reason\[\d+\]: ", line):
+                r = json.loads(line.split(": ", 1)[1])
+                if isinstance(r, str):
+                    reasons.append(r)
+        except ValueError:
+            continue
+    if reasons:
+        out["reason"] = "; ".join(reasons)
+    return out
+
+
+def make_approval_hooks(request_tr: Any, operator_tr: Any) -> tuple:
+    """(list_fn, status_fn) over broker transports (request dict -> (reply, peer uid)).
+
+    The broker serves STATUS on the REQUEST socket and LIST/SHOW on the OPERATOR socket
+    (approval/server.py REQUEST_VERBS / OPERATOR_VERBS); each verb goes to the socket that serves
+    it. A missing transport gives None for that hook. Any refusal raises BrokerUnavailable."""
+    from jarvis_platform.approval.protocol import Request
+
+    def ask(tr: Any, req: Any) -> dict:
+        reply, _uid = tr(req.to_dict())
+        if not isinstance(reply, dict) or reply.get("ok") is not True:
+            err = reply.get("err") if isinstance(reply, dict) else None
+            raise BrokerUnavailable(str(err or "bad broker reply"))
+        return reply
 
     def lst() -> List[dict]:
-        reply, _uid = tr(Request("LIST").to_dict())
-        return list(reply.get("pending", [])) if isinstance(reply, dict) else []
+        pending = ask(operator_tr, Request("LIST")).get("pending")
+        if not isinstance(pending, list):
+            raise BrokerUnavailable("bad LIST reply")
+        out = []
+        for item in pending:
+            if not isinstance(item, dict):
+                raise BrokerUnavailable("bad LIST row")
+            rendered = None
+            try:
+                rendered = ask(operator_tr, Request("SHOW", challenge_id=item.get("challenge_id"))
+                               ).get("rendered")
+            except Exception:
+                pass   # the row is still listed, without action/tier
+            out.append(enrich_pending(item, rendered if isinstance(rendered, str) else None))
+        return out
 
-    def fwd(cid: str, body: dict) -> dict:
-        reply, _uid = tr(Request("STATUS", challenge_id=cid).to_dict())
-        return reply if isinstance(reply, dict) else {"ok": False}
-    return lst, fwd
+    def status(cid: str, body: dict) -> dict:
+        return ask(request_tr, Request("STATUS", challenge_id=cid))
+    return (lst if operator_tr is not None else None), (status if request_tr is not None else None)
+
+
+def default_approval_hooks() -> tuple:
+    """(list_fn, status_fn) bound to the F-102 broker sockets, or None for each one not configured.
+    JARVIS_APPROVAL_SOCKET = request socket (STATUS); JARVIS_APPROVAL_OPERATOR_SOCKET = operator
+    socket (LIST/SHOW). Neither can record a decision: the broker has no decision verb."""
+    try:
+        from jarvis_platform.approval.client import UnixTransport, platform_supported
+    except Exception:
+        return None, None
+    if not platform_supported():
+        return None, None
+    req_sock = os.environ.get("JARVIS_APPROVAL_SOCKET")
+    op_sock = os.environ.get("JARVIS_APPROVAL_OPERATOR_SOCKET")
+    return make_approval_hooks(UnixTransport(req_sock) if req_sock else None,
+                               UnixTransport(op_sock) if op_sock else None)
 
 
 class ApiServer(ThreadingHTTPServer):
@@ -232,6 +311,11 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": "message required"})
             if c.executive is None:
                 return self._send(503, {"error": "executive unavailable"})
+            blocked = self._missions_blocked()
+            if blocked:
+                # Chat can create and run a mission, so it is refused unless the daemon passed the
+                # strict preflight and is not halted (no mission, no planner call).
+                return self._send(503, {"error": "missions unavailable: " + blocked})
             r = c.executive.handle(msg)
             out = {"reply": r.text}
             if getattr(r, "mission_id", None):
@@ -253,6 +337,16 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:
             return True
 
+    def _missions_blocked(self) -> Optional[str]:
+        """Why chat/missions are refused right now, or None. Fail closed on any error."""
+        gate = self.ctx.mission_gate
+        if gate is None:
+            return None
+        try:
+            return gate()
+        except Exception as exc:
+            return f"mission gate failed: {type(exc).__name__}"
+
     def _state(self) -> dict:
         c = self.ctx
         snap = c.state.snapshot() if c.state is not None else {}
@@ -261,6 +355,8 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:
             lvl = "OBSERVE"
         return {"daemon": snap.get("phase", "unknown"), "halted": self._halted() or bool(snap.get("halted")),
+                "missions_blocked": self._missions_blocked(),
+                "preflight_blockers": list(snap.get("preflight_blockers") or []),
                 "autonomy": lvl, "current_mission": snap.get("current_mission"),
                 "queue": {"counts": (snap.get("queue") or {}).get("counts", {}),
                           "head": (snap.get("queue") or {}).get("head", [])},
@@ -336,19 +432,32 @@ class _Handler(BaseHTTPRequestHandler):
         if fn is None:
             return self._send(200, {"approvals": [], "broker": False})
         try:
-            return self._send(200, {"approvals": fn(), "broker": True})
-        except Exception:
-            return self._send(200, {"approvals": [], "broker": False})
+            items = fn()
+            if not isinstance(items, list):
+                raise BrokerUnavailable("bad list")
+        except Exception as exc:
+            # A failed LIST is NOT an empty list: say the broker could not be asked.
+            return self._send(200, {"approvals": [], "broker": False,
+                                    "error": f"approval broker unavailable: {type(exc).__name__}"})
+        return self._send(200, {"approvals": items, "broker": True})
 
     def _approval_post(self, cid: str) -> None:
+        """No decision can be recorded here: the F-102 broker has no decision verb and the mission
+        runner has no approver wired. Always a non-2xx answer; never a fake success. Without a
+        broker: 409 "broker required" (as before). With a broker: 501, plus the challenge's state
+        from the broker's read-only STATUS lookup when that works (information only)."""
         fwd = self.ctx.approvals_forward
         if fwd is None:
             return self._send(409, {"error": "broker required"})
+        out: Dict[str, Any] = {"error": APPROVAL_DECISION_UNSUPPORTED, "challenge_id": cid,
+                               "decision_recorded": False}
         try:
-            r = fwd(cid, self._body() or {})
+            r = fwd(cid, {})
+            if isinstance(r, dict) and isinstance(r.get("state"), str):
+                out["state"] = r["state"]
         except Exception:
-            return self._send(409, {"error": "broker required"})
-        self._send(200, r)
+            pass
+        self._send(501, out)
 
     # ------------------------------------------------------------------ SSE
     def _sse(self) -> None:
@@ -429,10 +538,21 @@ def build_api_context(d: Any, extra_origins: tuple = ()) -> ApiContext:
     from jarvis_platform.executive import ExecutiveAgent
     ex = ExecutiveAgent(engine=d.engine, memory=d.memory)
     lst, fwd = default_approval_hooks()
+    halt_seen = {"v": False}
+
+    def mission_gate() -> Optional[str]:
+        # Sticky: once this process has seen a halt, missions stay refused until it is restarted
+        # (same rule as the daemon's halt latch; removing the HALT file is not enough).
+        why = d.mission_refusal()
+        if halt_seen["v"] and why is None:
+            return "halted earlier in this process; restart after the operator clears the halt"
+        if why is not None and why.startswith("halted"):
+            halt_seen["v"] = True
+        return why
     static = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "apps", "phone"))
     return ApiContext(rt=d.rt, token=load_or_create_token(d.rt.data), engine=d.engine, executive=ex,
                       bus=d.bus, memory=d.memory, state=d.state, queue=d.queue, approvals_list=lst,
-                      approvals_forward=fwd, extra_origins=extra_origins,
+                      approvals_forward=fwd, mission_gate=mission_gate, extra_origins=extra_origins,
                       static_dir=static if os.path.isdir(static) else None)
 
 
@@ -454,7 +574,10 @@ def _bind() -> tuple:
 def start_api_in_daemon(d: Any, host: Optional[str] = None, port: Optional[int] = None) -> ApiServer:
     """`python -m jarvis_platform daemon --api`: serve the API from a thread INSIDE the daemon
     process, so it shares the daemon's bus (SSE sees real events), state and queue. Returns the
-    running server; the caller shuts it down."""
+    running server; the caller shuts it down.
+
+    The server may be started before the daemon's strict preflight has run: until d.start()
+    succeeds, the mission gate refuses /api/chat (503); status, audit and halt are served."""
     h, p = _bind()
     ctx = build_api_context(d)
     srv = make_server(ctx, host or h, p if port is None else port)
@@ -464,15 +587,36 @@ def start_api_in_daemon(d: Any, host: Optional[str] = None, port: Optional[int] 
     return srv
 
 
+def standalone_context() -> tuple:
+    """(daemon, ApiContext, refusal or None) for the standalone `api` command.
+
+    Runs the SAME halt check and strict preflight as `daemon` (JarvisDaemon.authorize_missions).
+    When it refuses, the context is still returned so the API can serve status / audit / halt and
+    show WHY, but its mission gate answers 503 on /api/chat and no mission runs."""
+    from jarvis_platform.__main__ import build_daemon
+    from jarvis_platform.daemon import DaemonRefused
+    d = build_daemon()
+    # This process is not the daemon: never overwrite a running daemon's status snapshot.
+    d.snapshot_path = None
+    refusal = None
+    try:
+        d.authorize_missions()
+    except DaemonRefused as exc:
+        refusal = str(exc)
+    return d, build_api_context(d), refusal
+
+
 def run_from_env(argv: Optional[list] = None) -> int:
     """`python -m jarvis_platform api`: STANDALONE api with its own daemon wiring (separate
     process: its in-memory bus does NOT see a running daemon's events; prefer `daemon --api`)."""
-    from jarvis_platform.__main__ import build_daemon
     host, port = _bind()
-    d = build_daemon()
-    ctx = build_api_context(d)
+    d, ctx, refusal = standalone_context()
+    if refusal:
+        print(f"refused: {refusal}", flush=True)
+        print("jarvis api: serving status and halt only; /api/chat (missions) is REFUSED", flush=True)
     srv = make_server(ctx, host, port)
-    print(f"jarvis api on {host}:{port} (token file: {os.path.join(d.rt.data, 'api_token')})")
+    print(f"jarvis api on {host}:{port} (token file: {os.path.join(d.rt.data, 'api_token')})",
+          flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

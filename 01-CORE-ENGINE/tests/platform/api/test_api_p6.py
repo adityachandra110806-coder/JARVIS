@@ -81,9 +81,20 @@ def test_approvals_409_without_broker(api):
     assert call(api, "GET", "/api/approvals")[1]["approvals"] == []
 
 
-def test_approvals_forward_when_broker(api):
-    api.ctx.approvals_forward = lambda cid, body: {"ok": True, "id": cid}
-    assert call(api, "POST", "/api/approvals/chal_x", {})[1] == {"ok": True, "id": "chal_x"}
+def test_approval_post_with_broker_is_honest_501_never_fake_success(api):
+    # Was: any broker reply came back as HTTP 200, so the UI's Approve/Deny looked like it worked
+    # while {decision} was dropped. The broker has no decision verb (F-102 pending).
+    seen = []
+    api.ctx.approvals_forward = lambda cid, body: seen.append((cid, body)) or {"ok": True, "state": "pending"}
+    for decision in ("approve", "deny"):
+        code, b, _ = call(api, "POST", "/api/approvals/chal_x", {"decision": decision})
+        assert code == 501
+        assert "not supported yet (F-102 pending)" in b["error"]
+        assert b["decision_recorded"] is False and b["state"] == "pending" and b["challenge_id"] == "chal_x"
+    assert seen == [("chal_x", {}), ("chal_x", {})]   # the decision never reaches the broker hook
+    api.ctx.approvals_forward = lambda cid, body: (_ for _ in ()).throw(OSError("socket gone"))
+    code, b, _ = call(api, "POST", "/api/approvals/chal_x", {"decision": "approve"})
+    assert code == 501 and "state" not in b
 
 
 def test_chat_goes_through_executive(api):

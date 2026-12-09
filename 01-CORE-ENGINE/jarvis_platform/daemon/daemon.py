@@ -1,6 +1,7 @@
 """JarvisDaemon: the always-on loop. tick() is the unit of work; run() just repeats it."""
 from __future__ import annotations
 
+import os
 import signal
 import threading
 import time
@@ -18,6 +19,13 @@ from .state import DaemonState
 
 class DaemonRefused(RuntimeError):
     """Startup refused (halted, or strict preflight blockers)."""
+
+
+class DaemonHaltedAtStart(DaemonRefused):
+    """Startup refused because the kill switch is already halted (CLI exit code 3)."""
+
+
+COOLDOWN_FILE = "initiative_cooldowns.json"
 
 
 class JarvisDaemon:
@@ -47,7 +55,15 @@ class JarvisDaemon:
         self.snapshot_path, self.source = snapshot_path, source
         self._stop = threading.Event()
         self._latched = False   # set on first observed halt; cleared only by resume(operator=True)
+        self._latch_lock = threading.Lock()
         self._started = False
+        self._authorized = False   # set only by authorize_missions() (standalone API: preflight, no loop)
+        self._stopped = False
+        # Notice cooldowns survive a restart: keep them in the kernel data dir when there is one.
+        data_dir = getattr(rt, "data", None)
+        if (self.initiative is not None and isinstance(data_dir, str)
+                and getattr(self.initiative, "state_path", "missing") is None):
+            self.initiative.attach_state(os.path.join(data_dir, COOLDOWN_FILE))
         self._last = {"heartbeat": None, "initiative": None, "reflect": None}
         self._corr = new_id(EntityType.CORRELATION)
 
@@ -66,6 +82,26 @@ class JarvisDaemon:
         except Exception:
             pass
 
+    def _audit(self, event: str, decision: str, detail: str = "") -> bool:
+        """Write one daemon lifecycle event to the kernel AuditLog (its public API only).
+
+        One AUTHORIZATION row per event, each with its own correlation id: actor = this daemon,
+        decision = allow (started) | deny (refused, halted) | info (stopped, recovery), reason =
+        "daemon.<event>: <detail>". No INTENT row is written: INTENT means "a tool is about to
+        run", and a lifecycle event runs no tool. Returns False when the row could not be written
+        (callers decide whether that is fatal). A runtime without an audit log (in-process test
+        doubles) is not an error."""
+        audit = getattr(self.rt, "audit", None)
+        if audit is None:
+            return True
+        try:
+            reason = f"daemon.{event}" + (f": {detail}" if detail else "")
+            audit.record_authorization(new_id(EntityType.CORRELATION), decision, reason[:500],
+                                       actor=self.source)
+            return True
+        except Exception:
+            return False
+
     def _halted(self) -> bool:
         """Fail closed: any error reading the kill switch counts as halted."""
         try:
@@ -73,13 +109,17 @@ class JarvisDaemon:
         except Exception:
             return True
 
-    def _latch(self) -> None:
-        if not self._latched:
+    def _latch(self, interrupt_queue: bool = True) -> None:
+        with self._latch_lock:
+            if self._latched:
+                return
             self._latched = True
-            self.state.halted = True
-            self.state.set_phase("halted")
-            self.state.set_current(None)
-            self._publish("daemon.halted", {"reason": "kill switch"})
+        self.state.halted = True
+        self.state.set_phase("halted")
+        self.state.set_current(None)
+        self._publish("daemon.halted", {"reason": "kill switch"})
+        self._audit("halted", "deny", f"kill switch; ticks={self.state.ticks}")
+        if interrupt_queue:
             self.queue.interrupt_running("halted")
 
     def _refresh_queue_view(self) -> None:
@@ -95,12 +135,14 @@ class JarvisDaemon:
                 pass
 
     # ---- lifecycle
-    def start(self) -> None:
-        """Preflight (read-only), halt check, crash recovery, identity recall."""
+    def _check_start(self, owns_queue: bool = True) -> None:
+        """Halt check + strict preflight. Raises DaemonRefused; every refusal is audited.
+        owns_queue=False (standalone API): never touch queue rows, another process may own them."""
         if self._halted():
-            self._latch()
+            self._latch(interrupt_queue=owns_queue)
+            self._audit("refused", "deny", "kill switch is halted")
             self._snapshot_out()
-            raise DaemonRefused("kill switch is halted; operator action required")
+            raise DaemonHaltedAtStart("kill switch is halted; operator action required")
         try:
             report = (self._preflight or self.rt.preflight)()
             self.state.preflight_blockers = list(report.get("blockers", []))
@@ -109,9 +151,47 @@ class JarvisDaemon:
             self.state.preflight_blockers = [f"preflight failed: {type(exc).__name__}"]
         if self.state.preflight_blockers:
             self.state.set_phase("refused")
+            why = "preflight blockers: " + "; ".join(self.state.preflight_blockers)
+            self._audit("refused", "deny", why)
             self._snapshot_out()
-            raise DaemonRefused("preflight blockers: " + "; ".join(self.state.preflight_blockers))
+            raise DaemonRefused(why)
+
+    def authorize_missions(self) -> None:
+        """Standalone API process (`python -m jarvis_platform api`): the SAME halt check and strict
+        preflight as start(), without the loop, crash recovery or session bookkeeping (another
+        process may be the daemon that owns the queue). Raises DaemonRefused."""
+        self._check_start(owns_queue=False)
+        if not self._audit("api_authorized", "allow", "standalone api: strict preflight passed"):
+            self.state.preflight_blockers = ["audit log not writable"]
+            self.state.set_phase("refused")
+            raise DaemonRefused("audit log not writable: lifecycle event could not be recorded")
+        self._authorized = True
+        self.state.set_phase("api-only")
+
+    def mission_refusal(self) -> Optional[str]:
+        """None when missions may run in this process; otherwise the reason they may not.
+        Fail closed: not started (preflight never passed), stopped, latched or halted all refuse."""
+        if self._latched or self._halted():
+            return "halted by kill switch; operator action required"
+        if self._stopped:
+            return "daemon stopped"
+        if not (self._started or self._authorized):
+            if self.state.preflight_blockers:
+                return "preflight refused: " + "; ".join(self.state.preflight_blockers)
+            return "daemon not started: strict preflight has not passed"
+        return None
+
+    def start(self) -> None:
+        """Preflight (read-only), halt check, crash recovery, identity recall."""
+        self._check_start()
+        if not self._audit("started", "allow", "strict preflight passed"):
+            self.state.preflight_blockers = ["audit log not writable"]
+            self.state.set_phase("refused")
+            self._snapshot_out()
+            raise DaemonRefused("audit log not writable: daemon start could not be recorded")
         n = self.queue.interrupt_running("daemon restarted while running; not re-run without operator")
+        if n:
+            self._audit("recovered", "info", f"{n} item(s) left RUNNING marked INTERRUPTED; not re-run")
         if self.identity is not None:
             self.state.recalled = self.identity.recall()
             self.state.greeting = self.identity.greeting()
@@ -142,9 +222,12 @@ class JarvisDaemon:
         return self._stop.is_set()
 
     def stop(self) -> None:
-        self.state.set_phase("stopped")
+        self._stopped = True
+        # A halt stays visible: `status` and the API must say "halted", not "stopped".
+        self.state.set_phase("halted" if self._latched else "stopped")
         self.state.set_current(None)
         self._publish("daemon.stopped", {"ticks": self.state.ticks})
+        self._audit("stopped", "info", f"ticks={self.state.ticks}; halted={self._latched}")
         if self.identity is not None and self.state.ticks:
             try:
                 self.identity.remember_session(f"daemon ran {self.state.ticks} ticks")
@@ -260,7 +343,10 @@ class JarvisDaemon:
         return f"strategies={list(active)}; lessons={block or 'none'}"
 
     # ---- loop
-    def run(self, install_signals: bool = True) -> None:
+    def run(self, install_signals: bool = True, hold_on_halt: bool = False) -> None:
+        """hold_on_halt (used by `daemon --api`): after a halt the loop keeps idling instead of
+        returning, so the in-process API can go on serving status. A latched tick runs nothing:
+        no mission, no initiative, no scheduler. Only a stop request (SIGTERM/SIGINT) ends it."""
         if install_signals and threading.current_thread() is threading.main_thread():
             for sig in (getattr(signal, "SIGTERM", None), signal.SIGINT):
                 if sig is not None:
@@ -272,7 +358,7 @@ class JarvisDaemon:
         try:
             while not self._stop.is_set():
                 self.tick()
-                if self._latched:
+                if self._latched and not hold_on_halt:
                     break  # a halt ends the loop; an operator must restart/resume
                 self.sleep(self.poll_interval)
         finally:

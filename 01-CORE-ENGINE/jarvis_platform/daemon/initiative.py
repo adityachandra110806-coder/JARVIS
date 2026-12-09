@@ -1,6 +1,8 @@
 """Initiative rules: raise notices unasked. Notices are proposals on the bus; they never act."""
 from __future__ import annotations
 
+import json
+import os
 import time
 from collections import deque
 from dataclasses import dataclass, asdict
@@ -30,13 +32,49 @@ class InitiativeEngine:
                  deadline_window: float = 24 * 3600, stall_seconds: float = 900,
                  failure_rate: float = 0.5, min_samples: int = 4, window: int = 20,
                  cooldown: float = 3600, memory_namespaces: Iterable[str] = ("project", "scheduling"),
-                 source: str = "initiative") -> None:
+                 source: str = "initiative", state_path: Optional[str] = None) -> None:
         self.bus, self.memory, self.queue, self.world, self.clock = bus, memory, queue, world, clock
         self.deadline_window, self.stall_seconds = deadline_window, stall_seconds
         self.failure_rate, self.min_samples = failure_rate, min_samples
         self.cooldown, self.namespaces, self.source = cooldown, tuple(memory_namespaces), source
         self._outcomes: Deque[bool] = deque(maxlen=window)
         self._last_raised: Dict[str, float] = {}
+        # Cooldowns are persisted (when a path is given) so a restart does not re-raise every notice.
+        self.state_path: Optional[str] = None
+        if state_path:
+            self.attach_state(state_path)
+
+    # ---- cooldown persistence (JSON file in the data dir; never fatal)
+    def attach_state(self, path: str) -> None:
+        """Load cooldowns from `path` and save them there from now on. Unreadable, corrupt or
+        future-dated entries are dropped (the notice is then raised again: noisy, never silent)."""
+        self.state_path = path
+        now = self.clock()
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            items = data.get("last_raised", {}) if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return
+        if not isinstance(items, dict):
+            return
+        for key, ts in items.items():
+            if (isinstance(key, str) and isinstance(ts, (int, float)) and not isinstance(ts, bool)
+                    and ts <= now and now - ts < self.cooldown):
+                self._last_raised.setdefault(key, float(ts))
+
+    def _save_state(self) -> None:
+        if not self.state_path:
+            return
+        now = self.clock()
+        live = {k: t for k, t in self._last_raised.items() if now - t < self.cooldown}
+        tmp = self.state_path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"v": 1, "last_raised": live}, f, sort_keys=True)
+            os.replace(tmp, self.state_path)
+        except OSError:
+            pass
 
     def record_outcome(self, ok: bool) -> None:
         self._outcomes.append(bool(ok))
@@ -112,6 +150,8 @@ class InitiativeEngine:
                 self._last_raised[n.key] = now
                 raised.append(n)
                 self._publish(n)
+        if raised:
+            self._save_state()
         return raised
 
     def _publish(self, n: Notice) -> None:
