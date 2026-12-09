@@ -1,0 +1,318 @@
+"""S1 tests for security/approval_protocol.py (F-102 / F-118, Gate 4).
+
+Names of the four binding tests come from COUNCIL-f102-impl-scope-1209-r1
+section 7. The rest pin behaviour the S1 mutations would otherwise break.
+"""
+import ast
+import copy
+import io
+import json
+import os
+import struct
+import sys
+
+import pytest
+
+from security import approval_protocol as ap
+from security.approval_protocol import (
+    ChallengeBody, MAX_FRAME_BYTES, ProtocolError, canonical_json,
+    decode_frame_length, encode_frame, full_digest, parse_strict, read_frame,
+)
+
+H1 = "a" * 64
+H2 = "b" * 64
+
+
+def make_body(**over):
+    fields = dict(
+        gate="G4",
+        mission_id="mission-1",
+        index=2,
+        step_id="STEP0000000000000001",
+        step={"action": "run_python", "args": {"code": "print('héllo')", "n": [1, 2.5, None]},
+              "write_paths": ["a/b.txt"], "side_effect_free": False},
+        route_digest=H1,
+        approval_content_sha256=H2,
+        effective_risk_tier=3,
+        reasons=("tier 3 requires human approval", "content sha256 prefix bbbbbbbbbbbbbbbb"),
+        dispatch=ap.build_dispatch("/usr/bin/codex"),
+    )
+    fields.update(over)
+    return ChallengeBody(**fields)
+
+
+# Frozen golden bytes: any change to field set, key order, separators or
+# encoding must be a deliberate body-version bump.
+GOLDEN = (
+    '{"approval_content_sha256":"' + H2 + '",'
+    '"dispatch":{"executable":"/usr/bin/codex","model":null,'
+    '"sandbox_mode":"workspace-write","timeout_seconds":600.0},'
+    '"effective_risk_tier":3,"gate":"G4","index":2,'
+    '"kind":"route-approval","mission_id":"mission-1",'
+    '"reasons":["tier 3 requires human approval","content sha256 prefix bbbbbbbbbbbbbbbb"],'
+    '"route_digest":"' + H1 + '",'
+    '"step":{"action":"run_python","args":{"code":"print(\'héllo\')","n":[1,2.5,null]},'
+    '"side_effect_free":false,"write_paths":["a/b.txt"]},'
+    '"step_id":"STEP0000000000000001","v":1}'
+).encode("utf-8")
+
+
+def test_body_canonical_bytes_stable():
+    body = make_body()
+    assert body.canonical_bytes() == GOLDEN
+    # not ASCII-escaped (ensure_ascii=False), compact, sorted
+    assert "é".encode("utf-8") in body.canonical_bytes()
+    assert b"\\u" not in body.canonical_bytes() and b", " not in body.canonical_bytes()
+    # insertion order of nested dicts cannot change the bytes
+    reordered = make_body(step=dict(reversed(list(body.step.items()))))
+    assert reordered.canonical_bytes() == body.canonical_bytes()
+    assert reordered.digest() == body.digest()
+    # round trip through the strict parser
+    assert ChallengeBody.from_bytes(body.canonical_bytes()) == body
+    assert ChallengeBody.from_bytes(body.canonical_bytes()).canonical_bytes() == GOLDEN
+
+
+def test_parser_rejects_duplicate_keys_nan_nonstring_keys():
+    for raw in (b'{"a":1,"a":2}', b'{"x":{"a":1,"a":1}}'):
+        with pytest.raises(ProtocolError, match="duplicate"):
+            parse_strict(raw)
+    for raw in (b'{"a":NaN}', b'{"a":Infinity}', b'{"a":-Infinity}', b'[NaN]'):
+        with pytest.raises(ProtocolError):
+            parse_strict(raw)
+    for raw in (b'{1:2}', b'not json', b'', b'\xff\xfe', b'{"a":1} trailing'):
+        with pytest.raises(ProtocolError):
+            parse_strict(raw)
+    # non-string keys / non-finite floats on the encode side
+    with pytest.raises(ProtocolError, match="non-string key"):
+        canonical_json({1: "a"})
+    with pytest.raises(ProtocolError, match="non-string key"):
+        canonical_json({"step": {2: "a"}})
+    with pytest.raises(ProtocolError):
+        canonical_json({"a": float("nan")})
+    with pytest.raises(ProtocolError):
+        canonical_json({"a": float("inf")})
+    with pytest.raises(ProtocolError):
+        canonical_json({"a": ("tuple",)})
+    with pytest.raises(ProtocolError):
+        canonical_json({"a": "\ud800"})  # lone surrogate cannot be UTF-8
+    # the same rules apply when a hostile body is validated
+    d = make_body().to_dict()
+    d["step"] = {1: "x"}
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(d)
+    d = make_body().to_dict()
+    d["step"] = {"a": float("nan")}
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(d)
+    # duplicate key inside a serialized body
+    raw = GOLDEN[:-1] + b',"v":1}'
+    with pytest.raises(ProtocolError, match="duplicate"):
+        ChallengeBody.from_bytes(raw)
+
+
+def test_frame_cap_256k():
+    assert MAX_FRAME_BYTES == 256 * 1024
+    # canonical_json of a string adds two quote bytes: this is exactly the cap
+    ok = encode_frame("a" * (MAX_FRAME_BYTES - 2))
+    assert len(ok) == 4 + MAX_FRAME_BYTES
+    assert read_frame(io.BytesIO(ok).read) == "a" * (MAX_FRAME_BYTES - 2)
+    with pytest.raises(ProtocolError, match="too large"):
+        encode_frame("a" * (MAX_FRAME_BYTES - 1))
+    # decode side: header at the cap is accepted, one over is refused
+    assert decode_frame_length(struct.pack(">I", MAX_FRAME_BYTES)) == MAX_FRAME_BYTES
+    with pytest.raises(ProtocolError):
+        decode_frame_length(struct.pack(">I", MAX_FRAME_BYTES + 1))
+    with pytest.raises(ProtocolError):
+        decode_frame_length(struct.pack(">I", 0))
+    with pytest.raises(ProtocolError):
+        decode_frame_length(b"\x00\x00")
+    with pytest.raises(ProtocolError):
+        decode_frame_length(struct.pack(">I", 0xFFFFFFFF))
+
+    # an oversized header is refused before any payload byte is requested
+    requested = []
+    data = struct.pack(">I", MAX_FRAME_BYTES + 1) + b"x" * 10
+    stream = io.BytesIO(data)
+
+    def recv(n):
+        requested.append(n)
+        return stream.read(n)
+
+    with pytest.raises(ProtocolError):
+        read_frame(recv)
+    assert requested == [4]
+
+
+def test_frame_truncated_and_malformed_payloads_fail_closed():
+    good = encode_frame({"verb": "LIST"})
+    assert read_frame(io.BytesIO(good).read) == {"verb": "LIST"}
+    for cut in (0, 2, 4, len(good) - 1):
+        with pytest.raises(ProtocolError, match="truncated"):
+            read_frame(io.BytesIO(good[:cut]).read)
+    # short reads are reassembled
+    one_byte = io.BytesIO(good)
+    assert read_frame(lambda n: one_byte.read(1)) == {"verb": "LIST"}
+    for payload in (b"not json", b'{"a":1,"a":2}', b'{"a":NaN}', b"\xff\xfe\xfd"):
+        frame = struct.pack(">I", len(payload)) + payload
+        with pytest.raises(ProtocolError):
+            read_frame(io.BytesIO(frame).read)
+
+
+# One case per body field (nested dispatch members individually).
+_FIELD_MUTATIONS = {
+    "v": ("v", 2),
+    "kind": ("kind", "route-approval-x"),
+    "gate": ("gate", "G5"),
+    "mission_id": ("mission_id", "mission-2"),
+    "index": ("index", 3),
+    "step_id": ("step_id", "STEP0000000000000002"),
+    "step": ("step", {"action": "run_python", "args": {"code": "x"}}),
+    "route_digest": ("route_digest", "c" * 64),
+    "approval_content_sha256": ("approval_content_sha256", "d" * 64),
+    "effective_risk_tier": ("effective_risk_tier", 2),
+    "reasons.drop": ("reasons", ("tier 3 requires human approval",)),
+    "reasons.empty": ("reasons", ()),
+    "reasons.reordered": ("reasons", ("content sha256 prefix bbbbbbbbbbbbbbbb",
+                                      "tier 3 requires human approval")),
+    "reasons.extra": ("reasons", ("tier 3 requires human approval",
+                                  "content sha256 prefix bbbbbbbbbbbbbbbb",
+                                  "recovery guard denied: x")),
+    "reasons.duplicate": ("reasons", ("tier 3 requires human approval",
+                                      "tier 3 requires human approval",
+                                      "content sha256 prefix bbbbbbbbbbbbbbbb")),
+    "dispatch.executable": ("dispatch", dict(ap.build_dispatch("/usr/bin/codex"), executable="/tmp/evil")),
+    "dispatch.model": ("dispatch", dict(ap.build_dispatch("/usr/bin/codex"), model="m")),
+    "dispatch.sandbox_mode": ("dispatch", dict(ap.build_dispatch("/usr/bin/codex"), sandbox_mode="danger-full-access")),
+    "dispatch.timeout_seconds": ("dispatch", dict(ap.build_dispatch("/usr/bin/codex"), timeout_seconds=601.0)),
+}
+
+
+def test_field_mutation_table_covers_every_body_field():
+    covered = {name.split(".")[0] for name in _FIELD_MUTATIONS}
+    assert covered == set(ap.BODY_KEYS)
+    assert {n.split(".")[1] for n in _FIELD_MUTATIONS if n.startswith("dispatch.")} == set(ap.DISPATCH_KEYS)
+
+
+@pytest.mark.parametrize("case", sorted(_FIELD_MUTATIONS))
+def test_body_digest_changes_on_each_field(case):
+    field, value = _FIELD_MUTATIONS[case]
+    base = make_body()
+    d = base.to_dict()
+    d[field] = value if not isinstance(value, tuple) else list(value)
+    changed_bytes = canonical_json(d)
+    assert changed_bytes != base.canonical_bytes()
+    import hashlib
+    assert hashlib.sha256(changed_bytes).hexdigest() != base.digest()
+    # and, where the value still validates, via the dataclass digest too
+    if field not in ("v", "kind"):
+        kwargs = {k: v for k, v in d.items() if k not in ("v", "kind")}
+        kwargs["reasons"] = tuple(kwargs["reasons"])
+        assert ChallengeBody(**kwargs).digest() != base.digest()
+
+
+def test_body_digest_changes_inside_nested_step_args():
+    base = make_body()
+    for mutate in (
+        lambda s: s["args"].update(code="print('x')"),
+        lambda s: s["args"]["n"].append(3),
+        lambda s: s.update(side_effect_free=True),
+        lambda s: s["write_paths"].append("c"),
+        lambda s: s.update(risk_tier=1),
+    ):
+        step = copy.deepcopy(dict(base.step))
+        mutate(step)
+        assert make_body(step=step).digest() != base.digest()
+
+
+def test_body_digest_is_full_sha256_over_canonical_bytes():
+    import hashlib
+    d = make_body().digest()
+    assert len(d) == 64
+    assert d == hashlib.sha256(GOLDEN).hexdigest()
+
+
+def test_from_dict_requires_exact_keys_and_full_hex():
+    good = make_body().to_dict()
+    assert ChallengeBody.from_dict(good) == make_body()
+    for key in ap.BODY_KEYS:
+        missing = dict(good)
+        del missing[key]
+        with pytest.raises(ProtocolError):
+            ChallengeBody.from_dict(missing)
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(dict(good, extra=1))
+    for bad in (H2[:16], H2[:63], H2 + "0", H2.upper(), "g" * 64, ""):
+        with pytest.raises(ProtocolError):
+            ChallengeBody.from_dict(dict(good, approval_content_sha256=bad))
+        with pytest.raises(ProtocolError):
+            ChallengeBody.from_dict(dict(good, route_digest=bad))
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(dict(good, gate="G9"))
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(dict(good, index=True))
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(dict(good, index=-1))
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(dict(good, reasons=[1]))
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(dict(good, dispatch={"executable": "x"}))
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(dict(good, dispatch=dict(good["dispatch"], extra=1)))
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict(dict(good, v=2))
+    with pytest.raises(ProtocolError):
+        ChallengeBody.from_dict([good])
+
+
+def test_build_dispatch_makes_defaults_explicit():
+    d = ap.build_dispatch("/x")
+    assert d == {"executable": "/x", "model": None,
+                 "sandbox_mode": "workspace-write", "timeout_seconds": 600.0}
+    assert ap.build_dispatch("/x", model="m")["model"] == "m"
+    with pytest.raises(ProtocolError):
+        ap.build_dispatch("/x", bogus="/y")
+
+
+def test_full_digest_binds_every_broker_field():
+    base = dict(body_digest=H1, nonce="n" * 32, boot_id="boot-1",
+                epoch="epoch-1", expires_boottime=1000.5)
+    ref = full_digest(**base)
+    assert len(ref) == 64 and ref != H1
+    assert full_digest(**base) == ref
+    for name, value in (("body_digest", H2), ("nonce", "m" * 32), ("boot_id", "boot-2"),
+                        ("epoch", "epoch-2"), ("expires_boottime", 1000.6)):
+        assert full_digest(**dict(base, **{name: value})) != ref, name
+    with pytest.raises(ProtocolError):
+        full_digest(**dict(base, body_digest=H1[:16]))
+    with pytest.raises(ProtocolError):
+        full_digest(**dict(base, expires_boottime=float("nan")))
+
+
+def test_constants_are_fixed_values():
+    assert ap.DECISION_TTL_S == 900
+    assert ap.PENDING_TTL_S == 600
+    assert ap.MAX_PENDING_PER_PEER == 8
+    assert ap.MAX_PENDING_TOTAL == 64
+
+
+def test_protocol_module_is_pure_stdlib():
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "security", "approval_protocol.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    mods = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0, "no relative imports"
+            mods.add((node.module or "").split(".")[0])
+    stdlib = set(sys.stdlib_module_names)
+    assert mods <= stdlib, sorted(mods - stdlib)
+    assert not {"socket", "sqlite3", "os", "subprocess"} & mods  # pure: no I/O primitives
+
+
+def test_protocol_module_is_registered_protected():
+    from security.protected_state_registry import source_protected_relative_paths
+    from security.scope_guard import FORBIDDEN_RELATIVE
+    assert "security/approval_protocol.py" in FORBIDDEN_RELATIVE
+    assert "security/approval_protocol.py" in set(source_protected_relative_paths())
