@@ -4,6 +4,16 @@ the bus, aggregates results, enforces timeouts, and isolates failures.
 Protocol: ``coord.task`` {task_id, target, task} -> worker -> ``coord.result``
 {task_id, target, ok, summary, error}. Workers run BaseAgent.handle (which acts only via
 gated steps) in a thread so a hung agent costs only its own timeout.
+
+Cancellation is cooperative and is checked before EVERY action: Worker.start() wraps the
+agent's runner once, and each task thread carries its own cancel state. When a task times
+out the state is cancelled first, so no further `run_step` from that task can start, and
+only then is "timeout" reported. An action already inside the kernel when the deadline hits
+is waited for (bounded by `cancel_grace`); if it is still running after that, the report
+says so. A thread cannot be killed: an abandoned handler may keep computing, but it can no
+longer act through the runner. Limits: the check covers actions made through the agent's
+runner from the task's own thread; a handler that starts further threads must pass
+`current_cancel()` to them itself.
 """
 from __future__ import annotations
 
@@ -51,14 +61,89 @@ class CoordinationReport:
         return [r for r in self.results if not r.ok]
 
 
+class TaskCancelled(RuntimeError):
+    """Raised inside a task thread that tries to act after its task was cancelled."""
+
+
+class CancelState:
+    """Cancel flag for one task, plus a count of its actions currently inside the runner."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._cancelled = False
+        self._in_flight = 0
+
+    def is_set(self) -> bool:
+        with self._cond:
+            return self._cancelled
+
+    def enter(self) -> None:
+        """Called before every action. Check and count are one atomic step, so an action
+        either started before cancel() (and is counted) or never starts."""
+        with self._cond:
+            if self._cancelled:
+                raise TaskCancelled("task cancelled (timeout): action refused")
+            self._in_flight += 1
+
+    def leave(self) -> None:
+        with self._cond:
+            self._in_flight -= 1
+            self._cond.notify_all()
+
+    def cancel(self) -> int:
+        """Cancel; returns how many actions were already in flight at that moment."""
+        with self._cond:
+            self._cancelled = True
+            return self._in_flight
+
+    def wait_idle(self, timeout: float) -> bool:
+        with self._cond:
+            return self._cond.wait_for(lambda: self._in_flight == 0, timeout)
+
+
+_TLS = threading.local()
+
+
+def current_cancel() -> Optional[CancelState]:
+    """The cancel state of the coordinated task running on this thread, if any. Long-running
+    handlers may poll `.is_set()`; handlers that start threads must hand it on themselves."""
+    return getattr(_TLS, "cancel", None)
+
+
+class _CancellableRunner:
+    """Runner proxy: refuses `run_step` once the calling task has been cancelled."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def run_step(self, *a: Any, **kw: Any) -> Any:
+        state = current_cancel()
+        if state is None:                 # not inside a coordinated task: unchanged behaviour
+            return self._inner.run_step(*a, **kw)
+        state.enter()
+        try:
+            return self._inner.run_step(*a, **kw)
+        finally:
+            state.leave()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
 class Worker:
     """Bus adapter around any registered SDKAgent: receives coord.task addressed to it."""
 
-    def __init__(self, agent: SDKAgent, default_timeout: float = 30.0) -> None:
-        self.agent, self.default_timeout = agent, default_timeout
+    def __init__(self, agent: SDKAgent, default_timeout: float = 30.0,
+                 cancel_grace: float = 5.0) -> None:
+        self.agent, self.default_timeout, self.cancel_grace = agent, default_timeout, cancel_grace
         self.group = f"worker_{agent.name}"
+        self._cancelled: set = set()
+        self._lock = threading.Lock()
 
     def start(self) -> "Worker":
+        runner = getattr(self.agent, "runner", None)
+        if runner is not None and not isinstance(runner, _CancellableRunner):
+            self.agent.runner = _CancellableRunner(runner)
         self.agent.start()
         self.agent.bus.subscribe(self.group, TASK)
         return self
@@ -66,13 +151,25 @@ class Worker:
     def pump(self, count: int = 10) -> int:
         return self.agent.bus.process(self.group, self._on_task, count)
 
+    def cancel(self, correlation_id: str, task_id: str) -> None:
+        """Mark a task that has NOT started as cancelled: it is skipped when it arrives.
+        The Coordinator calls this for every task still pending at its overall deadline."""
+        with self._lock:
+            self._cancelled.add((correlation_id, task_id))
+
     def _on_task(self, env: Envelope) -> None:
         p = env.payload
         if p.get("target") != self.agent.name:
             return
+        with self._lock:
+            if (env.correlation_id, p.get("task_id")) in self._cancelled:
+                self._cancelled.discard((env.correlation_id, p.get("task_id")))
+                return                    # already reported as timed out: never run it late
         box: Dict[str, Any] = {}
+        state = CancelState()
 
         def run() -> None:
+            _TLS.cancel = state
             try:
                 box["res"] = self.agent.handle(p["task"])
             except Exception as exc:  # failure isolation
@@ -83,7 +180,12 @@ class Worker:
         t.join(p.get("timeout") or self.default_timeout)
         out: Dict[str, Any] = {"task_id": p["task_id"], "target": self.agent.name}
         if t.is_alive():
-            out.update(ok=False, summary="", error="timeout", timed_out=True)
+            # Order matters: cancel BEFORE reporting, so nothing can start after the report.
+            error = "timeout"
+            if state.cancel() and not state.wait_idle(self.cancel_grace):
+                error = ("timeout (one action that started before the deadline is still "
+                         "running; no further action can start)")
+            out.update(ok=False, summary="", error=error, timed_out=True)
         elif "err" in box:
             out.update(ok=False, summary="", error=box["err"])
         else:
@@ -136,6 +238,9 @@ class Coordinator:
             if not moved and pending:
                 time.sleep(0.005)
         for tid, target in pending.items():  # overall deadline hit
+            for w in workers:                # cancel first, then report: never run it late
+                if w.agent.name == target:
+                    w.cancel(corr, tid)
             report.results.append(TaskResult(tid, target, False, error="timeout", timed_out=True))
         report.results.sort(key=lambda r: int(r.task_id.split("-")[1]))
         return report

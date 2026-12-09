@@ -16,8 +16,17 @@ UID = 1234
 def server(tmp_path, halt=lambda: False, verbs=None):
     st, clock = make_store(tmp_path)
     kw = {} if verbs is None else {"verbs": verbs}
+    if sys.platform != "linux":  # loopback tests: admit the fake peer explicitly
+        kw["allowed_peer_uids"] = {UID}
+    else:
+        kw["allowed_peer_uids"] = {UID, os.getuid()}
     return BrokerServer(st, str(tmp_path / "s.sock"), enrollment=ENROLL, halt_present=halt,
                         supported=True, **kw), st
+
+
+def other_enrollment(uid):
+    from jarvis_platform.approval.decide import Enrollment
+    return Enrollment({uid: ("aditya", 1)}, {"aditya": 1})
 
 
 def loop_transport(srv, uid=UID):
@@ -106,7 +115,7 @@ def test_operator_server_show_list(tmp_path):
     srv, st = server(tmp_path)
     cid, _ = propose(loop_transport(srv), make_body(), UID)
     op = BrokerServer(st, "unused", enrollment=ENROLL, halt_present=lambda: False,
-                      verbs={"SHOW", "LIST"}, supported=True)
+                      verbs={"SHOW", "LIST"}, supported=True, allowed_peer_uids={1})
     assert op.handle({"verb": "LIST"}, 1)["pending"][0]["challenge_id"] == cid
     assert "needs approval" in op.handle({"verb": "SHOW", "challenge_id": cid}, 1)["rendered"]
     assert op.handle({"verb": "CONSUME", "challenge_id": cid, "gate": "G4",
@@ -139,7 +148,7 @@ def test_real_socket_end_to_end(tmp_path):
         me = os.getuid()
         t = UnixTransport(str(tmp_path / "s.sock"))
         cid, _ = propose(t, make_body(), me)
-        approve(st, cid)
+        approve(st, cid, uid=me + 1, enrollment=other_enrollment(me + 1))
         ap = BrokerApprover(cid, t, expected_uid=me)
         ok, did, principal = ap(context=make_body())
         assert ok and principal == "aditya"
@@ -155,7 +164,7 @@ def test_real_socket_wrong_peer_uid_and_missing_socket(tmp_path):
     try:
         t = UnixTransport(str(tmp_path / "s.sock"))
         cid, _ = propose(t, make_body(), os.getuid())
-        approve(st, cid)
+        approve(st, cid, uid=os.getuid() + 1, enrollment=other_enrollment(os.getuid() + 1))
         ap = BrokerApprover(cid, t, expected_uid=os.getuid() + 1)
         assert ap(context=make_body())[0] is False
     finally:

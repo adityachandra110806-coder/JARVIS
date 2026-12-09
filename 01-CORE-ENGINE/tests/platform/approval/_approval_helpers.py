@@ -45,8 +45,8 @@ def approve(st, cid, uid=1001, auth=None, enrollment=ENROLL, typed=None):
                   platform_ok=True)
 
 
-def consume(st, cid, body, live=lambda p, g: True, halt=lambda: False, gate=None):
+def consume(st, cid, body, live=lambda p, g: True, halt=lambda: False, gate=None, peer=500):
     from jarvis_platform.approval.protocol import ChallengeBody
     cb = ChallengeBody.from_dict(body)
-    return st.consume(cid, cb.digest(), gate or cb.gate, generation_live=live,
+    return st.consume(cid, cb.digest(), gate or cb.gate, peer_uid=peer, generation_live=live,
                       halt_present=halt)

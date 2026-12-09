@@ -2,7 +2,7 @@
 
 Tauri v2 + Vite + React + TypeScript client for the local JARVIS API (`http://127.0.0.1:8765`).
 
-Screens: Chat (with voice via browser SpeechRecognition), Live Mission (5 gate badges updated from SSE), Audit, Autonomy dial, Memory, Settings/Connectors. A red KILL SWITCH button is always visible (confirm dialog, `POST /api/halt`; there is no un-halt). Tier-3 approvals appear as pop-ups.
+Screens: Chat (with voice via browser SpeechRecognition), Live Mission (5 gate badges updated from SSE), Audit, Autonomy dial, Memory, Settings/Connectors. A red KILL SWITCH button is always visible (confirm dialog, `POST /api/halt`; there is no un-halt). Pending Tier-3 approval requests are shown as pop-ups for information only: the app cannot approve anything. The API approve call only forwards a status query to the approval broker and returns HTTP 200 with that status, so a 200 is NOT an approval; there is no operator approve path in the UI or API yet (F-102).
 
 ## Run
 

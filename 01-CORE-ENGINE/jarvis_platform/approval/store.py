@@ -125,9 +125,12 @@ class DecisionStore:
                             (challenge_id,)).fetchone()
         return dict(row) if row else None
 
-    def status(self, challenge_id: str) -> str:
+    def status(self, challenge_id: str, *, peer_uid: int | None = None) -> str:
+        """State of one challenge. When `peer_uid` is given (the broker always gives the
+        socket peer), only the peer that proposed the challenge may read it; anyone else
+        gets the same answer as for a challenge that does not exist."""
         row = self.get(challenge_id)
-        if row is None:
+        if row is None or (peer_uid is not None and not _same_peer(row, peer_uid)):
             raise StoreError("unknown challenge")
         self._refresh_expiry(challenge_id)
         return self.get(challenge_id)["state"]
@@ -170,6 +173,10 @@ class DecisionStore:
                           "WHERE challenge_id=?", (challenge_id,))
                 c.execute("COMMIT")
                 raise StoreError("expired")
+            if _same_peer(row, sudo_uid):
+                # The account that asked for approval can never be the one that grants it.
+                c.execute("ROLLBACK")
+                raise StoreError("requester cannot decide its own challenge")
             decision_id = "dec_" + secrets.token_hex(16)
             new_state = "approved" if approved else "denied"
             c.execute(
@@ -181,16 +188,21 @@ class DecisionStore:
             return decision_id
 
     def consume(self, challenge_id: str, body_digest: str, gate: str, *,
+                peer_uid: int,
                 generation_live: Callable[[str, int], bool],
                 halt_present: Callable[[], bool]) -> tuple[bool, str, str | None]:
-        """Single-use spend. Returns (ok, decision_id_or_reason, principal)."""
+        """Single-use spend. Returns (ok, decision_id_or_reason, principal).
+
+        `peer_uid` is required: a challenge can be spent only by the peer that proposed it.
+        Any other caller is answered exactly as for a challenge that does not exist, and the
+        challenge is left untouched (so a stranger can neither spend nor invalidate it)."""
         now = self._clock()
         with self._conn() as c:
             c.execute("BEGIN IMMEDIATE")
             try:
                 row = c.execute("SELECT * FROM challenge WHERE challenge_id=?",
                                 (challenge_id,)).fetchone()
-                if row is None:
+                if row is None or not _same_peer(row, peer_uid):
                     c.execute("ROLLBACK")
                     return False, "unknown challenge", None
                 st = row["state"]
@@ -239,6 +251,11 @@ class DecisionStore:
                 if c.in_transaction:
                     c.execute("ROLLBACK")
                 raise
+
+
+def _same_peer(row, uid) -> bool:
+    """True only for a real integer uid equal to the proposer's recorded uid."""
+    return isinstance(uid, int) and not isinstance(uid, bool) and row["peer_uid"] == uid
 
 
 class _Ctx:

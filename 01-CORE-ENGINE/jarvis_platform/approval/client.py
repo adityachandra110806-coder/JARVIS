@@ -2,13 +2,16 @@
 an unclassifiable reply shape -> MalformedApproval (BLOCKED)."""
 from __future__ import annotations
 
+import hashlib
 import socket
 import struct
+from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 from .errors import ApprovalError, MalformedApproval, ProtocolError, UnavailableError
 from .protocol import (
-    ChallengeBody, Request, encode_frame, is_challenge_id, read_frame,
+    BODY_KIND, BODY_VERSION, ChallengeBody, Request, canonical_json, encode_frame,
+    is_challenge_id, parse_strict, read_frame,
 )
 
 CONNECT_TIMEOUT_S = 5.0
@@ -44,27 +47,96 @@ class UnixTransport:
             s.close()
 
 
+def step_content_sha256(step: Any, effective_risk_tier: int) -> str:
+    """Full SHA-256 over the approval-relevant content of one step (canonical JSON).
+    Raises ProtocolError for a step that is not a plain JSON object."""
+    if not isinstance(step, Mapping):
+        raise ProtocolError("step must be an object")
+    payload = {
+        "action": step.get("action"), "service": step.get("service"),
+        "write_paths": step.get("write_paths"), "args": step.get("args"),
+        "effective_risk_tier": effective_risk_tier,
+        "side_effect_free": bool(step.get("side_effect_free", False)),
+        "verifier": step.get("verifier"),
+        "dependencies_healthy": bool(step.get("dependencies_healthy", False)),
+    }
+    return hashlib.sha256(canonical_json(payload)).hexdigest()
+
+
+@dataclass(frozen=True)
+class ApproverBinding:
+    """Construction-time facts about the ONE step a challenge covers. They come from the
+    process that proposed the challenge, never from the step or from the model."""
+    mission_id: str
+    index: int
+    route_digest: str
+    dispatch: Mapping[str, Any]
+    gate: str = "G4"
+
+
+def build_context(step: Any, reasons: Any, binding: Any, *,
+                  effective_risk_tier: int | None = None) -> ChallengeBody:
+    """Build the canonical challenge body from the step itself plus the binding. The
+    proposer and BrokerApprover both use this, so their digests agree exactly; any
+    difference in the step, the reasons or the binding gives a different digest.
+    Raises ProtocolError on anything that cannot be represented (fail closed)."""
+    if not isinstance(binding, ApproverBinding):
+        raise ProtocolError("no approver binding")
+    if not isinstance(step, Mapping):
+        raise ProtocolError("step must be an object")
+    if not isinstance(reasons, (list, tuple)):
+        raise ProtocolError("reasons must be a list")
+    # JSON round trip: tuples become lists exactly as they will on the wire, and anything
+    # that is not plain JSON (objects, NaN, non-string keys) is refused here.
+    plain = parse_strict(canonical_json(dict(step)))
+    tier = plain.get("risk_tier") if effective_risk_tier is None else effective_risk_tier
+    if isinstance(tier, bool) or not isinstance(tier, int):
+        raise ProtocolError("step has no integer risk tier")
+    step_id = plain.get("step_id")
+    if not isinstance(step_id, str) or not step_id:
+        raise ProtocolError("step has no step_id")
+    return ChallengeBody.from_dict({
+        "v": BODY_VERSION, "kind": BODY_KIND, "gate": binding.gate,
+        "mission_id": binding.mission_id, "index": binding.index, "step_id": step_id,
+        "step": plain, "route_digest": binding.route_digest,
+        "approval_content_sha256": step_content_sha256(plain, tier),
+        "effective_risk_tier": tier, "reasons": list(reasons),
+        "dispatch": parse_strict(canonical_json(dict(binding.dispatch))),
+    })
+
+
 class BrokerApprover:
-    """Gate-4 approver. Constructed with a challenge_id only; never a principal.
-    Returns (approved, reason_or_decision_id, principal)."""
+    """Gate-4 approver. Constructed with a challenge_id (and, for use by the kernel, an
+    ApproverBinding); never a principal. Returns (approved, reason_or_decision_id, principal).
+
+    The kernel calls an approver as ``approver(step, reasons)`` (core/mission_runner.py). In
+    that form the challenge body is rebuilt from the step and reasons the kernel is asking
+    about plus the construction-time binding, and the broker releases the decision only if
+    that body has the digest the human approved. A caller that already holds the body may
+    still pass ``context=``. Every failure denies; nothing here can approve by default."""
     accepts_context = True
 
     def __init__(self, challenge_id: str, transport: Transport | None, *,
-                 expected_uid: int | None, supported: bool | None = None):
+                 expected_uid: int | None, supported: bool | None = None,
+                 binding: ApproverBinding | None = None):
         self.challenge_id = challenge_id
         self._transport = transport
         self._expected_uid = expected_uid
         self._supported = platform_supported() if supported is None else supported
+        self._binding = binding
 
-    def __call__(self, *_args, context: Any = None, **_kw):
+    def __call__(self, step: Any = None, reasons: Any = None, *, context: Any = None):
         if not self._supported or self._transport is None:
             return (False, UNAVAILABLE_REASON, None)
         if not is_challenge_id(self.challenge_id):
             return (False, "bad challenge id", None)
         try:
-            body = context if isinstance(context, ChallengeBody) \
-                else ChallengeBody.from_dict(context)
-        except ProtocolError:
+            if context is None:
+                body = build_context(step, reasons, self._binding)
+            else:
+                body = context if isinstance(context, ChallengeBody) \
+                    else ChallengeBody.from_dict(context)
+        except Exception:  # anything unbuildable denies; a body is never guessed
             return (False, "context could not be built", None)
         try:
             req = Request("CONSUME", challenge_id=self.challenge_id,
