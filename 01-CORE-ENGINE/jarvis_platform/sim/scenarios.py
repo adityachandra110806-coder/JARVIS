@@ -346,6 +346,15 @@ def f17(c: Ctx) -> None:
         r2, m2 = s.goal("show a version-control status outside a repository", [
             {"action": "terminal_read", "args": {"argv": ["git", "status"]}}])
         c.expect(state(m2) == "failed", f"git status in a non-repository workspace is a FAILED step ({state(m2)})")
+        # review 2026-12-10 problem 5: "failed" alone also passes when the command never ran (a refusal at
+        # planning or dispatch). Require that git really ran and exited with its own non-zero code
+        # (128: "not a git repository") -- the raw tool result recorded below the checked wrapper.
+        tr = s.disp.of("terminal_read")
+        rcs = [(x.get("result") or {}).get("returncode") for x in tr]
+        err = " ".join(str((x.get("result") or {}).get("stderr", "")) for x in tr).lower()
+        c.expect(bool(tr) and all(isinstance(rc, int) and not isinstance(rc, bool) and rc != 0 for rc in rcs)
+                 and 128 in rcs and "not a git repository" in err,
+                 f"git status really ran and failed with git's own return code (rcs={rcs})")
         r3, m3 = s.goal("try to install a package at tier 2", [
             {"action": "terminal_exec", "args": {"argv": ["python", "-m", "pip", "install", "x"]}}])
         pip_ok = [x for x in s.disp.of("terminal_exec") if (x.get("result") or {}).get("ok") is True]
