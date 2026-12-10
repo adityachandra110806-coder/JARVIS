@@ -40,6 +40,14 @@ def configure_workspace_root(root: Optional[str] = None) -> None:
 
 def workspace_root() -> str:
     from security import path_containment as pc
+    # WP-03 hook (repo isolation, AUD-1211-005): while a task that names a repo is running, the
+    # root is that task's own worktree (never the global workspace, never the original repo).
+    # No task repo in force -> None -> the old behaviour below. An active task whose worktree is
+    # gone raises (fail closed).
+    from jarvis_platform.workspace.isolation import active_task_root
+    task_root = active_task_root()
+    if task_root is not None:
+        return pc.resolve(task_root)
     base = _WS_ROOT or os.environ.get("JARVIS_WORKSPACE")
     if not isinstance(base, str) or not base.strip():
         raise ToolError("no workspace configured (JARVIS_WORKSPACE is unset): refused")

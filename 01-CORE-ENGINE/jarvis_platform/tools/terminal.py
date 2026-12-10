@@ -124,8 +124,25 @@ def _make(table):
                                containment=_containment)
             finally:
                 shutil.rmtree(private, ignore_errors=True)
-        return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=terminal_env())
+        env = terminal_env()
+        if prog == "git":
+            argv, extra = _harden_git(argv)
+            env.update(extra)
+        return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=env)
     return run
+
+
+def _harden_git(argv: List[str]) -> Tuple[List[str], Dict[str, str]]:
+    """Every git invocation (AUD-1211-029): no repository-configured hooks / fsmonitor / pager /
+    editor, no system config, and repository discovery capped at the workspace root (the task
+    worktree when a task repo is in force). FAIL CLOSED: if the hardening cannot be built (e.g. the
+    empty hooks directory is not empty) the command is refused."""
+    from jarvis_platform.workspace import isolation
+    try:
+        return (["git"] + isolation.hardened_git_args() + argv[1:],
+                isolation.hardened_git_env(workspace_root()))
+    except isolation.IsolationError as exc:
+        raise ToolError(f"git hardening could not be applied ({exc}): refused") from None
 
 
 TOOLS = [

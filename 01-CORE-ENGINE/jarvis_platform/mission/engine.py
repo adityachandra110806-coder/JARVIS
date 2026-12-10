@@ -250,6 +250,21 @@ class MissionEngine:
 
     def run(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
         """Plan if needed, then execute to a terminal state. Gate refusals are final."""
+        # --- WP-03 hook (repo isolation, AUD-1211-005): with context["task"]["repo"] set, every
+        # tool of this mission is confined to a per-task worktree for the whole run (diff captured
+        # and worktree released at the end). No task repo: no-op. A setup failure FAILS the
+        # mission (fail closed): it never falls back to the global workspace or the original repo.
+        from jarvis_platform.workspace.isolation import IsolationError, task_scope
+        try:
+            with task_scope(context, mid):
+                return self._run(mid, context)
+        except IsolationError as exc:
+            rec = self.store.get(mid)
+            if rec is None or rec.state in TERMINAL:
+                raise
+            return self._finish(mid, MissionState.FAILED, f"repo isolation failed: {exc}"[:500])
+
+    def _run(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
         rec = self.store.get(mid)
         if rec is None:
             raise MissionError(f"unknown mission {mid}")
