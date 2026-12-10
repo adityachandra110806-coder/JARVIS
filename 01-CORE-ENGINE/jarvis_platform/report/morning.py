@@ -11,10 +11,16 @@ id, and `verify_chain()`), the objection log and the budget usage records.
   * The first line states the audit chain status and the final mission state. FAILED and
     BUDGET_EXCEEDED are stated plainly.
 
-`verify(task_id)` re-derives every VERIFIED line from the databases and returns the mismatches
+`verify(task_id)` re-derives the whole report from the databases and returns the mismatches
 against the saved report (plus inconsistencies between the missions DB and the audit log). An
-empty list means: a saved report exists, each of its VERIFIED lines is still what the records say,
-and the audit chain is intact.
+empty list means: a saved report exists, every line of it (the banner and NOT RECORDED lines
+included; only the footer's clock time is ignored) is still what the records say, and the audit
+chain is intact.
+
+Read-only: the report opens the missions, queue and audit databases read-only (SQLite URI
+mode=ro). Two honest exceptions: verifying the audit chain takes the writer's checkpoint lock
+file, and WP-06's BudgetGuard has no read-only mode (see `_usage`). Every untrusted value printed
+is pattern-redacted first (best-effort, not a guarantee).
 
 Honest limits: the report can only be as true as the records. The audit log is tamper-EVIDENT (hash
 chain + checkpoint), not tamper-proof; the missions DB has no hash chain of its own, so verify()
@@ -29,11 +35,13 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from jarvis_platform.evidence import redact as _red
 from jarvis_platform.evidence import store as _ev
 
 VERIFIED = "**VERIFIED**"
@@ -44,7 +52,14 @@ SECTIONS = ("Request", "Investigated", "Changes", "Commands and exit codes", "Te
 _TERMINAL = ("done", "failed", "cancelled", "budget_exceeded")
 _REFUSED = ("denied", "blocked", "escalated")
 _NON_RETRIABLE = ("ToolRefused", "ToolSafetyRefused", "ToolError", "ToolOutcomeUnknown")
-_BUDGET = re.compile(r"(?i)budget[ _]?exceeded")
+_BUDGET_STATE = "BUDGET_EXCEEDED"          # WP-06: budget record state and mission-reason prefix
+_BUDGET_REASON = re.compile(r"^BUDGET_EXCEEDED\b\s*:?\s*([A-Za-z_]+)?")
+# WP-06 limit name -> (its key in usage()["limits"], the key of what was used)
+_BUDGET_KEYS = {"wall_clock": ("wall_clock_s", "elapsed_s"), "steps": ("max_steps", "steps"),
+                "retries": ("max_retries", "retries"), "tokens": ("max_tokens", "tokens"),
+                "cost": ("max_cost_usd", "cost_usd")}
+_FOOTER = re.compile(r"^Generated \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC by `jarvis_platform\.report` "
+                     r"\(clock time, not a record\)\.$")
 _EXCERPT_LINES, _EXCERPT_COLS, _MAX_STAT_LINES = 25, 240, 100
 
 
@@ -76,6 +91,10 @@ class Sources:
 # ------------------------------------------------------------------ untrusted text
 def _clean(x: Any, cap: int) -> str:
     s = x if isinstance(x, str) else ("" if x is None else str(x))
+    # Pattern redaction of EVERY untrusted value the report prints (goal, reasons, objection text,
+    # queue fields, ...), before any cut. Patterns only, no environment literals: the daemon that
+    # renders and the CLI that verifies must produce the same text. Best-effort, not a guarantee.
+    s = _red.redact_patterns(s) if s else s
     s = "".join(ch if ch.isprintable() else " " for ch in s)
     s = " ".join(s.split())
     return s if len(s) <= cap else s[:cap] + " ...(truncated)"
@@ -96,7 +115,7 @@ def prose(x: Any, cap: int = 600) -> str:
 
 def _excerpt(text: str) -> List[str]:
     """Stored output as an indented block: every line starts with '    | ', never with a tag."""
-    lines = text.splitlines()[-_EXCERPT_LINES:]
+    lines = _red.redact_patterns(text).splitlines()[-_EXCERPT_LINES:]
     out = [""]
     for ln in lines:
         ln = "".join(ch if ch.isprintable() else " " for ch in ln.replace("\t", "    "))
@@ -159,15 +178,44 @@ def _audit_rows(audit: Any, correlation_ids: List[str]) -> Dict[str, List[Dict[s
     return out
 
 
+def _readonly_audit(db_path: str) -> Any:
+    """The kernel AuditLog over a READ-ONLY SQLite connection (URI mode=ro + query_only).
+
+    A report tool must not write to the production audit DB: the stock constructor runs the schema
+    script and switches the journal mode. This view skips both, reuses the kernel's own
+    verify_chain() unchanged (no kernel file is modified) and refuses every append. verify_chain()
+    still takes the writer's checkpoint lock, so it opens `<db>.checkpoint.lock` (creating that
+    empty lock file if it is missing); without access to it the chain reads UNAVAILABLE."""
+    from core.audit_log import AuditLog
+
+    class ReadOnlyAuditLog(AuditLog):
+        def __init__(self, path: str) -> None:      # deliberately NOT calling AuditLog.__init__
+            self.db_path = path
+            self.checkpoint_path = f"{path}.checkpoint"
+            self._checkpoint_lock_path = f"{self.checkpoint_path}.lock"
+            self._append_lock = threading.Lock()
+            self._local = threading.local()
+            self._connect()
+
+        def _connect(self):
+            c = _ev.open_readonly(self.db_path)
+            self._local.conn = c
+            return c
+
+        def _append(self, **f: Any) -> str:
+            raise PermissionError("read-only audit view: the report never writes audit rows")
+
+    return ReadOnlyAuditLog(db_path)
+
+
 def _open_audit(src: Sources, paths: Dict[str, str]) -> Tuple[Any, bool]:
-    """(AuditLog or None, opened_here)."""
+    """(AuditLog or None, opened_here). Opened here = read-only; never falls back to read-write."""
     if src.audit is not None:
         return src.audit, False
     if not os.path.isfile(paths["audit_db"]):
         return None, False
     try:
-        from core.audit_log import AuditLog
-        return AuditLog(db_path=paths["audit_db"]), True
+        return _readonly_audit(paths["audit_db"]), True
     except Exception:
         return None, False
 
@@ -191,27 +239,50 @@ def _objections(src: Sources, paths: Dict[str, str], mission_id: Optional[str]) 
         for o in items]}
 
 
-def _usage(src: Sources, task_ids: List[str]) -> Dict[str, Any]:
-    fn = src.usage
+def _has_budget_record(u: Any) -> bool:
+    """A usage dict that holds something. WP-06's BudgetGuard.usage() answers for ANY task id: a
+    task it has never seen comes back with state UNKNOWN and no model call."""
+    if not isinstance(u, dict) or not u:
+        return False
+    return not (u.get("state") == "UNKNOWN" and not u.get("calls"))
+
+
+def _usage(src: Sources, paths: Dict[str, str], task_ids: List[str]) -> Dict[str, Any]:
+    """Budget usage for the task: `src.usage` when injected, else WP-06's
+    `BudgetGuard(<data>/platform_budget.db).usage(task_id)`.
+
+    The guard is opened only when its database file already exists (the report never creates one).
+    Limit: BudgetGuard has no read-only mode, so its constructor opens that file read-write and
+    runs its idempotent CREATE TABLE IF NOT EXISTS script; usage() itself writes nothing."""
+    fn, guard = src.usage, None
     if fn is None:
         try:
             from jarvis_platform.budget import guard as _guard
         except ImportError:
             return {"known": False, "why": "budget module not available"}
+        db = os.path.join(paths["data"], str(getattr(_guard, "DB_FILE", "platform_budget.db")))
+        if not os.path.isfile(db):
+            return {"known": False, "why": "no budget database exists in the data directory"}
         try:
-            fn = getattr(_guard, "usage", None)
-            if not callable(fn):
-                fn = _guard.BudgetGuard().usage
+            guard = _guard.BudgetGuard(db)
+            fn = guard.usage
         except Exception as exc:
             return {"known": False, "why": f"budget records unavailable ({type(exc).__name__})"}
-    for tid in task_ids:
-        try:
-            u = fn(tid)
-        except Exception as exc:
-            return {"known": False, "why": f"budget usage unreadable ({type(exc).__name__})"}
-        if isinstance(u, dict) and u:
-            return {"known": True, "task_id": tid, "usage": u}
-    return {"known": False, "why": "no usage was recorded for this task"}
+    try:
+        for tid in task_ids:
+            try:
+                u = fn(tid)
+            except Exception as exc:
+                return {"known": False, "why": f"budget usage unreadable ({type(exc).__name__})"}
+            if _has_budget_record(u):
+                return {"known": True, "task_id": tid, "usage": u}
+        return {"known": False, "why": "no usage was recorded for this task"}
+    finally:
+        if guard is not None:
+            try:
+                guard.close()
+            except Exception:
+                pass
 
 
 def collect(task_id: Any, sources: Optional[Sources] = None) -> Dict[str, Any]:
@@ -234,11 +305,14 @@ def collect(task_id: Any, sources: Optional[Sources] = None) -> Dict[str, Any]:
                 audit.close()
             except Exception:
                 pass
-    ids = [task_id] + ([ev["mission_id"]] if ev.get("mission_id") and ev["mission_id"] != task_id else [])
+    # the budget row is keyed by the queue task id when the daemon supplied one, else the mission id
+    q = ev.get("queue") if isinstance(ev.get("queue"), dict) else {}
+    ids = list(dict.fromkeys(str(x) for x in (task_id, ev.get("linked_task_id"), q.get("id"),
+                                               ev.get("mission_id")) if x not in (None, "")))
     return {"task_id": task_id, "ev": ev, "chain": chain, "audit": rows,
             "audit_available": audit is not None,
             "objections": _objections(src, paths, ev.get("mission_id")),
-            "usage": _usage(src, ids), "paths": paths}
+            "usage": _usage(src, paths, ids), "paths": paths}
 
 
 # ------------------------------------------------------------------ derived values
@@ -256,22 +330,56 @@ def _command_text(step: Dict[str, Any]) -> str:
     cmd = e.get("command")
     parts = [f"action {code(e.get('action'), 80)}"] if e.get("action") else ["action not recorded"]
     if isinstance(cmd, list) and cmd:
-        parts.append(f"command {code(' '.join(str(c) for c in cmd), 500)}")
+        parts.append(f"command {code(' '.join(_red.redact_argv([str(c) for c in cmd], env=False)), 500)}")
     return ", ".join(parts)
 
 
-def final_state(mission: Optional[Dict[str, Any]]) -> str:
-    """The word the top line uses for the mission's final state."""
+def _budget_record(usage: Any) -> Dict[str, Any]:
+    """The usage dict out of rec["usage"] (or a bare usage dict); {} when there is none."""
+    if isinstance(usage, dict) and "known" in usage:
+        usage = usage.get("usage") if usage.get("known") else None
+    return usage if isinstance(usage, dict) else {}
+
+
+def final_state(mission: Optional[Dict[str, Any]], usage: Any = None) -> str:
+    """The word the top line uses for the mission's final state.
+
+    BUDGET_EXCEEDED comes from structured values only: the mission state `budget_exceeded`, or a
+    FAILED mission whose reason STARTS with `BUDGET_EXCEEDED` (the prefix WP-06 writes) or whose
+    budget record is in state BUDGET_EXCEEDED. Free text elsewhere in a reason (which can quote a
+    tool's error) never selects it."""
     if not mission:
         return "NO RECORD"
     state = str(mission.get("state") or "").lower()
     reason = str(mission.get("reason") or "")
-    if state == "budget_exceeded" or (state == "failed" and (_BUDGET.search(reason)
-                                                             or "BudgetExceeded" in reason)):
-        return "BUDGET_EXCEEDED"
+    budget_hit = _budget_record(usage).get("state") == _BUDGET_STATE
+    if state == "budget_exceeded" or (state == "failed" and (_BUDGET_REASON.match(reason) or budget_hit)):
+        return _BUDGET_STATE
     if state not in _TERMINAL:
         return f"{state.upper() or 'UNKNOWN'} (NOT FINAL)"
     return state.upper()
+
+
+def _budget_limit_lines(rec: Dict[str, Any]) -> List[str]:
+    """Which limit stopped a BUDGET_EXCEEDED task: from the budget record, never from free text."""
+    u = _budget_record(rec["usage"])
+    m = _BUDGET_REASON.match(str(rec["ev"]["mission"].get("reason") or ""))
+    named = m.group(1) if m and m.group(1) else None
+    if u.get("state") != _BUDGET_STATE:
+        why = (f"the budget record is in state {code(u.get('state'), 40)}" if u
+               else f"no budget record ({rec['usage'].get('why')})")
+        return [f"- {NOT_RECORDED} budget limit that stopped the task: {why}; the mission reason names "
+                f"{code(named or 'no limit', 40)}"]
+    limit = str(u.get("exceeded_limit") or "")
+    text = f"budget limit that stopped the task, from the budget record: {code(limit or 'not named', 40)}"
+    keys, limits = _BUDGET_KEYS.get(limit), u.get("limits")
+    if keys and isinstance(limits, dict) and keys[0] in limits:
+        text += f"; limit {code(keys[0], 40)} = {code(limits.get(keys[0]), 40)}, used {code(u.get(keys[1]), 40)}"
+    out = [v(text)]
+    if named and limit and named != limit:
+        out.append(v(f"RECORD INCONSISTENCY: the mission reason names limit {code(named, 40)} but the "
+                     f"budget record names {code(limit, 40)}"))
+    return out
 
 
 def _error_class(step: Dict[str, Any]) -> str:
@@ -295,37 +403,58 @@ def _audit_returncode(row: Dict[str, Any]) -> Optional[int]:
 
 
 def cross_checks(rec: Dict[str, Any]) -> List[str]:
-    """Inconsistencies between the missions DB and the kernel audit log (two independent stores)."""
+    """Inconsistencies between the missions DB and the kernel audit log (two independent stores).
+
+    A correlation id is derived from (mission id, step id), so two attempts of one step id (a
+    revision plan that reuses "s1") share it. Rows are therefore paired in order: the k-th step row
+    that RAN (dispatched / failed) under a correlation id with the k-th audit OUTCOME row (and the
+    k-th INTENT row) for that id, by seq. Rows that did not run (denied, blocked, escalated,
+    skipped) wrote no OUTCOME and are not paired. If the counts differ, that is reported as one
+    inconsistency and no pairing is guessed."""
     out: List[str] = []
     if not rec["audit_available"]:
         return out
+    groups: Dict[str, List[Dict[str, Any]]] = {}
     for s in rec["ev"]["steps"]:
-        cid, status = s.get("correlation_id"), str(s.get("status") or "")
-        if not isinstance(cid, str):
-            continue
+        if isinstance(s.get("correlation_id"), str):
+            groups.setdefault(s["correlation_id"], []).append(s)
+
+    def where(s: Dict[str, Any]) -> str:
+        return f"step {s.get('idx')} (row {s.get('seq')})"
+
+    for cid, group in groups.items():
         rows = rec["audit"].get(cid, [])
-        where = f"step {s.get('idx')} (row {s.get('seq')})"
-        if status in ("dispatched", "failed") and not rows:
-            out.append(f"{where}: mission_steps says {status} but the audit log has no row for its "
-                       f"correlation id {cid}")
+        ran = [s for s in group if str(s.get("status") or "") in ("dispatched", "failed")]
+        outs = [r for r in rows if r.get("phase") == "outcome"]
+        intents = [r for r in rows if r.get("phase") == "intent"]
+        if not rows:
+            out += [f"{where(s)}: mission_steps says {s.get('status')} but the audit log has no row for "
+                    f"its correlation id {cid}" for s in ran]
             continue
-        outcome = _outcome_row(rows)
-        if outcome is not None:
-            want = {"dispatched": "ok", "failed": "error"}.get(status)
-            if want and outcome.get("decision") != want:
-                out.append(f"{where}: mission_steps status is {status} but the audit OUTCOME row "
-                           f"(seq {outcome.get('seq')}) says {outcome.get('decision')}")
-            arc = _audit_returncode(outcome)
-            if arc is not None and s.get("returncode") != arc:
-                out.append(f"{where}: exit code in mission_steps is {s.get('returncode')} but the audit "
-                           f"OUTCOME row (seq {outcome.get('seq')}) says {arc}")
-        elif status in ("dispatched", "failed"):
-            out.append(f"{where}: mission_steps says {status} but the audit log has no OUTCOME row")
-        intent = next((r for r in rows if r.get("phase") == "intent"), None)
-        action = _evd(s).get("action")
-        if intent is not None and action and intent.get("tool") and intent["tool"] != action:
-            out.append(f"{where}: evidence action is {action} but the audit INTENT row "
-                       f"(seq {intent.get('seq')}) says {intent['tool']}")
+        if not outs:
+            out += [f"{where(s)}: mission_steps says {s.get('status')} but the audit log has no OUTCOME row"
+                    for s in ran]
+        elif len(ran) != len(outs):
+            out.append(f"correlation id {cid}: mission_steps has {len(ran)} step row(s) that ran "
+                       f"({', '.join(where(s) for s in ran) or 'none'}) but the audit log has "
+                       f"{len(outs)} OUTCOME row(s) (seq {', '.join(str(r.get('seq')) for r in outs)})")
+        else:
+            for s, outcome in zip(ran, outs):
+                status = str(s.get("status") or "")
+                want = {"dispatched": "ok", "failed": "error"}.get(status)
+                if want and outcome.get("decision") != want:
+                    out.append(f"{where(s)}: mission_steps status is {status} but the audit OUTCOME row "
+                               f"(seq {outcome.get('seq')}) says {outcome.get('decision')}")
+                arc = _audit_returncode(outcome)
+                if arc is not None and s.get("returncode") != arc:
+                    out.append(f"{where(s)}: exit code in mission_steps is {s.get('returncode')} but the "
+                               f"audit OUTCOME row (seq {outcome.get('seq')}) says {arc}")
+        if len(intents) == len(ran):
+            for s, intent in zip(ran, intents):
+                action = _evd(s).get("action")
+                if action and intent.get("tool") and intent["tool"] != action:
+                    out.append(f"{where(s)}: evidence action is {action} but the audit INTENT row "
+                               f"(seq {intent.get('seq')}) says {intent['tool']}")
     return out
 
 
@@ -459,7 +588,7 @@ def _s_tests(rec, L):
             continue
         L.append(v(f"{_label(s)} test run: {int(t.get('passed', 0))} passed, {int(t.get('failed', 0))} failed, "
                    f"{int(t.get('errors', 0))} errors, {int(t.get('skipped', 0))} skipped; {_exit_text(s)}; "
-                   f"summary line {code(t.get('summary_line'), 300)}"))
+                   f"pytest summary as printed by the test run {code(t.get('summary_line'), 300)}"))
         for tid in (t.get("failed_ids") or []):
             L.append(v(f"{_label(s)} failing test: {code(tid, 300)}"))
         total = t.get("failed_ids_total")
@@ -512,12 +641,18 @@ def _s_cost(rec, L):
     if not u.get("known"):
         L.append(f"- {NOT_RECORDED} tokens and cost: not recorded ({u.get('why')})")
         return
+    L.append(v(f"budget record read for id {code(u.get('task_id'), 120)}"))
     for key in sorted(u["usage"]):
         val = u["usage"][key]
-        if isinstance(val, (str, int, float, bool)) or val is None:
+        if key == "rows" and isinstance(val, list):      # per-call rows stay in the budget DB
+            L.append(v(f"budget usage {code(key, 80)}: {len(val)} model-call row(s) in the budget records"))
+        elif isinstance(val, (str, int, float, bool)) or val is None:
             L.append(v(f"budget usage {code(key, 80)}: {code(val, 200)}"))
         else:
             L.append(v(f"budget usage {code(key, 80)}: {code(json.dumps(val, sort_keys=True, default=str), 600)}"))
+    missing = u["usage"].get("calls_without_cost")
+    if isinstance(missing, int) and not isinstance(missing, bool) and missing > 0:
+        L.append(v(f"the recorded cost leaves out {missing} model call(s) that had no configured price"))
 
 
 def _deny_gate(s: Dict[str, Any]) -> str:
@@ -556,7 +691,7 @@ def _s_blocked(rec, L):
 
 def _s_unresolved(rec, L, checks):
     ev, m, start = rec["ev"], rec["ev"]["mission"], len(L)
-    fs = final_state(m)
+    fs = final_state(m, rec["usage"])
     if fs != "DONE":
         L.append(v(f"the mission did not complete: {fs}; recorded reason: {code(m.get('reason'), 600)}"))
     if rec["chain"]["status"] != "INTACT":
@@ -600,7 +735,7 @@ def _s_unresolved(rec, L, checks):
 
 def _s_decisions(rec, L, checks):
     ev, m = rec["ev"], rec["ev"]["mission"]
-    fs = final_state(m)
+    fs = final_state(m, rec["usage"])
     L.append("Derived by fixed rules from the records above (not written by a model).")
     L.append("")
     start = len(L)
@@ -634,7 +769,7 @@ def render_records(rec: Dict[str, Any], now: Optional[float] = None) -> str:
     """Markdown for already-collected records (pure: reads nothing but the patch file state)."""
     ev, chain = rec["ev"], rec["chain"]
     m = ev["mission"]
-    fs = final_state(m)
+    fs = final_state(m, rec["usage"])
     L: List[str] = [f"{VERIFIED} AUDIT CHAIN: {chain['status']} | FINAL MISSION STATE: {fs}", "",
                     f"# Morning Report: task {code(rec['task_id'], 120)}", ""]
     if chain["status"] != "INTACT":
@@ -649,13 +784,15 @@ def render_records(rec: Dict[str, Any], now: Optional[float] = None) -> str:
         L += ["**This task FAILED.** Nothing in this report means it succeeded.", ""]
     elif fs == "BUDGET_EXCEEDED":
         L += ["**This task stopped with BUDGET_EXCEEDED.** It did not finish.", ""]
+        L += _budget_limit_lines(rec) + [""]
     elif fs == "CANCELLED":
         L += ["**This task was CANCELLED.** It did not finish.", ""]
     elif fs != "DONE":
         L += [f"**This task is not finished: {fs}.**", ""]
     L += [v(f"recorded final reason: {code(m.get('reason'), 600)}"), "",
-          f"Lines tagged {VERIFIED} are renderings of stored records and can be re-checked with "
-          f"`python -m jarvis_platform.report <task_id> --verify`. {MODEL_EXPLAINED} blocks are the "
+          f"Lines tagged {VERIFIED} are renderings of stored records; the whole report can be re-checked "
+          f"with `python -m jarvis_platform.report <task_id> --verify`. Untrusted text shown here is "
+          f"pattern-redacted (best-effort, not a guarantee). {MODEL_EXPLAINED} blocks are the "
           f"planner's own words and are not checked. {NOT_RECORDED} means no record holds the value.", ""]
     checks = cross_checks(rec)
     builders = (_s_request, _s_investigated, _s_changes, _s_commands, _s_tests, _s_evidence, _s_cost,
@@ -699,10 +836,24 @@ def _save(task_id: Any, sources: Optional[Sources], text: str) -> bool:
         return False
 
 
-def verify(task_id: Any, *, sources: Optional[Sources] = None, report: Optional[str] = None) -> List[str]:
-    """Re-derive every VERIFIED line from the databases; return the mismatches ([] = all match).
+def _comparable(text: str) -> List[str]:
+    """The lines verify() compares: every non-blank line, trailing space dropped. Only the
+    `Generated <clock time> ...` footer is normalised (it is clock time, not a record)."""
+    out = []
+    for ln in text.splitlines():
+        ln = ln.rstrip()
+        if ln:
+            out.append("Generated <clock time>" if _FOOTER.match(ln) else ln)
+    return out
 
-    Compared against `report` (the report text) or, by default, the copy render() saved. Also
+
+def verify(task_id: Any, *, sources: Optional[Sources] = None, report: Optional[str] = None) -> List[str]:
+    """Re-derive the WHOLE report from the databases; return the mismatches ([] = all match).
+
+    Compared against `report` (the report text) or, by default, the copy render() saved. Every
+    non-blank line is compared, not only the VERIFIED ones: the first line, the plain-language
+    banner (FAILED / BUDGET_EXCEEDED / CANCELLED), NOT RECORDED lines, the MODEL-EXPLAINED block,
+    headings and output excerpts. Only the `Generated ...` footer's clock time is ignored. Also
     returned: disagreements between the missions DB and the audit log, and a non-intact audit
     chain. No saved report and no `report` argument is itself a mismatch (nothing was checked)."""
     rec = collect(task_id, sources)
@@ -714,24 +865,27 @@ def verify(task_id: Any, *, sources: Optional[Sources] = None, report: Optional[
         except OSError:
             out.append(f"no saved report for task {task_id}: nothing to compare (render it first)")
     if report is not None:
-        fresh = [ln.strip() for ln in render_records(rec).splitlines() if is_verified_line(ln)]
-        saved = [ln.strip() for ln in report.splitlines() if is_verified_line(ln)]
-        if not saved:
+        fresh, saved = _comparable(render_records(rec)), _comparable(report)
+        if not any(is_verified_line(ln) for ln in saved):
             out.append("the report contains no VERIFIED line")
         have, want = Counter(saved), Counter(fresh)
         for ln, n in (have - want).items():
-            out += [f"report line is not what the records say now: {ln}"] * n
+            out += [f"report line is not what the records say now: {ln.strip()}"] * n
         for ln, n in (want - have).items():
-            out += [f"records now say (missing from the report): {ln}"] * n
+            out += [f"records now say (missing from the report): {ln.strip()}"] * n
+        if have == want and saved != fresh:
+            out.append("the report has the right lines in a different order than the records give")
     out += [f"missions DB and audit log disagree: {c}" for c in cross_checks(rec)]
     if rec["chain"]["status"] != "INTACT":
         out.append(f"audit chain is {rec['chain']['status']}: {rec['chain']['reason']}")
-    return out
+    return [_red.redact_patterns(x) for x in out]
 
 
 # ------------------------------------------------------------------ CLI
 USAGE = ("usage: python -m jarvis_platform.report <task_id> [--out FILE] [--verify] [--report FILE] "
-         "[--data-dir DIR]")
+         "[--data-dir DIR]\n"
+         "  reads the missions, queue and audit databases read-only; writes only the report copy "
+         "under <data>/reports (and --out)")
 EXIT_OK, EXIT_MISMATCH, EXIT_NO_RECORD, EXIT_USAGE = 0, 1, 2, 64
 
 
@@ -774,7 +928,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"cannot read {opts['report']}: {type(exc).__name__}")
                 return EXIT_USAGE
         bad = verify(task_id, sources=src, report=text)
-        _emit("".join(f"MISMATCH: {b}\n" for b in bad) or "verify: every VERIFIED line matches the records\n")
+        _emit("".join(f"MISMATCH: {b}\n" for b in bad) or "verify: every line of the report matches the records\n")
         return EXIT_MISMATCH if bad else EXIT_OK
     rec = collect(task_id, src)
     text = render_records(rec)

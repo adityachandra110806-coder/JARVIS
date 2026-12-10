@@ -31,7 +31,7 @@ from . import testparse as _testparse
 
 TAIL_BYTES = 4096
 EVIDENCE_VERSION = 1
-_MAX_ARGS, _MAX_ARG_CHARS, _MAX_ERROR = 50, 300, 500
+_MAX_ARGS, _MAX_ARG_CHARS, _MAX_ERROR, _MAX_JOINED_CHARS = 50, 300, 500, 2000
 _STEP_NEW_COLS = (("correlation_id", "TEXT"), ("returncode", "INTEGER"), ("stdout_tail", "TEXT"),
                   ("stderr_tail", "TEXT"), ("evidence_json", "TEXT"))
 _STEP_READ_COLS = ("seq", "mission_id", "idx", "step_id", "status", "reason", "at", "gates_json",
@@ -45,11 +45,22 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(mission_steps)")}
     for name, typ in _STEP_NEW_COLS:
         if name not in cols:
-            conn.execute(f"ALTER TABLE mission_steps ADD COLUMN {name} {typ}")
+            try:
+                conn.execute(f"ALTER TABLE mission_steps ADD COLUMN {name} {typ}")
+            except sqlite3.OperationalError as exc:
+                # another process (daemon + API opening an old DB at once) added it first
+                if "duplicate column" not in str(exc).lower():
+                    raise
     conn.execute("CREATE TABLE IF NOT EXISTS mission_evidence ("
                  "mission_id TEXT PRIMARY KEY, task_id TEXT, diff_json TEXT, at REAL NOT NULL)")
     conn.execute("CREATE INDEX IF NOT EXISTS mission_evidence_task ON mission_evidence(task_id)")
     conn.commit()
+
+
+def redact_text(text: Any) -> Any:
+    """Best-effort redaction for record text written outside this module (mission reasons,
+    objection text). A non-string is returned unchanged; never raises."""
+    return _redact.redact(text) if isinstance(text, str) else text
 
 
 # ------------------------------------------------------------------ capture hand-off (same thread)
@@ -104,7 +115,11 @@ def _command(step: Any) -> Optional[List[str]]:
         if isinstance(v, str) and v:
             v = [v]
         if isinstance(v, (list, tuple)) and v and all(isinstance(a, str) for a in v):
-            return [_redact.redact(a)[:_MAX_ARG_CHARS] for a in list(v)[:_MAX_ARGS]]
+            # redact over the WHOLE line first (a flag's value may sit past the cap), then bound it
+            red = _redact.redact_argv(list(v))
+            if len(red) == 1 and len(v) > 1:        # the joined, redacted line (see redact_argv)
+                return [red[0][:_MAX_JOINED_CHARS]]
+            return [a[:_MAX_ARG_CHARS] for a in red[:_MAX_ARGS]]
     return None
 
 
@@ -191,7 +206,9 @@ def record_step_evidence(store: Any, mission_id: str, idx: int, step_id: str, st
                   "stderr_tail": None,
                   "evidence": {"v": EVIDENCE_VERSION, "evidence_error": type(exc).__name__}}
         full = False
-    store.log_step(mission_id, idx, step_id, status, reason, gates, **fields)
+    # the step's reason text can quote a tool error: stored redacted, like the evidence error
+    store.log_step(mission_id, idx, step_id, status,
+                   _redact.redact(reason) if isinstance(reason, str) else reason, gates, **fields)
     return full
 
 
@@ -373,12 +390,12 @@ def read_task(conn: sqlite3.Connection, task_id: str, queue_db: Optional[str] = 
     mids = resolve_missions(conn, str(task_id), queue_row)
     out: Dict[str, Any] = {"task_id": str(task_id), "found": bool(mids), "mission_id": None,
                            "mission_ids": mids, "mission": None, "steps": [], "diff": None,
-                           "queue": queue_row}
+                           "queue": queue_row, "linked_task_id": None}
     if mids:
         mid = mids[-1]
         me = read_mission_evidence(conn, mid)
         out.update(mission_id=mid, mission=read_mission(conn, mid), steps=read_steps(conn, mid),
-                   diff=(me or {}).get("diff"))
+                   diff=(me or {}).get("diff"), linked_task_id=(me or {}).get("task_id"))
     return out
 
 

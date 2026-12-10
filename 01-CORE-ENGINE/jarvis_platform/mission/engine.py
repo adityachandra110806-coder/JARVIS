@@ -232,6 +232,9 @@ class MissionEngine:
             raise MissionError(f"unknown mission {mid}")
         if new not in _ALLOWED[rec.state]:
             raise MissionError(f"illegal transition {rec.state.value} -> {new.value}")
+        if isinstance(extra.get("reason"), str):
+            # WP-07: a reason can quote a tool's own error text; it is stored (and emitted) redacted
+            extra["reason"] = _evidence.redact_text(extra["reason"])
         self.store.update(mid, state=new, **extra)
         self._emit(rec.correlation_id, f"mission.{new.value}",
                    {"mission_id": mid, "from": rec.state.value, **{k: v for k, v in extra.items()
@@ -353,8 +356,10 @@ class MissionEngine:
                 revision += 1
                 self._move(mid, MissionState.REVISING, retries=retries, reason=outcome.reason)
                 try:
+                    # WP-07: context["task"] (task id + TaskWorkspace object) is for evidence only;
+                    # it is kept out of the planner's revision context (not prompt-serialisable).
                     new_plan = self.planner.plan(rec.goal, {
-                        **base_context,
+                        **{k: v for k, v in base_context.items() if k != "task"},
                         "revision": retries, "failed_step": step, "failed_index": index,
                         "failure_reason": self._failure_text(outcome)})
                     new_steps = self._steps_of(new_plan)
@@ -445,13 +450,28 @@ class MissionEngine:
         if task is None:
             return
         try:
-            diff = _evidence.capture_task_diff(task)
+            if _evidence.task_workspace(task) is None:
+                return
+            if self._halted():
+                # After a HALT nothing new is started, not even a read-only `git diff` (it would
+                # also race the halt watcher killing the task's processes). Recorded, not captured.
+                diff = {"captured": False, "reason": "not captured: system halted"}
+            else:
+                diff = _evidence.capture_task_diff(task)
             if diff is not None:
                 self.store.set_mission_evidence(mid, task_id=_evidence.task_id_of(task), diff=diff)
         except Exception:
             pass
 
+    def _halted(self) -> bool:
+        """Kill-switch state for evidence bookkeeping. Fail closed: unreadable counts as halted."""
+        try:
+            return bool(self.rt.kill_switch.status().halted)
+        except Exception:
+            return True
+
     def _finish(self, mid: str, state: MissionState, reason: str) -> MissionRecord:
+        reason = _evidence.redact_text(reason)   # WP-07: also what the ledger's final record holds
         self._capture_diff(mid)
         rec = self._move(mid, state, reason=reason)
         self._ledger(f"{mid}:final", {"mission_id": mid, "state": state.value, "reason": reason})

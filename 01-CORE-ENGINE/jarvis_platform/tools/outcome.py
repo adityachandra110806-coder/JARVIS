@@ -73,7 +73,7 @@ def is_outcome_unknown(error: Optional[str]) -> bool:
     return error.split(":", 1)[0].strip() in OUTCOME_UNKNOWN_ERRORS
 
 
-def _detail(result: Dict[str, Any]) -> str:
+def _detail(result: Dict[str, Any], cap: Optional[int] = _CAP) -> str:
     """Short, bounded description. stdout/stderr are deliberately NOT copied into the audit error."""
     parts: List[str] = []
     for k in _DETAIL_KEYS:
@@ -85,22 +85,36 @@ def _detail(result: Dict[str, Any]) -> str:
     rc = result.get("returncode")
     if isinstance(rc, int) and not isinstance(rc, bool):
         parts.append(f"returncode={rc}")
-    return ("; ".join(parts) or "tool reported ok=False")[:_CAP]
+    text = "; ".join(parts) or "tool reported ok=False"
+    return text if cap is None else text[:cap]
+
+
+def _safe_detail(result: Dict[str, Any], detail: str) -> str:
+    """WP-07: the detail as it goes into the raised error (and from there into the audit OUTCOME
+    row, the mission reason and the objection text): secrets redacted best-effort, redaction run
+    BEFORE the cut so a secret is never left half-shown at the cap. If redaction is unavailable the
+    unredacted bounded detail is used (the error text must never be lost)."""
+    try:
+        from jarvis_platform.evidence.redact import redact
+        return redact(_detail(result, cap=None))[:_CAP]
+    except Exception:
+        return detail
 
 
 def check_result(action: Any, result: Any) -> Any:
     """Return `result` unchanged unless it is a dict whose `ok` is exactly False; then raise."""
     if not isinstance(result, dict) or result.get("ok") is not False:
         return result
-    detail = _detail(result)
+    detail = _detail(result)          # classification below reads the RAW text, exactly as before
+    shown = _safe_detail(result, detail)
     if side_effect_unknown(result):
         # checked first: "may have happened" must never become a retriable ToolFailed
-        raise ToolOutcomeUnknown(f"{action}: outcome unknown, not retried: {detail}")
+        raise ToolOutcomeUnknown(f"{action}: outcome unknown, not retried: {shown}")
     low = detail.lower()
     refused = result.get("refused") is True or any(m in low for m in _REFUSAL_MARKERS)
     if refused:
-        raise ToolSafetyRefused(f"{action}: tool refused: {detail}")
-    raise ToolFailed(f"{action}: tool reported failure: {detail}")
+        raise ToolSafetyRefused(f"{action}: tool refused: {shown}")
+    raise ToolFailed(f"{action}: tool reported failure: {shown}")
 
 
 def _note_evidence(step: Any, result: Any) -> None:
