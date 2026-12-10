@@ -105,7 +105,22 @@ def test_isolated_env_is_minimal(monkeypatch, tmp_path):
     assert env["HOME"] == str(tmp_path) and env["HTTP_PROXY"].startswith("http://127.0.0.1:9")
 
 
-def test_code_run_does_not_see_secrets_and_runs_elsewhere(monkeypatch):
+@pytest.fixture
+def code_ws(tmp_path, monkeypatch):
+    # P4 containment: code_run's private run dir lives inside the configured workspace root, so
+    # (like every other file/app tool) it refuses with no workspace configured.
+    monkeypatch.setenv("JARVIS_WORKSPACE", str(tmp_path / "ws"))
+    return tmp_path / "ws"
+
+
+def test_code_run_refuses_without_a_workspace(monkeypatch):
+    from jarvis_platform.tools import code
+    monkeypatch.delenv("JARVIS_WORKSPACE", raising=False)
+    with pytest.raises(ToolError, match="no workspace"):
+        code.run({"source": "print(1)", "timeout": 20})
+
+
+def test_code_run_does_not_see_secrets_and_runs_elsewhere(monkeypatch, code_ws):
     from jarvis_platform.tools import code
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sekret")
     src = "import os\nprint('KEY' if 'ANTHROPIC_API_KEY' in os.environ else 'clean', os.getcwd())\n"
@@ -113,7 +128,7 @@ def test_code_run_does_not_see_secrets_and_runs_elsewhere(monkeypatch):
     assert r["ok"] and r["stdout"].startswith("clean") and "jarvis_code_" in r["stdout"]
 
 
-def test_code_run_timeout_and_output_cap():
+def test_code_run_timeout_and_output_cap(code_ws):
     from jarvis_platform.tools import code
     r = code.run({"source": "while True: pass", "timeout": 1})
     assert r["timed_out"] is True
@@ -122,7 +137,7 @@ def test_code_run_timeout_and_output_cap():
 
 
 @pytest.mark.skipif(os.name != "posix", reason="resource limits are POSIX-only")
-def test_posix_limits_applied():
+def test_posix_limits_applied(code_ws):
     from jarvis_platform.tools import code
     r = code.run({"source": "import resource\nprint(resource.getrlimit(resource.RLIMIT_CPU)[0])", "timeout": 20})
     assert r["stdout"].strip() == "20"

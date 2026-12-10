@@ -154,6 +154,28 @@ def test_rest_responses_match_contract(env):
     check("POST /api/halt", *call(env, "POST", "/api/halt"))
 
 
+def test_sync_routes_match_contract(env):
+    """P4 voice-phone: GET/POST /api/sync/changes (phone sync) validate against the contract."""
+    from jarvis_platform.tools.batch2.sync import SyncStore, make_change
+    key = b"contract-sync-key-0123456789"
+    desk = SyncStore("desktop", key)
+    env.ctx.sync_store = lambda: desk
+    ch = make_change(key, "phone", "k", {"v": 1}, ts=100.5)
+    c, b = call(env, "POST", "/api/sync/changes", {"changes": [ch]})
+    assert c == 200 and b["applied"] == 1
+    check("POST /api/sync/changes", c, b)
+    bad = dict(ch, value="tampered")
+    check("POST /api/sync/changes", *call(env, "POST", "/api/sync/changes", {"changes": [bad]}))
+    c, b = call(env, "GET", "/api/sync/changes?since=0")
+    assert c == 200 and len(b["changes"]) == 1
+    check("GET /api/sync/changes", c, b)
+    check("GET /api/sync/changes", *call(env, "GET", "/api/sync/changes?since=x"))
+    env.ctx.sync_store = None
+    check("GET /api/sync/changes", *call(env, "GET", "/api/sync/changes"))
+    for ep in ("GET /api/sync/changes", "POST /api/sync/changes"):
+        assert ep in CONTRACT["endpoints"]
+
+
 def test_memory_contract_not_vacuous(env):
     _, b = call(env, "GET", "/api/memory?q=nginx")
     assert b["items"] and b["items"][0]["key"] == "nginx"

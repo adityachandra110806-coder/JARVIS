@@ -14,5 +14,13 @@ pre{white-space:pre-wrap;margin:0;font-size:12px}#log div{margin:4px 0}
 <section><h2>Notices</h2><pre id="notices">-</pre></section>
 <section><h2>Approvals (view only)</h2><pre id="appr">-</pre></section>
 <section><h2>Chat</h2><div id="log"></div><input id="msg" placeholder="Message"><button id="send">Send</button></section>
+<section><h2>Sync (signed, this host only until HTTPS)</h2>
+<input id="skey" placeholder="Sync key (desktop sync_key)" type="password">
+<input id="sdev" placeholder="Device name"><br>
+<input id="sk" placeholder="Key"><input id="sv" placeholder="Value"><br>
+<button id="sput">Save + push</button> <button id="sdel">Delete key</button>
+<button id="spull">Pull</button> <button id="spush">Push outbox</button>
+<pre id="sstat">-</pre><pre id="sitems">-</pre></section>
 <section><button id="halt">HALT (kill switch)</button></section>
+<script src="sync.js"></script>
 <script src="app.js"></script></body></html>

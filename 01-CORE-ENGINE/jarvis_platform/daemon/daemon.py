@@ -38,8 +38,13 @@ class JarvisDaemon:
                  poll_interval: float = 1.0, heartbeat_interval: float = 30.0,
                  initiative_interval: float = 60.0, reflect_interval: float = 3600.0, scheduler: Any = None,
                  max_missions_per_tick: int = 1, preflight: Optional[Callable[[], Dict[str, Any]]] = None,
-                 snapshot_path: Optional[str] = None, source: str = "daemon") -> None:
+                 snapshot_path: Optional[str] = None, source: str = "daemon",
+                 world: Any = None, presence: Any = None) -> None:
         self.rt, self.engine, self.queue, self.bus = rt, engine, queue, bus
+        # world: a WorldFeed (jarvis_platform.world.feed) stepped once per tick, bounded.
+        # presence: an AmbientPresence; every initiative notice is delivered through it and the
+        # per-backend outcome ("delivered" / "UNAVAILABLE: ..." / ...) is kept with the notice.
+        self.world, self.presence = world, presence
         self.memory, self.reflection = memory, reflection
         self.scheduler = scheduler
         self.initiative, self.identity = initiative, identity
@@ -119,6 +124,11 @@ class JarvisDaemon:
         self.state.set_current(None)
         self._publish("daemon.halted", {"reason": "kill switch"})
         self._audit("halted", "deny", f"kill switch; ticks={self.state.ticks}")
+        if self.presence is not None:
+            try:
+                self.state.ambient_last = {"halted": self.presence.set_state("halted")}
+            except Exception:
+                pass
         if interrupt_queue:
             self.queue.interrupt_running("halted")
 
@@ -206,6 +216,10 @@ class JarvisDaemon:
         if self.identity is not None:
             self.state.recalled = self.identity.recall()
             self.state.greeting = self.identity.greeting()
+        if self.world is not None:
+            self.state.world = self.world.status()
+        if self.presence is not None:
+            self.state.ambient = self.presence.status()   # configuration only; sends nothing
         self._started = True
         self.state.set_phase("running")
         self.state.set_current(None)
@@ -239,6 +253,11 @@ class JarvisDaemon:
         self.state.set_current(None)
         self._publish("daemon.stopped", {"ticks": self.state.ticks})
         self._audit("stopped", "info", f"ticks={self.state.ticks}; halted={self._latched}")
+        if self.world is not None:
+            try:
+                self.world.world.flush()
+            except Exception:
+                pass
         if self.identity is not None and self.state.ticks:
             try:
                 self.identity.remember_session(f"daemon ran {self.state.ticks} ticks")
@@ -275,7 +294,7 @@ class JarvisDaemon:
             if self.initiative and now - self._last["initiative"] >= self.initiative_interval:
                 self._last["initiative"] = now
                 for n in self.initiative.check():
-                    self.state.add_notice({**asdict(n), "at": now})
+                    self.state.add_notice({**asdict(n), "at": now, **self._deliver(n)})
                     res["notices"].append(n.key)
             if self.reflection and now - self._last["reflect"] >= self.reflect_interval:
                 self._last["reflect"] = now
@@ -308,10 +327,34 @@ class JarvisDaemon:
             if due:
                 res["due"] = due
                 self._publish("schedule.due", {"items": due})
+        if self.world is not None:
+            res["world"] = self._world_step(res)
         self._refresh_queue_view()
         self.state.tick_done()
         self._snapshot_out()
         return res
+
+    def _deliver(self, notice) -> Dict[str, Any]:
+        """Send one notice through ambient presence; {} when none is wired. Never raises."""
+        if self.presence is None:
+            return {}
+        try:
+            return {"delivery": self.presence.notice(notice.message, notice.severity, notice.kind)}
+        except Exception as exc:
+            return {"delivery": {"presence": f"failed: {type(exc).__name__}"}}
+
+    def _world_step(self, res: Dict[str, Any]) -> Dict[str, Any]:
+        """One bounded World Model step: translate this tick's events + daemon health into world.*
+        events, apply them, save if changed. Initiative sees the result on its next check."""
+        try:
+            out = self.world.step({"phase": self.state.phase, "halted": self._latched,
+                                   "queue": self.queue.counts(),
+                                   "has_scheduler": self.scheduler is not None,
+                                   "scheduler_error": res.get("scheduler_error")})
+            self.state.world = self.world.status()
+            return out
+        except Exception as exc:
+            return {"error": f"{type(exc).__name__}"}
 
     def _run_item(self, item) -> Dict[str, Any]:
         """One queued mission through the Mission Engine (-> MissionRunner -> the five gates)."""

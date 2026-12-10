@@ -1,7 +1,20 @@
-"""Simulate a one-shot task lifecycle entirely in memory.
+"""DEPRECATED (owner decision 8, Aditya 2026-12-10): use jarvis_platform.tools.batch2.scheduling instead.
+
+This old capabilities/ module is kept only for reference and its existing tests;
+production code (jarvis_platform) must not import it. Importing it emits a
+DeprecationWarning. Deletion is a separate, later owner decision.
+
+Simulate a one-shot task lifecycle entirely in memory.
 
     python -m capabilities.scheduling_demo
 """
+
+import warnings as _warnings
+
+_warnings.warn(
+    "capabilities.scheduling_demo is DEPRECATED (owner decision 8, 2026-12-10); "
+    "use jarvis_platform.tools.batch2.scheduling instead",
+    DeprecationWarning, stacklevel=2)
 
 TASK_NAME = "JarvisTier1CampaignDemo_20260821"
 
