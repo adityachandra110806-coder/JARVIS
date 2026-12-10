@@ -28,7 +28,11 @@ def env(tmp_path, monkeypatch, b6_binding):
     (tmp_path / "halt").mkdir()
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
-    for k, v in {"JARVIS_HOME": tmp_path, "JARVIS_APP": app, "JARVIS_WORKSPACE": app / "workspace",
+    home = tmp_path / "jhome"   # NOT tmp_path: a task repo inside JARVIS_HOME is always denied
+    home.mkdir()
+    # Phase 4: the fixture repo is approved the way an operator does it (approved-repo registry)
+    monkeypatch.setenv("JARVIS_APPROVED_REPOS", str(repo))
+    for k, v in {"JARVIS_HOME": home, "JARVIS_APP": app, "JARVIS_WORKSPACE": app / "workspace",
                  "JARVIS_DATA": data, "JARVIS_HALT_FILE": tmp_path / "halt" / "HALT",
                  "JARVIS_SAFETY_DB": data / "jarvis_safety.db",
                  "JARVIS_AUTONOMY_DB": data / "jarvis_autonomy.db",
@@ -296,9 +300,10 @@ def test_a_goal_at_the_length_limit_is_accepted(env, capsys):
     assert code == 0 and MissionQueue(env.qdb).get(int(out.strip())).goal == "g" * 8000
 
 
-def test_plain_directory_is_accepted_with_a_note(env, capsys):
+def test_plain_directory_is_accepted_with_a_note(env, capsys, monkeypatch):
     plain = env.tmp / "plain"
     plain.mkdir()
+    monkeypatch.setenv("JARVIS_APPROVED_REPOS", str(plain))
     code, out, err = submit(capsys, "goal", "--repo", str(plain))
     assert code == 0 and "not a git repository" in err
     assert MissionQueue(env.qdb).get(int(out.strip())).budget == {}

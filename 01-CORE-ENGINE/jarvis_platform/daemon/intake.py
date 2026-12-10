@@ -78,6 +78,24 @@ def validate_repo(repo: Any, require_absolute: bool = False) -> str:
     return full
 
 
+def repo_refusal(repo: str) -> Optional[str]:
+    """Why this (already validated) repo may not be a task repository, or None when it is approved:
+    the always-deny list (JARVIS's own trees, roots, home roots), then the approved-repo registry
+    (jarvis_platform.workspace.approved_repos; Decisions 39/45, REVIEW-wp02 F2). FAIL CLOSED: a
+    check that cannot be made is a refusal. The same check runs again when the task starts
+    (isolation.prepare_task_worktree)."""
+    try:
+        from jarvis_platform.workspace import approved_repos
+        return approved_repos.refusal(repo)
+    except Exception as exc:
+        return f"repo refused: the approved-repo check could not be made ({type(exc).__name__})"
+
+
+def audit_repo_refusal(audit: Any, actor: str, message: str) -> None:
+    """One `deny` row for a refused task repo. Best effort: the refusal stands with or without it."""
+    audit_task(audit, actor, "deny", f"task.submit refused: {message}"[:500])
+
+
 def is_git_repo(path: str) -> bool:
     return os.path.exists(os.path.join(path, ".git"))
 
@@ -351,6 +369,11 @@ def main(argv: List[str]) -> int:
             return EXIT_FAILED
         actor = cli_actor()
         if cmd == "submit":
+            refused = repo_refusal(repo)
+            if refused:
+                audit_repo_refusal(audit, actor, refused)
+                print(f"refused: {refused} Task not queued.")
+                return EXIT_REFUSED
             try:
                 new_id = submit_task(queue, audit, goal=goal, repo=repo, budget=budget, actor=actor)
             except AuditUnavailable as exc:

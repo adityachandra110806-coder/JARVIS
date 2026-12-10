@@ -626,6 +626,12 @@ class _Handler(BaseHTTPRequestHandler):
             budget = intake.build_budget(b.get("max_minutes"), b.get("max_cost"), b.get("max_steps"))
         except intake.IntakeError as exc:
             return self._send(400, {"error": str(exc)})
+        # approved-repo registry + always-deny list (Decisions 39/45, REVIEW-wp02 F2): refused and
+        # audited; checked again when the task starts (isolation.prepare_task_worktree)
+        refused = intake.repo_refusal(repo)
+        if refused:
+            intake.audit_repo_refusal(getattr(self.ctx.rt, "audit", None), intake.API_ACTOR, refused)
+            return self._send(403, {"error": refused + " Task not queued."})
         try:
             tid = intake.submit_task(queue, getattr(self.ctx.rt, "audit", None), goal=goal, repo=repo,
                                      budget=budget, actor=intake.API_ACTOR)

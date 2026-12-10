@@ -26,11 +26,21 @@ What this is, and is not (honest labels):
   * The active task is a ContextVar. It reaches a new thread only when that thread is started in
     a copy of the caller's context (tier3/coordination.py does this). Any OTHER thread sees no
     task and resolves the global workspace: a named gap, not fail-closed.
-  * Hardened git (`hardened_git_args` / `hardened_git_env`) switches off the repository-configured
-    programs named in AUD-1211-029 (hooks, fsmonitor, pager, editor). Other config-driven programs
-    (clean/smudge filters, diff.external/textconv outside this module's own calls, gpg.program,
-    credential helpers, core.sshCommand) are NOT covered here; they remain a named gap for the
-    container sandbox (WP-04).
+  * Hardened git (`hardened_git_args` / `hardened_git_env`) switches off the config-driven
+    programs named in AUD-1211-029 and REVIEW-wp03 finding 9: hooks, fsmonitor, pager, editor,
+    `diff.external`, credential helpers, askpass, `gpg.program` (and signing), `core.sshCommand`,
+    every transport except local files (`protocol.allow=never`), and, when the repository is
+    named, each clean / smudge / process filter and diff / merge driver that any config level
+    defines (`filter.*`, listed first, then blanked one by one: git has no wildcard override).
+    Every host-side git call of the platform goes through these args: this module's own `_git`
+    (worktree setup, diff capture for the report, fingerprint) and tools/terminal.py.
+    LABEL: app-level, best-effort, NOT a boundary. The driver list is read just before the
+    command (a config change in between is not excluded), and a git version with a config-driven
+    program not named here is not covered. The control for code that can write `.git/config` is
+    the container sandbox, whose `.git` mount is read-only.
+  * A task repository must pass `approved_repos.check` (always-deny list + approved-repo
+    registry) before anything is created, and copy mode (a non-git directory) is capped at
+    COPY_MAX_FILES / COPY_MAX_BYTES; above the cap the task is refused, nothing is copied.
 """
 from __future__ import annotations
 
@@ -49,6 +59,8 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from security import path_containment as pc
 
+from . import approved_repos
+
 BRANCH_PREFIX = "jarvis/night/"
 PATCH_DIR = "_patches"
 RUNS_DIR = ".jarvis_runs"            # tools/_common.RUNS_DIR: private run dirs, never part of a diff
@@ -61,6 +73,8 @@ _ENV_KEEP = ("PATH", "PATHEXT", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIV
 _MAX_ATTEMPTS = 20
 FP_MAX_FILES = 20000                 # original_fingerprint: content-hash budget per bounded set
 FP_MAX_BYTES = 256 * 1024 * 1024
+COPY_MAX_FILES = 50000               # copy mode (a non-git directory): refuse above either cap
+COPY_MAX_BYTES = 500 * 1024 * 1024
 # The only git verbs a terminal tool may run while a task repo is in force. `commit` is the single
 # ref-moving one and is allowed only onto the task's own branch (check_task_git). Everything else
 # (push above all) is refused: a linked worktree shares its refs with the user's repository.
@@ -104,17 +118,94 @@ def _empty_hooks_dir() -> str:
     return d
 
 
+# Command-line config wins over repository, global and system config. An EMPTY value switches the
+# program off; where git would try to start an empty program name (diff.external) the command
+# fails instead of running the configured one (fail closed).
 _BASE_CONFIG = ("-c", "core.fsmonitor=",
                 "-c", "core.pager=cat",
                 "-c", "core.editor=true",   # `git commit` without -m must not start a configured editor
-                "-c", "protocol.file.allow=user")
+                "-c", "sequence.editor=true",
+                "-c", "core.askPass=",
+                "-c", "credential.helper=",          # empty = reset the helper list (no helper runs)
+                "-c", "diff.external=",
+                "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "push.gpgSign=false",
+                "-c", "log.showSignature=false",
+                # a submodule has its own config (fsmonitor, filters) that -c does not reach:
+                # status / diff do not descend into submodules
+                "-c", "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false",
+                "-c", "protocol.allow=never",        # every transport off ...
+                "-c", "protocol.file.allow=user")    # ... except local files, named by the caller
+# only for a human-approved `git push` outside a task (tools/terminal.py): https and ssh
+_NETWORK_CONFIG = ("-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always")
+DISABLED_PROGRAM = "jarvis-disabled-program"   # never exists: it would sit in the EMPTY hooks dir
+MAX_DRIVERS = 200
+_DRIVER_PATTERN = r"^(filter|diff|merge)\..*\.(clean|smudge|process|command|textconv|driver)$"
+_DRIVER_KEY = re.compile(r"^(filter|diff|merge)\.(.+)\.(clean|smudge|process|command|textconv|driver)$",
+                         re.IGNORECASE | re.DOTALL)
 
 
-def hardened_git_args() -> List[str]:
+def _git_base_env(worktree: Optional[str]) -> Dict[str, str]:
+    env = {k: os.environ[k] for k in _ENV_KEEP if os.environ.get(k)}
+    env.update(hardened_git_env(worktree))
+    return env
+
+
+def _driver_overrides(repo: str) -> List[str]:
+    """`-c <key>=` for every filter / diff / merge driver program that any config level visible
+    from `repo` defines (git cannot override `filter.*` with a wildcard, so the names are listed
+    first: `git config --get-regexp`, which runs no configured program). FAIL CLOSED: if the list
+    cannot be read, is too long, or holds a name that `-c` cannot express, IsolationError."""
+    try:
+        p = subprocess.run(["git"] + list(_BASE_CONFIG) + ["--no-pager", "config", "-z", "--name-only",
+                                                           "--get-regexp", _DRIVER_PATTERN],
+                           cwd=repo, env=_git_base_env(repo), capture_output=True,
+                           timeout=GIT_TIMEOUT, shell=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise IsolationError(f"git config (driver list) could not run: {type(exc).__name__}") from None
+    if p.returncode not in (0, 1):               # 1 = no such key: nothing to switch off
+        raise IsolationError(f"git config (driver list) failed ({p.returncode}): refused")
+    names = sorted({n for n in (p.stdout or b"").decode("utf-8", "replace").split("\0") if n})
+    if len(names) > MAX_DRIVERS:
+        raise IsolationError("too many git filter/diff/merge drivers configured: refused")
+    out: List[str] = []
+    filters = set()
+    for key in names:
+        m = _DRIVER_KEY.match(key)
+        if not m or "=" in key or "\n" in key or "\r" in key:
+            raise IsolationError("a configured git driver name cannot be switched off: refused")
+        out += ["-c", key + "="]
+        if m.group(1).lower() == "filter":
+            filters.add(m.group(2))
+    for name in sorted(filters):                 # a blanked filter must not be "required"
+        out += ["-c", f"filter.{name}.required=false"]
+    return out
+
+
+def hardened_git_args(repo: Optional[str] = None, *, network: bool = False) -> List[str]:
     """Global git options placed right after `git` on every invocation (command-line config wins
-    over repository, global and system config)."""
-    hooks = _empty_hooks_dir().replace("\\", "/")
-    return ["-c", f"core.hooksPath={hooks}"] + list(_BASE_CONFIG)
+    over repository, global and system config). See the module docstring for what is switched off.
+
+    `repo` (the directory git will run in): when given, the filter / diff / merge drivers defined
+    for it are switched off too (`_driver_overrides`); every caller in the platform passes it.
+    `network=True` (trusted callers only; a human-approved `git push` outside a task): https and
+    ssh stay usable and ssh is the plain `ssh` from PATH, never a configured `core.sshCommand`;
+    credential helpers and askpass stay off. Otherwise only local-file transport is allowed and
+    `core.sshCommand` points at a program that does not exist."""
+    hooks = _empty_hooks_dir().replace("\\", "/")     # verified empty: fail closed otherwise
+    disabled = f"{hooks}/{DISABLED_PROGRAM}"
+    args = ["-c", f"core.hooksPath={hooks}"] + list(_BASE_CONFIG)
+    args += ["-c", f"gpg.program={disabled}", "-c", f"gpg.ssh.program={disabled}",
+             "-c", f"gpg.x509.program={disabled}"]
+    if network is True:
+        args += list(_NETWORK_CONFIG) + ["-c", "core.sshCommand=ssh"]
+    else:
+        # shell-quoted when the path allows it; else the bare name (ssh is unreachable anyway:
+        # protocol.allow=never)
+        safe = not any(c in disabled for c in "\"'$`\\\n")
+        args += ["-c", f'core.sshCommand="{disabled}"' if safe else f"core.sshCommand={DISABLED_PROGRAM}"]
+    if repo is not None:
+        args += _driver_overrides(repo)
+    return args + ["--no-pager"]     # a per-command `pager.<cmd>` setting never starts a program
 
 
 def hardened_git_env(worktree: Optional[str] = None) -> Dict[str, str]:
@@ -135,15 +226,14 @@ def _git(args: List[str], cwd: str, *, ceiling: Optional[str] = None,
          text: bool = True, own_hooks_path: bool = False) -> subprocess.CompletedProcess:
     """own_hooks_path=True drops ONLY the core.hooksPath override, for the one read-only query that
     must see the repository's own setting (`rev-parse --git-path hooks`); rev-parse runs no hook."""
-    full_env = {k: os.environ[k] for k in _ENV_KEEP if os.environ.get(k)}
-    full_env.update(hardened_git_env(ceiling or cwd))
+    full_env = _git_base_env(ceiling or cwd)
     full_env.update(env or {})
     kw: Dict[str, Any] = dict(cwd=cwd, env=full_env, capture_output=True, timeout=GIT_TIMEOUT,
                               shell=False)
     if text:
         kw.update(text=True, encoding="utf-8", errors="replace")
     try:
-        hard = list(_BASE_CONFIG) if own_hooks_path else hardened_git_args()
+        hard = list(_BASE_CONFIG) if own_hooks_path else hardened_git_args(cwd)
         p = subprocess.run(["git"] + hard + list(args), **kw)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise IsolationError(f"git {args[0]} could not run: {type(exc).__name__}") from None
@@ -223,6 +313,12 @@ def prepare_task_worktree(repo_path: str, task_id: str, root: str) -> TaskWorksp
     root = pc.resolve(root)
     if pc.is_within(root, repo) or pc.is_within(repo, root):   # checked BEFORE anything is created
         raise IsolationError("worktree root and the task repo must not contain each other: refused")
+    # Defence in depth (Decisions 39/45, REVIEW-wp03 finding 2): the always-deny list and the
+    # approved-repo registry are checked again here, whatever intake decided earlier. FAIL CLOSED.
+    try:
+        approved_repos.check(repo)
+    except approved_repos.RepoRefused as exc:
+        raise IsolationError(str(exc)) from None
     os.makedirs(root, exist_ok=True)
     path = os.path.join(root, task_id)
     if os.path.lexists(path):
@@ -234,12 +330,26 @@ def prepare_task_worktree(repo_path: str, task_id: str, root: str) -> TaskWorksp
     else:
         # a link or junction that points OUTSIDE the directory would put an outside location into
         # the task tree (diff capture and release would then walk it): refused, nothing is copied
+        # Copy cap: counted in the same walk, BEFORE anything is copied. Above it: refused.
+        files, size = 0, 0
         for cur, dirs, names in os.walk(repo):
             for n in dirs + names:
                 p = os.path.join(cur, n)
                 if _is_link(p) and not pc.is_within(pc.resolve(p), repo):
                     raise IsolationError("task directory contains a link pointing outside it: "
                                          f"{os.path.relpath(p, repo)!r} refused")
+            for n in names:
+                files += 1
+                try:
+                    size += os.lstat(os.path.join(cur, n)).st_size
+                except OSError:
+                    raise IsolationError("task directory holds an entry that cannot be read: "
+                                         "refused") from None
+                if files > COPY_MAX_FILES or size > COPY_MAX_BYTES:
+                    raise IsolationError(
+                        f"task directory is not a git repository and is larger than the copy cap "
+                        f"({COPY_MAX_FILES} files / {COPY_MAX_BYTES // (1024 * 1024)} MiB): "
+                        "refused, nothing was copied (make it a git repository to use a worktree)")
         shutil.copytree(repo, path, symlinks=True)
         try:
             _git(["init", "-q"], path)

@@ -9,6 +9,8 @@ import os
 import subprocess
 from types import SimpleNamespace
 
+import pytest
+
 from core.mission_runner import StepOutcome, StepStatus
 from core.safety import SystemHalted
 from jarvis_platform.budget import BudgetGuard
@@ -87,6 +89,12 @@ def make_repo(path):
     git(path, "add", "orig.txt")
     git(path, "commit", "-q", "-m", "fixture")
     return path
+
+
+@pytest.fixture(autouse=True)
+def _approve_the_fixture_repo(tmp_path, monkeypatch):
+    """Phase 4: `user_repo` is approved the way an operator does it (approved-repo registry)."""
+    monkeypatch.setenv("JARVIS_APPROVED_REPOS", str(tmp_path / "user_repo"))
 
 
 def test_halt_is_checked_before_the_budget_and_counts_no_budget_step(tmp_path):

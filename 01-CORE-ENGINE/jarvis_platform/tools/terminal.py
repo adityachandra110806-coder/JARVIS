@@ -148,8 +148,10 @@ _DIFF_VERBS = ("diff", "log", "show")
 
 
 def _harden_git(argv: List[str], cwd: str) -> Tuple[List[str], Dict[str, str]]:
-    """Every git invocation (AUD-1211-029): no repository-configured hooks / fsmonitor / pager /
-    editor, no system config, no external diff / textconv program for diff-producing verbs, and
+    """Every git invocation (AUD-1211-029; REVIEW-wp03 finding 9): no repository-configured hooks /
+    fsmonitor / pager / editor / clean-smudge filter / diff or merge driver / credential helper /
+    askpass / gpg program / ssh command (isolation.hardened_git_args; app-level, best-effort),
+    no system config, no external diff / textconv program for diff-producing verbs, and
     repository discovery capped at the workspace root (the task worktree when a task repo is in
     force). FAIL CLOSED: if the hardening cannot be built (e.g. the empty hooks directory is not
     empty) the command is refused.
@@ -165,7 +167,10 @@ def _harden_git(argv: List[str], cwd: str) -> Tuple[List[str], Dict[str, str]]:
         rest = argv[1:]
         if rest and rest[0] in _DIFF_VERBS:
             rest = [rest[0], "--no-ext-diff", "--no-textconv"] + rest[1:]
-        return (["git"] + isolation.hardened_git_args() + rest,
+        # the working directory is named, so the filters / drivers configured for it are
+        # switched off too; only a `git push` (tier 3, refused inside a task above) keeps https/ssh
+        hard = isolation.hardened_git_args(cwd, network=bool(rest) and rest[0] == "push")
+        return (["git"] + hard + rest,
                 isolation.hardened_git_env(workspace_root()))
     except isolation.IsolationError as exc:
         raise ToolError(f"git refused ({exc})") from None

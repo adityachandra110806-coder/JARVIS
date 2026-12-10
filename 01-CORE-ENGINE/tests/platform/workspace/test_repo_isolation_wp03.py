@@ -32,9 +32,25 @@ def git(cwd, *args, check=True):
     return p.stdout.strip()
 
 
+@pytest.fixture(autouse=True)
+def _empty_registry(monkeypatch):
+    """Phase 4 (approved-repo registry): every test starts with NO approved repository. `approve`
+    (called by make_repo) lists a fixture repository the way an operator does in production: in
+    JARVIS_APPROVED_REPOS. monkeypatch restores the variable after the test."""
+    monkeypatch.setenv("JARVIS_APPROVED_REPOS", "")
+
+
+def approve(path):
+    have = [p for p in os.environ.get("JARVIS_APPROVED_REPOS", "").split(os.pathsep) if p]
+    os.environ["JARVIS_APPROVED_REPOS"] = os.pathsep.join(have + [str(path)])
+    return path
+
+
 def make_repo(path, marker):
-    """A user repository: one commit on master, and hooks that append to `marker` when they run."""
+    """A user repository: one commit on master, and hooks that append to `marker` when they run.
+    It is listed in the approved-repo registry (see `approve`)."""
     path.mkdir(parents=True)
+    approve(path)
     git(path, "init", "-q", "-b", "master")
     git(path, "config", "user.email", "user@example.invalid")
     git(path, "config", "user.name", "user")
@@ -60,7 +76,9 @@ def env(tmp_path, monkeypatch, b6_binding):
     halt_dir.mkdir()
     halt_file = halt_dir / "HALT"
     b6_binding(data / "jarvis_safety.db", halt_file)  # TEST-ONLY emulated B6 binding; no-op without B6
-    for k, v in {"JARVIS_HOME": tmp_path, "JARVIS_APP": app, "JARVIS_WORKSPACE": app / "workspace",
+    home = tmp_path / "jhome"   # NOT tmp_path: a task repo inside JARVIS_HOME is always denied
+    home.mkdir()
+    for k, v in {"JARVIS_HOME": home, "JARVIS_APP": app, "JARVIS_WORKSPACE": app / "workspace",
                  "JARVIS_DATA": data, "JARVIS_HALT_FILE": halt_file,
                  "JARVIS_SAFETY_DB": data / "jarvis_safety.db",
                  "JARVIS_AUTONOMY_DB": data / "jarvis_autonomy.db",
@@ -336,6 +354,7 @@ def test_prepare_capture_release_git_worktree(data_env):
 def test_non_git_directory_is_copied_and_original_untouched(data_env):
     src = data_env.tmp / "plain"
     (src / "sub").mkdir(parents=True)
+    approve(src)
     (src / "a.txt").write_text("a\n")
     (src / "sub" / "b.txt").write_text("b\n")
     before = iso.original_fingerprint(str(src))
@@ -700,6 +719,7 @@ def test_copy_mode_refuses_a_tree_with_a_link_pointing_outside(data_env):
     """NIT 11."""
     src = data_env.tmp / "plain"
     src.mkdir()
+    approve(src)
     (src / "a.txt").write_text("a\n")
     outside = data_env.tmp / "outside"
     outside.mkdir()
