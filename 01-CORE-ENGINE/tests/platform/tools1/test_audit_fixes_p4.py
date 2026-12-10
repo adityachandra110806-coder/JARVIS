@@ -64,7 +64,10 @@ def test_every_terminal_command_gets_scrubbed_env(fake_runner, monkeypatch):
     EXEC({"argv": ["git", "add", "a.txt"]})
     for _argv, kw in fake_runner:
         assert set(kw["env"]) <= set(terminal._ENV_KEEP) | {"PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE",
-                                                           "GIT_TERMINAL_PROMPT"}
+                                                           "GIT_TERMINAL_PROMPT",
+                                                           # WP-03 hardened git (AUD-1211-029): fixed
+                                                           # values, nothing inherited
+                                                           "GIT_CONFIG_NOSYSTEM", "GIT_CEILING_DIRECTORIES"}
         assert "sk-ant-secret" not in str(kw["env"])
 
 
