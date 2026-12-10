@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core import f108_clock
 from core import f108_launcher as launcher
 from core import f108_output as output
 from core import f108_supervision as f108
@@ -157,13 +158,15 @@ def test_legacy_code_survives_worker_result_and_cli(code, flag, monkeypatch, cap
               "mac":f108.result_mac(key,"a","terminal",result)}
     assert f108.verify_result(key,f108.canonical(record),"a","d")["result"]["route"] == route
     f108.initialize_store(str(tmp_path))
-    with f108._connect(str(tmp_path)) as connection:
-        attempt, digest, _ = f108.admit(connection,str(tmp_path),payload(),time.time()+5)
+    clock = f108_clock.FakeClock()
+    with f108._connect(str(tmp_path)) as connection, f108_clock.seam(clock):
+        attempt, digest, _ = f108.admit(connection,str(tmp_path),payload(),
+                                        f108_clock.make_deadline(clock.sample(),5.0,time.time()+5))
         connection.execute("UPDATE attempts SET state='go' WHERE attempt_id=?",(attempt,))
     def fail(_):
         raise exc
     monkeypatch.setattr(route_module,"run_one_step",fail)
-    assert work(str(tmp_path),attempt) == 0
+    assert work(str(tmp_path),attempt,clock=clock) == 0
     with f108._connect(str(tmp_path)) as connection:
         (raw,) = connection.execute("SELECT result_json FROM attempts").fetchone()
     secret = f108._key_path(str(tmp_path),attempt).read_bytes()
@@ -241,12 +244,19 @@ def test_launcher_kills_process_group_on_cleanup(case, tmp_path, monkeypatch):
     """F108-F6: each launcher cleanup route must kill the worker group."""
     f108.initialize_store(str(tmp_path))
     with f108._connect(str(tmp_path)) as connection:
+        # One shared fake clock (wall seconds and boot ticks move together).
         clock = [1000.0]
+        fake = f108_clock.FakeClock(wall=lambda: clock[0],
+                                    tick=lambda: int(clock[0] * 10**9))
         test_time = SimpleNamespace(time=lambda: clock[0],
                                     monotonic=time.monotonic, sleep=lambda _: None)
         monkeypatch.setattr(f108, "time", test_time)
         monkeypatch.setattr(launcher, "time", test_time)
-        attempt, _, _ = f108.admit(connection, str(tmp_path), payload(), clock[0] + 5)
+        monkeypatch.setattr(launcher, "CLOCK", fake)
+        with f108_clock.seam(fake):
+            attempt, _, _ = f108.admit(connection, str(tmp_path), payload(),
+                                       f108_clock.make_deadline(fake.sample(), 5.0,
+                                                                clock[0] + 5))
         killed = []
         monkeypatch.setattr(launcher, "os", SimpleNamespace(
             name="posix", killpg=lambda pid, signal: killed.append((pid, signal))))
@@ -285,7 +295,11 @@ def test_terminal_requires_ledger_audit_and_managed_process(tmp_path, monkeypatc
     rt = FakeRuntime(tmp_path)
     f108.initialize_store(rt.data)
     with f108._connect(rt.data) as connection:
-        attempt, digest, _ = f108.admit(connection, rt.data, payload(), time.time()+5)
+        clock = f108_clock.FakeClock()
+        with f108_clock.seam(clock):
+            attempt, digest, _ = f108.admit(
+                connection, rt.data, payload(),
+                f108_clock.make_deadline(clock.sample(), 5.0, time.time()+5))
         request = payload()
         step_id = step_id_for(request["step"], 0)
         route = {"status":"dispatched", "dispatched":True,
@@ -351,14 +365,16 @@ def test_legacy_codes_pass_real_reconciliation(code, tmp_path, monkeypatch):
 
     monkeypatch.setattr(route_entrypoint, "run_one_step", raise_legacy)
     f108.initialize_store(str(tmp_path))
-    with f108._connect(str(tmp_path)) as connection:
+    clock = f108_clock.FakeClock()
+    with f108._connect(str(tmp_path)) as connection, f108_clock.seam(clock):
         attempt, digest, _ = f108.admit(
-            connection, str(tmp_path), payload(), time.time() + 5)
+            connection, str(tmp_path), payload(),
+            f108_clock.make_deadline(clock.sample(), 5.0, time.time() + 5))
         connection.execute("UPDATE attempts SET state='go' WHERE attempt_id=?", (attempt,))
     before = {name: os.environ.get(name) for name in (
         "JARVIS_F108_WORKER", "JARVIS_F108_ATTEMPT",
         "JARVIS_F108_DATA", "JARVIS_F108_DIGEST")}
-    assert work(str(tmp_path), attempt) == 0
+    assert work(str(tmp_path), attempt, clock=clock) == 0
     assert {name: os.environ.get(name) for name in before} == before
 
     class ExitedProcess:
