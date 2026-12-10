@@ -115,18 +115,20 @@ def _make(table):
         if prog == "python" and first == "-m":
             # runs workspace code (conftest.py / tests): tier 3 only, isolated mode, no cache writes,
             # contained (best-effort, NOT a security sandbox) in a private run dir
-            private = run_dir("jarvis_pytest_")
+            private = run_dir("jarvis_pytest_", near=cwd)   # WP-04 F2: inside the task worktree
             try:
                 env = terminal_env()
                 env.update({"HOME": private, "USERPROFILE": private, "TEMP": private, "TMP": private,
                             "TMPDIR": private})
                 # --rootdir/-c: pytest never reads a config file above the working directory
                 # (REVIEW-FIX-P4-38f7479 #7)
-                argv = contained_python(["-m", "pytest", "-p", "no:cacheprovider"] +
-                                        pytest_config_args(cwd, private) + argv[3:], private,
-                                        extra_write=[cwd], containment=_containment)
+                target = (["-m", "pytest", "-p", "no:cacheprovider"] +
+                          pytest_config_args(cwd, private) + argv[3:])
+                argv = contained_python(target, private, extra_write=[cwd],
+                                        containment=_containment)
                 return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=env, isolate=True,
-                               containment=_containment)
+                               containment=_containment,
+                               sandbox_argv=["python", "-I"] + target)   # WP-04 container form
             finally:
                 shutil.rmtree(private, ignore_errors=True)
         env = terminal_env()

@@ -32,6 +32,19 @@ JARVIS practices recovering**, so a bad restart cannot touch the host.
 > equivalent to root. It would hand JARVIS a clean escape from every control you
 > are about to build. Stage 10 gives you the safe alternative.
 
+> **Code/test sandbox engine (WP-04, owner Decision 40: Docker Engine or Podman).** The
+> container sandbox for model-written code needs the `jarvis` user to start containers. The
+> rule above still holds: use a **rootless** engine running as `jarvis` (rootless Podman, or
+> rootless Docker), never the `docker` group. A rootful engine reachable by `jarvis` is
+> root-equivalent: the daemon could remove the root-owned `/etc/jarvis/HALT` or rewrite
+> governance files through it, so the kill switch and ScopeGuard are **ADVISORY** on that host
+> even when their file-ownership checks pass. The container confines model code, not the
+> daemon. Check before relying on Stage 6:
+> `python -c "from jarvis_platform.sandbox import engine_enforcement_report as r; print(r())"`
+> must not report `advisory: True` ("rootful engine: docker group is root-equivalent").
+> Stage 6 preflight does **not** include this check yet (integration pending). Setup and
+> validation steps: `deploy/sandbox/README.md`. Not yet run on any host.
+
 **Environment variables:** you do not download them, you write them into one
 root-owned file, `/etc/jarvis/jarvis.env` (Stage 5). systemd reads it.
 
