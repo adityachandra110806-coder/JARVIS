@@ -29,7 +29,13 @@ DAY = 86400.0
 
 
 def _guard_claim_worker(db_path, service, barrier, release, results):
-    """Spawn-safe worker for the real-process recovery-admission race."""
+    """Spawn-safe worker for the real-process recovery-admission race.
+
+    A failure before the barrier aborts it (so peers do not wait out the
+    timeout) and is reported as ``setup_error`` with the full traceback.
+    """
+    import traceback
+
     try:
         guard = RecoveryGuard(
             service,
@@ -39,6 +45,11 @@ def _guard_claim_worker(db_path, service, barrier, release, results):
         )
         guard.observe(ProbeOutcome.UNHEALTHY)
         decision = guard.may_recover()
+    except BaseException:
+        barrier.abort()
+        results.put(("setup_error", False, traceback.format_exc()))
+        return
+    try:
         barrier.wait(timeout=20)
         try:
             guard.begin_attempt()
@@ -49,8 +60,8 @@ def _guard_claim_worker(db_path, service, barrier, release, results):
         if not release.wait(timeout=20):
             raise RuntimeError("test did not release winning recovery lease")
         guard.end_attempt(recovered=True)
-    except BaseException as exc:
-        results.put(("error", False, f"{type(exc).__name__}: {exc}"))
+    except BaseException:
+        results.put(("error", False, traceback.format_exc()))
 
 
 def _abandoned_guard_worker(db_path, acquired, stop):
