@@ -46,9 +46,12 @@ jobs:
 
       - name: Install test dependencies
         # pytest pinned to the release the Stage 8 baseline was proven on (same pin as
-        # HARDWARE_RUNBOOK Stage 4). capabilities/requirements.txt is needed because
-        # collection imports Pillow, OpenCV and Playwright; no browser is installed,
-        # since browser-driven tests are marked live and deselected.
+        # HARDWARE_RUNBOOK Stage 4, and 01-CORE-ENGINE/requirements-dev.txt).
+        # capabilities/requirements.txt is OPTIONAL for collection (AUD-1211-023: the
+        # suite collects without Pillow, OpenCV, numpy and Playwright, and the tests
+        # that need them skip with a reason). It is installed here so that those
+        # tests run instead of skipping. No browser is installed, since
+        # browser-driven tests are marked live and deselected.
         run: |
           python -m pip install --upgrade pip
           python -m pip install pytest==9.2.0 -r 01-CORE-ENGINE/capabilities/requirements.txt

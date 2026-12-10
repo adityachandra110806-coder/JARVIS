@@ -114,9 +114,11 @@ def probe_whatsapp_web_login_boundary(screenshot_path: str, timeout_ms: int = 30
         raise MessagingError(
             f"screenshot_path must be a non-empty str, got {screenshot_path!r}"
         )
-    PlaywrightError, _default_sync_playwright = _load_playwright()
-    # A module-level `sync_playwright` (set by a test) takes precedence.
+    _default_error, _default_sync_playwright = _load_playwright()
+    # A module-level `sync_playwright` / `PlaywrightError` (set by a test)
+    # takes precedence, exactly as when both were top-level imports.
     sync_playwright = globals().get("sync_playwright", _default_sync_playwright)
+    PlaywrightError = globals().get("PlaywrightError", _default_error)
     try:
         with sync_playwright() as p:
             # Found by running this probe for real, twice: BOTH Playwright's
