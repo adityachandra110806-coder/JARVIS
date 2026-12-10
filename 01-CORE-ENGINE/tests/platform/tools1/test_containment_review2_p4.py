@@ -133,6 +133,8 @@ def test_f4_pyd_copied_into_run_dir_is_not_loaded(box):
 
 
 # ------------------------------------------------------------ 5 MEDIUM: deny-by-default, mmap
+@pytest.mark.skipif(sys.platform != "win32", reason="mmap tagname (named shared memory) is a Windows-only argument; "
+                    "the POSIX mmap refusal is in test_containment_linux_p4.py")
 def test_f5_mmap_tagname_reproducer_is_refused(box):
     r = box.go("x5_mmap.py")
     assert "named shared memory refused" in r["stdout"], r

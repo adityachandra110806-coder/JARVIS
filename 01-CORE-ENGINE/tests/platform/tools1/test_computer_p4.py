@@ -84,6 +84,7 @@ def test_right_double_click(wired):
     assert [e[1] for e in sends(wired.u)] == [[("mouse", 0x0008), ("mouse", 0x0010)]] * 2
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 INPUT struct layout (wintypes sizes differ on other platforms)")
 def test_input_struct_size_matches_win32():
     import ctypes
     assert ctypes.sizeof(C._structs()[3]) == (40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)

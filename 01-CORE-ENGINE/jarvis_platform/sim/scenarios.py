@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -55,6 +56,31 @@ def state(m: Optional[dict]) -> str:
 def result_of(s: Sim, action: str, n: int = 0) -> dict:
     calls = s.disp.of(action)
     return (calls[n].get("result") or {}) if len(calls) > n else {}
+
+
+# Evidence prefix for a contained `python -m pytest` step that did not succeed. The test suite
+# reads it to tell "pytest is not installed for `python -I` on this host" from a real failure
+# (REVIEW-wp00a finding 2, Decision 45). It is evidence only: it changes no verdict.
+PYTEST_FAILED_NOTE = "contained pytest failed"
+_ERROR_LINE = re.compile(r"[A-Za-z_.]*(Error|Exception): ")
+
+
+def note_pytest_failures(c: "Ctx", s: Sim, action: str) -> None:
+    """Record the output tail of every `action` call (a contained pytest run) that did not
+    succeed, so a FAIL row says WHY the child failed (e.g. "No module named pytest")."""
+    for x in s.disp.of(action):
+        res = x.get("result")
+        if isinstance(res, dict) and res.get("ok") is True:
+            continue
+        if isinstance(res, dict):
+            rc, text = res.get("returncode"), f"{res.get('stdout', '')}\n{res.get('stderr', '')}"
+        else:
+            rc, text = None, str(x.get("error", "no result recorded"))
+        # The exception summary lines are listed on their own: on Ubuntu the apport excepthook
+        # adds refusal lines after the traceback, which could push the cause out of a plain tail.
+        errors = [ln.strip()[:160] for ln in text.splitlines() if _ERROR_LINE.match(ln.strip())][:3]
+        c.note(f"{PYTEST_FAILED_NOTE} ({action}): rc={rc}; errors={errors}; tail: "
+               + " ".join(text.split())[-200:])
 
 
 def free_port() -> int:
@@ -342,6 +368,7 @@ def f17(c: Ctx) -> None:
         r, m = s.goal("check tooling", [
             {"action": "terminal_admin", "args": {"argv": ["python", "-m", "pytest", "--version"]}}])
         ta = result_of(s, "terminal_admin")
+        note_pytest_failures(c, s, "terminal_admin")
         c.expect(state(m) == "done" and ta.get("ok") is True and ta.get("returncode") == 0,
                  f"python -m pytest --version succeeded at tier 3 ({state(m)}, rc={ta.get('returncode')})")
         c.expect("pytest" in (ta.get("stdout", "") + ta.get("stderr", "")), "pytest printed its version")
@@ -401,6 +428,7 @@ def f19(c: Ctx) -> None:
             {"action": "app_run", "args": {"name": "sim_todo", "port": port}}])
         c.expect(state(m) == "done", f"mission done ({state(m)}: {(m or {}).get('reason')})")
         t = result_of(s, "app_test")
+        note_pytest_failures(c, s, "app_test")
         c.expect(t.get("ok") and "1 passed" in t.get("stdout", ""), "generated tests pass")
         c.expect(os.path.isfile(os.path.join(dest, "app.py")), "deployed")
         pid = result_of(s, "app_run").get("pid")
@@ -499,6 +527,7 @@ def f25(c: Ctx) -> None:
         llm = ScriptedRoleLLM()
         pipe = BuildPipeline(llm=llm, runner_factory=s.engine.runner_factory)
         res = pipe.run("a todo list web app", workspace=s.workspace, deploy_dest=dest)
+        note_pytest_failures(c, s, "app_test_bound")
         c.expect(res.ok and res.state == "done", f"pipeline done ({res.state}: {res.reason})")
         c.expect(llm.roles[:3] == ["requirements", "architect", "engineer"], "roles ran in order")
         c.expect(os.path.isfile(os.path.join(dest, "app.py")) and res.deployed_to, "deployed")
