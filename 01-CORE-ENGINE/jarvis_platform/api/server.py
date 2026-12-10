@@ -316,9 +316,23 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._sse()
             if path == "/api/sync/changes":
                 return self._sync_get(q)
+            # --- WP-02 task intake (read)
+            if path == "/api/tasks":
+                return self._tasks_get(q)
+            m = re.fullmatch(r"/api/tasks/([A-Za-z0-9_\-]{1,80})", path)
+            if m:
+                return self._task_get(m.group(1))
+            # --- end WP-02
             return self._send(404, {"error": "not found"})
         if path == "/api/sync/changes":
             return self._sync_post()
+        # --- WP-02 task intake (write)
+        if path == "/api/tasks":
+            return self._task_submit()
+        m = re.fullmatch(r"/api/tasks/([A-Za-z0-9_\-]{1,80})/cancel", path)
+        if m:
+            return self._task_cancel(m.group(1))
+        # --- end WP-02
         if path == "/api/chat":
             b = self._body()
             msg = b.get("message") if b else None
@@ -474,6 +488,88 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:
             pass
         self._send(501, out)
+
+    # ---------------------------------------------------------------- tasks
+    # WP-02 task intake (AUD-1211-003). These routes only read and write rows of the durable queue
+    # (rules shared with the CLI: jarvis_platform.daemon.intake). They never run a tool or a
+    # mission: a queued task runs only when a started, not-halted daemon claims it at a tick, and
+    # its steps then go through the kernel gates. Each write records the actor ("api": the token
+    # holder; the API has no per-person identity) in the AuditLog BEFORE the queue row changes.
+    def _task_queue(self) -> Any:
+        q = self.ctx.queue
+        if q is None:
+            self._send(503, {"error": "task queue unavailable"})
+        return q
+
+    @staticmethod
+    def _task_id(raw: str) -> Optional[int]:
+        return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 12 else None
+
+    def _tasks_get(self, q: Dict[str, List[str]]) -> None:
+        from jarvis_platform.daemon import intake
+        from jarvis_platform.daemon.queue import QState
+        queue = self._task_queue()
+        if queue is None:
+            return
+        raw = (q.get("state") or [""])[0].strip().upper()
+        if raw and raw not in QState.__members__:
+            return self._send(400, {"error": "state must be one of " + ", ".join(QState.__members__)})
+        items = queue.list(QState[raw] if raw else None, limit=_int(q, "limit", 100, 1, 500))
+        return self._send(200, {"tasks": [intake.task_view(i) for i in items]})
+
+    def _task_get(self, raw: str) -> None:
+        from jarvis_platform.daemon import intake
+        queue = self._task_queue()
+        if queue is None:
+            return
+        tid = self._task_id(raw)
+        item = queue.get(tid) if tid is not None else None
+        if item is None:
+            return self._send(404, {"error": "unknown task"})
+        return self._send(200, intake.task_view(item))
+
+    def _task_submit(self) -> None:
+        from jarvis_platform.daemon import intake
+        b = self._body()
+        if b is None:
+            return self._send(400, {"error": "a JSON object is required"})
+        extra = sorted(set(b) - {"goal", "repo", "max_minutes", "max_cost", "max_steps"})
+        if extra:
+            return self._send(400, {"error": "unknown field: " + ", ".join(str(k)[:40] for k in extra[:5])})
+        try:
+            goal = intake.validate_goal(b.get("goal"))
+            repo = intake.validate_repo(b.get("repo"), require_absolute=True)
+            budget = intake.build_budget(b.get("max_minutes"), b.get("max_cost"), b.get("max_steps"))
+        except intake.IntakeError as exc:
+            return self._send(400, {"error": str(exc)})
+        queue = self._task_queue()
+        if queue is None:
+            return
+        if self._halted():
+            return self._send(503, {"error": "halted: task not queued (nothing runs while halted)"})
+        try:
+            tid = intake.submit_task(queue, getattr(self.ctx.rt, "audit", None), goal=goal, repo=repo,
+                                     budget=budget, actor=intake.API_ACTOR)
+        except intake.AuditUnavailable as exc:
+            return self._send(503, {"error": str(exc)})
+        return self._send(201, {"id": tid, "task": intake.task_view(queue.get(tid)),
+                                "missions_blocked": self._missions_blocked()})
+
+    def _task_cancel(self, raw: str) -> None:
+        from jarvis_platform.daemon import intake
+        queue = self._task_queue()
+        if queue is None:
+            return
+        tid = self._task_id(raw)
+        if tid is None:
+            return self._send(404, {"error": "unknown task"})
+        status, message = intake.cancel_task(queue, getattr(self.ctx.rt, "audit", None), tid,
+                                             intake.API_ACTOR)
+        code = {"cancelled": 200, "unknown": 404, "audit": 503}.get(status, 409)
+        if code == 200:
+            return self._send(200, {"id": tid, "cancelled": True, "state": "CANCELLED"})
+        return self._send(code, {"error": "unknown task" if status == "unknown" else message,
+                                 "cancelled": False})
 
     # ----------------------------------------------------------------- sync
     # Phone side of cross-device sync (AUDIT-P4-CAPABILITIES-2 issue 9). Two layers of auth: the

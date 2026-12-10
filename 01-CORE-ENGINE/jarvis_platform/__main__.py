@@ -1,4 +1,5 @@
-"""python -m jarvis_platform daemon|status|once"""
+"""python -m jarvis_platform daemon|status|once|api, plus the task intake verbs
+submit|list|cancel|report (jarvis_platform.daemon.intake)."""
 from __future__ import annotations
 
 import json
@@ -196,12 +197,20 @@ def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = argv[0] if argv else "status"
     flags = argv[1:]
+    # --- WP-02 task intake verbs (submit | list | cancel | report): they work on the queue DB in
+    # JARVIS_DATA, need no running daemon and no planner, and start nothing. Their own strict
+    # parser refuses unknown flags with the same exit code 64.
+    from jarvis_platform.daemon import intake
+    if cmd in intake.VERBS:
+        return intake.main(argv)
+    # --- end WP-02
     # Fail closed: the old `--no-strict` preflight bypass was removed; any unknown flag is refused.
     allowed = {"daemon": {"--api"}, "status": set(), "once": set(), "api": set()}
     if cmd not in allowed or any(f not in allowed[cmd] for f in flags):
         if "--no-strict" in flags:
             print("refused: --no-strict was removed; preflight is always strict")
         print(USAGE)
+        print(intake.USAGE)
         return 64
     if cmd == "status":
         p = snapshot_path()
