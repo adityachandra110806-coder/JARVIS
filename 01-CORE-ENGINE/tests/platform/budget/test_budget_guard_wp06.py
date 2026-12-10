@@ -384,11 +384,13 @@ def test_model_never_sees_the_limits(tmp_path):
     orig = inner.plan
     inner.plan = lambda goal, context=None: (spy.append(context), orig(goal, context))[1]
     b = build(tmp_path, inner, FakeRunner())
-    context = {"task": {"id": "T-1", "repo": "r", "budget": {"max_tokens": 77777, "max_cost_usd": 1.2345}},
+    # integration (WP-03 merged): a "repo" key now starts real repo isolation (and a fake path is
+    # refused, fail closed), so this budget-only test carries another non-budget key instead
+    context = {"task": {"id": "T-1", "actor": "op", "budget": {"max_tokens": 77777, "max_cost_usd": 1.2345}},
                "tools": ["read_file"]}
     rec = b.eng.run(b.eng.create("fix the test"), context)
     assert rec.state is MissionState.DONE
-    assert spy[0]["task"] == {"id": "T-1", "repo": "r"}            # budget stripped, rest kept
+    assert spy[0]["task"] == {"id": "T-1", "actor": "op"}          # budget stripped, rest kept
     assert context["task"]["budget"]["max_tokens"] == 77777          # caller's dict untouched
     prompt = json.dumps({"system": seen["system"], "messages": seen["messages"]})
     assert "77777" not in prompt and "1.2345" not in prompt and "budget" not in prompt.lower()
