@@ -3,10 +3,17 @@ const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem("jarvis_token") || "";
 $("tok").value = token;
 $("save").onclick = () => { token = $("tok").value.trim(); localStorage.setItem("jarvis_token", token); refresh(); };
+// Owner Decision 34 (W9): no HTTP response at all. The page itself may come from the service-worker
+// cache, so the API can be down while the page shows. The service refuses to start while
+// /etc/jarvis/HALT exists, but the page cannot see the host: a hint, never a HALTED status.
+// Same text in apps/desktop/src/api.ts.
+const DAEMON_DOWN_HINT =
+  "daemon not running: check HALT on the host (the service refuses to start while /etc/jarvis/HALT exists; the app cannot reach the API, so it cannot tell why)";
 async function api(path, opts) {
   const o = opts || {};
   o.headers = Object.assign({ "X-Jarvis-Token": token, "Content-Type": "application/json" }, o.headers || {});
-  const r = await fetch(path, o);
+  let r;
+  try { r = await fetch(path, o); } catch (e) { const d = new Error(DAEMON_DOWN_HINT); d.daemonDown = true; throw d; }
   const b = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(path + " -> " + r.status + " " + (b.error || ""));
   return b;
@@ -21,7 +28,10 @@ async function refresh() {
     $("notices").textContent = JSON.stringify(s.notices, null, 1);
     $("appr").textContent = JSON.stringify((await api("/api/approvals")).approvals, null, 1);
     $("err").textContent = "";
-  } catch (e) { $("err").textContent = String(e.message || e); }
+  } catch (e) {
+    if (e && e.daemonDown) { $("state").textContent = "-"; $("notices").textContent = "-"; $("appr").textContent = "-"; }
+    $("err").textContent = String(e.message || e);
+  }
 }
 function line(who, text) { const d = document.createElement("div"); d.textContent = who + ": " + text; $("log").appendChild(d); }
 $("send").onclick = async () => {
