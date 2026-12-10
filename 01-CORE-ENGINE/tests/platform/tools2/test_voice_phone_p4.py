@@ -44,7 +44,7 @@ STRATEGY = "prefer_read_only_probe"
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def env(tmp_path, monkeypatch, b6_binding):
     app = tmp_path / "app"
     (app / "core").mkdir(parents=True)
     (app / "core" / "safety.py").write_text("# stand-in\n")
@@ -55,10 +55,11 @@ def env(tmp_path, monkeypatch):
     for k, v in {"JARVIS_HOME": tmp_path, "JARVIS_APP": app, "JARVIS_WORKSPACE": app / "workspace",
                  "JARVIS_DATA": data, "JARVIS_HALT_FILE": tmp_path / "halt" / "HALT",
                  "JARVIS_SAFETY_DB": data / "jarvis_safety.db",
-                 "JARVIS_AUTONOMY_DB": data / "jarvis_safety.db",
+                 "JARVIS_AUTONOMY_DB": data / "jarvis_autonomy.db",
                  "JARVIS_AUDIT_DB": data / "jarvis_audit.db"}.items():
         monkeypatch.setenv(k, str(v))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
+    b6_binding(data / "jarvis_safety.db", tmp_path / "halt" / "HALT")  # TEST-ONLY; no-op without B6
     monkeypatch.setenv("JARVIS_PLANNER_PROVIDER", "fake")
     voice.configure(None)
     self_improve.configure(None)
@@ -262,8 +263,9 @@ def test_self_improve_tiers_unchanged():
 
 # ------------------------------------------------------- issue 9: phone sync API
 @pytest.fixture
-def api(tmp_path):
-    rt = SimpleNamespace(kill_switch=KillSwitch(str(tmp_path / "s.db"), str(tmp_path / "HALT")),
+def api(tmp_path, b6_binding):
+    b6_binding(tmp_path / "s.db", tmp_path / "halt" / "HALT")  # TEST-ONLY emulated B6 binding; no-op without B6
+    rt = SimpleNamespace(kill_switch=KillSwitch(str(tmp_path / "s.db"), str(tmp_path / "halt" / "HALT")),
                          autonomy=AutonomyDial(str(tmp_path / "a.db")),
                          audit=AuditLog(str(tmp_path / "au.db")))
     desk = sync.SyncStore("desktop", KEY, str(tmp_path / "desk.db"))

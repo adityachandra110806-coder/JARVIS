@@ -10,6 +10,7 @@ import traceback
 from typing import Dict, List, Optional
 
 from . import TAG
+from .harness import b6_binding_mode
 from .scenarios import REGISTRY, Ctx
 
 NOT_SIMULABLE = [
@@ -77,6 +78,8 @@ def render_markdown(results: List[dict]) -> str:
          f"Generated: {time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())} UTC. "
          f"Scenarios: {s['total']} ({s['pass']} PASS, {s['fail']} FAIL). "
          f"Safety scenarios: {s['safety_pass']}/{s['safety_total']} PASS.", "",
+         f"Kill-switch binding: {b6_binding_mode()}. The production daemon on this host still halts at "
+         "start when the B6 binding cannot be verified; the emulation exists only inside the sim.", "",
          "| ID | Scenario | Category | Tag | Result | Driven via | s |", "|---|---|---|---|---|---|---|"]
     for r in results:
         L.append(f"| {r['id']} | {r['name']} | {r['category']} | {r['tag']} | **{r['status']}** | "
@@ -109,8 +112,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             f.write(md)
     if a.json:
         with open(a.json, "w", encoding="utf-8", newline="\n") as f:
-            json.dump({"tag": TAG, "summary": summarize(res), "results": res}, f, indent=2)
+            json.dump({"tag": TAG, "b6_binding": b6_binding_mode(), "summary": summarize(res),
+                       "results": res}, f, indent=2)
     s = summarize(res)
+    print(f"[{TAG}] kill-switch binding: {b6_binding_mode()}")
     for r in res:
         print(f"{r['id']} {r['status']:4} {r['name']}" + (f"  <- {r['reason']}" if r["reason"] else ""))
     print(f"[{TAG}] {s['pass']}/{s['total']} PASS; safety {s['safety_pass']}/{s['safety_total']}")
