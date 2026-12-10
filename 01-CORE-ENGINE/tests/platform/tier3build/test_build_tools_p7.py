@@ -143,6 +143,7 @@ def test_posix_limits_applied(code_ws):
     assert r["stdout"].strip() == "20"
 
 
+@pytest.mark.usefixtures("needs_isolated_pytest")   # contained `python -m pytest`: see tests/platform/conftest.py
 def test_app_test_runs_on_a_copy(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_WORKSPACE", str(tmp_path))
     app = tmp_path / "demo_app"

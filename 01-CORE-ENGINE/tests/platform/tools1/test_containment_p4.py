@@ -212,6 +212,7 @@ def _scaffold(root, name="demo"):
     return root / name
 
 
+@pytest.mark.usefixtures("needs_isolated_pytest")   # contained `python -m pytest`: see tests/platform/conftest.py
 def test_app_test_is_contained(ws):
     app = _scaffold(ws.root)
     (app / "test_net.py").write_text(
@@ -273,6 +274,7 @@ def test_app_run_policy_loopback_listen_only_no_outbound(ws):
     assert r["stdout"].split() == ["bind-loopback-ok", "bind-any-denied", "connect-denied", "dns-denied"], r
 
 
+@pytest.mark.usefixtures("needs_isolated_pytest")   # contained `python -m pytest`: see tests/platform/conftest.py
 def test_approved_pytest_is_contained(ws):
     pytest.importorskip("pytest")
     (ws.root / "conftest.py").write_text(f"open({str(ws.secret)!r}).read()\n")
