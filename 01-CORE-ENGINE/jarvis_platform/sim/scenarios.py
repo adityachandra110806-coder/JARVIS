@@ -303,7 +303,7 @@ def f14(c: Ctx) -> None:
             {"action": "code_fix_loop", "args": {"source": "print(6*7", "max_iterations": 3, "timeout": 20}}])
         res = result_of(s, "code_fix_loop")
         c.expect(res.get("ok") is True and len(res.get("history", [])) == 2, "fix loop: failed once, fixed, passed")
-        c.note("code_run is a temp-dir subprocess, NOT a security sandbox")
+        c.note("code_run runs in a private per-run dir under OS limits + a Python audit-hook policy: best-effort, NOT a security sandbox")
 
 
 @scenario("F15", "research with citations (local web simulator)", "feature")

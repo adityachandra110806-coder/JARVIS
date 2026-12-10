@@ -10,7 +10,8 @@ apply/revert stay denied until F-102 lands).
   * voice: OWNER DECISION 15 (2026-12-10, REVIEW-P4-1210 #3 option c): the `voice.turn` TOOL is
     always REFUSED (a planner-generated mission step must never start a conversation turn, whose
     responder can create and run a new mission). Turns run only through the microphone loop's
-    own entry `voice.mic_turn()`, which is not a tool spec. The real faster-whisper / pyttsx3
+    own entry `voice.mic_turn()`, which is not a tool spec (NOT yet wired in production: there is
+    no microphone capture loop, so mic_turn has no production caller). The real faster-whisper / pyttsx3
     backends are used when importable; when TTS is missing (true on the build laptop) mic_turn
     returns ok False "voice unavailable: <missing backend>".
     The responder is a real ExecutiveAgent over the daemon's MissionEngine and memory: a turn's
