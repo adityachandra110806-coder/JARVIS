@@ -63,6 +63,38 @@ def test_interpreter_teardown_event_is_allowed_and_prints_nothing(hook):
     assert hook.err.lines == []
 
 
+def test_a_hook_error_at_interpreter_teardown_is_discarded_by_cpython(tmp_path):
+    """REVIEW-wp00a finding 4 (Decision 45): the comment at _ALLOWED_EVENTS says a hook error
+    raised at cpython.PyInterpreterState_Clear changes nothing. This checks that on the
+    interpreter running the tests, with a plain (uncontained) child: the hook sees the event and
+    raises, yet the exit code is 0 and no traceback is printed. If a CPython version starts to
+    honour the error this fails, and the allow decision must be reviewed again."""
+    script = tmp_path / "teardown_probe.py"
+    # the hook's inputs are bound as defaults: module globals are already cleared at teardown
+    script.write_text(
+        "import os, sys\n"
+        "def hook(event, args, _write=os.write, _exc=RuntimeError):\n"
+        "    if event == 'cpython.PyInterpreterState_Clear':\n"
+        "        _write(2, b'HOOK-SAW-CLEAR\\n')\n"
+        "        raise _exc('refused at teardown')\n"
+        "sys.addaudithook(hook)\n"
+        "print('BODY-DONE')\n", encoding="utf-8")
+    p = subprocess.run([sys.executable, "-I", str(script)], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=120)
+    assert "BODY-DONE" in p.stdout
+    assert "HOOK-SAW-CLEAR" in p.stderr, p.stderr      # the event did reach the hook
+    assert p.returncode == 0, (p.returncode, p.stderr)
+    assert "RuntimeError" not in p.stderr and "Traceback" not in p.stderr, p.stderr
+
+
+def test_honest_limits_section_names_both_extension_allowlists():
+    """REVIEW-wp00a finding 3: the "WHAT THIS DOES NOT DO" section must not describe the
+    extension allowlist as the Windows list only."""
+    limits = boot.__doc__.split("WHAT THIS DOES NOT DO", 1)[1]
+    para = limits.split("NATIVE EXTENSIONS PERFORM I/O WITHOUT AUDIT EVENTS", 1)[1].split("\n  * ", 1)[0]
+    assert "_STDLIB_EXT_ALLOWED;" in para and "_STDLIB_EXT_ALLOWED_POSIX" in para
+
+
 @pytest.mark.parametrize("event", ["cpython.PyInterpreterState_New", "sys.addaudithook",
                                    "sys.settrace", "gc.get_objects", "cpython.some_future_event",
                                    "resource.setrlimit", "resource.prlimit", "fcntl.ioctl",

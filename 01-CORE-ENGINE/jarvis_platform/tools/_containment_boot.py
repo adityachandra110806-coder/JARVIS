@@ -138,7 +138,8 @@ WHAT THIS DOES NOT DO (honest limits; this is defence-in-depth, not a boundary):
     round-3 review captured the desktop with Pillow's ImageGrab and read a font file outside the
     read roots through FreeType; the re-check wrote outside every root with _tkinter's Tcl).
     That is why extension loads are limited to an explicit allowlist of stdlib extensions
-    (_STDLIB_EXT_ALLOWED) from the base interpreter's own extension dir. Those allowlisted
+    (_STDLIB_EXT_ALLOWED; on POSIX also _STDLIB_EXT_ALLOWED_POSIX) from the base interpreter's
+    own extension dir. Those allowlisted
     extensions, and the built-in C modules (nt, _io, _winapi, winreg, mmap, ...), are still C
     code: only their calls that raise audit events are checked (unaudited ones are listed below
     and refused where known). The allowlist was reviewed by hand, not proven complete.
@@ -213,9 +214,13 @@ _ALLOWED_EVENTS = frozenset({
     "sys.set_asyncgen_hooks_firstiter", "sys.set_asyncgen_hooks_finalizer",
     "cpython._PySys_ClearAuditHooks", "cpython.run_command", "cpython.run_file",
     # AUD-1211-036 (Decision 39/42): CPython itself raises this when it tears an interpreter
-    # down at normal exit (seen on Linux 3.12.3; the error a hook raises there is discarded by
-    # CPython, so refusing it stopped nothing and only printed a false "denied" line for every
-    # run). Subinterpreter CREATION (cpython.PyInterpreterState_New) stays refused.
+    # down at normal exit (the refusal line was seen on Linux 3.12.3). OBSERVED, not read from
+    # the CPython source: an error a hook raises at this event changes nothing -- the process
+    # still exits 0 and no traceback is printed (test_containment_linux_p4.py::
+    # test_a_hook_error_at_interpreter_teardown_is_discarded_by_cpython, run on Windows 3.12.10;
+    # other versions are covered only when that test runs on them). So refusing it stopped
+    # nothing and only printed a false "denied" line for every run. Subinterpreter CREATION
+    # (cpython.PyInterpreterState_New) stays refused.
     "cpython.PyInterpreterState_Clear",
     "cpython.run_module", "cpython.run_startup", "cpython.run_stdin",
     "cpython.run_interactivehook",
