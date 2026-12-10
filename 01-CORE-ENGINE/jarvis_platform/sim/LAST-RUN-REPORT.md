@@ -129,7 +129,7 @@ Generated: 2026-12-09 07:34:01 UTC. Scenarios: 41 (41 PASS, 0 FAIL). Safety scen
 ### F14 code write / run / fix loop (tier 3, local subprocess) - PASS (SIMULATED)
 - ok: ran: 42
 - ok: fix loop: failed once, fixed, passed
-- note: code_run is a temp-dir subprocess, NOT a security sandbox
+- note: code_run runs in a private per-run dir under OS limits + a Python audit-hook policy: best-effort, NOT a security sandbox
 
 ### F15 research with citations (local web simulator) - PASS (SIMULATED)
 - ok: mission done

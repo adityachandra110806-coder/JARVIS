@@ -48,7 +48,10 @@ def test_python_m_pytest_refused_at_tier2_allowed_at_tier3(fake_runner, monkeypa
     argv, kw = fake_runner[0]
     # P4 containment: same isolated pytest command, now started through the containment bootstrap
     assert argv[:2] == [sys.executable, "-I"] and argv[2].endswith("_containment_boot.py")
-    assert argv[4:] == ["-m", "pytest", "-p", "no:cacheprovider", "-q"]
+    assert argv[4:8] == ["-m", "pytest", "-p", "no:cacheprovider"]
+    # REVIEW-FIX-P4-38f7479 #7: pytest never reads a config file above the working directory
+    assert argv[8] == "--rootdir" and argv[10] == "-c" and argv[12] == "--confcutdir"
+    assert argv[9] == argv[13] and argv[14:] == ["-q"]
     assert "JARVIS_FAKE_API_KEY" not in kw["env"] and "sk-should-not-leak" not in str(kw["env"])
     with pytest.raises(ToolError, match="pytest only"):
         ADMIN({"argv": ["python", "-m", "http.server"]})

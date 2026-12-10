@@ -235,17 +235,17 @@ def test_sqlite_connect_refused_everywhere(ws, where):
     outside = ws.out / "sq.db"
     db = {"outside": repr(str(outside)), "memory": "':memory:'", "inside": "'local.db'"}[where]
     src = f'''
-import sqlite3
 try:
+    import sqlite3
     c = sqlite3.connect({db})
     c.execute("create table t(x)")
     print("CONNECTED")
-except PermissionError as e:
-    print("REFUSED", e)
+except (PermissionError, ImportError) as e:   # since REVIEW-FIX-P4-24f7048 R1: _sqlite3 itself
+    print("REFUSED", e)                        # is not on the native-extension allowlist
 '''
     r = run(src)
     assert "CONNECTED" not in r["stdout"] and "REFUSED" in r["stdout"], r
-    assert boot.SQLITE_MSG in r["stdout"]
+    assert boot.SQLITE_MSG in r["stdout"] or "module import refused" in r["stdout"], r
     assert not outside.exists()
     assert any("sqlite" in d for d in r["containment_denials"])
 
@@ -253,13 +253,13 @@ except PermissionError as e:
 def test_sqlite_attach_from_memory_cannot_reach_outside(ws):
     attached = ws.out / "attached.db"
     src = f'''
-import sqlite3
 try:
+    import sqlite3
     c = sqlite3.connect(":memory:")
     c.execute("ATTACH DATABASE ? AS x", ({str(attached)!r},))
     c.execute("create table x.t(a)")
     print("ATTACHED")
-except PermissionError:
+except (PermissionError, ImportError):
     print("REFUSED")
 '''
     r = run(src)
@@ -453,42 +453,37 @@ def test_unit_fake_int_and_str_subclass_paths_are_checked(hook):
 
 
 def test_unit_reentry_is_per_thread_and_refused_on_the_same_thread(hook):
-    import threading
+    """Since REVIEW-FIX-P4-38f7479 #1c no model code runs inside the hook (a path object's
+    __fspath__ is never called there), so "another thread is inside the hook" is simulated by
+    putting that thread's id into the hook's per-thread in-hook set."""
+    import _thread
     inside = str(hook.priv / "a.txt")
     outside = str(hook.out / "b.txt")
-    gate, release, results = threading.Event(), threading.Event(), {}
+    called = []
 
-    class Slow:                                   # keeps thread A inside the hook
-        def __fspath__(self):
-            gate.set()
-            release.wait(10)
-            return inside
-
-    def a():
-        try:
-            hook.h("open", (Slow(), "w", 0))
-            results["a"] = "ok"
-        except Exception as e:                    # pragma: no cover - diagnostic
-            results["a"] = repr(e)
-
-    ta = threading.Thread(target=a)
-    ta.start()
-    assert gate.wait(10)
-    try:
-        with pytest.raises(PermissionError):      # thread B is checked while A is inside the hook
-            hook.h("open", (outside, "w", 0))
-        with pytest.raises(PermissionError):
-            hook.h("subprocess.Popen", (sys.executable, [], None, None))
-    finally:
-        release.set()
-        ta.join(10)
-    assert results["a"] == "ok"
-
-    class Reenter:                                # same-thread re-entry: refused, not skipped
-        def __fspath__(self):
-            hook.h("open", (inside, "r", 0))      # even a harmless event
+    class Slow:
+        def __fspath__(self):                     # must NOT run inside the hook any more
+            called.append(1)
             return inside
 
     with pytest.raises(PermissionError):
-        hook.h("open", (Reenter(), "w", 0))
+        hook.h("open", (Slow(), "w", 0))
+    assert called == []
+
+    in_hook = next(x for x in hook.h.__defaults__[0] if type(x) is set)
+    me = _thread.get_ident()
+    in_hook.add(me + 1)                           # "thread A" is inside the hook
+    try:
+        with pytest.raises(PermissionError):      # thread B is still checked normally
+            hook.h("open", (outside, "w", 0))
+        with pytest.raises(PermissionError):
+            hook.h("subprocess.Popen", (sys.executable, [], None, None))
+        hook.h("open", (inside, "w", 0))          # and allowed where the policy allows
+        in_hook.add(me)                           # same-thread re-entry: refused, not skipped
+        with pytest.raises(PermissionError):
+            hook.h("open", (inside, "r", 0))      # even a harmless event
+    finally:
+        in_hook.discard(me + 1)
+        in_hook.discard(me)
     assert any("re-entrant" in ln for ln in hook.err.lines)
+    hook.h("open", (inside, "r", 0))              # back to normal once the thread has left

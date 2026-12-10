@@ -89,8 +89,9 @@ def test_socket_to_loopback_port_9_refused(ws):
     assert "network disabled by JARVIS containment" in r["stderr"]
     r = run("import socket\ns = socket.socket()\ns.connect(('127.0.0.1', 9))")
     denied(r, "network")
-    r = run("import _socket\ns = _socket.socket()\ns.connect(('127.0.0.1', 9))")   # below the patch
-    denied(r, "connect")
+    # below the patch: since REVIEW-FIX-P4-38f7479 #2 not even a raw socket object is created
+    r = run("import _socket\ns = _socket.socket()\ns.connect(('127.0.0.1', 9))")
+    denied(r, "socket creation refused")
 
 
 def test_resolving_a_host_refused(ws):
