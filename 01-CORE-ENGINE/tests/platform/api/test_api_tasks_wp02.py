@@ -19,7 +19,7 @@ TOK = "t" * 43
 
 
 @pytest.fixture
-def api(tmp_path, b6_binding):
+def api(tmp_path, b6_binding, monkeypatch):
     b6_binding(tmp_path / "s.db", tmp_path / "halt" / "HALT")  # TEST-ONLY emulated B6 binding; no-op without B6
     rt = SimpleNamespace(
         kill_switch=KillSwitch(str(tmp_path / "s.db"), str(tmp_path / "halt" / "HALT")),
@@ -27,6 +27,8 @@ def api(tmp_path, b6_binding):
         audit=AuditLog(str(tmp_path / "au.db")))
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
+    # Phase 4: the fixture repo is approved the way an operator does it (approved-repo registry)
+    monkeypatch.setenv("JARVIS_APPROVED_REPOS", str(repo))
     queue = MissionQueue(str(tmp_path / "q.db"))
     ran = []
     ctx = ApiContext(rt=rt, token=TOK, queue=queue,
