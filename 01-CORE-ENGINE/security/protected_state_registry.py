@@ -144,6 +144,15 @@ SOURCE_ARTIFACTS: Sequence[SourceArtifact] = (
                     "F-102 S1: canonical Tier-3 approval challenge body, digests "
                     "and broker framing; trust-path code that binds a human "
                     "approval to the exact step, reasons and dispatch config"),
+    SourceArtifact("security/approval_broker.py", Classification.PROTECTED,
+                    "F-102 S3: approval broker store and state machine; "
+                    "trust-path code that spends a human decision at most once "
+                    "and only for the exact digest, epoch, boot and enrollment "
+                    "generation it was made for"),
+    SourceArtifact("security/approval_decide.py", Classification.PROTECTED,
+                    "F-102 S3: operator decision helper; the only writer of "
+                    "approve/deny decisions; the principal comes from SUDO_UID "
+                    "via enrollment, never from input"),
 )
 
 # tools/registry.py is deliberately NOT in SOURCE_ARTIFACTS: it is the stale
@@ -218,6 +227,11 @@ RUNTIME_ARTIFACTS: Sequence[RuntimeArtifact] = (
         "is out of Tranche 1 scope; recorded so the gap stays visible rather "
         "than silently uncovered.",
     ),
+    RuntimeArtifact(
+        "approval_broker_store", Classification.EXEMPT,
+        "outside JARVIS_DATA; /var/lib/jarvis-approval owned by the "
+        "jarvis-approval UID 0700; OS-enforced; jarvis cannot write it",
+    ),
 )
 
 # The audit checkpoint witness (and its lock file) are resolved from
@@ -291,6 +305,8 @@ KNOWN_FILENAMES: Set[str] = {
     "objections.checkpoint",      # core/objection.py -- UNRESOLVED (F-002)
     "objections.checkpoint.lock",
     "f108_attempts.sqlite3",  # F-108 protected attempt store; registry entry above
+    "approval.sqlite3",       # F-102 S3 broker store (security/approval_broker.py
+                              # DEFAULT_DB_PATH); approval_broker_store EXEMPT above
 }
 
 # Text-based, not AST-based: matches a quoted string literal that looks like

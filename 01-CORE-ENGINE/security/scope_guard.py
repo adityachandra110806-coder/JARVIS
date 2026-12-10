@@ -102,6 +102,12 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
                                       # body, digests and broker framing -- trust-path
                                       # code; a writable copy would let the digest
                                       # binding be weakened
+    "security/approval_broker.py",  # added (F-102 S3): approval broker store and
+                                    # state machine (spend-once, TTL, epoch, boot id,
+                                    # generation and HALT checks) -- trust-path code
+    "security/approval_decide.py",  # added (F-102 S3): operator decision helper;
+                                    # the only writer of approve/deny decisions;
+                                    # principal from SUDO_UID -> enrollment only
 )
 
 FORBIDDEN_PATTERNS = (
