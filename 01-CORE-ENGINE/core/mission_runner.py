@@ -443,6 +443,91 @@ def _approval_binding(step: Step, risk_tier: int, approving_principal: str) -> s
     )
 
 
+def _approval_content_sha256(step: Step, risk_tier: int) -> str:
+    """Full SHA-256 hex of `_approval_content(step, risk_tier)`."""
+    return hashlib.sha256(_approval_content(step, risk_tier).encode("utf-8")).hexdigest()
+
+
+# --------------------------------------------------------------------------
+# F-102 S2: the single source for the effective tier and the Gate 4 reasons
+# --------------------------------------------------------------------------
+#
+# Extracted from `_gated_step()` (GATE 1b max rule and GATE 4 reason list) so
+# that the runner and the Phase 1 proposer (`core/approval_propose.py`, F-102
+# S5) compute the same tier and the same ordered reasons from ONE copy of the
+# logic. `_gated_step()` calls these functions; its output is unchanged.
+
+def effective_risk_tier(step: Step, authorization: Any) -> int:
+    """The tier every gate decides on: the declared tier, raised (never
+    lowered) to the recovery authorizer's tier when there is one.
+
+    Wraps `MissionRunner._risk_tier()` (undeclared or unusable -> Tier 3) and
+    the max-with-authorizer rule. `authorization` is the first
+    `RecoveryAuthorizer.authorize()` result for the step's service, or `None`
+    for a step without a service.
+    """
+    declared_tier = MissionRunner._risk_tier(step)
+    if authorization is None:
+        return declared_tier
+    return max(declared_tier, authorization.risk_tier)
+
+
+def gate4_reasons(step: Step, effective_tier: int, authorization: Any) -> List[str]:
+    """The complete, ordered reason list GATE 4 shows the approver.
+
+    Pure: it reads the step, the effective tier and the authorization only.
+    The last reason binds the first 16 hex of the approval-content digest.
+    """
+    declared_tier = MissionRunner._risk_tier(step)
+    content_binding = _approval_content_sha256(step, effective_tier)
+    reasons = [f"tier {effective_tier} requires explicit human approval at any autonomy level"]
+    if authorization is not None and effective_tier > declared_tier:
+        # Tell the human WHY the tier is what it is, not what the plan
+        # claimed. An operator approving a restart should see that the
+        # authorizer, not the planner, set the risk band.
+        reasons.append(
+            f"authoritative recovery tier {authorization.risk_tier} overrides the "
+            f"plan's declared tier {declared_tier}: {authorization.reason}"
+        )
+    if authorization is not None and not authorization.may_act_unattended:
+        # Always shown, even when the tier was NOT raised. A plan that
+        # honestly declares Tier 3 for an unlisted service produces
+        # risk_tier == declared_tier, so the override note above does not
+        # fire — and without this line the operator would approve a
+        # generic "tier 3" prompt while never being told the service is
+        # not pre-authorized, or that the blast radius is exhausted, or
+        # that it is outside the permitted recovery window. An approval
+        # must cover the actual reason approval is required.
+        reasons.append(_authorization_reason(authorization))
+    reasons.append(f"approval-content binding sha256={content_binding[:16]}")
+    return reasons
+
+
+@dataclass(frozen=True)
+class ApprovalContext:
+    """What the runner knows about one approval request (F-102 S2).
+
+    Passed as the keyword argument `context=` ONLY to an approver whose
+    `accepts_context` attribute is the literal `True`. Every other approver is
+    called exactly as before, `approver(step, reasons)`. The context lets an
+    approver (the F-102 `BrokerApprover`) bind its answer to the live gate,
+    tier and content, but it confers nothing: the runner's shape checks, the
+    approval-binding recheck and every post-approval recheck still apply.
+
+    `gate` is "G4" (human approval for the Tier 3 band) or "G5" (recovery
+    approval). `approval_content_sha256` is the full digest of
+    `_approval_content(step, effective_risk_tier)`.
+    """
+
+    mission_id: str
+    index: int
+    step_id: str
+    correlation_id: str
+    gate: str
+    effective_risk_tier: int
+    approval_content_sha256: str
+
+
 def _is_int(value: Any) -> bool:
     """A real integer. `bool` is an `int` subclass and is not one for our purposes."""
     return isinstance(value, int) and not isinstance(value, bool)
@@ -978,9 +1063,9 @@ class MissionRunner:
                 return self._refuse(
                     index, step_id, correlation_id, StepStatus.DENIED,
                     f"forbidden service, not approvable by anyone: {authorization.reason}",
-                    risk_tier=max(declared_tier, authorization.risk_tier),
+                    risk_tier=effective_risk_tier(step, authorization),
                 )
-            risk_tier = max(declared_tier, authorization.risk_tier)
+            risk_tier = effective_risk_tier(step, authorization)
 
         # GATE 2 — autonomy, on the EFFECTIVE tier.
         needs_human_approval = False
@@ -1034,31 +1119,14 @@ class MissionRunner:
         reasons_shown: List[str] = []
         approval_bindings: List[Tuple[str, str]] = []
         if needs_human_approval:
-            approval_content = _approval_content(step, risk_tier)
-            content_binding = hashlib.sha256(approval_content.encode("utf-8")).hexdigest()
-            reasons = [f"tier {risk_tier} requires explicit human approval at any autonomy level"]
-            if authorization is not None and risk_tier > declared_tier:
-                # Tell the human WHY the tier is what it is, not what the plan
-                # claimed. An operator approving a restart should see that the
-                # authorizer, not the planner, set the risk band.
-                reasons.append(
-                    f"authoritative recovery tier {authorization.risk_tier} overrides the "
-                    f"plan's declared tier {declared_tier}: {authorization.reason}"
-                )
-            if authorization is not None and not authorization.may_act_unattended:
-                # Always shown, even when the tier was NOT raised. A plan that
-                # honestly declares Tier 3 for an unlisted service produces
-                # risk_tier == declared_tier, so the override note above does not
-                # fire — and without this line the operator would approve a
-                # generic "tier 3" prompt while never being told the service is
-                # not pre-authorized, or that the blast radius is exhausted, or
-                # that it is outside the permitted recovery window. An approval
-                # must cover the actual reason approval is required.
-                reasons.append(_authorization_reason(authorization))
-            reasons.append(f"approval-content binding sha256={content_binding[:16]}")
+            # The reason list is built by `gate4_reasons()` (single source,
+            # shared with the F-102 proposer); see that function for the
+            # meaning of each line.
+            reasons = gate4_reasons(step, risk_tier, authorization)
             reasons_shown = list(reasons)
             approved, why, principal, approval_binding = self._ask_approval(
-                step, correlation_id, reasons, risk_tier
+                step, correlation_id, reasons, risk_tier,
+                index=index, step_id=step_id, gate="G4",
             )
             if not approved:
                 return self._refuse(
@@ -1100,7 +1168,8 @@ class MissionRunner:
                     f"approval-content binding sha256={content_binding[:16]}"
                 )
                 approved, why, principal, approval_binding = self._ask_approval(
-                    step, correlation_id, approval_reasons, risk_tier
+                    step, correlation_id, approval_reasons, risk_tier,
+                    index=index, step_id=step_id, gate="G5",
                 )
                 if not approved:
                     return self._refuse(
@@ -1701,9 +1770,25 @@ class MissionRunner:
             raise first_exc
 
     def _ask_approval(
-        self, step: Step, correlation_id: str, reasons: List[str], risk_tier: int
+        self,
+        step: Step,
+        correlation_id: str,
+        reasons: List[str],
+        risk_tier: int,
+        *,
+        index: Optional[int] = None,
+        step_id: Optional[str] = None,
+        gate: Optional[str] = None,
     ) -> Tuple[bool, str, str, str]:
-        """Consult the injected human approver and record what they said."""
+        """Consult the injected human approver and record what they said.
+
+        F-102 S2: an approver whose `accepts_context` attribute is the literal
+        `True` also receives `context=ApprovalContext(...)`; every other
+        approver is called exactly as before. For such a context approver, an
+        approving answer's note is its decision id, and the decision id and
+        the approving (broker) principal are appended to the approval audit
+        reason's provenance. Shape checks are identical for both kinds.
+        """
         approval_content = _approval_content(step, risk_tier)
         if self.approver is None:
             reason = (
@@ -1733,7 +1818,36 @@ class MissionRunner:
         # has no type checker configured anywhere, so nothing verifies a real
         # approver actually returns that at runtime — the check below is what
         # does. Do not delete it as "redundant" because the Protocol says so.
-        response = self.approver(step, list(reasons))
+        #
+        # F-102 S2: `context=` goes only to an approver that opts in with the
+        # literal `accepts_context = True` (`is True`, for the same reason as
+        # the flag check below). Read by attribute access, not getattr() (see
+        # test_there_is_exactly_one_dispatch_boundary). A missing attribute
+        # means a legacy approver; any other error propagates and the
+        # caller's fail-closed handler turns it into a BLOCKED step.
+        try:
+            accepts_context = self.approver.accepts_context is True
+        except AttributeError:
+            accepts_context = False
+        approver_kwargs: Dict[str, ApprovalContext] = {}
+        if accepts_context:
+            if index is None or step_id is None or gate is None:
+                raise ValueError(
+                    "approval context incomplete: index, step_id and gate are required "
+                    "to consult a context-accepting approver"
+                )
+            approver_kwargs["context"] = ApprovalContext(
+                mission_id=self.mission_id,
+                index=index,
+                step_id=step_id,
+                correlation_id=correlation_id,
+                gate=gate,
+                effective_risk_tier=risk_tier,
+                approval_content_sha256=hashlib.sha256(
+                    approval_content.encode("utf-8")
+                ).hexdigest(),
+            )
+        response = self.approver(step, list(reasons), **approver_kwargs)
         if not isinstance(response, tuple) or len(response) != 3:
             raise MalformedApproval(
                 "approver must return exactly "
@@ -1763,6 +1877,15 @@ class MissionRunner:
             f"approval-principal={approving_principal}; "
             f"approval-binding sha256={approval_binding}"
         )
+        if accepts_context and approved and note.strip():
+            # F-102 S2: a context approver's approving note is its decision id
+            # (the broker's `decision_id`). Recorded with the principal it
+            # returned so the row can be reconciled against the broker's own
+            # decision log. Audit text only: no gate reads it.
+            provenance += (
+                f"; approval-decision-id={note.strip()}; "
+                f"approval-broker-principal={approving_principal}"
+            )
         reason = f"{'; '.join(reasons)}; {provenance}{(' | ' + note) if note else ''}"
         self.rt.audit.record_approval(
             correlation_id,
