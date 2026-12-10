@@ -3,7 +3,8 @@
 **DRAFT - not installed, not approved for installation.** The PR remains
 draft. Exact helper bytes, installation paths, ownership and modes need
 separate approval before privileged execution on a disposable Linux systemd VM.
-The runbook names `jarvis.service` and r5 names `jarvis-daemon.service`.
+The runbook names `jarvis-platform.service` (Owner Decision 44, 2026-12-10;
+`jarvis.service` is the legacy name) and r5 names `jarvis-daemon.service`.
 G5 leaves the unit name and real daemon shutdown hook unresolved.
 
 ## Binding and draft layout

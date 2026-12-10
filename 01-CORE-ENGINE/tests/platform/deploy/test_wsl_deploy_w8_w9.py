@@ -246,13 +246,18 @@ def _rw(path):
     return [ln for ln in _lf_text(path).splitlines() if ln.startswith("ReadWritePaths=")]
 
 
-def test_platform_unit_read_write_paths_match_the_runbook_unit():
+def test_platform_unit_read_write_paths_match_the_runbook_stage9_block():
     expected = ("ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
                 " /srv/jarvis/safety /var/lib/jarvis-interlock")
     assert _rw(ROOT / "deploy/systemd/jarvis-platform.service") == [expected]
-    # the runbook copy has no eol=lf attribute, so it may be checked out with CRLF on Windows
-    runbook_unit = (ROOT / "01-CORE-ENGINE/deploy/systemd/jarvis.service").read_bytes().decode("utf-8")
-    assert [ln for ln in runbook_unit.splitlines() if ln.startswith("ReadWritePaths=")] == [expected]
+    # Owner Decision 44: the runbook's Stage 9 block is this unit (the jarvis.service mirror is
+    # retired). The runbook may be checked out with CRLF on Windows; splitlines() handles it.
+    runbook = (ROOT / "02-DOCUMENTATION/03-governance/HARDWARE_RUNBOOK.md").read_bytes().decode("utf-8")
+    begin = "<!-- UNIT-OF-RECORD-BEGIN deploy/systemd/jarvis-platform.service -->"
+    end = "<!-- UNIT-OF-RECORD-END deploy/systemd/jarvis-platform.service -->"
+    assert runbook.count(begin) == 1 and runbook.count(end) == 1
+    block = runbook[runbook.index(begin):runbook.index(end)]
+    assert [ln for ln in block.splitlines() if ln.startswith("ReadWritePaths=")] == [expected]
 
 
 def test_platform_unit_keeps_the_exec_start_pre_halt_refusal():

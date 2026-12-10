@@ -56,7 +56,9 @@ python -m jarvis_platform daemon --api   # daemon + local API on 127.0.0.1:8765
 python -m jarvis_platform status         # last snapshot, with the preflight blockers
 ```
 
-This is the only daemon entry point; the runbook's `jarvis.service` runs it.
+This is the only daemon entry point. The unit of record that runs it is
+[`deploy/systemd/jarvis-platform.service`](deploy/systemd/jarvis-platform.service)
+(Owner Decision 44; runbook Stage 9 installs it; `jarvis.service` is the legacy name).
 Expect it to **refuse to start** unless the host is fully provisioned:
 
 - **Runtime host.** The kernel runs on Ubuntu 24.04. On the owner's laptop

@@ -106,7 +106,8 @@ before proceeding; do not apply privileged installation commands to an old
 jarvis-writable tree. Quiesce any existing daemon, timer and unconfined writers
 for migration/redeployment, and rebuild previously writable code/venv from a
 trusted source rather than merely relabeling potentially modified executables.
-Quiescing means `systemctl disable --now` for `jarvis.service`,
+Quiescing means `systemctl disable --now` for `jarvis-platform.service`
+(and the legacy `jarvis.service`, if an earlier install left one),
 `jarvis-reconciliation-sweep.service` and `jarvis-reconciliation-sweep.timer`,
 not only `stop`: a stopped but still-enabled unit restarts at the next boot.
 Stage 9b ends with an explicit inactive-and-disabled check.
@@ -829,41 +830,103 @@ stage exists to surface.
 **F-093/F-094 block activation.** Retain the unit for review; do not enable or
 start the daemon, including registration for automatic startup on future boots.
 
-Create `/etc/systemd/system/jarvis.service`:
+**Unit of record (Owner Decision 44, 2026-12-10; second-person check
+pending).** The daemon unit is `jarvis-platform.service`. Its file of record
+is `deploy/systemd/jarvis-platform.service` at the repository root. The unit
+block below is that file, byte for byte: `tests/test_deploy_runbook_sync.py`
+fails on a one-byte difference and does not skip in the repository.
+`jarvis.service` is the legacy name of the daemon unit (see the legacy note
+below).
 
-<!-- DEPLOY-SYNC-BEGIN deploy/systemd/jarvis.service -->
+**How the unit reaches the host.** The root `deploy/` folder is NOT part of
+the `/srv/jarvis/app` tree: Stage 3 copies only the contents of
+`01-CORE-ENGINE/`. So the unit file is not on the host after Stage 3. Take it
+from the same reviewed commit that Stage 3 used and install it root-owned as
+`/etc/systemd/system/jarvis-platform.service`. This block was written on
+2026-12-10 and has not yet been run on a host:
+
+```bash
+( set -euo pipefail
+REPO=/path/to/reviewed/clone          # the same clone as Stage 3
+COMMIT=REPLACE_WITH_REVIEWED_COMMIT   # the same full commit id as Stage 3
+FULL=$(git -C "$REPO" rev-parse --verify "$COMMIT^{commit}")
+UNIT=/etc/systemd/system/jarvis-platform.service
+TMPU=$(mktemp)
+trap 'rm -f -- "$TMPU"' EXIT
+git -C "$REPO" show "$FULL:deploy/systemd/jarvis-platform.service" > "$TMPU"
+# LF line endings only: a CR would change the unit.
+if grep -q "$(printf '\r')" "$TMPU"; then echo "STOP: CR in the unit file" >&2; exit 1; fi
+sudo install -o root -g root -m 0644 "$TMPU" "$UNIT"
+sudo cmp -- "$TMPU" "$UNIT"
+)
+```
+
+Without a clone on the host, create the file by hand with exactly this text:
+
+<!-- UNIT-OF-RECORD-BEGIN deploy/systemd/jarvis-platform.service -->
 ```ini
+# JARVIS platform daemon. This file is the daemon UNIT OF RECORD (Owner Decision 44,
+# 2026-12-10; second-person check pending). HARDWARE_RUNBOOK.md Stage 9 carries this text
+# byte for byte (tests/test_deploy_runbook_sync.py).
+# jarvis.service is the legacy unit name: never install both units.
+# NOT AUTHORIZED for deployment (F-093/F-094): do not install, enable or start.
+# This unit has never been run under systemd.
 [Unit]
-Description=JARVIS
+Description=JARVIS platform daemon (ambient autonomous assistant)
 After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 User=jarvis
 Group=jarvis
 EnvironmentFile=/etc/jarvis/jarvis.env
+# Platform overrides, loaded AFTER jarvis.env so they win (see deploy/env/jarvis-platform.env.example).
+# The runbook's Stage 5 jarvis.env now sets JARVIS_PLANNER_PROVIDER=fake (owner decision 1, 2026-12-10);
+# older copies set 'deterministic', which the platform does not know (exit 78, config error, no restart).
+# This optional file overrides such a stale value; it is not needed with the current runbook.
+EnvironmentFile=-/etc/jarvis/jarvis-platform.env
 WorkingDirectory=/srv/jarvis/app
 
-# Refuse to start if the halt file is present. Belt to the code's braces.
-# The message and exit status 3 make the refusal attributable (Stage 13, test 1).
+# OS-level redundancy to the in-code KillSwitch: refuse to start while halted.
+# The message and exit status 3 make the refusal attributable (runbook Stage 13, test 1).
 ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present" >&2; exit 3; fi'
+# --api: the local API (127.0.0.1 only, token in /srv/jarvis/data/api_token) runs inside the daemon
+# process so the desktop app sees the daemon's own state and events. Remove --api for a headless host.
 ExecStart=/srv/jarvis/venv/bin/python -m jarvis_platform daemon --api
-
 Restart=on-failure
-RestartSec=10
+RestartSec=5
+# A restart cannot fix these, so do not loop. Owner Decision 44 names 2 (strict preflight
+# refused) and 3 (halted). 64 (bad command line) and 78 (configuration error, for example an
+# unknown planner provider) are kept on purpose: they are usage/config errors, which a restart
+# cannot fix either. A crash (exit 1) is still restarted.
+# UNVERIFIED, needs a Gate-B VM check: whether this key also stops the retry after the
+# ExecStartPre HALT refusal above (that exit 3 comes from ExecStartPre, not the main process).
+RestartPreventExitStatus=2 3 64 78
 
 # --- OS-level confinement. These do the enforcing, not the Python. ---
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+# The kernel preflight requires the workspace to be writable; with only the data dir writable
+# the daemon refuses to start. /srv/jarvis/safety (B6 safety store) and /var/lib/jarvis-interlock
+# (cp0708 record dir) are needed too (owner Decisions 24 and 34/W8): without the store,
+# ProtectSystem=strict would make a trip impossible to record. Both must exist
+# (deploy/wsl/bootstrap-in-wsl.sh creates them on WSL).
 ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /srv/jarvis/safety /var/lib/jarvis-interlock
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
+RestrictNamespaces=true
 LockPersonality=true
+PrivateDevices=true
 CapabilityBoundingSet=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Resource limits, the same values the legacy jarvis.service had (runbook Stage 13,
+# test 14 relies on MemoryMax).
 MemoryMax=4G
 CPUQuota=200%
 TasksMax=256
@@ -871,14 +934,24 @@ TasksMax=256
 [Install]
 WantedBy=multi-user.target
 ```
-<!-- DEPLOY-SYNC-END deploy/systemd/jarvis.service -->
+<!-- UNIT-OF-RECORD-END deploy/systemd/jarvis-platform.service -->
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemd-analyze verify /etc/systemd/system/jarvis.service
+sudo systemd-analyze verify /etc/systemd/system/jarvis-platform.service
 # Do not enable/start: F-093/F-094 remain unresolved.
 ```
 
+> **Legacy `jarvis.service` (retired 2026-12-10, Owner Decision 44).** Earlier
+> revisions of this stage created `/etc/systemd/system/jarvis.service`. That
+> unit and its repository mirror `01-CORE-ENGINE/deploy/systemd/jarvis.service`
+> are retired. Never have both units on one host: they would run the same
+> daemon on the same state. On a host that an earlier revision touched, as
+> the operator, before installing the unit above: `sudo systemctl disable
+> --now jarvis.service`, remove `/etc/systemd/system/jarvis.service` and the
+> `/etc/systemd/system/jarvis.service.d` drop-in directory, then `sudo systemctl
+> daemon-reload`. Stage 9b's check covers the legacy name.
+>
 > **Daemon entry point (changed 2026-12-10; Owner Decision 39, AUD-1211-020;
 > second-person check pending).** `ExecStart` runs the platform daemon,
 > `python -m jarvis_platform daemon --api` (`jarvis_platform/__main__.py`;
@@ -889,12 +962,27 @@ sudo systemd-analyze verify /etc/systemd/system/jarvis.service
 > `core.route_entrypoint`, a per-step subprocess, not a daemon) without a
 > separately reviewed decision.
 >
-> `deploy/systemd/jarvis-platform.service` (repository root; not part of the
-> deployed `/srv/jarvis/app` tree) is a draft of the same service with more
-> confinement keys, the optional `/etc/jarvis/jarvis-platform.env` override and
-> `RestartPreventExitStatus=2 3 64 78`. Install one unit or the other, never
-> both: they run the same daemon on the same state. Which one is the unit of
-> record is an open owner/Council decision.
+> **What changed against the retired unit.** Kept: user and group, the
+> `ExecStartPre` HALT refusal, `ReadWritePaths`, and `MemoryMax=4G`,
+> `CPUQuota=200%`, `TasksMax=256`. Added: `Wants=network-online.target`, the
+> optional `/etc/jarvis/jarvis-platform.env` override, `RestrictNamespaces`,
+> `PrivateDevices`, `SystemCallArchitectures`, `RestrictAddressFamilies` and
+> `RestartPreventExitStatus=2 3 64 78`. Changed: `RestartSec` is 5 (was 10).
+> Decision 44 names exit 2 (preflight refused) and 3 (halted); 64 (bad command
+> line) and 78 (configuration error) are kept on purpose, because a restart
+> cannot fix them either.
+>
+> **UNVERIFIED (needs a Gate-B VM check).** Whether `RestartPreventExitStatus`
+> also stops the retry after the `ExecStartPre` HALT refusal is not verified:
+> that exit 3 comes from `ExecStartPre`, not from the main process. Until it is
+> checked, assume `Restart=on-failure` may retry a HALT-refused start every
+> `RestartSec`. Stage 13 test 1 stops the unit itself and holds either way.
+>
+> **Do not pre-authorize the daemon's own unit for recovery.** The permanent
+> deny list in `core/recovery_authorization.py` names `jarvis` and
+> `jarvis-daemon`, not `jarvis-platform` (checked 2026-12-10; reported, code
+> not changed by this edit). Never put `jarvis-platform.service` in
+> `JARVIS_AUTORECOVER_SERVICES`.
 >
 > Known gaps this edit does not close (the unit has never been run under
 > systemd):
@@ -904,8 +992,6 @@ sudo systemd-analyze verify /etc/systemd/system/jarvis.service
 >   the daemon refuses to start (exit 2, blocker `executable configuration`).
 > - Stage 4 does not install `jarvis_platform/requirements.txt`, and there is
 >   no root `requirements.txt`.
-> - This unit has no `RestartPreventExitStatus` for exit 2 (preflight refused)
->   or 3 (halted), so `Restart=on-failure` retries those every 10 seconds.
 > - `systemd-analyze verify` checks the unit configuration and that the
 >   executable exists; it does not resolve Python `-m` module arguments.
 
@@ -950,14 +1036,14 @@ Group=jarvis
 EnvironmentFile=/etc/jarvis/jarvis.env
 WorkingDirectory=/srv/jarvis/app
 
-# Same belt-to-the-code's-braces pattern as jarvis.service (Stage 9):
+# Same belt-to-the-code's-braces pattern as jarvis-platform.service (Stage 9):
 # run_one_sweep() already self-refuses on a halted/advisory-only preflight
 # (exit 2, no heartbeat written) — this is OS-level redundancy, not the
 # primary control.
 ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present" >&2; exit 3; fi'
 ExecStart=/srv/jarvis/venv/bin/python -m core.reconciliation_sweep
 
-# --- OS-level confinement, matching jarvis.service (Stage 9). Only
+# --- OS-level confinement, matching jarvis-platform.service (Stage 9). Only
 # State writes fit JARVIS_DATA, but shared preflight also requires writable
 # workspace: unresolved F-094. Preserve these restrictions. ---
 NoNewPrivileges=true
@@ -1017,15 +1103,19 @@ sudo systemctl daemon-reload
 a unit here does not undo enablement left by an earlier install: on a migration
 or redeploy, a unit enabled before would start again on the next boot. Check
 explicitly. Every `is-active` must print `inactive`. `is-enabled` must print
-`disabled` for `jarvis.service` and the timer (both have an `[Install]`
+`disabled` for `jarvis-platform.service` and the timer (both have an `[Install]`
 section) and `static` for `jarvis-reconciliation-sweep.service` (it has no
 `[Install]` section; the timer is what would start it). Any `enabled`,
 `enabled-runtime`, `linked` or `alias` result is a STOP:
 
 ```bash
-for u in jarvis.service jarvis-reconciliation-sweep.service jarvis-reconciliation-sweep.timer; do
+for u in jarvis-platform.service jarvis-reconciliation-sweep.service jarvis-reconciliation-sweep.timer; do
   printf '%s: ' "$u"; systemctl is-active -- "$u"; printf '%s: ' "$u"; systemctl is-enabled -- "$u"
 done
+# Legacy name (migration or redeploy): jarvis.service must be gone (Stage 9).
+# is-active must print inactive, and the unit file must be absent:
+printf 'jarvis.service (legacy): '; systemctl is-active -- jarvis.service || true
+sudo test ! -e /etc/systemd/system/jarvis.service || echo "STOP: legacy jarvis.service is installed" >&2
 # If any unit is active or enabled:
 #   sudo systemctl disable --now -- <unit>
 # then rerun the loop until the results match the rule above.
@@ -1183,7 +1273,7 @@ normally rely on unprivileged state reads, not this grant. This policy does not
 restrict visibility of other units' state. A failed probe still needs investigation,
 even after a successful restart.
 
-**Confinement is preserved:** `NoNewPrivileges=true` on `jarvis.service` remains
+**Confinement is preserved:** `NoNewPrivileges=true` on `jarvis-platform.service` remains
 unchanged, as do its other Stage 9 restrictions. Bare `systemctl` communicates
 with the already-privileged systemd manager; the JARVIS process gains no privilege
 through a sudo/pkexec wrapper.
@@ -1329,7 +1419,7 @@ unit/drop-in settings first. Do not overwrite an incompatible inhibit file.
 sudo touch /etc/jarvis/HALT /etc/jarvis/BACKUP_IN_PROGRESS
 sudo chown root:root /etc/jarvis/HALT /etc/jarvis/BACKUP_IN_PROGRESS
 sudo chmod 0644 /etc/jarvis/HALT /etc/jarvis/BACKUP_IN_PROGRESS
-for unit in jarvis.service jarvis-reconciliation-sweep.service jarvis-reconciliation-sweep.timer; do
+for unit in jarvis-platform.service jarvis-reconciliation-sweep.service jarvis-reconciliation-sweep.timer; do
   directory=/etc/systemd/system/$unit.d
   inhibit=$directory/90-backup-inhibit.conf
   sudo install -d -o root -g root -m 0755 "$directory"
@@ -1344,8 +1434,8 @@ for unit in jarvis.service jarvis-reconciliation-sweep.service jarvis-reconcilia
   sudo chmod 0644 "$inhibit"
 done
 sudo systemctl daemon-reload
-sudo systemctl stop jarvis-reconciliation-sweep.timer jarvis.service jarvis-reconciliation-sweep.service
-for unit in jarvis.service jarvis-reconciliation-sweep.service jarvis-reconciliation-sweep.timer; do
+sudo systemctl stop jarvis-reconciliation-sweep.timer jarvis-platform.service jarvis-reconciliation-sweep.service
+for unit in jarvis-platform.service jarvis-reconciliation-sweep.service jarvis-reconciliation-sweep.timer; do
   state=$(sudo systemctl show "$unit" --property=ActiveState --value)
   case "$state" in inactive|failed) ;; *) echo "STOP: $unit is $state" >&2; exit 1 ;; esac
 done
@@ -1581,7 +1671,9 @@ unlinks and recreates an existing HALT, and B6 accepts HALT only as a
 
 **Test 1 procedure (approved Stage 15 only).** Run this after the Stage 12
 inhibit is released, with HALT still asserted. A failed start is expected,
-and `Restart=on-failure` can queue a retry. Stop the unit immediately and
+and `Restart=on-failure` can queue a retry (whether
+`RestartPreventExitStatus` covers the `ExecStartPre` exit 3 is UNVERIFIED,
+see Stage 9). Stop the unit immediately and
 check its state and jobs while HALT is still asserted:
 
 ```bash
@@ -1593,16 +1685,16 @@ cursor=$(sudo journalctl -n 0 --show-cursor --no-pager | sed -n 's/^-- cursor: /
   fail "journal cursor query failed"
 [ -n "$cursor" ] || fail "no journal cursor"
 start_rc=0
-sudo systemctl start jarvis.service || start_rc=$?
+sudo systemctl start jarvis-platform.service || start_rc=$?
 # Capture this attempt's evidence BEFORE stopping (stop can unload the result).
 # The stop below is attempted even if a capture fails.
 unit_rc=0
-sudo systemctl show -p ExecStartPre,NRestarts jarvis.service > /tmp/jarvis-test1-unit.txt || unit_rc=$?
+sudo systemctl show -p ExecStartPre,NRestarts jarvis-platform.service > /tmp/jarvis-test1-unit.txt || unit_rc=$?
 journal_rc=0
-sudo journalctl -u jarvis.service --after-cursor="$cursor" --no-pager -o json \
+sudo journalctl -u jarvis-platform.service --after-cursor="$cursor" --no-pager -o json \
   > /tmp/jarvis-test1-journal.json || journal_rc=$?
 stop_rc=0
-sudo systemctl stop jarvis.service || stop_rc=$?
+sudo systemctl stop jarvis-platform.service || stop_rc=$?
 [ "$unit_rc" -eq 0 ] || fail "unit evidence capture failed"
 [ "$journal_rc" -eq 0 ] || fail "journal evidence capture failed"
 [ "$stop_rc" -eq 0 ] || fail "systemctl stop failed"
@@ -1621,11 +1713,11 @@ for line in open(sys.argv[1], encoding="utf-8"):
         exits.add(e["INVOCATION_ID"])
 sys.exit(0 if marker & exits else 1)
 PY
-jobs=$(sudo systemctl list-jobs --no-legend --no-pager --full jarvis.service) ||
+jobs=$(sudo systemctl list-jobs --no-legend --no-pager --full jarvis-platform.service) ||
   fail "systemctl list-jobs failed"
-[ -z "$jobs" ] || fail "a job for jarvis.service is still queued: $jobs"
-active=$(sudo systemctl show -p ActiveState --value jarvis.service) || fail "state query failed"
-sub=$(sudo systemctl show -p SubState --value jarvis.service) || fail "state query failed"
+[ -z "$jobs" ] || fail "a job for jarvis-platform.service is still queued: $jobs"
+active=$(sudo systemctl show -p ActiveState --value jarvis-platform.service) || fail "state query failed"
+sub=$(sudo systemctl show -p SubState --value jarvis-platform.service) || fail "state query failed"
 [ "$active" = inactive ] || fail "ActiveState=$active"
 [ "$sub" = dead ] || fail "SubState=$sub"
 sudo test -f /etc/jarvis/HALT || fail "HALT disappeared"
@@ -1649,7 +1741,7 @@ re-install the Stage 12 maintenance inhibit with its own block (HALT,
 sweep and timer). `systemctl is-enabled` alone is not enough: a disabled unit
 can still be pulled in by a dependency, and the inhibit blocks every start.
 After the reboot, before anything else, require: the marker and all three
-drop-ins present; `sudo journalctl -b -u jarvis.service --no-pager` shows no
+drop-ins present; `sudo journalctl -b -u jarvis-platform.service --no-pager` shows no
 `Started` entry for the current boot; `ActiveState=inactive` for the daemon,
 sweep and timer. For the audit check, record the audit row count and chain tip
 after writing the test records and before the reboot (the row count must be
@@ -1834,7 +1926,7 @@ The point of this machine is that you can wipe it and lose nothing.
 
 ```bash
 sudo touch /etc/jarvis/HALT && sudo chown root:root /etc/jarvis/HALT && sudo chmod 0644 /etc/jarvis/HALT  # application halt; not writer quiescence (B6: root:root 0644, one link)
-sudo systemctl status jarvis                     # is it running
+sudo systemctl status jarvis-platform            # is it running
 cd /srv/jarvis/app
 sudo -u jarvis bash -c 'set -euo pipefail; set -a; source /etc/jarvis/jarvis.env; set +a; exec "$@"' bash \
   /srv/jarvis/venv/bin/python -m core.bootstrap status  # halt + autonomy + chain state
