@@ -319,24 +319,37 @@ class Sim:
 
     # ------------------------------------------------------------------ close
     def close(self) -> None:
+        # The TEST-ONLY B6 emulation and the saved env are restored in `finally`: a raising service
+        # close (or a KeyboardInterrupt) must never leave the emulated binding installed in-process.
+        first_error: Optional[BaseException] = None
         try:
-            self.server.shutdown()
-            self.server.server_close()
-        except Exception:
-            pass
-        for s in self.srv.values():
-            s.close()
-        try:
-            self.daemon.stop()
-        except Exception:
-            pass
-        for k, v in self._saved_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        if self._b6_patch is not None:
-            self._b6_patch.undo()
-            self._b6_patch = None
-        gc.collect()
-        shutil.rmtree(self.base, ignore_errors=True)
+            try:
+                self.server.shutdown()
+                self.server.server_close()
+            except Exception:
+                pass
+            for s in self.srv.values():
+                try:
+                    s.close()
+                except Exception as exc:          # close the rest, re-raise the first after cleanup
+                    if first_error is None:
+                        first_error = exc
+            try:
+                self.daemon.stop()
+            except Exception:
+                pass
+        finally:
+            try:
+                if self._b6_patch is not None:
+                    patch, self._b6_patch = self._b6_patch, None
+                    patch.undo()
+            finally:
+                for k, v in self._saved_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+                gc.collect()
+                shutil.rmtree(self.base, ignore_errors=True)
+        if first_error is not None:
+            raise first_error

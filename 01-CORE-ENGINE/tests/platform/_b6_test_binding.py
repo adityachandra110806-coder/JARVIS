@@ -15,10 +15,23 @@ pytest MonkeyPatch (undone when the test, or the sim world, ends).
 Why this cannot reach production:
   * It lives under tests/ and only patches when a caller hands it a MonkeyPatch. No production
     module imports it: tests/platform/test_b6_test_binding_scope.py checks that statically
-    (jarvis_platform/ outside sim/, core/, security/, infrastructure/, deploy/) and checks that a
-    production Runtime on Windows with B6 present is HALTED with autonomy/audit unopened.
-  * The emulation only accepts the two directories of the disposable layout it enrolled
-    (tests/_cp0708_service_worker.disposable_pin); any other path raises BindingError.
+    (jarvis_platform/ outside sim/, capabilities/, tools/, core/, security/, infrastructure/,
+    deploy/) and checks behaviourally that a production Runtime and the daemon entry point on
+    Windows with B6 present are HALTED with autonomy/audit unopened.
+  * What the emulation changes, precisely (tests/_cp0708_service_worker.emulate/enroll_runtime),
+    all on the caller's MonkeyPatch and only in the calling process:
+      - NARROWED to the disposable layout: directory pinning. ``safety_binding.ANCHOR`` is moved
+        to the layout's halt directory and ``safety_binding.pin_directory`` is replaced by a
+        Linux-ownership/fsync emulation that accepts only the layout's two directories (halt dir
+        and DB dir); any other directory raises BindingError.
+      - REPLACED FOR ALL PATHS (path-independent no-ops while installed): the daemon-identity
+        check ``SafetyBinding.require_daemon`` and the SQLite descriptor checks
+        ``safety.verify_sqlite_descriptor`` / ``safety._sqlite_descriptor_identities``.
+      - RESET: the process-wide halt latch ``safety._LATCH_REASON`` is set to None for the
+        caller and restored to its previous value when the MonkeyPatch is undone.
+    Everything else (manifest/witness/DB parsing, enrollment state, HALT flag, trip sinks) is the
+    real B6 code. The sim undoes the patch in Sim.close() (in a ``finally``) and on a failed boot;
+    tests/platform/test_b6_test_binding_scope.py checks that behaviourally.
   * With no B6 code present (core/safety_binding.py absent, e.g. #84 alone) every call is a
     no-op that returns False, so the same tests run unchanged on either tree.
 """
