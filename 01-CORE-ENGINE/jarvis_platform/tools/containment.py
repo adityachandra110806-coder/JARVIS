@@ -160,23 +160,31 @@ def _win():
 
 
 class Job:
-    """One Windows Job Object holding a child tree. close() kills every process still in it."""
+    """One Windows Job Object holding a child tree. close() kills every process still in it.
 
-    def __init__(self, limits: Limits):
+    limits=None (WP-05, daemon/procs.py): a tree handle with NO resource limits, used only to
+    kill a whole tree (the per-task job, and the per-run job of an uncontained command).
+    kill_on_close=False (only with limits=None): closing the handle leaves the processes running;
+    kill() still terminates the whole tree."""
+
+    def __init__(self, limits: Optional[Limits], kill_on_close: bool = True):
         ctypes, k32, _nt, EXT = _win()
         self._k32 = k32
         self.handle = k32.CreateJobObjectW(None, None)
         if not self.handle:
             raise ContainmentUnavailable(f"CreateJobObjectW failed (winerror {ctypes.get_last_error()})")
         info = EXT()
-        flags = (_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | _JOB_OBJECT_LIMIT_PROCESS_MEMORY |
-                 _JOB_OBJECT_LIMIT_ACTIVE_PROCESS | _JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION)
-        if limits.cpu_seconds:
-            flags |= _JOB_OBJECT_LIMIT_PROCESS_TIME
-            info.BasicLimitInformation.PerProcessUserTimeLimit = int(limits.cpu_seconds) * 10_000_000
+        if limits is None:
+            flags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE if kill_on_close is not False else 0
+        else:
+            flags = (_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | _JOB_OBJECT_LIMIT_PROCESS_MEMORY |
+                     _JOB_OBJECT_LIMIT_ACTIVE_PROCESS | _JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION)
+            if limits.cpu_seconds:
+                flags |= _JOB_OBJECT_LIMIT_PROCESS_TIME
+                info.BasicLimitInformation.PerProcessUserTimeLimit = int(limits.cpu_seconds) * 10_000_000
+            info.BasicLimitInformation.ActiveProcessLimit = int(limits.max_processes)
+            info.ProcessMemoryLimit = int(limits.memory_bytes)
         info.BasicLimitInformation.LimitFlags = flags
-        info.BasicLimitInformation.ActiveProcessLimit = int(limits.max_processes)
-        info.ProcessMemoryLimit = int(limits.memory_bytes)
         if not k32.SetInformationJobObject(self.handle, _JobObjectExtendedLimitInformation,
                                            ctypes.byref(info), ctypes.sizeof(info)):
             err = ctypes.get_last_error()
@@ -186,6 +194,11 @@ class Job:
 
     def adopt_suspended(self, pid: int) -> None:
         """Assign a CREATE_SUSPENDED process to the job, then resume it."""
+        self.assign(pid, resume=True)
+
+    def assign(self, pid: int, resume: bool = False) -> None:
+        """Assign a process to the job (it is NOT resumed unless resume=True). Processes the
+        target started BEFORE the assignment are not in the job; children started after it are."""
         ctypes, k32, ntdll, _ = _win()
         h = k32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE | _PROCESS_SUSPEND_RESUME |
                             _PROCESS_QUERY_LIMITED, False, pid)
@@ -195,11 +208,31 @@ class Job:
             if not k32.AssignProcessToJobObject(self.handle, h):
                 raise ContainmentUnavailable(
                     f"AssignProcessToJobObject failed (winerror {ctypes.get_last_error()})")
-            status = ntdll.NtResumeProcess(h)
-            if status != 0:
-                raise ContainmentUnavailable(f"NtResumeProcess failed (status {status & 0xFFFFFFFF:#x})")
+            if resume:
+                status = ntdll.NtResumeProcess(h)
+                if status != 0:
+                    raise ContainmentUnavailable(
+                        f"NtResumeProcess failed (status {status & 0xFFFFFFFF:#x})")
         finally:
             k32.CloseHandle(h)
+
+    def active_processes(self) -> Optional[int]:
+        """Processes currently in the job (nested jobs included); None when it cannot be read."""
+        if not self.handle:
+            return None
+        ctypes = self._ctypes
+
+        class ACCT(ctypes.Structure):   # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+            _fields_ = ([(n, ctypes.c_int64) for n in ("TotalUserTime", "TotalKernelTime",
+                                                        "ThisPeriodTotalUserTime",
+                                                        "ThisPeriodTotalKernelTime")] +
+                        [(n, ctypes.c_uint32) for n in ("TotalPageFaultCount", "TotalProcesses",
+                                                         "ActiveProcesses",
+                                                         "TotalTerminatedProcesses")])
+        info = ACCT()
+        ok = self._k32.QueryInformationJobObject(self.handle, 1, ctypes.byref(info),
+                                                 ctypes.sizeof(info), None)
+        return int(info.ActiveProcesses) if ok else None
 
     def peak_memory(self) -> Optional[int]:
         if not self.handle:
@@ -222,6 +255,8 @@ class Job:
 # ------------------------------------------------------------------ POSIX rlimits (layer 1)
 def posix_preexec(limits: Limits):
     """preexec_fn applying rlimits; it RAISES on failure, which makes Popen fail (fail closed)."""
+    if limits is None:      # WP-05 tree handle only: own session/process group, no rlimits
+        return os.setsid
     import resource
 
     def apply() -> None:
@@ -253,11 +288,20 @@ def _check_platform() -> None:
         raise ContainmentUnavailable(f"no containment implementation for os.name={os.name!r}")
 
 
-def spawn(argv: List[str], limits: Limits, **popen_kw: Any):
-    """Popen inside the limits. Returns (proc, job_or_None). Raises ContainmentUnavailable."""
+def _track(pid: int) -> None:
+    """WP-05 hook: register the new child with the current task (daemon/procs.py), so a halt or
+    kill_task() kills its whole tree while the daemon keeps running. Never raises."""
+    from jarvis_platform.daemon import procs
+    procs.track(pid)
+
+
+def spawn(argv: List[str], limits: Optional[Limits], **popen_kw: Any):
+    """Popen inside the limits. Returns (proc, job_or_None). Raises ContainmentUnavailable.
+    limits=None: no resource limits, only a tree handle (Windows job without kill-on-close /
+    POSIX own process group) so the whole tree can be killed on timeout."""
     _check_platform()
     if os.name == "nt":
-        job = Job(limits)
+        job = Job(limits, kill_on_close=limits is not None)
         flags = popen_kw.pop("creationflags", 0) | CREATE_SUSPENDED
         try:
             p = subprocess.Popen(argv, creationflags=flags, **popen_kw)
@@ -265,6 +309,7 @@ def spawn(argv: List[str], limits: Limits, **popen_kw: Any):
             job.close()
             raise
         try:
+            _track(p.pid)   # task job FIRST (still suspended): this run's job then nests under it
             job.adopt_suspended(p.pid)
         except BaseException:
             try:
@@ -279,6 +324,7 @@ def spawn(argv: List[str], limits: Limits, **popen_kw: Any):
         p = subprocess.Popen(argv, preexec_fn=posix_preexec(limits), **popen_kw)
     except subprocess.SubprocessError as exc:
         raise ContainmentUnavailable(f"resource limits could not be applied: {exc}")
+    _track(p.pid)
     return p, None
 
 

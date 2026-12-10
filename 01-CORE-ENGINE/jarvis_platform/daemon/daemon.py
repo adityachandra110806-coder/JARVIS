@@ -39,8 +39,10 @@ class JarvisDaemon:
                  initiative_interval: float = 60.0, reflect_interval: float = 3600.0, scheduler: Any = None,
                  max_missions_per_tick: int = 1, preflight: Optional[Callable[[], Dict[str, Any]]] = None,
                  snapshot_path: Optional[str] = None, source: str = "daemon",
-                 world: Any = None, presence: Any = None) -> None:
+                 world: Any = None, presence: Any = None, halt_watcher: Any = None) -> None:
         self.rt, self.engine, self.queue, self.bus = rt, engine, queue, bus
+        # WP-05: a daemon.procs.HaltWatcher (or None). Started when missions may run, stopped by stop().
+        self.halt_watcher = halt_watcher
         # world: a WorldFeed (jarvis_platform.world.feed) stepped once per tick, bounded.
         # presence: an AmbientPresence; every initiative notice is delivered through it and the
         # per-backend outcome ("delivered" / "UNAVAILABLE: ..." / ...) is kept with the notice.
@@ -119,6 +121,11 @@ class JarvisDaemon:
             if self._latched:
                 return
             self._latched = True
+        try:   # WP-05 backstop: also without the watcher thread, a halt kills every registered tree
+            from . import procs
+            procs.kill_all()
+        except Exception:
+            pass
         self.state.halted = True
         self.state.set_phase("halted")
         self.state.set_current(None)
@@ -178,6 +185,23 @@ class JarvisDaemon:
         self._audit_objection_log_off()
         self._authorized = True
         self.state.set_phase("api-only")
+
+    def _halt_watch(self, on: bool, owns_queue: bool = True) -> None:
+        """WP-05: start/stop the halt watcher (kills running children within about 1 s of a halt).
+        It only reads the kill switch. Never raises. It runs for the lifetime of run() (the loop
+        always ends in stop()); a caller that drives start()/tick() itself gets the _latch()
+        backstop instead (trees are killed at the first halted tick)."""
+        hw = self.halt_watcher
+        if hw is None:
+            return
+        try:
+            if on:
+                hw.interrupt_queue = owns_queue
+                hw.start()
+            else:
+                hw.stop()
+        except Exception:
+            pass
 
     def _audit_objection_log_off(self) -> bool:
         """Owner decision 6 (2026-12-10): an objection log that is off must be visible, never silent.
@@ -248,6 +272,7 @@ class JarvisDaemon:
 
     def stop(self) -> None:
         self._stopped = True
+        self._halt_watch(False)
         # A halt stays visible: `status` and the API must say "halted", not "stopped".
         self.state.set_phase("halted" if self._latched else "stopped")
         self.state.set_current(None)
@@ -410,6 +435,7 @@ class JarvisDaemon:
                         pass
         self.start()
         try:
+            self._halt_watch(True)
             while not self._stop.is_set():
                 self.tick()
                 if self._latched and not hold_on_halt:

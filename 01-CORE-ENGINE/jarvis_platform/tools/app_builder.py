@@ -128,6 +128,7 @@ def serve(params: dict) -> dict:
             raise ToolError(f"containment could not be applied ({exc}): refused, nothing was run") from None
     else:
         p = subprocess.Popen(argv, cwd=private, env=isolated_env(private), shell=False)
+        cm._track(p.pid)   # WP-05: a halt / kill_task stops it (the contained path registers in spawn)
     return {"ok": True, "pid": getattr(p, "pid", None), "url": f"http://127.0.0.1:{port}/",
             "run_dir": private, "containment": cm.LABEL if _containment else cm.DISABLED_LABEL}
 

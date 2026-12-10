@@ -1,0 +1,525 @@
+"""Roadmap WP-05 (AUD-1211-006; vision L5 / AC6): process-tree kill + halt watcher.
+
+Real subprocesses, a real KillSwitch (TEST-ONLY emulated B6 binding via the b6_binding fixture)
+and a real AuditLog. The audit found that a child started by a tool kept running after
+kill_switch.trip() until the daemon itself exited; these tests pin that a trip now stops the
+whole tree within 5 s WHILE THE DAEMON KEEPS RUNNING. POSIX-only checks skip on Windows."""
+import os
+import signal
+import socket
+import sys
+import threading
+import time
+import types
+from types import SimpleNamespace
+
+import pytest
+
+from core.audit_log import AuditLog
+from core.mission_runner import StepStatus
+from core.safety import KillSwitch
+from jarvis_platform import __main__ as M
+from jarvis_platform.bus import InMemoryBus
+from jarvis_platform.daemon import JarvisDaemon, MissionQueue, QState, procs
+from jarvis_platform.daemon.procs import HaltWatcher
+from jarvis_platform.mission import MissionEngine, MissionStore
+from jarvis_platform.tools import _common, app_builder, containment as cm
+
+posix_only = pytest.mark.skipif(os.name != "posix", reason="POSIX process groups: runs on Linux")
+windows_only = pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects: runs on Windows")
+
+SLEEP = "import time\nwhile True: time.sleep(0.2)"
+# A long-running child that starts a long-running GRANDCHILD, then reports both pids.
+PARENT = r'''
+import os, subprocess, sys, time
+g = subprocess.Popen([sys.executable, "-c", "import time\nwhile True: time.sleep(0.2)"])
+with open(sys.argv[1] + ".tmp", "w") as f:
+    f.write("%d %d" % (os.getpid(), g.pid))
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+while True:
+    time.sleep(0.2)
+'''
+
+
+def alive(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        h = k32.OpenProcess(0x00100000 | 0x1000, False, pid)     # SYNCHRONIZE | QUERY_LIMITED
+        if not h:
+            return False
+        try:
+            return k32.WaitForSingleObject(h, 0) == 258          # WAIT_TIMEOUT = still running
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    try:                                                         # a zombie is not running
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            return f.read().rsplit(b")", 1)[1].split()[0] != b"Z"
+    except OSError:
+        return True
+
+
+def wait_dead(pids, within: float) -> float:
+    """Seconds until every pid is gone; fails the test if that takes longer than `within`."""
+    t0 = time.monotonic()
+    while any(alive(p) for p in pids):
+        if time.monotonic() - t0 > within:
+            pytest.fail(f"still running after {within} s: {[p for p in pids if alive(p)]}")
+        time.sleep(0.05)
+    return time.monotonic() - t0
+
+
+def wait_pids(path, within: float = 30.0):
+    t0 = time.monotonic()
+    while not os.path.exists(path):
+        if time.monotonic() - t0 > within:
+            pytest.fail("the child never reported its pids")
+        time.sleep(0.05)
+    with open(path) as f:
+        return [int(x) for x in f.read().split()]
+
+
+@pytest.fixture(autouse=True)
+def _clean_registry(tmp_path):
+    _common.configure_workspace_root(str(tmp_path))
+    yield
+    procs.kill_all()
+    procs.set_current_task(None)
+    procs._halted.clear()
+    _common.configure_workspace_root(None)
+    app_builder.configure()
+
+
+@pytest.fixture
+def rt(tmp_path, b6_binding):
+    b6_binding(tmp_path / "s.db", tmp_path / "halt" / "HALT")   # TEST-ONLY; no-op without B6
+    r = SimpleNamespace(kill_switch=KillSwitch(str(tmp_path / "s.db"), str(tmp_path / "halt" / "HALT")),
+                        audit=AuditLog(str(tmp_path / "au.db")), data=str(tmp_path))
+    r.preflight = lambda: {"blockers": []}                       # injected: this host is ADVISORY
+    return r
+
+
+def reasons(rt):
+    return [r[0] for r in rt.audit.conn.execute(
+        "SELECT reason FROM audit_log WHERE actor='halt_watcher' ORDER BY seq")]
+
+
+def script(tmp_path):
+    p = tmp_path / "parent.py"
+    p.write_text(PARENT)
+    return str(p)
+
+
+def sleeper(task):
+    procs.set_current_task(task)
+    p, job = cm.spawn([sys.executable, "-c", SLEEP], None)
+    return p, job
+
+
+# ---------------------------------------------------------------- AC6 acceptance
+def test_ac6_trip_kills_child_and_grandchild_within_5s_while_the_daemon_keeps_running(tmp_path, rt):
+    pidfile = str(tmp_path / "pids.txt")
+    result = {}
+
+    class Engine:                       # one long-running step, started through the real run_cmd
+        def create(self, goal):
+            return "mis_AC6"
+
+        def run(self, mid):
+            procs.set_current_task(mid)             # what MissionEngine.run does at a step boundary
+            result["r"] = _common.run_cmd([sys.executable, script(tmp_path), pidfile], timeout=120)
+            return SimpleNamespace(state=SimpleNamespace(value="FAILED"), reason="step failed")
+
+    queue = MissionQueue()
+    d = JarvisDaemon(rt=rt, engine=Engine(), queue=queue, bus=InMemoryBus(), poll_interval=0.05,
+                     preflight=rt.preflight, halt_watcher=HaltWatcher(rt, 0.2, queue=queue))
+    item = queue.enqueue("long running step")
+    loop = threading.Thread(target=lambda: d.run(install_signals=False, hold_on_halt=True), daemon=True)
+    loop.start()
+    try:
+        child, grandchild = wait_pids(pidfile)
+        assert alive(child) and alive(grandchild)
+        assert procs.registered()["mis_AC6"]["processes"] != 0
+        assert queue.get(item).state is QState.RUNNING
+
+        rt.kill_switch.trip("WP-05 AC6 test", by="test-operator")
+        took = wait_dead([child, grandchild], within=5.0)
+        assert took < 5.0
+
+        loop.join(timeout=0.5)
+        assert loop.is_alive() and d.halt_watcher.running       # the daemon is still running
+        deadline = time.monotonic() + 10
+        while queue.get(item).state is QState.RUNNING and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert queue.get(item).state is QState.INTERRUPTED
+        assert result["r"]["ok"] is False                       # the step saw its child die
+        rows = reasons(rt)
+        assert len(rows) == 1 and rows[0].startswith("halt_watcher.kill: kill switch halted; killed=")
+        killed = int(rows[0].split("killed=")[1].split(";")[0])
+        assert killed >= (2 if os.name == "nt" else 1)          # Windows counts processes, POSIX trees
+        assert rt.kill_switch.status().halted is True           # still halted: nothing was un-halted
+        assert rt.audit.verify_chain()["intact"] is True
+    finally:
+        d.request_stop()
+        loop.join(timeout=15)
+    assert not loop.is_alive() and not d.halt_watcher.running
+    assert d.state.phase == "halted"
+
+
+def test_app_run_server_stops_on_halt_while_the_daemon_process_lives(tmp_path, rt):
+    """AUD-1211-006 as found: the app_run server kept listening after trip + tick."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    procs.set_current_task("mis_APP")
+    app_builder.scaffold({"name": "demo", "description": "d"})
+    pid = app_builder.serve({"name": "demo", "port": port})["pid"]
+    assert alive(pid)
+    w = HaltWatcher(rt, 0.2)
+    assert w.poll_once() is False and alive(pid)                # not halted: nothing is touched
+    rt.kill_switch.trip("test", by="test-operator")
+    assert w.poll_once() is True
+    wait_dead([pid], within=5.0)
+    assert "killed=" in reasons(rt)[0]
+
+
+# ---------------------------------------------------------------- timeout kills the tree
+def test_timeout_kills_grandchildren_of_an_uncontained_command(tmp_path):
+    pidfile = str(tmp_path / "pids.txt")
+    procs.set_current_task("mis_T")
+    r = _common.run_cmd([sys.executable, script(tmp_path), pidfile], timeout=6)
+    assert r["timed_out"] is True and r["ok"] is False and r["stderr"] == "timeout"
+    child, grandchild = wait_pids(pidfile, within=1.0)
+    wait_dead([child, grandchild], within=5.0)                  # subprocess.run left the grandchild
+
+
+def test_uncontained_command_still_returns_output_and_exit_code():
+    r = _common.run_cmd([sys.executable, "-c", "import sys; print('hi'); sys.stderr.write('e'); sys.exit(3)"])
+    assert (r["ok"], r["returncode"], r["stdout"].strip(), r["stderr"], r["timed_out"]) == \
+        (False, 3, "hi", "e", False)
+    with pytest.raises(FileNotFoundError):
+        _common.run_cmd(["jarvis-no-such-program-wp05"])
+
+
+# ---------------------------------------------------------------- registry
+def test_kill_task_on_an_unknown_task_returns_0():
+    assert procs.kill_task("no-such-task") == 0
+    assert procs.kill_task("") == 0 and procs.kill_all() == 0
+
+
+def test_kill_task_kills_only_that_task_and_the_daemon_keeps_running():
+    limits = cm.Limits()
+    procs.set_current_task("A")
+    a1, j1 = cm.spawn([sys.executable, "-c", SLEEP], limits)    # two limited runs in ONE task
+    a2, j2 = cm.spawn([sys.executable, "-c", SLEEP], limits)
+    b, j3 = sleeper("B")
+    try:
+        assert set(procs.registered()) == {"A", "B"}
+        assert procs.kill_task("A") >= 2            # a venv python.exe is itself launcher + child
+        wait_dead([a1.pid, a2.pid], within=5.0)
+        assert alive(b.pid) and alive(os.getpid())
+        assert set(procs.registered()) == {"B"}
+        assert procs.kill_all() >= 1
+        wait_dead([b.pid], within=5.0)
+        assert procs.registered() == {}
+    finally:
+        for p, j in ((a1, j1), (a2, j2), (b, j3)):
+            if j is not None:
+                j.kill()
+                j.close()
+            p.wait(timeout=10)
+
+
+def test_register_validates_and_refuses_the_daemon_itself():
+    for bad in ("", "  ", None, 5):
+        with pytest.raises(ValueError):
+            procs.register(bad, pid=1234)
+    for bad in (0, -1, True, "12"):
+        with pytest.raises(ValueError):
+            procs.register("T", pid=bad)
+    with pytest.raises(ValueError):
+        procs.register("T", pid=os.getpid())
+    procs.track(os.getpid())                                    # the hook never raises ...
+    assert alive(os.getpid()) and procs.kill_all() == 0         # ... and never registers us
+
+
+def test_registry_is_thread_safe():
+    errors = []
+
+    def work(i):
+        try:
+            for _ in range(50):
+                procs.register(f"T{i % 4}", container_task=True)
+                procs.registered()
+                procs.kill_task(f"T{i % 4}")
+        except Exception as exc:                                # pragma: no cover
+            errors.append(exc)
+    threads = [threading.Thread(target=work, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert errors == [] and procs.kill_all() == 0
+
+
+def test_container_tasks_are_stopped_through_the_sandbox_runner(monkeypatch):
+    calls = []
+
+    class Runner:
+        def stop_task(self, task_id):
+            calls.append(task_id)
+            if task_id == "boom":
+                raise RuntimeError("docker gone")
+            return 2
+    fake = types.ModuleType("jarvis_platform.sandbox")
+    fake.get_runner = lambda: Runner()
+    monkeypatch.setitem(sys.modules, "jarvis_platform.sandbox", fake)
+    procs.register("T1", container_task=True)
+    assert procs.registered()["T1"]["container"] is True
+    assert procs.kill_task("T1") == 2 and calls == ["T1"]
+    procs.register("T2", container_task=True)
+    procs.register("boom", container_task=True)
+    assert procs.kill_all() == 2 and calls == ["T1", "T2", "boom"]     # one failure does not stop the rest
+    assert any("stop_task(boom)" in e for e in procs.last_errors())
+    fake.get_runner = lambda: None                              # no usable runner: nothing to stop
+    assert procs.kill_task("T1") == 0
+
+
+# ---------------------------------------------------------------- watcher
+class BrokenSwitch:
+    def status(self):
+        raise OSError("safety db unreadable")
+
+
+def test_watcher_fails_closed_when_status_raises(tmp_path):
+    rt = SimpleNamespace(kill_switch=BrokenSwitch(), audit=AuditLog(str(tmp_path / "au.db")))
+    queue = MissionQueue()
+    item = queue.enqueue("g")
+    queue.claim_next()
+    p, job = sleeper("mis_F")
+    try:
+        w = HaltWatcher(rt, 0.2, queue=queue)
+        assert w.poll_once() is True                            # unreadable = halted
+        wait_dead([p.pid], within=5.0)
+        assert queue.get(item).state is QState.INTERRUPTED
+        row = reasons(rt)[0]
+        assert "kill switch unreadable (OSError): treated as halted" in row
+        assert int(row.split("killed=")[1].split(";")[0]) >= 1 and "queue_interrupted=1" in row
+    finally:
+        if job is not None:
+            job.close()
+        p.wait(timeout=10)
+
+
+def test_watcher_acts_once_per_halt_sweeps_later_registrations_and_only_reads_the_switch(tmp_path):
+    class ReadOnlySwitch:
+        halted = True
+        calls = 0
+
+        def status(self):
+            ReadOnlySwitch.calls += 1
+            return SimpleNamespace(halted=self.halted, detail="")
+
+        def __getattr__(self, name):                            # trip / reset / anything else
+            raise AssertionError(f"the watcher touched kill_switch.{name}")
+    ks = ReadOnlySwitch()
+    rt = SimpleNamespace(kill_switch=ks, audit=AuditLog(str(tmp_path / "au.db")))
+    queue = MissionQueue()
+    queue.enqueue("g")
+    queue.claim_next()
+    w = HaltWatcher(rt, 0.2, queue=queue)
+    assert w.poll_once() and w.poll_once() and w.poll_once()
+    assert len(reasons(rt)) == 1 and w.halts == 1               # one row per halt, not per poll
+    # a process registered while halted is killed at once, and the next sweep finds nothing new
+    p, job = None, None
+    try:
+        try:
+            p, job = sleeper("late")
+        except cm.ContainmentUnavailable:                       # Windows: killed while still suspended
+            pass
+        if p is not None:
+            wait_dead([p.pid], within=5.0)
+        assert procs.registered() == {}
+    finally:
+        if job is not None:
+            job.close()
+        if p is not None:
+            p.wait(timeout=10)
+    # the halt ends (operator action elsewhere): the watcher re-arms, and acts again on the next halt
+    ReadOnlySwitch.halted = False
+    assert w.poll_once() is False and w.acted is False
+    ReadOnlySwitch.halted = True
+    assert w.poll_once() is True and w.halts == 2 and len(reasons(rt)) == 2
+    assert ReadOnlySwitch.calls == 5
+
+
+def test_watcher_interval_is_never_slower_than_1s_and_start_stop_are_idempotent(tmp_path):
+    rt = SimpleNamespace(kill_switch=BrokenSwitch(), audit=None)
+    for bad in (30, 0, -1, None, "x", 1.5):
+        assert HaltWatcher(rt, bad).interval_s == 1.0
+    assert HaltWatcher(rt).interval_s == 1.0 and HaltWatcher(rt, 0.25).interval_s == 0.25
+    w = HaltWatcher(rt, 0.05)
+    w.start()
+    w.start()
+    deadline = time.monotonic() + 10
+    while not w.halts and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert w.running and w.halts == 1 and w.last["audited"] is False   # no audit log: still acts
+    w.stop()
+    w.stop()
+    assert not w.running
+
+
+def test_watcher_without_queue_ownership_does_not_touch_queue_rows(tmp_path):
+    rt = SimpleNamespace(kill_switch=BrokenSwitch(), audit=None)
+    queue = MissionQueue()
+    item = queue.enqueue("another process owns this")
+    queue.claim_next()
+    w = HaltWatcher(rt, 0.2, queue=queue)
+    w.interrupt_queue = False
+    assert w.poll_once() is True
+    assert queue.get(item).state is QState.RUNNING
+
+
+# ---------------------------------------------------------------- wiring
+def test_daemon_loop_starts_and_stops_the_watcher(tmp_path, rt):
+    queue = MissionQueue()
+    w = HaltWatcher(rt, 0.2, queue=queue)
+    d = JarvisDaemon(rt=rt, engine=None, queue=queue, preflight=rt.preflight, halt_watcher=w,
+                     poll_interval=0.02)
+    assert not w.running
+    loop = threading.Thread(target=lambda: d.run(install_signals=False), daemon=True)
+    loop.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not w.running and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert w.running and w.interrupt_queue is True
+    finally:
+        d.request_stop()
+        loop.join(timeout=15)
+    assert not loop.is_alive() and not w.running                # run() always ends in stop()
+    # start()/tick() driven by hand (`once`, tests): no thread is left behind
+    d2 = JarvisDaemon(rt=rt, engine=None, queue=queue, preflight=rt.preflight, halt_watcher=w)
+    d2.start()
+    assert not w.running
+    d2.stop()
+
+
+def test_halted_tick_kills_registered_trees_even_without_the_watcher_thread(tmp_path, rt):
+    """`once` and other start()/tick() callers: the daemon's own halt latch is the backstop."""
+    d = JarvisDaemon(rt=rt, engine=None, queue=MissionQueue(), preflight=rt.preflight)
+    d.start()
+    p, job = sleeper("mis_ONCE")
+    try:
+        assert d.tick()["halted"] is False and alive(p.pid)
+        rt.kill_switch.trip("test", by="test-operator")
+        assert d.tick()["halted"] is True
+        wait_dead([p.pid], within=5.0)
+        assert procs.registered() == {}
+    finally:
+        if job is not None:
+            job.close()
+        p.wait(timeout=10)
+        d.stop()
+
+def test_build_daemon_wires_a_watcher_on_the_daemons_queue(tmp_path, monkeypatch, b6_binding):
+    app, data = tmp_path / "app", tmp_path / "data"
+    (app / "workspace").mkdir(parents=True)
+    data.mkdir()
+    (tmp_path / "halt").mkdir()
+    for k, v in {"JARVIS_HOME": tmp_path, "JARVIS_APP": app, "JARVIS_WORKSPACE": app / "workspace",
+                 "JARVIS_DATA": data, "JARVIS_HALT_FILE": tmp_path / "halt" / "HALT",
+                 "JARVIS_SAFETY_DB": data / "jarvis_safety.db",
+                 "JARVIS_AUTONOMY_DB": data / "jarvis_autonomy.db",
+                 "JARVIS_AUDIT_DB": data / "jarvis_audit.db"}.items():
+        monkeypatch.setenv(k, str(v))
+    monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
+    monkeypatch.setenv("JARVIS_PLANNER_PROVIDER", "fake")
+    b6_binding(data / "jarvis_safety.db", tmp_path / "halt" / "HALT")  # TEST-ONLY; no-op without B6
+    d = M.build_daemon(dispatcher=lambda step: None)
+    w = d.halt_watcher
+    assert isinstance(w, HaltWatcher) and w.interval_s <= 1.0
+    assert w.queue is d.queue and w.rt is d.rt and not w.running
+
+
+def test_engine_marks_each_step_with_the_mission_as_current_task():
+    seen = []
+
+    class Runner:
+        def run_step(self, step, index=0):
+            seen.append(procs.current_task())
+            return SimpleNamespace(step_id=f"s{index}", status=StepStatus.DISPATCHED, reason="r")
+
+    class Planner:
+        def plan(self, goal, ctx):
+            return {"steps": [{"step_id": "a", "action": "x"}, {"step_id": "b", "action": "y"}]}
+    rt = SimpleNamespace(kill_switch=SimpleNamespace(assert_running=lambda *_: None))
+    eng = MissionEngine(rt=rt, planner=Planner(), runner_factory=lambda m: Runner(),
+                        store=MissionStore(), bus=InMemoryBus())
+    assert procs.current_task() == procs.UNTRACKED
+    mid = eng.create("g")
+    eng.run(mid)
+    assert seen == [mid, mid]
+
+
+# ---------------------------------------------------------------- platform specifics
+@windows_only
+def test_windows_task_job_holds_the_whole_tree_and_nests_the_limit_job(tmp_path):
+    pidfile = str(tmp_path / "pids.txt")
+    procs.set_current_task("W")
+    p, job = cm.spawn([sys.executable, script(tmp_path), pidfile], cm.Limits())
+    try:
+        child, grandchild = wait_pids(pidfile)
+        assert procs.registered()["W"]["processes"] >= 2
+        assert job.active_processes() >= 2                      # the limit job still applies
+        assert procs.kill_task("W") >= 2
+        wait_dead([child, grandchild], within=5.0)
+    finally:
+        job.kill()
+        job.close()
+        p.wait(timeout=10)
+
+
+@posix_only
+def test_posix_sigterm_then_sigkill_after_the_grace_period(tmp_path, monkeypatch):
+    monkeypatch.setattr(procs, "TERM_GRACE_S", 0.5)
+    ready = tmp_path / "ready"
+    src = ("import signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+           "open(sys.argv[1], 'w').close()\nwhile True: time.sleep(0.2)")
+    procs.set_current_task("P")
+    p, _ = cm.spawn([sys.executable, "-c", src, str(ready)], None)
+    wait_pids_deadline = time.monotonic() + 30
+    while not ready.exists() and time.monotonic() < wait_pids_deadline:
+        time.sleep(0.05)
+    t0 = time.monotonic()
+    assert procs.kill_task("P") == 1
+    assert time.monotonic() - t0 >= 0.4                         # it waited before SIGKILL
+    assert p.wait(timeout=5) == -signal.SIGKILL
+
+
+@posix_only
+def test_posix_kill_uses_the_process_group_and_never_our_own(tmp_path):
+    pidfile = str(tmp_path / "pids.txt")
+    procs.set_current_task("G")
+    p, _ = cm.spawn([sys.executable, script(tmp_path), pidfile], None)
+    child, grandchild = wait_pids(pidfile)
+    assert os.getpgid(child) == child != os.getpgid(0)
+    # a pid that is NOT a group leader (it shares our group) is killed alone, never via killpg
+    import subprocess
+    same_group = subprocess.Popen([sys.executable, "-c", SLEEP])
+    procs.register("G", pid=same_group.pid)
+    assert procs.kill_task("G") == 2
+    p.wait(timeout=5)
+    same_group.wait(timeout=5)
+    wait_dead([child, grandchild], within=5.0)
+    assert alive(os.getpid())

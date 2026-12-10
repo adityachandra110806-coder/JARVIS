@@ -150,7 +150,13 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     computer.configure(kill_switch=rt.kill_switch)
     state = DaemonState()
     state.objection_log = objection_status(objections)   # shown in status / the app (decision 6)
+    # --- WP-05 halt watcher (AUD-1211-006): a thread that reads the kill switch every <= 1 s; on a
+    # halt it kills every registered process tree / container, marks RUNNING queue items
+    # INTERRUPTED and writes an audit row. Started by JarvisDaemon.run(), stopped by stop().
+    from jarvis_platform.daemon.procs import HaltWatcher
+    halt_watcher = HaltWatcher(rt, interval_s=1.0, queue=queue)
     return JarvisDaemon(
+        halt_watcher=halt_watcher,
         rt=rt, engine=engine, queue=queue, bus=bus, memory=memory, reflection=reflection,
         initiative=InitiativeEngine(bus=bus, memory=memory, queue=queue, world=world_feed.world),
         state=state, identity=Identity(memory), scheduler=scheduler,
