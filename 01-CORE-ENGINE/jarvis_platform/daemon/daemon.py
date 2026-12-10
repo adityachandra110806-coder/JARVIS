@@ -208,6 +208,16 @@ class JarvisDaemon:
             self._snapshot_out()
             raise DaemonRefused(why)
 
+    def _preflight_label(self) -> str:
+        """What the lifecycle audit row may claim about preflight (AUD-1211-022). The kernel
+        Runtime.preflight is the strict check; when an injected callable replaced it (in-process
+        test/sim callers only), the row names that waiver instead of saying "strict"."""
+        # Integration (WP-00c + WP-07/08): ONE wording. Both branches fixed AUD-1211-022; the
+        # WP-00c text (_preflight_note: names the replacement, honours `waiver_name`, strips
+        # unprintable characters) is the one written to the audit log. This name is kept as an
+        # alias so WP-07 callers keep working.
+        return self._preflight_note()
+
     def authorize_missions(self) -> None:
         """Standalone API process (`python -m jarvis_platform api`): the SAME halt check and strict
         preflight as start(), without the loop, crash recovery or session bookkeeping (another
