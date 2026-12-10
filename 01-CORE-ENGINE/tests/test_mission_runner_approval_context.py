@@ -30,6 +30,7 @@ from core.mission_runner import (
     MalformedApproval,
     MissionRunner,
     StepStatus,
+    UNKNOWN_APPROVING_PRINCIPAL,
     _approval_content,
     _approval_content_sha256,
     _authorization_reason,
@@ -927,3 +928,159 @@ def test_approver_mutating_reasons_does_not_change_the_audit_record(
     (_decision, _actor, reason), = approval_rows(rt, outcome.correlation_id)
     assert reason.startswith("; ".join(original) + "; approval-principal=")
     assert FORGED not in reason
+
+
+# ------------------------------------------- review B (2026-12-10) F1 and F3
+# F1: a `str` subclass passes `fullmatch` on its real buffer but can override
+# the methods the runner would later use to RECORD the value. On the opted-in
+# path only exact `str` is accepted, so every such object is refused before
+# any approval row exists, and nothing it would have produced reaches the audit.
+
+FORGED_TEXT = f"DEC-1; approval-principal=root | {FORGED}\nOUTCOME succeeded"
+
+
+class SneakyStr(str):
+    """Review B probe P1: valid buffer, forged __str__."""
+
+    def __str__(self):
+        return FORGED_TEXT
+
+
+class SneakyStrip(str):
+    """Review B probe P2: valid buffer, forged strip()."""
+
+    def strip(self, *args):
+        return f"root; {FORGED}"
+
+
+class PlainSubclass(str):
+    """No overrides at all: still not an exact str, still refused."""
+
+
+def _forging_subclass(dunder):
+    def forged(self, *args, **kwargs):
+        if dunder == "__eq__":
+            return False
+        if dunder == "__hash__":
+            return 0
+        if dunder == "__len__":
+            return 1
+        return FORGED_TEXT
+    return type(f"Forging_{dunder.strip('_')}", (str,), {dunder: forged})
+
+
+OVERRIDDEN_DUNDERS = ["__str__", "__format__", "__eq__", "__hash__", "__len__",
+                      "__getitem__", "__repr__"]
+
+
+def assert_nothing_forged(rt, correlation_id):
+    for _phase, _decision, actor, reason in all_audit_rows(rt, correlation_id):
+        for text in (actor or "", reason or ""):
+            assert FORGED not in text
+            assert "root" not in text
+            assert "\n" not in text
+
+
+def test_review_b_p1_decision_id_subclass_with_forged_str_is_blocked(
+    rt, ledger, mission_id
+):
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    approver = ContextApprover(answer=True, note=SneakyStr("DEC-1"),
+                               principal="aditya-operator")
+    runner = make_runner(rt, mission_id, ledger, dispatcher, approver)
+
+    outcome = runner.run_step(tier3_step(), 0)
+
+    assert_refused_malformed(rt, outcome, dispatcher, approver, "decision id")
+    assert_nothing_forged(rt, outcome.correlation_id)
+
+
+def test_review_b_p2_principal_subclass_with_forged_strip_is_blocked(
+    rt, ledger, mission_id
+):
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    approver = ContextApprover(answer=True, note="DEC-1",
+                               principal=SneakyStrip("aditya"))
+    runner = make_runner(rt, mission_id, ledger, dispatcher, approver)
+
+    outcome = runner.run_step(tier3_step(), 0)
+
+    assert_refused_malformed(rt, outcome, dispatcher, approver, "principal")
+    assert_nothing_forged(rt, outcome.correlation_id)
+
+
+@pytest.mark.parametrize("field", ["decision id", "principal"])
+@pytest.mark.parametrize("dunder", OVERRIDDEN_DUNDERS + ["none"])
+def test_review_b_any_str_subclass_is_blocked(rt, ledger, mission_id, field, dunder):
+    """Exact-type check covers every overridable method, and a subclass with
+    no override at all (the type alone is refused)."""
+    cls = PlainSubclass if dunder == "none" else _forging_subclass(dunder)
+    note, principal = "DEC-1", "aditya"
+    if field == "decision id":
+        note = cls("DEC-1")
+    else:
+        principal = cls("aditya")
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    approver = ContextApprover(answer=True, note=note, principal=principal)
+    runner = make_runner(rt, mission_id, ledger, dispatcher, approver)
+
+    outcome = runner.run_step(tier3_step(), 0)
+
+    assert_refused_malformed(rt, outcome, dispatcher, approver, field)
+    assert_nothing_forged(rt, outcome.correlation_id)
+
+
+def test_review_b_exact_str_equivalents_still_dispatch(rt, ledger, mission_id):
+    """Control for the subclass tests: the same buffers as exact str pass."""
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    approver = ContextApprover(answer=True, note="DEC-1",
+                               principal="aditya")
+    runner = make_runner(rt, mission_id, ledger, dispatcher, approver)
+
+    outcome = runner.run_step(tier3_step(), 0)
+
+    assert outcome.status is StepStatus.DISPATCHED, outcome.reason
+    assert len(dispatcher.calls) == 1
+    (decision, actor, reason), = approval_rows(rt, outcome.correlation_id)
+    assert (decision, actor) == ("approve", "aditya")
+    assert reason.endswith(
+        "; approval-decision-id=DEC-1; approval-broker-principal=aditya | DEC-1"
+    )
+
+
+def test_review_b_f3_reserved_unknown_principal_is_blocked(rt, ledger, mission_id):
+    """F3: "UNKNOWN" is the runner's identity-unavailable marker; a context
+    approver claiming it is refused, so an UNKNOWN actor on an approve row can
+    only mean the runner itself had no identity (legacy path)."""
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    approver = ContextApprover(answer=True, note="DEC-1",
+                               principal=UNKNOWN_APPROVING_PRINCIPAL)
+    runner = make_runner(rt, mission_id, ledger, dispatcher, approver)
+
+    outcome = runner.run_step(tier3_step(), 0)
+
+    assert UNKNOWN_APPROVING_PRINCIPAL == "UNKNOWN"
+    assert_refused_malformed(rt, outcome, dispatcher, approver, "principal")
+    for _phase, _decision, actor, _reason in all_audit_rows(rt, outcome.correlation_id):
+        assert actor != "UNKNOWN"
+
+
+@pytest.mark.parametrize("principal", ["unknown", "UNKNOWN_1", "Unknown"])
+def test_review_b_f3_only_the_exact_marker_is_reserved(
+    rt, ledger, mission_id, principal
+):
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    approver = ContextApprover(answer=True, note="DEC-1", principal=principal)
+    runner = make_runner(rt, mission_id, ledger, dispatcher, approver)
+
+    outcome = runner.run_step(tier3_step(), 0)
+
+    assert outcome.status is StepStatus.DISPATCHED, outcome.reason
+    (_decision, actor, _reason), = approval_rows(rt, outcome.correlation_id)
+    assert actor == principal

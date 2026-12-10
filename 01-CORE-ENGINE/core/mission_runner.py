@@ -385,7 +385,9 @@ UNKNOWN_APPROVING_PRINCIPAL = "UNKNOWN"
 
 # F-102 S2, owner Decision 16 (2026-12-10): an approval from a context
 # approver (`accepts_context is True`) must carry a decision id and a principal
-# that match these patterns EXACTLY (no stripping), or the reply is malformed:
+# that are exact `str` objects (not subclasses) matching these patterns EXACTLY
+# (no stripping), the principal not being the reserved "UNKNOWN" marker, or
+# the reply is malformed:
 # BLOCKED, zero dispatch, no approval row. Only values that passed these checks
 # are ever written into the approval audit reason, so a reply cannot forge
 # `;`-separated provenance keys, ` | ` separators or line breaks there.
@@ -1884,26 +1886,39 @@ class MissionRunner:
             # without a valid decision id, or without a valid principal, is
             # refused (fail closed -> BLOCKED). The message is constant text:
             # the rejected values are never echoed into the audit trail.
-            if not isinstance(note, str) or _DECISION_ID_RE.fullmatch(note) is None:
+            # Review B F1: EXACT `str` only (`type(x) is str`), never
+            # `isinstance`. A str subclass passes `fullmatch` on its real
+            # buffer but can override __str__, strip, __format__, __eq__ ...
+            # so the text later recorded would not be the text validated.
+            if type(note) is not str or _DECISION_ID_RE.fullmatch(note) is None:
                 raise MalformedApproval(
                     "context approver approved without a valid decision id "
                     "(required: 1-64 characters from A-Z a-z 0-9 _ -); "
                     "an approval that cannot be reconciled is not consent"
                 )
+            # Review B F3: "UNKNOWN" is the runner's identity-unavailable
+            # marker; a context approver may not claim it as a principal.
             if (
-                not isinstance(principal_raw, str)
+                type(principal_raw) is not str
                 or _BROKER_PRINCIPAL_RE.fullmatch(principal_raw) is None
+                or principal_raw == UNKNOWN_APPROVING_PRINCIPAL
             ):
                 raise MalformedApproval(
                     "context approver approved without a valid principal "
-                    "(required: 1-64 characters from A-Z a-z 0-9 _ . @ -)"
+                    "(required: 1-64 characters from A-Z a-z 0-9 _ . @ -, "
+                    "and not the reserved identity-unavailable marker)"
                 )
-        approving_principal = (
-            principal_raw.strip()
-            if isinstance(principal_raw, str) and principal_raw.strip()
-            else UNKNOWN_APPROVING_PRINCIPAL
-        )
-        approved, note = approved_raw is True, str(note)
+            # Record exactly the validated exact-str objects: no str(), no
+            # .strip() (the patterns admit no whitespace, so nothing to strip).
+            approving_principal = principal_raw
+        else:
+            approving_principal = (
+                principal_raw.strip()
+                if isinstance(principal_raw, str) and principal_raw.strip()
+                else UNKNOWN_APPROVING_PRINCIPAL
+            )
+            note = str(note)
+        approved = approved_raw is True
         approval_binding = _approval_binding_from_content(
             approval_content, approving_principal
         )
