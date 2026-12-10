@@ -57,7 +57,23 @@
   }
   // last-writer-wins on (ts, device), the same rule as SyncStore.apply
   function newer(a, b) { return !b || a.ts > b.ts || (a.ts === b.ts && a.device > b.device); }
-  const api = { canon, signedText, hmacHex, makeChange, verifyChange, newer };
+  // REVIEW-P4-1210 #7: what stays in the outbox after a 200 push. `sent` is the batch that was
+  // posted, `results` the desktop's per-change answers, `current` the outbox as it is now (it may
+  // have grown while the push was in flight). Only changes the desktop answered "applied" or
+  // "stale" (an older write it already superseded) leave the outbox; "rejected", "denied", any
+  // unknown answer, or a results list of the wrong shape keep the change for another try or for
+  // the user to see. Changes queued during the push are kept as well.
+  function remainingOutbox(sent, results, current) {
+    const done = new Set();
+    if (Array.isArray(results) && results.length === sent.length) {
+      sent.forEach((c, i) => { if (results[i] === "applied" || results[i] === "stale") done.add(c.sig); });
+    }
+    const sentSigs = new Set(sent.map((c) => c.sig));
+    const kept = sent.filter((c) => !done.has(c.sig));
+    const later = (current || []).filter((c) => !sentSigs.has(c.sig));
+    return kept.concat(later);
+  }
+  const api = { canon, signedText, hmacHex, makeChange, verifyChange, newer, remainingOutbox };
   if (typeof module === "object" && module.exports) module.exports = api;
   root.JarvisSync = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

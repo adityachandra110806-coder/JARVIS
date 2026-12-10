@@ -384,6 +384,34 @@ def test_phone_sync_js_signs_and_verifies_like_sync_py(tmp_path):
     assert all(sync.verify(KEY, c) for c in store.changes_since(0))
 
 
+@needs_node
+def test_phone_outbox_keeps_changes_the_desktop_did_not_apply(tmp_path):
+    # REVIEW-P4-1210 #7: after a 200 push only "applied"/"stale" changes leave the outbox
+    harness = tmp_path / "o.js"
+    harness.write_text(
+        "const S = require(process.argv[2]);\n"
+        "const c = (s) => ({sig: s});\n"
+        "const sent = [c('a'), c('b'), c('c'), c('d'), c('e')];\n"
+        "const res = ['applied', 'rejected', 'stale', 'denied', 'weird'];\n"
+        "const out = {\n"
+        "  mixed: S.remainingOutbox(sent, res, sent.concat([c('late')])).map((x) => x.sig),\n"
+        "  allok: S.remainingOutbox(sent.slice(0, 1), ['applied'], sent.slice(0, 1)).map((x) => x.sig),\n"
+        "  badshape: S.remainingOutbox(sent.slice(0, 2), ['applied'], sent.slice(0, 2)).map((x) => x.sig),\n"
+        "  noresults: S.remainingOutbox(sent.slice(0, 1), undefined, []).map((x) => x.sig),\n"
+        "};\n"
+        "console.log(JSON.stringify(out));\n", encoding="utf-8")
+    r = subprocess.run([NODE, str(harness), os.path.join(PHONE, "sync.js")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    assert out["mixed"] == ["b", "d", "e", "late"]
+    assert out["allok"] == []
+    assert out["badshape"] == ["a", "b"]          # results of the wrong length: keep everything
+    assert out["noresults"] == ["a"]
+    app = open(os.path.join(PHONE, "app.js"), encoding="utf-8").read()
+    assert 'keep("jarvis_sync_outbox", [])' not in app and "remainingOutbox" in app
+
+
 def test_phone_page_has_the_sync_panel():
     html = open(os.path.join(PHONE, "index.html"), encoding="utf-8").read()
     app = open(os.path.join(PHONE, "app.js"), encoding="utf-8").read()

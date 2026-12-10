@@ -3,6 +3,7 @@
 All input tests use a FAKE user32/gdi32 layer: no real click or key press is ever sent.
 The one real test (screenshot) only reads the screen and is skipped without an interactive desktop.
 """
+import os
 import struct
 import sys
 import zlib
@@ -148,6 +149,19 @@ def test_bad_text_refused(wired, text):
     assert wired.u.log == []
 
 
+# REVIEW-P4-1210 #6: format (Cf), unassigned (Cn) and private-use (Co) characters are refused
+@pytest.mark.parametrize("text", ["pay\u202eusd", "a\u200bb", "a\u2060b", "a\ufeffb", "a\u061cb",
+                                  "a\u0378b", "a\ue000b", "a\U000f0000b"])
+def test_format_unassigned_private_use_text_refused(wired, text):
+    out = C._type({"text": text})
+    assert out["ok"] is False, out
+    assert wired.u.log == []
+
+
+def test_zwj_emoji_sequence_still_allowed(wired):
+    assert C._type({"text": "\U0001F468\u200d\U0001F4BB"})["ok"] is True
+
+
 def test_bad_button_refused(wired):
     assert C._click({"x": 1, "y": 1, "button": "x1"})["ok"] is False
     assert C._click({"x": 1, "y": 1, "double": "yes"})["ok"] is False
@@ -264,20 +278,31 @@ def _desktop_available() -> bool:
         return False
 
 
+# REVIEW-P4-1210 #4: this captures the REAL screen, so it is `live` (out of the default hermetic
+# run: screen contents must not go to disk on every suite run) and it deletes the PNG in `finally`
+# whatever the assertions say. Run it explicitly with `-m live`.
+@pytest.mark.live
 @pytest.mark.skipif(not _desktop_available(), reason="no interactive Windows desktop available")
 def test_REAL_screenshot_writes_valid_png(tmp_path):
     from core.safety import KillSwitch
     import ctypes
     ks = KillSwitch(db_path=str(tmp_path / "safety.db"), halt_file=str(tmp_path / "HALT"))
     C.configure(backend=None, kill_switch=ks)
+    out = {}
     try:
-        out = C._screenshot({"path": "shots/real.png"})
+        try:
+            out = C._screenshot({"path": "shots/real.png"})
+        finally:
+            C.configure(None, None)
+        assert out["ok"], out
+        u = ctypes.WinDLL("user32")
+        w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+        with open(out["path"], "rb") as f:
+            data = f.read()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR"
+        assert struct.unpack(">II", data[16:24]) == (w, h) == (out["width"], out["height"])
     finally:
-        C.configure(None, None)
-    assert out["ok"], out
-    u = ctypes.WinDLL("user32")
-    w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
-    with open(out["path"], "rb") as f:
-        data = f.read()
-    assert data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR"
-    assert struct.unpack(">II", data[16:24]) == (w, h) == (out["width"], out["height"])
+        p = out.get("path") if isinstance(out, dict) else None
+        if p and os.path.exists(p):
+            os.remove(p)
+        assert not (p and os.path.exists(p)), "real screenshot left on disk"

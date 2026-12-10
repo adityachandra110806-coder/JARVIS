@@ -46,6 +46,8 @@ class Limits:
     memory_bytes: int = 512 * 1024 * 1024     # per process (Windows job / POSIX RLIMIT_AS)
     cpu_seconds: Optional[int] = 20           # per process user CPU (None = no CPU limit)
     max_processes: int = 8                    # Windows: active processes in the job; POSIX: RLIMIT_NPROC
+    #   (dataclass default only; production tools use _common.default_limits(), MAX_PROCS = 32,
+    #   and every result dict reports the value actually applied)
     file_size: int = 8 * 1024 * 1024          # POSIX RLIMIT_FSIZE only
     open_files: int = 64                      # POSIX RLIMIT_NOFILE only
 

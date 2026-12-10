@@ -45,6 +45,7 @@ from jarvis_platform.tools.batch2._common import fail, ok, safe, tool
 SCOPE = "desktop.control"
 WINDOWS_ONLY = "computer control is Windows-only for now"
 MAX_TEXT = 2000          # characters per computer.type step
+_ZWJ = "\u200d"          # the only format (Cf) character computer.type accepts (emoji sequences)
 CHUNK = 32               # characters sent per SendInput call; kill switch re-checked between chunks
 BUTTONS = ("left", "right", "middle")
 
@@ -314,6 +315,13 @@ def check_text(text: Any) -> str:
         if cat in ("Cc", "Cs"):
             raise ValueError(f"control character U+{ord(ch):04X} at index {i}: refused "
                              "(only tab and newline are allowed)")
+        # REVIEW-P4-1210 #6: format characters (bidi overrides such as U+202E, zero-width
+        # U+200B/U+2060, ...) make typed text look different from what it is; unassigned and
+        # private-use code points have no defined meaning. Only ZERO WIDTH JOINER (emoji
+        # sequences) is kept.
+        if (cat == "Cf" and ch != _ZWJ) or cat in ("Cn", "Co"):
+            raise ValueError(f"format/unassigned/private-use character U+{ord(ch):04X} "
+                             f"(category {cat}) at index {i}: refused")
     return text
 
 

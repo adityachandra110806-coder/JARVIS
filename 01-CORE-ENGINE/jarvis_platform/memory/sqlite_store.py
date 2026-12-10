@@ -10,6 +10,17 @@ of the embedder that produced it (`embedder` column). When the store opens, rows
 another embedder -- including legacy rows from before the column existed, which were always
 HashEmbedder(64) vectors -- are re-embedded from their stored `value` (startup migration), and
 the document-frequency table is rebuilt. `last_migration` reports how many rows were re-embedded.
+
+ROLLBACK HAZARD (REVIEW-P4-1210 #5): the migration adds an 11th column (`embedder`). Pre-P4 code
+writes with `INSERT OR REPLACE INTO memory VALUES (?,?,?,?,?,?,?,?,?,?)` (10 values, no column
+list), so after this store has opened a database once, rolling back to pre-P4 code makes every
+memory write fail ("table memory has 11 columns but 10 values were supplied"). No data is lost.
+To roll back: stop the daemon, back up the database, then run
+`ALTER TABLE memory DROP COLUMN embedder;` (SQLite >= 3.35) and optionally
+`DROP TABLE memory_df; DROP TABLE memory_meta;` before starting the old code. This does NOT
+restore the HashEmbedder(64) vectors: re-embedded rows keep the P4 embedder's `embedding` format,
+and how pre-P4 search treats that was not verified. The clean rollback is to restore a database
+backup taken before the first P4 start.
 """
 from __future__ import annotations
 

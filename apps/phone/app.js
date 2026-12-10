@@ -91,8 +91,13 @@ async function syncPush() {
   const out = load("jarvis_sync_outbox", []);
   if (!out.length) return syncShow("nothing to push");
   const r = await api("/api/sync/changes", { method: "POST", body: JSON.stringify({ changes: out }) });
-  keep("jarvis_sync_outbox", []);
-  syncShow("pushed " + out.length + ": " + r.applied + " applied (" + r.results.join(", ") + ")");
+  // keep every change the desktop did not take ("rejected"/"denied"/unknown), plus anything
+  // queued while the push was in flight (REVIEW-P4-1210 #7)
+  const left = S.remainingOutbox(out, r.results, load("jarvis_sync_outbox", []));
+  keep("jarvis_sync_outbox", left);
+  const res = Array.isArray(r.results) ? r.results.join(", ") : "no per-change results";
+  syncShow("pushed " + out.length + ": " + r.applied + " applied (" + res + ")" +
+    (left.length ? "; " + left.length + " change(s) still in the outbox" : ""));
 }
 async function syncPut(deleted) {
   const dev = syncReady(), k = $("sk").value.trim();
