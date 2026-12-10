@@ -98,6 +98,25 @@ def parse_plan_json(text: str) -> dict:
     return obj
 
 
+def usage_counts(usage: Any, input_keys=("input_tokens", "cache_creation_input_tokens",
+                                         "cache_read_input_tokens"),
+                 output_keys=("output_tokens",)) -> Optional[Dict[str, int]]:
+    """Token counts as the provider's API reported them (WP-06 usage capture), or None when the
+    response carries none. `usage` is an SDK object or a dict. Cache tokens count as input tokens."""
+    if usage is None:
+        return None
+
+    def get(k):
+        v = usage.get(k) if isinstance(usage, dict) else getattr(usage, k, None)
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+    tin = [get(k) for k in input_keys]
+    tout = [get(k) for k in output_keys]
+    if tin[0] is None and tout[0] is None:
+        return None
+    return {"input_tokens": sum(v or 0 for v in tin), "output_tokens": sum(v or 0 for v in tout)}
+
+
 class FakeProvider(PlannerProvider):
     """Deterministic: one step per allowed tool (first N), in sorted order."""
     name = "fake"
@@ -123,6 +142,7 @@ class ClaudeProvider(PlannerProvider):
         self.model = model or os.environ.get("JARVIS_CLAUDE_MODEL", "claude-sonnet-5-5")
         self._client = client
         self.max_tokens = max_tokens
+        self.last_usage: Optional[Dict[str, int]] = None   # token counts of the last call (WP-06)
 
     def _get_client(self):
         if self._client is None:
@@ -151,6 +171,7 @@ class ClaudeProvider(PlannerProvider):
                 messages=[{"role": "user", "content": user}])
         except Exception as exc:  # never include request headers/keys
             raise ProviderUnavailable(f"claude call failed: {type(exc).__name__}") from None
+        self.last_usage = usage_counts(getattr(resp, "usage", None))
         return "".join(getattr(b, "text", "") for b in resp.content)
 
     def plan(self, goal, context=None):
@@ -166,6 +187,7 @@ class OllamaProvider(PlannerProvider):
         self.model = model or os.environ.get("JARVIS_OLLAMA_MODEL", "llama3.1")
         self.url = (url or os.environ.get("JARVIS_OLLAMA_URL") or "http://127.0.0.1:11434").rstrip("/")
         self.timeout = timeout
+        self.last_usage: Optional[Dict[str, int]] = None   # token counts of the last call (WP-06)
 
     def plan(self, goal, context=None):
         system = build_system_prompt(allowed_tools(context), (context or {}).get("lessons_block", ""),
@@ -184,4 +206,7 @@ class OllamaProvider(PlannerProvider):
                 data = json.loads(r.read().decode())
         except Exception as exc:
             raise ProviderUnavailable(f"ollama call failed: {type(exc).__name__}") from None
+        # Ollama reports prompt_eval_count / eval_count when it has them (absent -> no usage row).
+        self.last_usage = usage_counts(data if isinstance(data, dict) else None,
+                                       ("prompt_eval_count",), ("eval_count",))
         return (data.get("message") or {}).get("content", "")

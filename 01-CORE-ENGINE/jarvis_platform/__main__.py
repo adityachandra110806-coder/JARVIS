@@ -137,6 +137,12 @@ def build_daemon(dispatcher: Optional[Callable] = None):
                            runner_factory=lambda mid: MissionRunner(rt, mid, disp, ledger=IdempotencyLedger(ledger_path(rt))),
                            store=MissionStore(os.path.join(data, "platform_missions.db")), bus=bus,
                            reflection=reflection, objections=objections)
+    # --- WP-06 wiring block: durable BudgetGuard (data/platform_budget.db), engine budget hook,
+    # metered planner provider (usage + estimated cost per model call), wall-clock watchdog thread.
+    # App-level control: "best-effort, not a boundary".
+    from jarvis_platform.budget.hook import attach_budget
+    attach_budget(engine, rt, data)
+    # --- end WP-06
     from jarvis_platform.tools.batch2 import scheduling
     scheduler = scheduling.Scheduler(os.path.join(data, "platform_schedule.db"), bus=bus)
     scheduling.configure(scheduler)

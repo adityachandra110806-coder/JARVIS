@@ -248,8 +248,21 @@ class MissionEngine:
         if rec and rec.state not in TERMINAL and rec.state is not MissionState.RUNNING:
             self._move(mid, MissionState.CANCELLED, reason="cancelled by operator")
 
+    # --- WP-06 budget hook (jarvis_platform.budget.hook.MissionBudgetHook, set by build_daemon; None =
+    # no budget supervision, e.g. unit tests). The hook owns every budget decision; the engine only calls it.
+    budget: Any = None
+
+    def _budget_check(self, mid: str, kind: str) -> None:
+        if self.budget is not None:
+            self.budget.check(mid, kind)   # raises BudgetExceeded -> the hook ends the mission
+
     def run(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
         """Plan if needed, then execute to a terminal state. Gate refusals are final."""
+        if self.budget is None:
+            return self._run(mid, context)
+        return self.budget.run(self, mid, context, self._run)
+
+    def _run(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
         rec = self.store.get(mid)
         if rec is None:
             raise MissionError(f"unknown mission {mid}")
@@ -269,6 +282,7 @@ class MissionEngine:
             if index is None or index >= len(steps):
                 return self._finish(mid, MissionState.DONE, "all steps completed")
             step = steps[index]
+            self._budget_check(mid, "step")   # WP-06: step boundary
             try:  # kill switch before EVERY step (run_step re-checks it too)
                 self.rt.kill_switch.assert_running(f"mission {mid} step {index}")
                 outcome = runner.run_step(step, index)
@@ -310,6 +324,7 @@ class MissionEngine:
                 return self._finish(mid, MissionState.FAILED,
                                     f"step {index} refused (not retried): {refusal}"[:500])
             if outcome.status is StepStatus.FAILED and retries < self.max_retries:
+                self._budget_check(mid, "retry")   # WP-06: re-plan boundary
                 retries += 1
                 revision += 1
                 self._move(mid, MissionState.REVISING, retries=retries, reason=outcome.reason)
