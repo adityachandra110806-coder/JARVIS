@@ -1,7 +1,9 @@
 """P4 voice-phone (AUDIT-P4-CAPABILITIES-2 issues 9 and 10):
 
   * build_daemon configures voice.turn and self_improve.* (no more "not configured");
-  * voice.turn without the faster-whisper / pyttsx3 backends returns ok False
+  * owner Decision 15: the voice.turn TOOL (any mission step) is always refused, zero missions;
+    turns run only via the microphone loop's entry voice.mic_turn();
+  * a mic turn without the faster-whisper / pyttsx3 backends returns ok False
     "voice unavailable: <missing backend>" and never runs the responder;
   * with backends, a turn's reply is the real ExecutiveAgent's reply (no canned string);
   * self_improve.apply stays tier 3: MissionRunner asks the approver, a refusal denies it;
@@ -82,7 +84,7 @@ class FakeTTS(voice.TTS):
 # ------------------------------------------------------------ issue 10: wiring
 def test_before_wiring_the_tools_say_not_configured(env):
     """The failing-before baseline, kept explicit: an unconfigured module still says so."""
-    assert voice._turn({"text": "hi"})["error"] == "voice loop not configured"
+    assert voice.mic_turn(text="hi")["error"] == "voice loop not configured"
     assert self_improve._propose({})["error"] == "RuntimeError: self-improver not configured"
 
 
@@ -93,7 +95,7 @@ def test_build_daemon_configures_voice_and_self_improve(env, monkeypatch):
     assert self_improve._SI.engine is d.reflection          # the daemon's own ReflectionEngine
     disp = M.production_dispatcher()
     r = disp({"action": "voice.turn", "risk_tier": 1, "args": {"text": "hello"}})
-    assert "not configured" not in r.get("error", "")
+    assert r == {"ok": False, "error": voice.VOICE_TURN_REFUSED}     # Decision 15: tool refuses
     r = disp({"action": "self_improve.propose", "risk_tier": 0, "args": {}})
     assert r == {"ok": True, "proposal": None}               # configured; nothing learned yet
 
@@ -101,7 +103,7 @@ def test_build_daemon_configures_voice_and_self_improve(env, monkeypatch):
 def test_voice_turn_without_backends_is_honestly_unavailable(env, monkeypatch):
     _no_backends(monkeypatch)
     d = M.build_daemon()
-    r = M.production_dispatcher()({"action": "voice.turn", "risk_tier": 1, "args": {"text": "hello"}})
+    r = voice.mic_turn(text="hello")
     assert r["ok"] is False
     assert r["error"].startswith("voice unavailable: ")
     assert "pyttsx3" in r["error"] and "faster-whisper" in r["error"]
@@ -113,7 +115,7 @@ def test_voice_turn_on_this_machine_reports_real_missing_backend(env):
     if voice._importable("pyttsx3"):
         pytest.skip("pyttsx3 is installed here; the unavailable path cannot be shown for real")
     M.build_daemon()
-    r = voice._turn({"text": "hello"})
+    r = voice.mic_turn(text="hello")
     assert r["ok"] is False and r["error"].startswith("voice unavailable: ")
     assert "pyttsx3 (text-to-speech) not installed" in r["error"]
 
@@ -133,7 +135,7 @@ def test_voice_turn_reply_comes_from_the_real_executive(env, monkeypatch):
     assert isinstance(voice._LOOP.stt, voice.FasterWhisperSTT)
     tts = FakeTTS()
     voice._LOOP.tts = tts                                      # SIMULATED speaker (no audio here)
-    r = voice._turn({"text": "hello there"})
+    r = voice.mic_turn(text="hello there")                    # the microphone loop's own entry
     assert r["ok"] is True and seen == ["hello there"]
     persona = st["voice_executive"].persona["name"]
     assert r["reply"].startswith(persona) and tts.said == [r["reply"]]
@@ -145,13 +147,56 @@ def test_nested_voice_turn_is_refused(env):
     inner = {}
 
     def responder(text):
-        inner["r"] = voice._turn({"text": "again"})
+        inner["r"] = voice.mic_turn(text="again")
         return "outer reply"
     voice.configure(voice.VoiceLoop(responder, tts=FakeTTS()))
-    r = voice._turn({"text": "start"})
+    r = voice.mic_turn(text="start")
     assert r["ok"] is True and r["reply"] == "outer reply"
     assert inner["r"]["ok"] is False and "nested" in inner["r"]["error"]
-    assert voice._turn({"text": "later"})["ok"] is True       # the guard is released
+    assert voice.mic_turn(text="later")["ok"] is True       # the guard is released
+
+
+# ------------------------- owner Decision 15 (REVIEW-P4-1210 #3, option c): voice.turn from steps
+def test_plan_step_voice_turn_is_refused_and_creates_no_mission(env, monkeypatch):
+    """A planner-generated step reaching voice.turn through MissionRunner is refused fail-closed:
+    the step does not succeed, the responder (the real ExecutiveAgent) never runs, zero missions."""
+    from jarvis_platform.batch2_wiring import configure_voice_and_self_improve
+    from jarvis_platform.executive import ExecutiveAgent
+    from jarvis_platform.tools.outcome import CheckedDispatcher
+    d = M.build_daemon()
+    d.rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    seen = []
+    real = ExecutiveAgent.handle
+    monkeypatch.setattr(ExecutiveAgent, "handle", lambda self, m: seen.append(m) or real(self, m))
+    configure_voice_and_self_improve(engine=d.engine, memory=d.memory, reflection=d.reflection,
+                                     importable=lambda name: True)    # voice fully ON
+    voice._LOOP.tts = FakeTTS()                                       # SIMULATED speaker
+    before = len(d.engine.store.list())
+    step = {"step_id": "v1", "action": "voice.turn", "risk_tier": 1,
+            "description": "planner asks for a voice turn",
+            "args": {"text": "deploy everything to production"}}
+    out = MissionRunner(d.rt, new_id(EntityType.MISSION), CheckedDispatcher(M.production_dispatcher()),
+                        ledger=IdempotencyLedger(ledger_path(d.rt))).run_step(step, 0)
+    assert out.status.value in ("failed", "denied"), out             # never a success
+    r = M.production_dispatcher()(step)
+    assert r == {"ok": False, "error": voice.VOICE_TURN_REFUSED}
+    assert seen == []                                   # the Executive never ran
+    assert len(d.engine.store.list()) == before == 0    # zero missions created
+    assert voice._LOOP.tts.said == []                   # nothing spoken
+
+
+def test_mic_loop_path_still_works_with_a_fake_loop(env):
+    """The microphone loop's own entry (not a tool spec) still runs turns: text and audio."""
+    class FakeSTT(voice.STT):
+        def transcribe(self, audio, sample_rate=16000):
+            return audio.decode()
+    tts = FakeTTS()
+    voice.configure(voice.VoiceLoop(lambda t: f"re:{t}", stt=FakeSTT(), tts=tts))
+    assert voice.mic_turn(text="hello")["reply"] == "re:hello"
+    r = voice.mic_turn(audio=b"what time is it")
+    assert r["ok"] is True and r["heard"] == "what time is it" and r["reply"] == "re:what time is it"
+    assert tts.said == ["re:hello", "re:what time is it"]
+    assert voice._turn({"text": "hello"}) == {"ok": False, "error": voice.VOICE_TURN_REFUSED}
 
 
 # --------------------------------------------- self_improve.apply stays tier 3

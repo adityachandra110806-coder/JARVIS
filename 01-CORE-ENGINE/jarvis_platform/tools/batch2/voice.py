@@ -176,23 +176,47 @@ def _say(p: dict) -> dict:
     return ok(finished=tts.speak(str(p.get("text", ""))))
 
 
+VOICE_TURN_REFUSED = ("voice.turn refused: a mission step cannot start a voice turn; voice turns run "
+                      "only from the microphone loop (owner Decision 15, 2026-12-10)")
+
+
 @safe
 def _turn(p: dict) -> dict:
+    """The `voice.turn` TOOL. Tool specs run only when MissionRunner dispatches a mission step,
+    i.e. a planner-generated step: owner Decision 15 (REVIEW-P4-1210 #3, option c) is that such a
+    step must never start a conversation turn (a turn's responder can create and run a new
+    mission). So the tool ALWAYS refuses, before touching the loop or the responder (fail closed:
+    no ExecutiveAgent mission is created). The real microphone loop calls mic_turn() instead."""
+    return fail(VOICE_TURN_REFUSED)
+
+
+def mic_turn(text: Optional[str] = None, audio: Optional[bytes] = None,
+             sample_rate: int = 16000) -> dict:
+    """The voice loop's OWN entry (microphone / push-to-talk / VAD capture code calls this; it is
+    not a tool spec, so no plan step can reach it). Runs one turn on the configured loop: audio
+    goes through STT, text straight to the responder. Refused when unconfigured, unavailable or
+    nested inside another turn on the same thread."""
     loop = _LOOP
     if loop is None:
         return fail("voice loop not configured")
     if loop.unavailable:
         return fail(f"voice unavailable: {loop.unavailable}")
     if getattr(_IN_TURN, "active", False):
-        return fail("voice.turn refused: already inside a voice turn (nested turn)")
+        return fail("voice turn refused: already inside a voice turn (nested turn)")
     _IN_TURN.active = True
     try:
-        return ok(**loop.turn_text(str(p.get("text", ""))))
+        if audio is not None:
+            return ok(**loop.turn_audio(audio, sample_rate))
+        return ok(**loop.turn_text(str(text or "")))
+    except Exception as exc:  # same shape as a @safe tool result
+        return fail(f"{type(exc).__name__}: {exc}")
     finally:
         _IN_TURN.active = False
 
 
 TOOLS = [
     tool("voice.say", 1, ["voice"], _say, "Speak text through the TTS backend."),
-    tool("voice.turn", 1, ["voice"], _turn, "Run one conversation turn from transcribed text."),
+    tool("voice.turn", 1, ["voice"], _turn,
+         "REFUSED from mission steps (owner Decision 15); voice turns run only from the "
+         "microphone loop (voice.mic_turn)."),
 ]

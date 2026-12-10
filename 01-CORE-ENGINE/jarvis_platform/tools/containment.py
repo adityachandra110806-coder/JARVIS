@@ -1,5 +1,11 @@
 """Best-effort containment for model-written code. NOT A SECURITY SANDBOX.
 
+PLAIN STATEMENT (owner Decision 14, 2026-12-10): Python audit-hook containment is
+defence-in-depth, NOT a security boundary; code in the same process can bypass it. The Windows
+Job Object limits process count/memory only. A real boundary needs OS-level isolation (see
+OS-SANDBOX-DESIGN-1210.md in the 2026-12-10 audit folder: a recommendation, nothing is built).
+Nothing below enforces safety on its own; the tier-3 human approval gate is the real control.
+
 Used by code_run / code_fix_loop / app_test / app_test_bound / app_run and the approved
 (terminal_admin, tier 3) `python -m pytest`. Two layers, both best-effort:
 
@@ -14,12 +20,14 @@ Used by code_run / code_fix_loop / app_test / app_test_bound / app_run and the a
      setsid itself escapes the group kill (but spawning is refused by layer 2 for Python children).
    If the limits cannot be applied the run is REFUSED (ToolError) -- unless trusted wiring code
    passed containment=False (never read from a step).
-2. Python-level policy in the child (`_containment_boot.py`, see its docstring): network refused
-   (app_run: loopback listen only), reads outside the workspace refused, writes outside the
-   private per-run directory refused, process start and ctypes refused. Audit hooks are BYPASSABLE
-   by determined native code.
+2. Python-level policy in the child (`_containment_boot.py`, see its docstring): a deny-by-default
+   audit hook; network refused (app_run: loopback listen only), reads outside the workspace
+   refused, writes outside the private per-run directory refused, process start, ctypes, native
+   extension modules from writable locations and mmap refused. Audit hooks are BYPASSABLE by code
+   in the same process (hand-crafted bytecode, CPython bugs, native code): defence-in-depth only.
 
-Every result carries "containment": LABEL. Real isolation (WSL2/Docker) is a named resource gap.
+Every result carries "containment": LABEL. Real isolation (OS level: restricted token/AppContainer,
+WSL2/Docker or a VM) is a named resource gap, compared in OS-SANDBOX-DESIGN-1210.md.
 """
 from __future__ import annotations
 

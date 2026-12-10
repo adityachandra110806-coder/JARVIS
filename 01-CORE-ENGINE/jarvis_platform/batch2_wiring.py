@@ -7,8 +7,12 @@ dispatches a mission step (kernel gates, tiers unchanged: voice.turn tier 1, sel
 tier 0, self_improve.apply / revert tier 3 = human approval; production wires no approver, so
 apply/revert stay denied until F-102 lands).
 
-  * voice: the real faster-whisper / pyttsx3 backends when importable. When TTS is missing
-    (true on the build laptop) voice.turn returns ok False "voice unavailable: <missing backend>".
+  * voice: OWNER DECISION 15 (2026-12-10, REVIEW-P4-1210 #3 option c): the `voice.turn` TOOL is
+    always REFUSED (a planner-generated mission step must never start a conversation turn, whose
+    responder can create and run a new mission). Turns run only through the microphone loop's
+    own entry `voice.mic_turn()`, which is not a tool spec. The real faster-whisper / pyttsx3
+    backends are used when importable; when TTS is missing (true on the build laptop) mic_turn
+    returns ok False "voice unavailable: <missing backend>".
     The responder is a real ExecutiveAgent over the daemon's MissionEngine and memory: a turn's
     reply is the Executive's reply (an answer, or a mission run through the same gates), never a
     canned string. It is a separate ExecutiveAgent instance from the API's, so a voice turn that

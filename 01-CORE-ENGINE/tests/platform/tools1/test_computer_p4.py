@@ -158,6 +158,14 @@ def test_format_unassigned_private_use_text_refused(wired, text):
     assert wired.u.log == []
 
 
+# REVIEW-FIX-P4-a4763ac info items: line/paragraph separators and blank-rendering Hangul fillers
+@pytest.mark.parametrize("code", [0x2028, 0x2029, 0x3164, 0x115F, 0x1160, 0xFFA0])
+def test_separators_and_invisible_letters_refused(wired, code):
+    out = C._type({"text": "a" + chr(code) + "b"})
+    assert out["ok"] is False and "refused" in out["error"], out
+    assert wired.u.log == []
+
+
 def test_zwj_emoji_sequence_still_allowed(wired):
     assert C._type({"text": "\U0001F468\u200d\U0001F4BB"})["ok"] is True
 

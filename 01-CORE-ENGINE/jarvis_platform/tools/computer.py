@@ -45,6 +45,8 @@ from jarvis_platform.tools.batch2._common import fail, ok, safe, tool
 SCOPE = "desktop.control"
 WINDOWS_ONLY = "computer control is Windows-only for now"
 MAX_TEXT = 2000          # characters per computer.type step
+# Hangul choseong/jungseong fillers, Hangul filler, halfwidth Hangul filler: letters that render blank
+_INVISIBLE_LETTERS = frozenset(chr(c) for c in (0x115F, 0x1160, 0x3164, 0xFFA0))
 _ZWJ = "\u200d"          # the only format (Cf) character computer.type accepts (emoji sequences)
 CHUNK = 32               # characters sent per SendInput call; kill switch re-checked between chunks
 BUTTONS = ("left", "right", "middle")
@@ -322,6 +324,11 @@ def check_text(text: Any) -> str:
         if (cat == "Cf" and ch != _ZWJ) or cat in ("Cn", "Co"):
             raise ValueError(f"format/unassigned/private-use character U+{ord(ch):04X} "
                              f"(category {cat}) at index {i}: refused")
+        # REVIEW-FIX-P4-a4763ac info: line/paragraph separators (Zl/Zp, U+2028/U+2029) act as
+        # line breaks in some targets, and the Hangul filler letters (category Lo) render blank.
+        if cat in ("Zl", "Zp") or ch in _INVISIBLE_LETTERS:
+            raise ValueError(f"separator/invisible character U+{ord(ch):04X} (category {cat}) "
+                             f"at index {i}: refused")
     return text
 
 
