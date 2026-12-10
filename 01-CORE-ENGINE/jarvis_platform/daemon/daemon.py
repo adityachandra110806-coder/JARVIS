@@ -13,6 +13,7 @@ from core.safety import SystemHalted
 from jarvis_platform.bus.envelope import Envelope
 from .identity import Identity
 from .initiative import InitiativeEngine
+from .intake import task_context
 from .queue import MissionQueue, QState
 from .state import DaemonState
 
@@ -392,7 +393,11 @@ class JarvisDaemon:
             mid = self.engine.create(item.goal)
             self.queue.set_mission(item.id, mid)
             self.state.set_current({"queue_id": item.id, "goal": item.goal, "mission_id": mid})
-            rec = self.engine.run(mid)
+            # WP-02 task intake: a task submitted with a repo/budget carries them to the mission as
+            # context["task"] = {"id", "repo", "budget"} (read by the workspace, budget and report
+            # packages). An internal enqueue() without them keeps the old call.
+            task = task_context(item)
+            rec = self.engine.run(mid, {"task": task}) if task else self.engine.run(mid)
             ok = str(getattr(rec.state, "value", rec.state)).upper() == "DONE"
             reason = getattr(rec, "reason", "")
         except SystemHalted:
