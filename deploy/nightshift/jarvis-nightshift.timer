@@ -1,0 +1,19 @@
+# JARVIS Night Shift timer: one night per day at 01:30 local time of the distro.
+# STATUS: UNVERIFIED-ON-HOST. NOT enabled by any script: the owner enables it after AC1-AC7 pass
+# (deploy/nightshift/OWNER-CHECKLIST.md):   systemctl enable --now jarvis-nightshift.timer
+#
+# Persistent=false: a night missed because the distro was not running is NOT run later in the
+# day. It simply has no row, and the run of consecutive nights (AC8) is broken, honestly.
+# WSL2 NOTE: the distro must be running at 01:30. Whether WSL keeps an idle distro alive is
+# not verified on this laptop (design decision W10 is deferred).
+[Unit]
+Description=JARVIS Night Shift nightly timer
+
+[Timer]
+OnCalendar=*-*-* 01:30:00
+Persistent=false
+AccuracySec=1min
+Unit=jarvis-nightshift.service
+
+[Install]
+WantedBy=timers.target

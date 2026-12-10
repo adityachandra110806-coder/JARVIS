@@ -1,0 +1,3 @@
+*.timer text eol=lf
+*.conf text eol=lf
+*.example text eol=lf
