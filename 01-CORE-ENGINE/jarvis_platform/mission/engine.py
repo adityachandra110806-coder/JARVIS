@@ -248,8 +248,26 @@ class MissionEngine:
         if rec and rec.state not in TERMINAL and rec.state is not MissionState.RUNNING:
             self._move(mid, MissionState.CANCELLED, reason="cancelled by operator")
 
+    # --- WP-06 budget hook (jarvis_platform.budget.hook.MissionBudgetHook, set by build_daemon; None =
+    # no budget supervision, e.g. unit tests). The hook owns every budget decision; the engine only calls it.
+    budget: Any = None
+
+    def _budget_check(self, mid: str, kind: str) -> None:
+        if self.budget is not None:
+            self.budget.check(mid, kind)   # raises BudgetExceeded -> the hook ends the mission
+
     def run(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
-        """Plan if needed, then execute to a terminal state. Gate refusals are final."""
+        """Plan if needed, then execute to a terminal state. Gate refusals are final.
+
+        Integration wrapper chain (one chain for WP-06 + WP-03):
+        run() -> budget hook (outermost, WP-06) -> task scope / repo isolation (WP-03) -> _run() loop.
+        A budget stop raised inside the loop leaves the task scope first (diff captured, worktree
+        released by task_scope's finally), then the budget hook ends the mission."""
+        if self.budget is None:
+            return self._run_scoped(mid, context)
+        return self.budget.run(self, mid, context, self._run_scoped)
+
+    def _run_scoped(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
         # --- WP-03 hook (repo isolation, AUD-1211-005): with context["task"]["repo"] set, every
         # tool of this mission is confined to a per-task worktree for the whole run (diff captured
         # and worktree released at the end). No task repo: no-op. A setup failure FAILS the
@@ -285,20 +303,33 @@ class MissionEngine:
             if mid in self._cancel:
                 return self._finish(mid, MissionState.CANCELLED, "cancelled by operator")
             if index is None or index >= len(steps):
+                self._budget_check(mid, "final")   # WP-06: no DONE over an exceeded budget record
                 return self._finish(mid, MissionState.DONE, "all steps completed")
             step = steps[index]
             # WP-05 hook: this step's child processes belong to `mid` (lazy import: daemon -> mission)
             from jarvis_platform.daemon import procs as _procs
             _procs.set_current_task(mid)
+            # Integration order at the step boundary: 1. halt check, 2. budget check (WP-06),
+            # 3. dispatch. A budget stop is carried out of the try block and re-raised unchanged,
+            # so the budget hook (not the generic "runner error" handler) ends the mission; on a
+            # halt no budget step is counted.
+            budget_stop: Optional[BaseException] = None
             try:  # kill switch before EVERY step (run_step re-checks it too)
                 self.rt.kill_switch.assert_running(f"mission {mid} step {index}")
-                outcome = runner.run_step(step, index)
+                try:
+                    self._budget_check(mid, "step")   # WP-06: step boundary
+                except Exception as exc:
+                    budget_stop = exc
+                else:
+                    outcome = runner.run_step(step, index)
             except SystemHalted:
                 self.store.log_step(mid, index, str(step.get("step_id", f"step-{index}")), "blocked",
                                     "halted by kill switch", _gates.halted_gates())
                 return self._finish(mid, MissionState.FAILED, "halted by kill switch")
             except Exception as exc:
                 return self._finish(mid, MissionState.FAILED, f"runner error: {type(exc).__name__}")
+            if budget_stop is not None:
+                raise budget_stop   # BudgetExceeded / BudgetGuardError: handled by budget.run()
             gates = _gates.gates_for(outcome.status.value, outcome.reason)
             self.store.log_step(mid, index, outcome.step_id, outcome.status.value, outcome.reason, gates)
             self._emit_gates(rec.correlation_id, mid, outcome.step_id, gates)
@@ -331,6 +362,7 @@ class MissionEngine:
                 return self._finish(mid, MissionState.FAILED,
                                     f"step {index} refused (not retried): {refusal}"[:500])
             if outcome.status is StepStatus.FAILED and retries < self.max_retries:
+                self._budget_check(mid, "retry")   # WP-06: re-plan boundary
                 retries += 1
                 revision += 1
                 self._move(mid, MissionState.REVISING, retries=retries, reason=outcome.reason)

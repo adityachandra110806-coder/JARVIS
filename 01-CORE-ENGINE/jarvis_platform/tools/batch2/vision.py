@@ -43,6 +43,14 @@ def _default_client():
     return anthropic.Anthropic(api_key=key)
 
 
+def _budget_meter():
+    try:
+        from jarvis_platform.budget.usage import active_meter
+    except ImportError:
+        return None
+    return active_meter()
+
+
 class Vision:
     def __init__(self, client: Any = None, model: str = DEFAULT_MODEL,
                  camera_factory: Optional[Callable[[int], Any]] = None) -> None:
@@ -54,8 +62,17 @@ class Vision:
         return self._client
 
     def ask(self, images: List[dict], question: str) -> str:
+        # WP-06: this is a paid Claude call made by a tool, not by the planner provider. It is
+        # budget-checked BEFORE it is made (BudgetExceeded = the call is not made) and its usage is
+        # recorded, through the running daemon's meter. Outside a mission it is recorded as
+        # "unattributed"; with no daemon meter (unit tests, standalone use) it is not metered.
+        meter = _budget_meter()
+        task = meter.before() if meter is not None else None
         msg = self._c().messages.create(model=self.model, max_tokens=1024, messages=[
             {"role": "user", "content": images + [{"type": "text", "text": question}]}])
+        if meter is not None:
+            from jarvis_platform.planner.providers import usage_counts
+            meter.record(task, "claude", self.model, usage_counts(getattr(msg, "usage", None)))
         return "".join(getattr(b, "text", "") for b in msg.content)
 
     def describe_image(self, path: str, question: str = "Describe this image.") -> str:
