@@ -86,7 +86,8 @@ def _py_files(root):
 def test_test_emulation_is_not_referenced_by_production_code():
     names = ("_b6_test_binding", "_cp0708_service_worker", "enroll_test_binding", "enroll_runtime")
     allowed = {ENGINE / "jarvis_platform" / "sim" / "harness.py"}       # [SIMULATED] only
-    roots = [ENGINE / "jarvis_platform", ENGINE / "core", ENGINE / "security", ENGINE / "infrastructure"]
+    roots = [ENGINE / "jarvis_platform", ENGINE / "core", ENGINE / "security", ENGINE / "infrastructure",
+             ENGINE / "tools"]
     offenders = []
     for root in roots:
         for p in _py_files(root):
@@ -94,6 +95,12 @@ def test_test_emulation_is_not_referenced_by_production_code():
                 continue
             text = p.read_text(encoding="utf-8", errors="replace")
             offenders += [f"{p.relative_to(ENGINE)}: {n}" for n in names if n in text]
+    # capabilities/: #83's own capabilities/demo_harness.py uses its _cp0708_service_worker helpers
+    # (a #83 decision, out of scope here); THIS emulation must not appear anywhere in capabilities/.
+    for p in _py_files(ENGINE / "capabilities"):
+        text = p.read_text(encoding="utf-8", errors="replace")
+        offenders += [f"{p.relative_to(ENGINE)}: {n}" for n in ("_b6_test_binding", "enroll_test_binding")
+                      if n in text]
     for deploy in (ENGINE / "deploy", REPO / "deploy"):
         if deploy.is_dir():
             for p in deploy.rglob("*"):
@@ -112,7 +119,7 @@ def test_production_entry_points_do_not_import_the_sim():
 
 def test_sim_harness_uses_the_emulation_only_when_b6_is_present_and_labels_it():
     text = (ENGINE / "jarvis_platform" / "sim" / "harness.py").read_text(encoding="utf-8")
-    assert "if _b6_present():" in text and "self._b6_patch.undo()" in text
+    assert "if _b6_present():" in text      # the uninstall itself is tested behaviourally below
     from jarvis_platform.sim.harness import b6_binding_mode
     mode = b6_binding_mode()
     if T.b6_present():
@@ -132,3 +139,87 @@ def test_emulation_is_a_no_op_without_b6(tmp_path, monkeypatch):
 def test_emulation_refuses_without_a_caller_owned_monkeypatch(tmp_path):
     with pytest.raises(ValueError, match="TEST-ONLY"):
         T.enroll_test_binding(tmp_path / "data" / "s.db", tmp_path / "halt" / "HALT", None)
+
+
+# ---- behaviour: a Sim world always uninstalls the TEST-ONLY emulation (REVIEW F1/F2) ----
+
+LATCH_SENTINEL = "pre-existing latch held by the test process (REVIEW F2 sentinel)"
+_ENV_KEYS = ("JARVIS_HOME", "JARVIS_DATA", "JARVIS_HALT_FILE", "JARVIS_SAFETY_DB", "JARVIS_AUTONOMY_DB")
+
+
+def _patched_objects():
+    """Every object the emulation replaces (tests/_cp0708_service_worker.emulate/enroll_runtime)."""
+    from core import safety, safety_binding
+    return {
+        "safety_binding.ANCHOR": safety_binding.ANCHOR,
+        "safety_binding.pin_directory": safety_binding.pin_directory,
+        "SafetyBinding.require_daemon": safety_binding.SafetyBinding.__dict__["require_daemon"],
+        "safety.verify_sqlite_descriptor": safety.verify_sqlite_descriptor,
+        "safety._sqlite_descriptor_identities": safety._sqlite_descriptor_identities,
+        "safety._LATCH_REASON": safety._LATCH_REASON,
+    }
+
+
+@pytest.fixture
+def sim_baseline(monkeypatch):
+    """Hold a known latch value and env, so 'restored' means the exact previous objects."""
+    from core import safety
+    monkeypatch.setattr(safety, "_LATCH_REASON", LATCH_SENTINEL)
+    for k in _ENV_KEYS:
+        monkeypatch.delenv(k, raising=False)
+    before = _patched_objects()
+    assert before["safety_binding.pin_directory"].__module__ == "core.safety_binding"
+    return before
+
+
+def _assert_restored(before):
+    after = _patched_objects()
+    for name, original in before.items():
+        assert after[name] is original, f"{name} was not restored after the Sim world closed"
+    for k in _ENV_KEYS:
+        assert k not in os.environ, k
+
+
+@needs_b6
+def test_sim_world_installs_then_uninstalls_the_emulation(tmp_path, sim_baseline):
+    from jarvis_platform.sim.harness import Sim
+    with Sim(str(tmp_path)) as s:
+        during = _patched_objects()
+        assert s._b6_patch is not None
+        assert during["safety_binding.pin_directory"] is not sim_baseline["safety_binding.pin_directory"]
+        assert during["safety._LATCH_REASON"] is None                 # reset for the world only
+        assert s.rt.autonomy is not None and s.rt.kill_switch.status().halted is False
+    _assert_restored(sim_baseline)
+
+
+@needs_b6
+def test_sim_world_uninstalls_the_emulation_after_a_failed_boot(tmp_path, sim_baseline, monkeypatch):
+    import jarvis_platform.__main__ as M
+    from jarvis_platform.sim.harness import Sim
+
+    def boom(*a, **k):
+        raise RuntimeError("forced boot failure (REVIEW F2)")
+    monkeypatch.setattr(M, "build_daemon", boom)                    # fails AFTER the emulation is installed
+    with pytest.raises(RuntimeError, match="forced boot failure"):
+        with Sim(str(tmp_path)):
+            pytest.fail("a failed boot must not enter the world")
+    _assert_restored(sim_baseline)
+
+
+class _RaisingService:
+    def __init__(self, exc):
+        self.exc = exc
+
+    def close(self):
+        raise self.exc
+
+
+@needs_b6
+@pytest.mark.parametrize("exc", [RuntimeError("service close failed (REVIEW F1)"),
+                                 KeyboardInterrupt("interrupt during service close (REVIEW F1)")])
+def test_sim_close_uninstalls_the_emulation_when_a_service_close_raises(tmp_path, sim_baseline, exc):
+    from jarvis_platform.sim.harness import Sim
+    with pytest.raises(type(exc)):
+        with Sim(str(tmp_path)) as s:
+            s.srv["raising"] = _RaisingService(exc)
+    _assert_restored(sim_baseline)
