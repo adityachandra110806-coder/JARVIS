@@ -255,6 +255,9 @@ class MissionEngine:
         # and worktree released at the end). No task repo: no-op. A setup failure FAILS the
         # mission (fail closed): it never falls back to the global workspace or the original repo.
         from jarvis_platform.workspace.isolation import IsolationError, task_scope
+        rec = self.store.get(mid)
+        if rec is None or rec.state not in (MissionState.CREATED, MissionState.PLANNED):
+            return self._run(mid, context)   # nothing will execute: no worktree, no branch
         try:
             with task_scope(context, mid):
                 return self._run(mid, context)

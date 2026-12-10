@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.autonomy import AutonomyLevel
+from security import path_containment as pc
 from jarvis_platform import __main__ as M
 from jarvis_platform.mission import MissionState
 from jarvis_platform.planner.providers import FakeProvider
@@ -207,7 +208,7 @@ def test_active_task_with_missing_worktree_fails_closed(data_env, monkeypatch):
     monkeypatch.setenv("JARVIS_WORKSPACE", str(ws_dir))
     with iso.task_scope({"task": {"id": "gone", "repo": str(repo)}}) as ws:
         iso._rmtree(ws.path)
-        with pytest.raises(iso.IsolationError):
+        with pytest.raises(ToolError):      # a refusal; never the global workspace
             _common.workspace_root()
 
 
@@ -281,7 +282,7 @@ def test_planted_hook_in_the_empty_hooks_dir_is_refused(data_env):
         iso.hardened_git_args()
     _common.configure_workspace_root(str(ws_dir))
     try:
-        with pytest.raises(ToolError, match="hardening"):
+        with pytest.raises(ToolError, match="not empty"):
             READ({"argv": ["git", "status"]})
     finally:
         _common.configure_workspace_root(None)
@@ -406,3 +407,310 @@ def test_prepare_refusals(data_env):
     with pytest.raises(iso.IsolationError):                       # branch from the earlier run is kept
         iso.prepare_task_worktree(str(repo), "t", root)
     assert sorted(os.listdir(repo)) == [".git", "orig.txt"] and not data_env.marker.exists()
+
+
+# ====================================================================== Phase 2 review fixes
+# (REVIEW-wp03 findings 1, 3, 4, 5, 6 and NITs 7-11; Decision 45)
+def _link_outside(link, target):
+    """A directory link that needs no privilege: a junction on Windows, a symlink elsewhere."""
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(str(target), str(link), target_is_directory=True)
+
+
+# ---------------------------------------------------------------- finding 1: AC3, the real setup
+def test_ac3_global_workspace_is_the_user_repo_itself(env, monkeypatch):
+    """AUD-1211-005 exactly: JARVIS_WORKSPACE IS the user's repository. The task root must override
+    the global workspace, so the user's master, index and files stay as they were."""
+    repo = make_repo(env.tmp / "userrepo", env.marker)
+    monkeypatch.setenv("JARVIS_WORKSPACE", str(repo))
+    master0 = git(repo, "rev-parse", "master")
+    before = iso.original_fingerprint(str(repo))
+
+    d = daemon_with_plan(COMMIT_PLAN)
+    rec = d.engine.run(d.engine.create("add an app and commit it"),
+                       {"task": {"id": "t1", "repo": str(repo)}})
+
+    assert rec.state is MissionState.DONE, rec.reason
+    assert iso.original_fingerprint(str(repo)) == before
+    assert git(repo, "rev-parse", "master") == master0 == git(repo, "rev-parse", "HEAD")
+    assert sorted(os.listdir(repo)) == [".git", "orig.txt"]
+    tip = git(repo, "rev-parse", "jarvis/night/t1")
+    assert git(repo, "rev-parse", tip + "^") == master0
+    assert "app.py" in git(repo, "ls-tree", "-r", "--name-only", tip)
+    assert not env.marker.exists()
+
+
+def test_control_same_plan_without_a_task_repo_moves_the_users_master(env, monkeypatch):
+    """CONTROL for the test above (the harm is real): the same plan with the same global workspace
+    but NO task repo in the context (the pre-WP-03 path) commits straight onto the user's master."""
+    repo = make_repo(env.tmp / "userrepo", env.marker)
+    monkeypatch.setenv("JARVIS_WORKSPACE", str(repo))
+    master0 = git(repo, "rev-parse", "master")
+    before = iso.original_fingerprint(str(repo))
+    d = daemon_with_plan(COMMIT_PLAN)
+    rec = d.engine.run(d.engine.create("add an app and commit it"))
+    assert rec.state is MissionState.DONE, rec.reason
+    assert git(repo, "rev-parse", "master") != master0
+    assert iso.original_fingerprint(str(repo)) != before
+
+
+# ---------------------------------------------------------------- finding 3: push / ref moves
+def test_task_scope_refuses_push_and_cannot_move_the_users_branches(data_env):
+    repo = make_repo(data_env.tmp / "userrepo", data_env.marker)
+    git(repo, "branch", "feature")
+    base = git(repo, "rev-parse", "master")
+    before = iso.original_fingerprint(str(repo))
+    with iso.task_scope({"task": {"id": "p1", "repo": str(repo)}}) as ws:
+        with open(os.path.join(ws.path, "new.txt"), "w") as f:
+            f.write("n\n")
+        assert EXEC({"argv": ["git", "add", "-A"]})["ok"]
+        res = EXEC({"argv": ["git", "commit", "-m", "task commit"]})
+        assert res["ok"], res
+        tip = git(ws.path, "rev-parse", "HEAD")
+        assert tip != base
+        for argv in (["git", "push", ".", "HEAD:refs/heads/feature"],
+                     ["git", "push", ".", "HEAD:master"],
+                     ["git", "push", ".", "+HEAD:refs/heads/jarvis/night/p1"],
+                     ["git", "push", "origin", "HEAD"], ["git", "push"]):
+            with pytest.raises(ToolError, match="git push is refused"):
+                _ADMIN({"argv": argv})
+        assert git(repo, "rev-parse", "feature") == base == git(repo, "rev-parse", "master")
+        # a ref-moving verb is refused when HEAD is not the task's own branch
+        iso._git(["symbolic-ref", "HEAD", "refs/heads/feature"], ws.path)
+        with pytest.raises(ToolError, match="not the task branch"):
+            EXEC({"argv": ["git", "commit", "--allow-empty", "-m", "onto the user's branch"]})
+        assert READ({"argv": ["git", "status"]})["ok"]          # reading is still fine
+        iso._git(["symbolic-ref", "HEAD", "refs/heads/" + ws.branch], ws.path)
+        assert git(repo, "rev-parse", "feature") == base
+        assert iso.original_fingerprint(str(repo)) == before
+        # CONTROL (the refusal matters): the very push refused above, run by git directly from the
+        # worktree, does move the user's branch, and the fingerprint notices
+        iso._git(["push", "-q", ".", "HEAD:refs/heads/feature"], ws.path)
+        assert git(repo, "rev-parse", "feature") == tip
+        assert iso.original_fingerprint(str(repo))["refs"] != before["refs"]
+    # no task repo in force: the old tier-3 behaviour is unchanged (push reaches git)
+    _common.configure_workspace_root(str(repo))
+    try:
+        assert _ADMIN({"argv": ["git", "push", ".", "master:refs/heads/legacy"]})["ok"]
+    finally:
+        _common.configure_workspace_root(None)
+
+
+# ---------------------------------------------------------------- finding 4: fingerprint coverage
+def test_fingerprint_covers_config_info_ignored_files_and_the_real_hooks_dir(data_env, monkeypatch):
+    repo = make_repo(data_env.tmp / "userrepo", data_env.marker)
+    (repo / ".gitignore").write_text("build/\n")
+    git(repo, "add", ".gitignore")
+    git(repo, "-c", "core.hooksPath=" + str(data_env.data), "commit", "-q", "-m", "ignore build")
+    (repo / "build").mkdir()
+    (repo / "build" / "old.bin").write_text("old")
+    (repo / "notes.txt").write_text("untracked")
+
+    def fp():
+        return iso.original_fingerprint(str(repo))
+    base = fp()
+    assert fp() == base and base["not_fully_hashed"] is False
+    assert {"build/old.bin", "notes.txt"} <= set(base["other_files"])
+
+    # (a) shared config and info/
+    git(repo, "config", "alias.zz", "status")
+    assert fp()["config"] != base["config"]
+    git(repo, "config", "--unset", "alias.zz")
+    cfg = fp()                      # git may rewrite the file's whitespace: re-base
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    old = exclude.read_bytes() if exclude.exists() else None
+    exclude.write_bytes((old or b"") + b"secret-pattern\n")
+    assert fp()["info"] != cfg["info"]
+    if old is None:
+        os.remove(exclude)
+    else:
+        exclude.write_bytes(old)
+    (repo / ".git" / "info" / "attributes").write_text("*.txt filter=x\n")
+    assert fp()["info"] != cfg["info"]
+    os.remove(repo / ".git" / "info" / "attributes")
+    assert fp() == cfg
+
+    # (c) ignored and untracked files: a new one, and changed content of an existing one
+    (repo / "build" / "new.bin").write_text("x")
+    assert fp()["digest"] != cfg["digest"] and "build/new.bin" in fp()["other_files"]
+    os.remove(repo / "build" / "new.bin")
+    (repo / "build" / "old.bin").write_text("OLD")
+    assert fp()["other_files"] != cfg["other_files"]
+    (repo / "build" / "old.bin").write_text("old")
+    (repo / "notes.txt").write_text("UNTRACKED")
+    assert fp()["other_files"] != cfg["other_files"]
+    (repo / "notes.txt").write_text("untracked")
+    assert fp() == cfg
+
+    # bounded: past the budget a file is compared by size + mtime and the result says so
+    monkeypatch.setattr(iso, "FP_MAX_FILES", 0)
+    small = fp()
+    assert small["not_fully_hashed"] is True
+    assert small["other_files"]["notes.txt"].startswith("<not hashed")
+    monkeypatch.undo()
+    monkeypatch.setenv("JARVIS_DATA", str(data_env.data))
+
+    # (b) hooks: the directory git really uses. A linked worktree's hooks live in the common dir
+    linked = data_env.tmp / "linked"
+    git(repo, "-c", "core.hooksPath=" + str(data_env.data), "worktree", "add", "-q", str(linked),
+        "-b", "side")
+    lbase = iso.original_fingerprint(str(linked))
+    assert set(HOOKS) <= set(lbase["hooks"])
+    (repo / ".git" / "hooks" / "pre-push").write_text("#!/bin/sh\n")
+    assert iso.original_fingerprint(str(linked))["hooks"] != lbase["hooks"]
+    os.remove(repo / ".git" / "hooks" / "pre-push")
+    # ... and core.hooksPath
+    myhooks = data_env.tmp / "myhooks"
+    myhooks.mkdir()
+    (myhooks / "pre-commit").write_text("#!/bin/sh\n")
+    git(repo, "config", "core.hooksPath", str(myhooks))
+    hbase = fp()
+    assert os.path.normcase(hbase["hooks_path"]) == os.path.normcase(str(myhooks))
+    assert set(hbase["hooks"]) == {"pre-commit"}
+    (myhooks / "pre-commit").write_text("#!/bin/sh\necho changed\n")
+    assert fp()["hooks"] != hbase["hooks"]
+    (myhooks / "post-commit").write_text("#!/bin/sh\n")
+    assert set(fp()["hooks"]) == {"pre-commit", "post-commit"}
+    assert not data_env.marker.exists()
+
+
+# ---------------------------------------------------------------- finding 5: threads
+def test_task_scope_reaches_a_coordination_worker_thread(data_env, monkeypatch):
+    from jarvis_platform.agents.base import AgentResult
+    from jarvis_platform.agents.sdk import SDKAgent
+    from jarvis_platform.bus import InMemoryBus
+    from jarvis_platform.registry import Registry
+    from jarvis_platform.tier3.coordination import Coordinator, Delegation, Worker
+
+    class WhereAmI(SDKAgent):
+        name, tier, capabilities = "whereami", 0, ("where.am.i",)
+
+        def handle(self, task):
+            return AgentResult(True, _common.workspace_root())
+
+    repo = make_repo(data_env.tmp / "userrepo", data_env.marker)
+    ws_dir = data_env.tmp / "global_ws"
+    ws_dir.mkdir()
+    monkeypatch.setenv("JARVIS_WORKSPACE", str(ws_dir))
+    bus, reg = InMemoryBus(), Registry()
+    w = Worker(WhereAmI(bus=bus, registry=reg)).start()
+    with iso.task_scope({"task": {"id": "th1", "repo": str(repo)}}) as ws:
+        rep = Coordinator(bus, reg).run([Delegation({}, agent="whereami")], [w], 20)
+        assert rep.ok, rep.results
+        assert rep.results[0].summary == ws.path != pc.resolve(str(ws_dir))
+    rep = Coordinator(bus, reg, source="after").run([Delegation({}, agent="whereami")], [w], 20)
+    assert rep.ok and rep.results[0].summary == pc.resolve(str(ws_dir))
+
+
+# ---------------------------------------------------------------- finding 6: .git redirection
+def test_task_scope_refuses_git_redirected_by_a_planted_gitlink(data_env):
+    repo = make_repo(data_env.tmp / "userrepo", data_env.marker)
+    other = make_repo(data_env.tmp / "other", data_env.marker)
+    other_head = git(other, "rev-parse", "HEAD")
+    with iso.task_scope({"task": {"id": "g1", "repo": str(repo)}}) as ws:
+        sub = os.path.join(ws.path, "sub")
+        os.makedirs(sub)
+        with open(os.path.join(sub, ".git"), "w", newline="\n") as f:     # what the guard is for
+            f.write("gitdir: " + str(other / ".git").replace("\\", "/") + "\n")
+        with pytest.raises(ToolError, match="git refused"):
+            READ({"argv": ["git", "status"], "workspace": "sub"})
+        with pytest.raises(ToolError, match="git refused"):
+            EXEC({"argv": ["git", "commit", "--allow-empty", "-m", "x"], "workspace": "sub"})
+        assert git(other, "rev-parse", "HEAD") == other_head
+        os.remove(os.path.join(sub, ".git"))
+        assert READ({"argv": ["git", "status"], "workspace": "sub"})["ok"]   # a plain subdir is fine
+        # tool paths inside a .git entry of the task tree are refused while the task is active
+        for p in (".git", ".git/config", "sub/.git", ".GIT/hooks/pre-commit", "sub/.git./x",
+                  os.path.join(ws.path, ".git")):
+            with pytest.raises(ToolError, match=r"\.git entry"):
+                _common.contained(ws.path, p)
+            with pytest.raises(ToolError, match=r"\.git entry"):
+                READ({"argv": ["cat", p]})
+        with pytest.raises(ToolError, match=r"\.git entry"):
+            _common.workspace({"workspace": "sub/.git"})
+        assert _common.contained(ws.path, "sub/git.txt") and _common.contained(ws.path, ".gitignore")
+    # no task active: unchanged
+    assert _common.contained(str(repo), ".git/config")
+
+
+# ---------------------------------------------------------------- NITs 7-11
+def test_missing_worktree_is_a_tool_refusal(data_env):
+    """NIT 7: the tools see ToolError (a refusal), not a bare RuntimeError."""
+    repo = make_repo(data_env.tmp / "userrepo", data_env.marker)
+    with iso.task_scope({"task": {"id": "gone2", "repo": str(repo)}}) as ws:
+        iso._rmtree(ws.path)
+        with pytest.raises(ToolError, match="task workspace"):
+            READ({"argv": ["git", "status"]})
+        with pytest.raises(ToolError, match="task workspace"):
+            _common.workspace({})
+
+
+def test_no_worktree_or_branch_for_a_mission_that_will_not_run(env):
+    """NIT 8: an unknown or already-terminal mission never creates a worktree or a branch."""
+    repo = make_repo(env.tmp / "userrepo", env.marker)
+    before = iso.original_fingerprint(str(repo))
+    d = daemon_with_plan(COMMIT_PLAN)
+    ctx = {"task": {"id": "t1", "repo": str(repo)}}
+    mid = d.engine.create("goal")
+    d.engine.cancel(mid)
+    rec = d.engine.run(mid, ctx)
+    assert rec.state is MissionState.CANCELLED
+    with pytest.raises(Exception, match="unknown mission"):
+        d.engine.run("no-such-mission", ctx)
+    assert git(repo, "branch", "--list", "jarvis/night/*") == ""
+    assert not os.path.exists(os.path.join(str(env.data), iso.WORKTREES_DIR_NAME, "t1"))
+    assert iso.original_fingerprint(str(repo)) == before
+
+
+def test_terminal_git_diff_and_log_ignore_external_diff_and_textconv(data_env):
+    """NIT 9: `git diff` / `git log -p` never start a repository-configured diff program."""
+    repo = make_repo(data_env.tmp / "ws", data_env.marker)
+    git(repo, "config", "diff.external", "this-diff-program-does-not-exist")
+    (repo / "orig.txt").write_text("original\nedited\n")
+    _common.configure_workspace_root(str(repo))
+    try:
+        res = READ({"argv": ["git", "diff"]})
+        assert res["ok"] and "+edited" in res["stdout"], res
+        log = READ({"argv": ["git", "log", "-p"]})
+        assert log["ok"] and "+original" in log["stdout"], log
+    finally:
+        _common.configure_workspace_root(None)
+
+
+def test_last_result_returns_the_newest_attempt(data_env):
+    """NIT 10: the caller knows only the queue id; a re-queued task ran as `<id>-r2`."""
+    repo = make_repo(data_env.tmp / "userrepo", data_env.marker)
+    ctx = {"task": {"id": 7, "repo": str(repo)}}
+    with iso.task_scope(ctx):
+        pass
+    assert iso.last_result("7")["task_id"] == "7"
+    with iso.task_scope(ctx):
+        pass
+    assert iso.last_result("7")["task_id"] == "7-r2" == iso.last_result("7-r2")["task_id"]
+    iso._RESULTS.clear()                                   # another process: read from the files
+    assert iso.last_result("7")["branch"] == "jarvis/night/7-r2"
+    assert iso.last_result("8") is None and iso.last_result("../x") is None
+
+
+def test_copy_mode_refuses_a_tree_with_a_link_pointing_outside(data_env):
+    """NIT 11."""
+    src = data_env.tmp / "plain"
+    src.mkdir()
+    (src / "a.txt").write_text("a\n")
+    outside = data_env.tmp / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("s\n")
+    try:
+        _link_outside(src / "out", outside)
+    except OSError:
+        pytest.skip("this host cannot create a directory link: not testable here")
+    with pytest.raises(iso.IsolationError, match="link pointing outside"):
+        iso.prepare_task_worktree(str(src), "c9", str(data_env.root))
+    assert not os.path.exists(data_env.root / "c9")
+    os.rmdir(src / "out") if os.name == "nt" else os.remove(src / "out")
+    ws = iso.prepare_task_worktree(str(src), "c9", str(data_env.root))     # without the link: fine
+    iso.release(ws)

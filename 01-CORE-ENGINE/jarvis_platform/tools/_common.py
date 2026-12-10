@@ -43,9 +43,12 @@ def workspace_root() -> str:
     # WP-03 hook (repo isolation, AUD-1211-005): while a task that names a repo is running, the
     # root is that task's own worktree (never the global workspace, never the original repo).
     # No task repo in force -> None -> the old behaviour below. An active task whose worktree is
-    # gone raises (fail closed).
-    from jarvis_platform.workspace.isolation import active_task_root
-    task_root = active_task_root()
+    # gone is a refusal (ToolError, fail closed), never a fallback.
+    from jarvis_platform.workspace.isolation import IsolationError, active_task_root
+    try:
+        task_root = active_task_root()
+    except IsolationError as exc:
+        raise ToolError(f"task workspace unavailable ({exc}): refused") from None
     if task_root is not None:
         return pc.resolve(task_root)
     base = _WS_ROOT or os.environ.get("JARVIS_WORKSPACE")
@@ -64,6 +67,13 @@ def contained(root: str, path: str, what: str = "path") -> str:
     full = pc.resolve(path, root)
     if not pc.is_within(full, root):
         raise ToolError(f"{what} escapes the workspace root: {path!r} refused")
+    # WP-03 hook: with a task repo in force, no tool path may lie inside a `.git` entry of the
+    # task worktree (the gitlink decides which repository git works on). No task: no-op.
+    from jarvis_platform.workspace.isolation import IsolationError, refuse_git_internal
+    try:
+        refuse_git_internal(full)
+    except IsolationError as exc:
+        raise ToolError(f"{what}: {exc}") from None
     return full
 
 

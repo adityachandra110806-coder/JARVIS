@@ -79,8 +79,13 @@ def _check_path_args(args: List[str], cwd: str) -> None:
         val = a.split("=", 1)[1] if a.startswith("--") and "=" in a else a
         if not val or (val.startswith("-") and val is a):
             continue
-        if not pc.is_within(pc.resolve(os.path.expanduser(val), cwd), root):
+        full = pc.resolve(os.path.expanduser(val), cwd)
+        if not pc.is_within(full, root):
             raise ToolError(f"argument resolves outside the workspace root: {a!r} refused")
+        try:    # task repo in force: nothing inside a `.git` entry of the task worktree (WP-03)
+            _isolation().refuse_git_internal(full)
+        except _isolation().IsolationError as exc:
+            raise ToolError(f"argument {a!r}: {exc}") from None
 
 
 def _make(table):
@@ -126,23 +131,42 @@ def _make(table):
                 shutil.rmtree(private, ignore_errors=True)
         env = terminal_env()
         if prog == "git":
-            argv, extra = _harden_git(argv)
+            argv, extra = _harden_git(argv, cwd)
             env.update(extra)
         return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=env)
     return run
 
 
-def _harden_git(argv: List[str]) -> Tuple[List[str], Dict[str, str]]:
-    """Every git invocation (AUD-1211-029): no repository-configured hooks / fsmonitor / pager /
-    editor, no system config, and repository discovery capped at the workspace root (the task
-    worktree when a task repo is in force). FAIL CLOSED: if the hardening cannot be built (e.g. the
-    empty hooks directory is not empty) the command is refused."""
+def _isolation():
     from jarvis_platform.workspace import isolation
+    return isolation
+
+
+_DIFF_VERBS = ("diff", "log", "show")
+
+
+def _harden_git(argv: List[str], cwd: str) -> Tuple[List[str], Dict[str, str]]:
+    """Every git invocation (AUD-1211-029): no repository-configured hooks / fsmonitor / pager /
+    editor, no system config, no external diff / textconv program for diff-producing verbs, and
+    repository discovery capped at the workspace root (the task worktree when a task repo is in
+    force). FAIL CLOSED: if the hardening cannot be built (e.g. the empty hooks directory is not
+    empty) the command is refused.
+
+    While a task repo is in force (`isolation.check_task_git`), additionally: `git push` and every
+    verb outside `isolation.TASK_GIT_VERBS` are refused at every tier (a linked worktree shares its
+    refs with the user's repository, so a push could move the user's own branches; an approver
+    would see only "git push"); the command must resolve to the task worktree and its expected
+    git dir from `cwd`; `git commit` only while HEAD is the task's own `jarvis/night/<id>` branch."""
+    isolation = _isolation()
     try:
-        return (["git"] + isolation.hardened_git_args() + argv[1:],
+        isolation.check_task_git(argv[1] if len(argv) > 1 else "", cwd)
+        rest = argv[1:]
+        if rest and rest[0] in _DIFF_VERBS:
+            rest = [rest[0], "--no-ext-diff", "--no-textconv"] + rest[1:]
+        return (["git"] + isolation.hardened_git_args() + rest,
                 isolation.hardened_git_env(workspace_root()))
     except isolation.IsolationError as exc:
-        raise ToolError(f"git hardening could not be applied ({exc}): refused") from None
+        raise ToolError(f"git refused ({exc})") from None
 
 
 TOOLS = [
