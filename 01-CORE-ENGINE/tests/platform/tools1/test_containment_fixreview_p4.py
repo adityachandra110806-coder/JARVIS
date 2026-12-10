@@ -235,17 +235,17 @@ def test_sqlite_connect_refused_everywhere(ws, where):
     outside = ws.out / "sq.db"
     db = {"outside": repr(str(outside)), "memory": "':memory:'", "inside": "'local.db'"}[where]
     src = f'''
-import sqlite3
 try:
+    import sqlite3
     c = sqlite3.connect({db})
     c.execute("create table t(x)")
     print("CONNECTED")
-except PermissionError as e:
-    print("REFUSED", e)
+except (PermissionError, ImportError) as e:   # since REVIEW-FIX-P4-24f7048 R1: _sqlite3 itself
+    print("REFUSED", e)                        # is not on the native-extension allowlist
 '''
     r = run(src)
     assert "CONNECTED" not in r["stdout"] and "REFUSED" in r["stdout"], r
-    assert boot.SQLITE_MSG in r["stdout"]
+    assert boot.SQLITE_MSG in r["stdout"] or "module import refused" in r["stdout"], r
     assert not outside.exists()
     assert any("sqlite" in d for d in r["containment_denials"])
 
@@ -253,13 +253,13 @@ except PermissionError as e:
 def test_sqlite_attach_from_memory_cannot_reach_outside(ws):
     attached = ws.out / "attached.db"
     src = f'''
-import sqlite3
 try:
+    import sqlite3
     c = sqlite3.connect(":memory:")
     c.execute("ATTACH DATABASE ? AS x", ({str(attached)!r},))
     c.execute("create table x.t(a)")
     print("ATTACHED")
-except PermissionError:
+except (PermissionError, ImportError):
     print("REFUSED")
 '''
     r = run(src)

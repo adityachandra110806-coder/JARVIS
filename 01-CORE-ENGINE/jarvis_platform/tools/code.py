@@ -91,8 +91,8 @@ TOOLS = [
     {"action": "code_run", "tier": 3, "scopes": ["proc.spawn"], "run": run,
      "description": "Run Python source in a private run dir with resource limits; network and "
                     "reads outside the workspace refused at the Python level only (bypassable: "
-                    "native extensions do I/O without audit events, so only stdlib extensions "
-                    "load; containment: best-effort, NOT a security sandbox)."},
+                    "native extensions do I/O without audit events, so only allowlisted stdlib "
+                    "extensions load; containment: best-effort, NOT a security sandbox)."},
     {"action": "code_fix_loop", "tier": 3, "scopes": ["proc.spawn"], "run": loop,
      "description": "Run, read the error, fix, retry (bounded); same containment as code_run "
                     "(best-effort, NOT a security sandbox)."},

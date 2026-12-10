@@ -68,13 +68,16 @@ sys.path, so this bootstrap uses the standard library only. Before any model-wri
       - os.symlink: refused outright (a dangling link inside the run dir could point anywhere);
       - import: ctypes/_ctypes (and the CPython test/subinterpreter extension modules) are refused
         by name and by file name, and a NATIVE extension module (.pyd/.so/.dll: the "import" event
-        that carries a file name) loads only from the BASE interpreter's stdlib extension dir
-        (Windows: <base_prefix>/DLLs; POSIX: lib/pythonX.Y/lib-dynload), never from a venv or any
-        site-packages, a write root, the workspace or the temp directory (#1, #4;
-        REVIEW-FIX-P4-24f7048 F1). Pillow's native modules (PIL._imaging*, _webp, _avif), numpy
-        and cv2 are also refused by name. os.add_dll_directory stays refused (unlisted): it is how numpy/cv2
-        locate their DLLs, and adding a DLL search directory would let a native library load
-        from anywhere;
+        that carries a file name) loads only if its file stem is on the EXPLICIT allowlist
+        `_STDLIB_EXT_ALLOWED` AND it lies in the BASE interpreter's stdlib extension dir
+        (Windows: <base_prefix>/DLLs; POSIX: lib/pythonX.Y/lib-dynload); deny-by-default for
+        every other extension, never from a venv or any site-packages, a write root, the
+        workspace or the temp directory (#1, #4; REVIEW-FIX-P4-24f7048 F1 and re-check R1:
+        _tkinter's embedded Tcl wrote outside every root). Refused by name too: _tkinter/tkinter,
+        winsound, _msi/msilib, _ssl, _sqlite3, _wmi, _testconsole and the other _test* modules,
+        Pillow's native modules (PIL._imaging*, _webp, _avif), numpy and cv2.
+        os.add_dll_directory stays refused (unlisted): it is how numpy/cv2 locate their DLLs, and
+        adding a DLL search directory would let a native library load from anywhere;
       - every ctypes.* event (dlopen, dlsym, call_function, cdata, addressof, string_at, ...)
         refused (#1); mmap.__new__ refused (named shared memory, tagname is not in the event) (#5);
       - process start (subprocess.Popen, os.system/exec*/spawn*/posix_spawn/fork, os.startfile,
@@ -130,10 +133,12 @@ WHAT THIS DOES NOT DO (honest limits; this is defence-in-depth, not a boundary):
   * NATIVE EXTENSIONS PERFORM I/O WITHOUT AUDIT EVENTS. Code inside a C extension opens files,
     grabs the screen or talks to the network with direct OS calls the hook never sees (the
     round-3 review captured the desktop with Pillow's ImageGrab and read a font file outside the
-    read roots through FreeType). That is why extension loads are limited to the base
-    interpreter's own stdlib extension dir; but those stdlib extensions (e.g. _socket, _ssl,
-    _sqlite3, _winapi, _overlapped, mmap) are themselves C code, and only the calls that raise
-    audit events are checked (unaudited ones are listed below and refused where known).
+    read roots through FreeType; the re-check wrote outside every root with _tkinter's Tcl).
+    That is why extension loads are limited to an explicit allowlist of stdlib extensions
+    (_STDLIB_EXT_ALLOWED) from the base interpreter's own extension dir. Those allowlisted
+    extensions, and the built-in C modules (nt, _io, _winapi, winreg, mmap, ...), are still C
+    code: only their calls that raise audit events are checked (unaudited ones are listed below
+    and refused where known). The allowlist was reviewed by hand, not proven complete.
   * Native code that does not go through an audited CPython API, a CPython bug or a
     memory-corruption trick bypasses every check here. marshal.loads and code.__new__ are now
     refused for model code (above), which closes the review's crafted-bytecode route, but that
@@ -231,12 +236,27 @@ _BANNED_MODULES = frozenset({
     "_overlapped",
     # defence in depth on top of the stdlib-only extension rule (REVIEW-FIX-P4-24f7048 F1):
     # their native code reads/writes files, the screen and cameras with no audit event
-    "cv2", "numpy"})
+    "cv2", "numpy",
+    # stdlib extensions whose C code does path/process/network I/O with no audit event
+    # (REVIEW-FIX-P4-24f7048 re-check R1): Tcl open/exec/socket, PlaySound(SND_FILENAME),
+    # MSI databases, SSL cafile/certfile loading, WMI, console input injection
+    "_tkinter", "tkinter", "winsound", "_msi", "msilib", "_ssl", "_sqlite3", "_wmi",
+    "_testconsole"})
+# The ONLY native extension modules (file stem) a contained run may load, and only from the base
+# interpreter's stdlib extension dir (REVIEW-FIX-P4-24f7048 re-check R1). Each was reviewed for
+# path-taking or network native I/O without an audit event; the minimal set needed by the
+# containment tests, the simulator and ordinary stdlib work (asyncio, json/xml, decimal,
+# compression, hashing, queue/threads, socket for app_run). _socket's connect/bind/DNS raise
+# audit events (checked); everything else here takes no paths.
+_STDLIB_EXT_ALLOWED = frozenset({
+    "_asyncio", "_bz2", "_decimal", "_elementtree", "_hashlib", "_lzma", "_multiprocessing",
+    "_queue", "_socket", "_uuid", "_zoneinfo", "pyexpat", "select", "unicodedata"})
 # Module-name prefixes refused at the "import" event.
 _BANNED_MODULE_PREFIXES = ("ctypes.", "PIL._imaging", "PIL._webp", "PIL._avif", "cv2.", "numpy.")
 # File-name prefixes refused for a native extension load under any module name.
 _BANNED_EXT_PREFIXES = ("_ctypes", "_testcapi", "_testinternalcapi", "_overlapped", "_imaging",
-                        "_webp", "_avif", "cv2", "_multiarray")
+                        "_webp", "_avif", "cv2", "_multiarray", "_tkinter", "tcl", "tk",
+                        "winsound", "_msi", "_ssl", "_sqlite3", "_wmi", "_test")
 # Events a hook re-entered by ITS OWN frame/.pyc lookups may raise (only while the per-thread
 # token (tid, 1) is set by _t_frames, during which no model code runs).
 _TOKEN_EVENTS = frozenset({"sys._getframe", "object.__getattr__", "open"})
@@ -515,7 +535,7 @@ def _t_winreg(event, args, R):
 
 def _t_check(event, args, C):
     (check_path, exact, norm, within, winapi, winreg_, loopback, frames, srepr,
-     nat_ok, nat_bad, ext_ok, ext_bad, mod_prefixes, my_pid, net, posix, read_ok_flags, allowed,
+     nat_ok, nat_bad, ext_ok, ext_names, ext_bad, mod_prefixes, my_pid, net, posix, read_ok_flags, allowed,
      banned_mods,
      w1, w2, dfd1, dfd2, dfd3, spawn, introspect, rd_events, walk_events, sep, func_attrs,
      function_t, sealed_g,
@@ -587,6 +607,13 @@ def _t_check(event, args, C):
         # (Pillow ImageGrab / FreeType read the desktop and C:\Windows\Fonts; REVIEW-FIX-P4-24f7048 F1)
         if within(full, nat_bad) or not within(full, ext_ok):
             return ("native extension load outside the Python installation", full)
+        # ... and only the explicitly allowlisted stdlib extensions, by file stem: _tkinter's Tcl
+        # wrote outside every root (REVIEW-FIX-P4-24f7048 re-check R1); deny by default
+        i = base.find(".")
+        stem = base if i < 0 else base[:i]
+        if stem not in ext_names:
+            return ("native extension load outside the Python installation",
+                    full + " (stdlib extension not on the containment allowlist)")
         return None
     if event in rd_events:              # os.listdir, os.scandir, os.getxattr, os.listxattr
         p = args[0] if n > 0 else None
@@ -921,7 +948,8 @@ def make_hook(cfg, err=None):
                             "cpython.PyInterpreterState_Clear"})
     rd_events = frozenset({"os.listdir", "os.scandir", "os.getxattr", "os.listxattr"})
     check = _seal(_t_check, G, (check_path, exact, resolve, within, winapi, winreg_, loopback,
-                             frames, srepr, native_ok, native_bad, ext_ok, _BANNED_EXT_PREFIXES,
+                             frames, srepr, native_ok, native_bad, ext_ok, _STDLIB_EXT_ALLOWED,
+                             _BANNED_EXT_PREFIXES,
                              _BANNED_MODULE_PREFIXES,
                              os.getpid(), net, not nt, read_ok, _ALLOWED_EVENTS, _BANNED_MODULES,
                              w1, w2, dfd1, dfd2, dfd3, spawn, introspect, rd_events, _WALK_EVENTS,

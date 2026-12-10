@@ -98,7 +98,7 @@ def test_f1_site_packages_extension_refused_even_by_another_name(box):
 
 def test_f1_stdlib_extensions_pure_python_and_asyncio_still_work(box):
     (box.ws / "ok.py").write_text(
-        "import asyncio, json, decimal, lzma, bz2, hashlib, select, socket, unicodedata, sqlite3\n"
+        "import asyncio, json, decimal, lzma, bz2, hashlib, select, socket, unicodedata\n"
         "import zlib, struct, datetime, re, csv, zipfile\n"
         "import PIL\n"                                     # the pure package itself imports
         "print('ok', json.dumps({'a': decimal.Decimal('1.5').as_integer_ratio()}),\n"
