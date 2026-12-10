@@ -17,10 +17,10 @@ empty list means: a saved report exists, every line of it (the banner and NOT RE
 included; only the footer's clock time is ignored) is still what the records say, and the audit
 chain is intact.
 
-Read-only: the report opens the missions, queue and audit databases read-only (SQLite URI
-mode=ro). Two honest exceptions: verifying the audit chain takes the writer's checkpoint lock
-file, and WP-06's BudgetGuard has no read-only mode (see `_usage`). Every untrusted value printed
-is pattern-redacted first (best-effort, not a guarantee).
+Read-only: the report opens the missions, queue, audit and budget databases read-only (SQLite URI
+mode=ro; the budget record through WP-06's `read_budget_record`). One honest exception: verifying
+the audit chain takes the writer's checkpoint lock file. Every untrusted value printed is
+pattern-redacted first (best-effort, not a guarantee).
 
 Honest limits: the report can only be as true as the records. The audit log is tamper-EVIDENT (hash
 chain + checkpoint), not tamper-proof; the missions DB has no hash chain of its own, so verify()
@@ -248,41 +248,36 @@ def _has_budget_record(u: Any) -> bool:
 
 
 def _usage(src: Sources, paths: Dict[str, str], task_ids: List[str]) -> Dict[str, Any]:
-    """Budget usage for the task: `src.usage` when injected, else WP-06's
-    `BudgetGuard(<data>/platform_budget.db).usage(task_id)`.
+    """Budget usage for the task: `src.usage` when injected, else WP-06's read-only
+    `jarvis_platform.budget.read_budget_record(task_id, <data>/platform_budget.db)`.
 
-    The guard is opened only when its database file already exists (the report never creates one).
-    Limit: BudgetGuard has no read-only mode, so its constructor opens that file read-write and
-    runs its idempotent CREATE TABLE IF NOT EXISTS script; usage() itself writes nothing."""
-    fn, guard = src.usage, None
+    Read-only (SQLite URI mode=ro): the budget store is never created, migrated or written by a
+    report. The record is looked up by the task key first (the queue task id; see
+    jarvis_platform.task_wiring), then by the other ids known for the task."""
+    fn = src.usage
     if fn is None:
         try:
-            from jarvis_platform.budget import guard as _guard
+            import importlib   # resolved through sys.modules, like procs resolves the sandbox
+            _budget = importlib.import_module("jarvis_platform.budget")
+            _guard = importlib.import_module("jarvis_platform.budget.guard")
         except ImportError:
             return {"known": False, "why": "budget module not available"}
         db = os.path.join(paths["data"], str(getattr(_guard, "DB_FILE", "platform_budget.db")))
         if not os.path.isfile(db):
             return {"known": False, "why": "no budget database exists in the data directory"}
+
+        def fn(tid: str) -> Optional[dict]:
+            rec = dict(_budget.read_budget_record(tid, db))
+            # "found" is the reader's own flag, not a stored value: it decides, it is not printed
+            return rec if rec.pop("found", False) else None
+    for tid in task_ids:
         try:
-            guard = _guard.BudgetGuard(db)
-            fn = guard.usage
+            u = fn(tid)
         except Exception as exc:
-            return {"known": False, "why": f"budget records unavailable ({type(exc).__name__})"}
-    try:
-        for tid in task_ids:
-            try:
-                u = fn(tid)
-            except Exception as exc:
-                return {"known": False, "why": f"budget usage unreadable ({type(exc).__name__})"}
-            if _has_budget_record(u):
-                return {"known": True, "task_id": tid, "usage": u}
-        return {"known": False, "why": "no usage was recorded for this task"}
-    finally:
-        if guard is not None:
-            try:
-                guard.close()
-            except Exception:
-                pass
+            return {"known": False, "why": f"budget usage unreadable ({type(exc).__name__})"}
+        if _has_budget_record(u):
+            return {"known": True, "task_id": tid, "usage": u}
+    return {"known": False, "why": "no usage was recorded for this task"}
 
 
 def collect(task_id: Any, sources: Optional[Sources] = None) -> Dict[str, Any]:

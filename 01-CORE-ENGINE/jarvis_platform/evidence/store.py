@@ -279,6 +279,43 @@ def capture_task_diff(task: Any) -> Optional[Dict[str, Any]]:
     return out
 
 
+def isolation_diff(ws: Any) -> Dict[str, Any]:
+    """Mission-end diff of a task that ran in a WP-03 task scope, for `mission_evidence.diff_json`.
+
+    Read from the end-of-task record the scope wrote when it closed
+    (`workspace.isolation.last_result`), AFTER the worktree was released: no process is started
+    and no live worktree is needed, so a mission that a budget stop or a failure finishes after the
+    release still gets its diff. `ws` is that scope's TaskWorkspace; the record must be the one of
+    this very attempt (same attempt name and path), otherwise nothing is attributed.
+    Never raises: {"captured": False, "reason": ...} when there is no usable record."""
+    try:
+        from jarvis_platform.workspace import isolation
+    except ImportError:
+        return {"captured": False, "reason": "workspace isolation module not available (WP-03 not installed)"}
+    try:
+        attempt, path = getattr(ws, "task_id", None), getattr(ws, "path", None)
+        res = isolation.last_result(attempt) if isinstance(attempt, str) else None
+        if not isinstance(res, dict):
+            return {"captured": False, "reason": "the task scope left no end-of-task record"}
+        if res.get("task_id") != attempt or res.get("path") != path:
+            return {"captured": False,
+                    "reason": "the end-of-task record found belongs to another attempt; not attributed"}
+        base: Dict[str, Any] = {"source": "workspace.isolation.last_result",
+                                "released": res.get("released") is True}
+        for key in ("branch", "base_commit", "path", "original_repo"):
+            if isinstance(res.get(key), str):
+                base[key] = res[key]
+        if res.get("error") or not res.get("patch_path"):
+            why = res.get("error") or "the end-of-task record holds no patch"
+            return {**base, "captured": False, "reason": _redact.redact(str(why))[:300]}
+        out = {**base, "captured": True, "stat": str(res.get("stat") or "")[:16000],
+               "patch_path": str(res["patch_path"]), "head": str(res.get("head") or "")}
+        out["patch_sha256"] = _sha256_file(out["patch_path"])
+        return out
+    except Exception as exc:
+        return {"captured": False, "reason": f"end-of-task record unusable: {type(exc).__name__}"}
+
+
 def upsert_mission_evidence(conn: sqlite3.Connection, mission_id: str, *, task_id: Optional[str] = None,
                             diff: Optional[Dict[str, Any]] = None) -> None:
     conn.execute(

@@ -461,6 +461,8 @@ class _Handler(BaseHTTPRequestHandler):
                 "missions_blocked": self._missions_blocked(),
                 "preflight_blockers": list(snap.get("preflight_blockers") or []),
                 "objection_log": snap.get("objection_log", "unknown"),   # "ON" | "OFF (<reason>)"
+                # Phase 4 wiring: container-engine check (rootful engine = ADVISORY); null = not run
+                "sandbox_engine": snap.get("sandbox_engine"),
                 "autonomy": lvl, "current_mission": snap.get("current_mission"),
                 "queue": {"counts": (snap.get("queue") or {}).get("counts", {}),
                           "head": (snap.get("queue") or {}).get("head", [])},

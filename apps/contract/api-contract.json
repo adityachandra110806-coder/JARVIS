@@ -65,6 +65,13 @@
           "objection_log": {"type": "string", "note": "owner decision 6: \"ON\" or \"OFF (<reason>)\" (\"unknown\" when no daemon snapshot); both apps show it"},
           "missions_blocked": {"type": ["string", "null"]},
           "preflight_blockers": {"type": "array", "items": {"type": "string"}},
+          "sandbox_engine": {
+            "type": ["object", "null"],
+            "note": "optional; container-engine check (jarvis_platform.sandbox.engine_enforcement_report). null = not run yet. advisory true = a rootful (or unverifiable) engine is reachable by the daemon user: OS enforcement is ADVISORY on this host. A report, not a control",
+            "properties": {"status": {"enum": ["NO_ENGINE", "ROOTLESS", "ADVISORY", "UNVERIFIED"]},
+                           "advisory": {"type": "boolean"}, "verdict": {"type": "string"},
+                           "os_enforcement": {"type": "string"}}
+          },
           "autonomy": {"$ref": "Level"},
           "current_mission": {
             "type": ["object", "null"],

@@ -353,37 +353,37 @@ USAGE_EXCEEDED = {
 
 @pytest.fixture
 def budget_module(monkeypatch, env):
-    """Stand-in for WP-06's jarvis_platform.budget.guard with the REAL constructor and usage()
-    shape (read from branch m1/budget-guard): BudgetGuard(path) opens a SQLite file; usage(task_id)
-    answers for any id, with state UNKNOWN and calls 0 for a task it has never seen."""
-    opened, closed = [], []
+    """Stand-in for WP-06's jarvis_platform.budget with the shape of its READ-ONLY reader
+    `read_budget_record(key, path)` (Phase 4 wiring: the report no longer opens a BudgetGuard):
+    it answers for any id, with "found" False, state UNKNOWN and calls 0 for a task it has never
+    seen. Constructing a BudgetGuard (a read-write open) from the report is a test failure."""
+    opened = []
 
     class BudgetGuard:
         records = {}
 
-        def __init__(self, path=None, *, monotonic=None, wall=None):
-            if path is None:
-                raise RuntimeError("the report must pass the data-directory path explicitly")
-            opened.append(path)
+        def __init__(self, *a, **kw):
+            raise AssertionError("the report must not open a read-write BudgetGuard")
 
-        def usage(self, task_id):
-            return dict(self.records.get(task_id) or {
-                "task_id": task_id, "state": "UNKNOWN", "exceeded_limit": "", "limits": None,
-                "elapsed_s": None, "steps": 0, "retries": 0, "input_tokens": 0, "output_tokens": 0,
-                "tokens": 0, "cost_usd": 0.0, "cost_basis": "x", "calls": 0, "calls_without_cost": 0,
-                "rows": []})
-
-        def close(self):
-            closed.append(1)
+    def read_budget_record(key, path=None, *, env=None):
+        if path is None:
+            raise RuntimeError("the report must pass the data-directory path explicitly")
+        opened.append(path)
+        rec = BudgetGuard.records.get(key)
+        return dict(rec, found=True) if rec else {
+            "task_id": key, "found": False, "state": "UNKNOWN", "exceeded_limit": "", "limits": None,
+            "elapsed_s": None, "steps": 0, "retries": 0, "input_tokens": 0, "output_tokens": 0,
+            "tokens": 0, "cost_usd": 0.0, "cost_basis": "x", "calls": 0, "calls_without_cost": 0,
+            "rows": []}
 
     guard = types.ModuleType("jarvis_platform.budget.guard")
     guard.BudgetGuard, guard.DB_FILE = BudgetGuard, "platform_budget.db"
+    guard.read_budget_record = read_budget_record
     pkg = types.ModuleType("jarvis_platform.budget")
-    pkg.guard, pkg.__path__ = guard, []
+    pkg.guard, pkg.__path__, pkg.read_budget_record = guard, [], read_budget_record
     monkeypatch.setitem(sys.modules, "jarvis_platform.budget", pkg)
     monkeypatch.setitem(sys.modules, "jarvis_platform.budget.guard", guard)
-    return types.SimpleNamespace(cls=BudgetGuard, opened=opened, closed=closed,
-                                 db=env.data / "platform_budget.db")
+    return types.SimpleNamespace(cls=BudgetGuard, opened=opened, db=env.data / "platform_budget.db")
 
 
 def test_f7_usage_comes_from_the_real_budget_guard_api(seeded, env, budget_module):
@@ -393,7 +393,7 @@ def test_f7_usage_comes_from_the_real_budget_guard_api(seeded, env, budget_modul
     budget_module.db.write_bytes(b"")
     text = render("T-1", save=False)                               # a guard that has never seen the task
     assert "- **NOT RECORDED** tokens and cost: not recorded (no usage was recorded for this task)" in text
-    assert budget_module.opened == [str(budget_module.db)] and budget_module.closed == [1]
+    assert budget_module.opened and set(budget_module.opened) == {str(budget_module.db)}   # read-only reader
     budget_module.cls.records = {"T-1": dict(USAGE_EXCEEDED, state="FINISHED", exceeded_limit="")}
     text = render("T-1")
     assert "**NOT RECORDED** tokens and cost" not in text

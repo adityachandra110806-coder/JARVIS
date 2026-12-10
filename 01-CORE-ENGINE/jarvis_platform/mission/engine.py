@@ -21,6 +21,7 @@ from core.plan_safety import PlanRejected, validate_plan_graph
 from core.safety import SystemHalted
 from core.objection import ObjectionCategory
 
+from jarvis_platform import task_wiring as _wiring        # Phase 4: the one task key + task scope
 from jarvis_platform.bus import Envelope, new_correlation_id
 from jarvis_platform.evidence import store as _evidence   # WP-07: step + mission evidence
 from . import gates as _gates
@@ -204,6 +205,7 @@ class MissionEngine:
         self.source = source
         self._cancel: set = set()
         self._tasks: Dict[str, Any] = {}   # WP-07: mission id -> context["task"] while it runs
+        self._keys: Dict[str, str] = {}    # mission id -> task key (task_wiring.task_key) while it runs
 
     # ------------------------------------------------------------ helpers
     def _emit(self, rec_corr: str, etype: str, payload: Dict[str, Any]) -> None:
@@ -261,7 +263,8 @@ class MissionEngine:
     def plan(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
         rec = self.store.get(mid)
         try:
-            plan = self.planner.plan(rec.goal, dict(context or {}))
+            # context["task"] (task id, repo path, budget) is never shown to the planner
+            plan = self.planner.plan(rec.goal, _wiring.planner_context(context))
             validate_plan_graph(self._steps_of(plan))
         except Exception as exc:
             why = f"planning failed: {type(exc).__name__}"
@@ -301,18 +304,32 @@ class MissionEngine:
         # tool of this mission is confined to a per-task worktree for the whole run (diff captured
         # and worktree released at the end). No task repo: no-op. A setup failure FAILS the
         # mission (fail closed): it never falls back to the global workspace or the original repo.
+        #
+        # --- Phase 4 wiring (task_wiring.py): ONE task key (queue task id, else mission id) for
+        # isolation, procs, budget and sandbox. With a task worktree, task_runtime binds sandbox
+        # routing, sandboxed test runs and the process registry to that key IN THIS THREAD (the one
+        # that dispatches the steps) and removes them at mission end. After the scope has closed,
+        # the WP-07 mission-end diff is taken from the record the scope wrote
+        # (isolation.last_result): also when a budget stop or a failure ends the mission.
         from jarvis_platform.workspace.isolation import IsolationError, task_scope
         rec = self.store.get(mid)
         if rec is None or rec.state not in (MissionState.CREATED, MissionState.PLANNED):
             return self._run(mid, context)   # nothing will execute: no worktree, no branch
+        ws = None
         try:
-            with task_scope(context, mid):
-                return self._run(mid, context)
-        except IsolationError as exc:
+            key = self._keys[mid] = _wiring.task_key(mid, context)
+            with task_scope(context, mid) as ws:
+                with _wiring.task_runtime(ws, key):
+                    return self._run(mid, context)
+        except (IsolationError, _wiring.TaskWiringError) as exc:
             rec = self.store.get(mid)
             if rec is None or rec.state in TERMINAL:
                 raise
-            return self._finish(mid, MissionState.FAILED, f"repo isolation failed: {exc}"[:500])
+            what = "repo isolation" if isinstance(exc, IsolationError) else "task wiring"
+            return self._finish(mid, MissionState.FAILED, f"{what} failed: {exc}"[:500])
+        finally:
+            self._keys.pop(mid, None)
+            self._record_task_diff(mid, ws)
 
     def _run(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
         rec = self.store.get(mid)
@@ -336,9 +353,10 @@ class MissionEngine:
                 self._budget_check(mid, "final")   # WP-06: no DONE over an exceeded budget record
                 return self._finish(mid, MissionState.DONE, "all steps completed")
             step = steps[index]
-            # WP-05 hook: this step's child processes belong to `mid` (lazy import: daemon -> mission)
+            # WP-05 hook: this step's child processes belong to the task key (the queue task id
+            # when there is one, else `mid`; task_wiring.task_key). Lazy import: daemon -> mission
             from jarvis_platform.daemon import procs as _procs
-            _procs.set_current_task(mid)
+            _procs.set_current_task(self._keys.get(mid, mid))
             # Integration order at the step boundary: 1. halt check, 2. budget check (WP-06),
             # 3. dispatch. A budget stop is carried out of the try block and re-raised unchanged,
             # so the budget hook (not the generic "runner error" handler) ends the mission; on a
@@ -410,10 +428,10 @@ class MissionEngine:
                 revision += 1
                 self._move(mid, MissionState.REVISING, retries=retries, reason=outcome.reason)
                 try:
-                    # WP-07: context["task"] (task id + TaskWorkspace object) is for evidence only;
-                    # it is kept out of the planner's revision context (not prompt-serialisable).
+                    # context["task"] is kept out of the revision context too (same rule as the
+                    # first plan: task_wiring.planner_context).
                     new_plan = self.planner.plan(rec.goal, {
-                        **{k: v for k, v in base_context.items() if k != "task"},
+                        **_wiring.planner_context(base_context),
                         "revision": retries, "failed_step": step, "failed_index": index,
                         "failure_reason": self._failure_text(outcome)})
                     new_steps = self._steps_of(new_plan)
@@ -497,9 +515,23 @@ class MissionEngine:
         except Exception:
             pass
 
+    def _record_task_diff(self, mid: str, ws: Any) -> None:
+        """WP-07 mission-end diff of a task that ran in a WP-03 task scope (`ws`: its
+        TaskWorkspace; None = no scope was opened, nothing to record). Called AFTER the scope
+        closed, so it reads the record the scope wrote (isolation.last_result) and starts no
+        process; it works the same for DONE, a failure, a halt and a budget stop (which finishes
+        after the worktree was released). Evidence bookkeeping never changes a mission outcome."""
+        if ws is None:
+            return
+        try:
+            self.store.set_mission_evidence(mid, diff=_evidence.isolation_diff(ws))
+        except Exception:
+            pass
+
     def _capture_diff(self, mid: str) -> None:
-        """WP-07: at mission end, store the task workspace's final diff (when the task has a
-        workspace and jarvis_platform.workspace.isolation is importable; otherwise the reason)."""
+        """WP-07, explicit-workspace callers only: when context["task"] itself carries a
+        workspace (no WP-03 task scope ran), store that workspace's final diff at mission end.
+        The daemon path does not use this: its diff comes from _record_task_diff."""
         task = self._tasks.pop(mid, None)
         if task is None:
             return

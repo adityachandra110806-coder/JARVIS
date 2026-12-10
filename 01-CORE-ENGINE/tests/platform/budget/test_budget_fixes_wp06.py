@@ -94,7 +94,7 @@ def test_watchdog_hit_during_final_step_that_succeeds_is_not_done(tmp_path):
     assert finals[0]["reason"] == rec.reason
     u = b.guard.usage("T-1")
     assert u["state"] == "BUDGET_EXCEEDED" and u["reason"] == "BUDGET_EXCEEDED:wall_clock"
-    assert b.killed == ["T-1", mid]
+    assert b.killed == ["T-1"]                       # Phase 4 wiring: one kill, by the one task key
     assert len([a for a in b.rt.audit.rows if "limit=wall_clock" in a["reason"]]) == 1
 
 
