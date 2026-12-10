@@ -259,7 +259,13 @@ def run_cmd(argv: List[str], cwd: Optional[str] = None, timeout: float = 30.0,
     if isolate and runner is None:
         kw["errors"] = "replace"
     try:
-        p = run(argv, **kw)
+        if runner is None:
+            try:   # WP-05: same error type as the contained path; fail closed, nothing was run
+                p = run(argv, **kw)
+            except _procs.ProcessTrackingUnavailable as exc:
+                raise ToolError(str(exc)) from None
+        else:
+            p = run(argv, **kw)
     except subprocess.TimeoutExpired:
         res = {"ok": False, "returncode": None, "stdout": "", "stderr": "timeout", "timed_out": True}
     else:

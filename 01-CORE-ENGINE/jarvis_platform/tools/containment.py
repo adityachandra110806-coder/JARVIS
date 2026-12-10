@@ -242,9 +242,11 @@ class Job:
                                                  self._ctypes.byref(info), self._ctypes.sizeof(info), None)
         return int(info.PeakProcessMemoryUsed) if ok else None
 
-    def kill(self) -> None:
+    def kill(self) -> bool:
+        """TerminateJobObject. False when the call failed or the job is already closed."""
         if self.handle:
-            self._k32.TerminateJobObject(self.handle, 1)
+            return bool(self._k32.TerminateJobObject(self.handle, 1))
+        return False
 
     def close(self) -> None:
         if self.handle:
@@ -255,8 +257,8 @@ class Job:
 # ------------------------------------------------------------------ POSIX rlimits (layer 1)
 def posix_preexec(limits: Limits):
     """preexec_fn applying rlimits; it RAISES on failure, which makes Popen fail (fail closed)."""
-    if limits is None:      # WP-05 tree handle only: own session/process group, no rlimits
-        return os.setsid
+    if limits is None:      # WP-05: the tree-handle-only path must not run Python in the child
+        raise ValueError("no limits: use _posix_popen (start_new_session), not a preexec_fn")
     import resource
 
     def apply() -> None:
@@ -288,11 +290,24 @@ def _check_platform() -> None:
         raise ContainmentUnavailable(f"no containment implementation for os.name={os.name!r}")
 
 
-def _track(pid: int) -> None:
+def _track(pid: int) -> bool:
     """WP-05 hook: register the new child with the current task (daemon/procs.py), so a halt or
-    kill_task() kills its whole tree while the daemon keeps running. Never raises."""
+    kill_task() kills its whole tree while the daemon keeps running. Never raises; False means
+    the child could not be attached to the task's tree handle (the caller refuses the run)."""
     from jarvis_platform.daemon import procs
-    procs.track(pid)
+    return procs.track(pid) is not False
+
+
+def _posix_popen(argv: List[str], limits: Optional[Limits], **popen_kw: Any):
+    """POSIX child in its own session / process group.
+    limits=None (WP-05 tree handle only; every uncontained git / terminal / deploy command):
+    start_new_session=True, i.e. setsid() done by the C fork/exec code. No preexec_fn: CPython
+    documents preexec_fn as unsafe in a multi-threaded process (the daemon has the halt watcher
+    and API threads) -- the forked child can deadlock.
+    With limits the rlimits still need preexec_fn (older code, unchanged here)."""
+    if limits is None:
+        return subprocess.Popen(argv, start_new_session=True, **popen_kw)
+    return subprocess.Popen(argv, preexec_fn=posix_preexec(limits), **popen_kw)
 
 
 def spawn(argv: List[str], limits: Optional[Limits], **popen_kw: Any):
@@ -309,7 +324,10 @@ def spawn(argv: List[str], limits: Optional[Limits], **popen_kw: Any):
             job.close()
             raise
         try:
-            _track(p.pid)   # task job FIRST (still suspended): this run's job then nests under it
+            # task job FIRST (still suspended): this run's job then nests under it
+            if not _track(p.pid):
+                raise ContainmentUnavailable(
+                    "the child could not join its task's job (process-tree tracking)")
             job.adopt_suspended(p.pid)
         except BaseException:
             try:
@@ -321,10 +339,16 @@ def spawn(argv: List[str], limits: Optional[Limits], **popen_kw: Any):
             raise
         return p, job
     try:
-        p = subprocess.Popen(argv, preexec_fn=posix_preexec(limits), **popen_kw)
+        p = _posix_popen(argv, limits, **popen_kw)
     except subprocess.SubprocessError as exc:
         raise ContainmentUnavailable(f"resource limits could not be applied: {exc}")
-    _track(p.pid)
+    if not _track(p.pid):
+        _kill_tree(p, None)
+        try:
+            p.communicate(timeout=5)
+        except Exception:
+            pass
+        raise ContainmentUnavailable("the child could not be registered (process-tree tracking)")
     return p, None
 
 

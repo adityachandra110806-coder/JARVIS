@@ -18,10 +18,11 @@ app_run died only when the daemon itself exited. Now:
   calls kill_all(), marks RUNNING queue items INTERRUPTED (MissionQueue.interrupt_running) and
   writes one AuditLog row. It only ever reads the kill switch: it never trips, clears or
   "un-halts" anything, and it FAILS CLOSED (status() raising counts as halted).
-  It runs for the lifetime of JarvisDaemon.run() (`daemon`, `daemon --api`). JarvisDaemon._latch()
-  also calls kill_all(), so a caller driving start()/tick() itself (`once`) still kills the trees
-  at its first halted tick. NOT covered: the standalone `api` verb (no loop, no tick) starts no
-  watcher; it reads the halt before each step only.
+  It runs for the lifetime of JarvisDaemon.run() (`daemon`, `daemon --api`), of run_once()
+  (`once`) and of the standalone `api` verb (api/server.run_from_env; there it never touches
+  queue rows). JarvisDaemon._latch() also calls kill_all(), so a caller driving start()/tick()
+  by hand still kills the trees at its first halted tick. If the watcher cannot be started the
+  daemon REFUSES (audited), it does not run missions without it.
   Note: KillSwitch.status() latches the process when a read fails (kernel design); the watcher
   therefore notices a broken safety store within one interval, like the daemon's own tick.
 
@@ -30,12 +31,19 @@ HONEST LIMITS (LABEL): best-effort, NOT a security boundary.
     killpg (same limit as tools/containment.py). A real boundary is the WP-04 container.
   - Windows: a process handed to register() AFTER it already started children leaves those
     earlier children outside the job (the platform's own spawn path registers while suspended).
+    A process that cannot join the task job is REFUSED (ProcessTrackingUnavailable; spawn kills
+    it before it ran): there is no "kill the direct pid only" fallback.
   - Reaction time is the poll interval (<= 1 s) plus, on POSIX, up to TERM_GRACE_S.
-  - If the daemon itself is killed: on Windows the task jobs close and the trees die with it; on
-    POSIX nothing here runs any more (the systemd unit's control-group kill is the interlock).
+  - If the daemon itself is killed: on Windows the task jobs close and the trees die with it. On
+    POSIX nothing here runs any more; the trees live on until (a) the service manager kills the
+    unit's control group (systemd default KillMode) or (b) the NEXT daemon start, which calls
+    reap_leftovers(): process groups written to the ledger file (configure_ledger; Linux only,
+    it needs the /proc start time to rule out pid reuse) are killed before anything else runs.
+    A halt that was tripped stays tripped (the kill switch is durable; nothing here clears it).
 """
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -48,6 +56,8 @@ UNTRACKED = "untracked"      # task id used when a process starts outside any mi
 TERM_GRACE_S = 2.0           # POSIX: SIGTERM -> wait up to this long -> SIGKILL
 MAX_INTERVAL_S = 1.0         # the watcher never polls slower than this
 _PRUNE_AT = 64               # POSIX: drop dead entries of a task once it holds this many
+_LEDGER_COMPACT_AT = 1024    # ledger lines written before dead entries are dropped from the file
+LEFTOVER = "leftover"        # task id of process groups found in the ledger at daemon start
 
 
 class ProcessTrackingUnavailable(RuntimeError):
@@ -55,12 +65,11 @@ class ProcessTrackingUnavailable(RuntimeError):
 
 
 class _Task:
-    __slots__ = ("task_id", "job", "loose", "groups", "container")
+    __slots__ = ("task_id", "job", "groups", "container")
 
     def __init__(self, task_id: str) -> None:
         self.task_id = task_id
         self.job: Any = None                      # Windows: the task's Job Object
-        self.loose: set = set()                   # Windows: pids that could not join the job
         # POSIX: pid -> (pgid to killpg or None = kill the pid only, start token or None)
         self.groups: Dict[int, Tuple[Optional[int], Optional[str]]] = {}
         self.container = False
@@ -88,14 +97,17 @@ def current_task() -> str:
     return getattr(_tls, "task", None) or _current or UNTRACKED
 
 
-def track(pid: int) -> None:
-    """The single hook for spawn paths: register `pid` with the current task. Never raises (a
-    process that cannot be tracked is reported by register()'s fallbacks, not by an exception
-    in the middle of a spawn)."""
+def track(pid: int) -> bool:
+    """The single hook for spawn paths: register `pid` with the current task. Never raises.
+    Returns False when the process could NOT be attached to the task's tree handle: the caller
+    (tools/containment.spawn) must then kill it and refuse (fail closed), because a halt could
+    not kill its whole tree."""
     try:
         register(current_task(), pid=pid)
+        return True
     except Exception as exc:
         _note(f"track({pid!r}) failed: {type(exc).__name__}: {exc}")
+        return False
 
 
 # ------------------------------------------------------------------ registry
@@ -108,6 +120,19 @@ def _note(msg: str) -> None:
 def last_errors() -> List[str]:
     with _lock:
         return list(_errors)
+
+
+def drain_errors() -> List[str]:
+    """Return the noted problems and forget them (the caller puts them in its audit row)."""
+    with _lock:
+        out = list(_errors)
+        del _errors[:]
+        return out
+
+
+def _errors_text(limit: int = 3) -> str:
+    errs = drain_errors()
+    return f"; errors={len(errs)}: " + " | ".join(e[:120] for e in errs[-limit:]) if errs else ""
 
 
 def _start_token(pid: int) -> Optional[str]:
@@ -133,7 +158,7 @@ def _posix_alive(pid: int, pgid: Optional[int]) -> bool:
 
 
 def _empty(t: _Task) -> bool:
-    if t.container or t.loose:
+    if t.container:
         return False
     if t.job is not None and t.job.active_processes() != 0:
         return False
@@ -155,9 +180,11 @@ def _attach(t: _Task, pid: int) -> None:
             if t.job is None:
                 t.job = cm.Job(None)             # no limits; KILL_ON_JOB_CLOSE
             t.job.assign(pid)
-        except Exception as exc:                 # still killable, but the direct process only
-            t.loose.add(pid)
-            _note(f"task {t.task_id}: pid {pid} not in the task job ({exc}); direct kill only")
+        except Exception as exc:
+            # Fail closed: outside the job a halt could kill the direct process only and its
+            # children would survive. No fallback: the caller must not let it run.
+            raise ProcessTrackingUnavailable(
+                f"task {t.task_id}: pid {pid} could not join the task job ({exc})") from None
         return
     try:
         pgid = os.getpgid(pid)
@@ -168,12 +195,16 @@ def _attach(t: _Task, pid: int) -> None:
     if len(t.groups) >= _PRUNE_AT:
         for dead in [p for p, (pg, _tok) in t.groups.items() if not _posix_alive(p, pg)]:
             del t.groups[dead]
-    t.groups[pid] = (group, _start_token(pid))
+    token = _start_token(pid)
+    t.groups[pid] = (group, token)
+    _ledger_add(t.task_id, pid, group, token)
 
 
 def register(task_id: str, *, pid: Optional[int] = None, container_task: bool = False) -> None:
     """Attach a process tree (by its root pid) and/or the fact "this task runs containers" to a
-    task. While the halt watcher reads HALTED, a newly registered process is killed at once."""
+    task. While the halt watcher reads HALTED, a newly registered process is killed at once.
+    Raises ProcessTrackingUnavailable when the process cannot join the task's tree handle
+    (Windows job assignment failed): it is then NOT tracked and the caller must refuse it."""
     if not isinstance(task_id, str) or not task_id.strip():
         raise ValueError("task_id must be a non-empty string")
     if pid is not None:
@@ -200,7 +231,6 @@ def registered() -> Dict[str, Dict[str, Any]]:
         for tid, t in _tasks.items():
             if os.name == "nt":
                 n = t.job.active_processes() if t.job is not None else 0
-                n = None if n is None else n + len(t.loose)
             else:
                 n = sum(1 for p, (pg, _tok) in t.groups.items() if _posix_alive(p, pg))
             out[tid] = {"processes": n, "container": t.container}
@@ -214,24 +244,21 @@ def _kill_windows(tasks: List[_Task]) -> int:
         if t.job is not None:
             try:
                 active = t.job.active_processes()
-                t.job.kill()
+                if t.job.kill() is False:        # TerminateJobObject said no: say so (N-1)
+                    _note(f"task {t.task_id}: TerminateJobObject failed; relying on "
+                          "KILL_ON_JOB_CLOSE (closing the job handle)")
                 n += active if active is not None else 1
             except Exception as exc:
                 _note(f"task {t.task_id}: job kill failed: {type(exc).__name__}: {exc}")
             finally:
                 t.job.close()                    # KILL_ON_JOB_CLOSE: anything left dies here
                 t.job = None
-        for pid in t.loose:
-            try:
-                os.kill(pid, signal.SIGTERM)     # TerminateProcess; the direct process only
-                n += 1
-            except OSError:
-                pass
     return n
 
 
 def _kill_posix(tasks: List[_Task], grace_s: float) -> int:
     targets: List[Tuple[int, Optional[int]]] = []
+    failed: set = set()                          # pids whose signal could not be sent (not "gone")
     for t in tasks:
         for pid, (pgid, token) in t.groups.items():
             now = _start_token(pid)
@@ -251,6 +278,7 @@ def _kill_posix(tasks: List[_Task], grace_s: float) -> int:
             except ProcessLookupError:
                 pass
             except OSError as exc:
+                failed.add(pid)
                 _note(f"signal {sig} to {pid} failed: {exc}")
         return hit
 
@@ -262,6 +290,12 @@ def _kill_posix(tasks: List[_Task], grace_s: float) -> int:
         time.sleep(0.05)
     targets = [x for x in hit if _posix_alive(*x)]
     send(getattr(signal, "SIGKILL", signal.SIGTERM))
+    if failed:       # F-10: a tree we could not signal (e.g. EPERM) stays registered: retried later
+        with _lock:
+            for t in tasks:
+                keep = {p: v for p, v in t.groups.items() if p in failed}
+                if keep:
+                    _tasks.setdefault(t.task_id, _Task(t.task_id)).groups.update(keep)
     return len(hit)
 
 
@@ -305,15 +339,96 @@ def kill_task(task_id: str) -> int:
 
 
 def kill_all() -> int:
-    """kill_task for every registered task (and the current one's containers)."""
+    """kill_task for every registered task, and the current task's containers even when nothing
+    else is registered (a container-only task that never called register(); N-3)."""
     with _lock:
         tasks = list(_tasks.values())
         _tasks.clear()
     ids = [t.task_id for t in tasks]
     cur = current_task()
-    if tasks and cur != UNTRACKED and cur not in ids:
+    if cur != UNTRACKED and cur not in ids:
         ids.append(cur)
     return _kill(tasks, ids)
+
+
+# ------------------------------------------------------------------ leftovers of a dead daemon
+_ledger_path: Optional[str] = None
+_ledger_lines = 0
+
+
+def configure_ledger(path: Optional[str]) -> None:
+    """Trusted wiring (build_daemon): the file where tracked POSIX process groups are written, so
+    the NEXT daemon start can kill what a hard-killed daemon left behind. None = off."""
+    global _ledger_path, _ledger_lines
+    with _lock:
+        _ledger_path, _ledger_lines = (path if isinstance(path, str) and path else None), 0
+
+
+def _ledger_read(path: str) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue                     # torn last line of a killed daemon
+                pid, pgid, token = (e.get(k) for k in ("pid", "pgid", "token")) \
+                    if isinstance(e, dict) else (None, None, None)
+                if (isinstance(pid, int) and not isinstance(pid, bool) and pid > 1
+                        and pgid == pid and isinstance(token, str) and token):
+                    out.append(e)
+    except OSError:
+        pass
+    return out
+
+
+def _ledger_live(e: Dict[str, Any]) -> bool:
+    """True only when the pid still names the SAME process (start time matches)."""
+    return _start_token(e["pid"]) == e["token"]
+
+
+def _ledger_add(task_id: str, pid: int, pgid: Optional[int], token: Optional[str]) -> None:
+    """Best effort. Only a group the child leads AND a start token (Linux) are written: without
+    the token a later start could not tell the process from an unrelated one with the same pid."""
+    global _ledger_lines
+    path = _ledger_path
+    if path is None or pgid is None or token is None:
+        return
+    try:
+        if _ledger_lines >= _LEDGER_COMPACT_AT:
+            live = [e for e in _ledger_read(path) if _ledger_live(e)]
+            with open(path, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(e) + "\n" for e in live)
+            _ledger_lines = len(live)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"task": task_id, "pid": pid, "pgid": pgid, "token": token}) + "\n")
+        _ledger_lines += 1
+    except OSError as exc:
+        _note(f"process ledger not written: {exc}")
+
+
+def reap_leftovers() -> int:
+    """Daemon start only (the process that owns the queue): kill the process groups a previous
+    daemon left behind (it was killed hard, or exited while a server it started still ran), then
+    empty the ledger. A pid is touched only when its start time still matches the ledger entry
+    (never a reused pid), never our own group. Returns the number of trees signalled. On Windows
+    there is nothing to do: the task jobs died with the old daemon (KILL_ON_JOB_CLOSE)."""
+    path = _ledger_path
+    if path is None:
+        return 0
+    own = getattr(os, "getpgid", lambda _p: None)(0)
+    t = _Task(LEFTOVER)
+    for e in _ledger_read(path):
+        if e["pid"] not in (os.getpid(), own) and _ledger_live(e):
+            t.groups[e["pid"]] = (e["pgid"], e["token"])
+    n = _kill_posix([t], TERM_GRACE_S) if t.groups else 0
+    try:
+        if os.path.exists(path):
+            open(path, "w", encoding="utf-8").close()
+    except OSError as exc:
+        _note(f"process ledger not emptied: {exc}")
+    return n
 
 
 # ------------------------------------------------------------------ tracked subprocess.run
@@ -413,7 +528,8 @@ class HaltWatcher:
                 _note(f"kill_all failed: {type(exc).__name__}: {exc}")
             if self.acted:
                 if killed:
-                    self._audit(f"halt_watcher.sweep: {why}; killed={killed} (registered after the halt)")
+                    self._audit(f"halt_watcher.sweep: {why}; killed={killed} (registered after "
+                                f"the halt){_errors_text()}")
                 return True
             interrupted = 0
             if self.queue is not None and self.interrupt_queue:
@@ -422,7 +538,7 @@ class HaltWatcher:
                 except Exception as exc:
                     _note(f"queue interrupt failed: {type(exc).__name__}: {exc}")
             audited = self._audit(f"halt_watcher.kill: {why}; killed={killed}; "
-                                  f"queue_interrupted={interrupted}")
+                                  f"queue_interrupted={interrupted}{_errors_text()}")
             self.acted = True
             self.halts += 1
             self.last = {"why": why, "killed": killed, "interrupted": interrupted,

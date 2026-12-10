@@ -390,6 +390,9 @@ class MissionEngine:
             pass
 
     def _finish(self, mid: str, state: MissionState, reason: str) -> MissionRecord:
+        # WP-05 hook (other half): the mission is over; later processes are not attributed to it
+        from jarvis_platform.daemon import procs as _procs
+        _procs.set_current_task(None)
         rec = self._move(mid, state, reason=reason)
         self._ledger(f"{mid}:final", {"mission_id": mid, "state": state.value, "reason": reason})
         return rec
