@@ -278,9 +278,20 @@ def test_report_enforced_only_for_existing_unwritable_dir(tmp_path, monkeypatch)
     halt_dir.mkdir()
     halt = halt_dir / "HALT"
     ks = _ks(tmp_path, halt)
+    # F-006 (scope 1209-r1, fixture-only): the report now also walks the
+    # ancestors of the halt directory, so the simulated root-owned layout
+    # must cover them too. The assertions below are unchanged.
+    protected = {str(halt_dir)}
+    cur = os.path.realpath(str(halt_dir))
+    while True:
+        protected.add(cur)
+        nxt = os.path.dirname(cur)
+        if nxt == cur:
+            break
+        cur = nxt
     _patch_access(
         monkeypatch,
-        lambda path, mode: False if path == str(halt_dir) else None,
+        lambda path, mode: False if path in protected else None,
     )
     rep = ks.enforcement_report()
     assert rep["os_enforced"] is True

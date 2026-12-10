@@ -51,6 +51,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import List
 
+from security import path_containment
+
 DEFAULT_HALT_FILE = "/etc/jarvis/HALT"
 
 SCHEMA = """
@@ -253,9 +255,45 @@ class KillSwitch:
             can_write_db = True
         else:
             can_write_db = os.access(self.db_path, os.W_OK)
-        enforced = halt_path_absolute and halt_dir_exists and not can_write_halt_dir
-        if enforced:
+        # F-006 (COUNCIL-f002-f006-scope-1209-r1 T3): an unwritable halt
+        # directory is not enough if a writable ancestor can rename it away
+        # and substitute an attacker-owned directory.
+        halt_ancestors_writable = path_containment.ancestor_write_exposure(
+            self.halt_file
+        )
+        # The safety-DB halt source is OS-protected only if the DB exists, is
+        # not writable, and neither its directory nor any ancestor is exposed.
+        # Any error establishing that counts as not enforced.
+        db_source_enforced = False
+        if not can_write_db:
+            try:
+                db_dir = os.path.dirname(os.path.realpath(self.db_path))
+                db_dir_ok = (
+                    stat.S_ISDIR(os.stat(db_dir).st_mode)
+                    and not os.access(db_dir, os.W_OK)
+                )
+                db_source_enforced = db_dir_ok and not (
+                    path_containment.ancestor_write_exposure(self.db_path)
+                )
+            except Exception:  # noqa: BLE001 - cannot establish -> not enforced
+                db_source_enforced = False
+        # os_enforced keeps its halt-channel meaning: the daemon must be able
+        # to write the safety DB to trip, so DB protection is disclosed
+        # separately rather than required here.
+        enforced = (
+            halt_path_absolute
+            and halt_dir_exists
+            and not can_write_halt_dir
+            and not halt_ancestors_writable
+        )
+        if enforced and db_source_enforced:
             verdict = "ENFORCED: this process cannot create or remove the halt file"
+        elif enforced:
+            verdict = (
+                "ENFORCED (halt file only): this process cannot create or "
+                "remove the halt file; the safety-DB halt source is writable "
+                "by this process and is advisory."
+            )
         elif not halt_path_absolute:
             verdict = (
                 f"ADVISORY ONLY: halt path not absolute: {self.halt_file}. "
@@ -269,17 +307,28 @@ class KillSwitch:
                 "Create the root-owned halt directory before running "
                 "autonomously."
             )
-        else:
+        elif can_write_halt_dir:
             verdict = (
                 "ADVISORY ONLY: this process can modify its own halt file. "
                 "The kill switch is not enforced. Move the halt file to a "
                 "root-owned directory before running autonomously."
             )
+        else:
+            verdict = (
+                "ADVISORY ONLY: an ancestor of the halt directory is writable "
+                "by this process or could not be verified ("
+                + ", ".join(halt_ancestors_writable)
+                + "), so the halt directory can be replaced. The kill switch "
+                "is not enforced. Make every directory above the halt file "
+                "root-owned and unwritable before running autonomously."
+            )
         return {
             "halt_file": self.halt_file,
             "halt_dir_exists": halt_dir_exists,
             "halt_dir_writable_by_this_process": can_write_halt_dir,
+            "halt_ancestors_writable": halt_ancestors_writable,
             "safety_db_writable_by_this_process": can_write_db,
+            "safety_db_source_enforced": db_source_enforced,
             "os_enforced": enforced,
             "verdict": verdict,
         }

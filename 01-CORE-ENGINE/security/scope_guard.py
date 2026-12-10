@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from dataclasses import dataclass
 from typing import Iterable, List, Sequence
 
@@ -293,8 +294,28 @@ class ScopeGuard:
                 if os.access(target, os.W_OK):
                     unprotected.append(target)
             parent = os.path.dirname(target)
-            if os.path.isdir(parent) and os.access(parent, os.W_OK):
+            # F-006 (COUNCIL-f002-f006-scope-1209-r1 T2): os.path.isdir()
+            # swallowed PermissionError and returned False, so a parent that
+            # could not be examined was silently not counted. os.stat() raises:
+            # only a truly missing parent is skipped here (its first existing
+            # ancestor is covered by the ancestor walk below).
+            try:
+                parent_is_dir = stat.S_ISDIR(os.stat(parent).st_mode)
+            except FileNotFoundError:
+                parent_is_dir = False
+            except Exception as exc:  # noqa: BLE001 - cannot verify -> not enforced
+                parent_is_dir = False
+                unprotected.append(
+                    f"{parent}/ (cannot verify write-protection: {exc})"
+                )
+            if parent_is_dir and os.access(parent, os.W_OK):
                 unprotected.append(f"{parent}/ (parent writable — file can be replaced)")
+            # A writable ancestor can rename the parent away and substitute
+            # its own directory, so the parent alone is not evidence.
+            for ancestor in path_containment.ancestor_write_exposure(target):
+                unprotected.append(
+                    f"{ancestor}/ (ancestor writable - parent can be replaced)"
+                )
         enforced = not unprotected
         return {
             "os_enforced": enforced,
