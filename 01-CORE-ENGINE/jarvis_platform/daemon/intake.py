@@ -8,7 +8,8 @@ preflight and is not halted claims it at a tick, and every step then goes throug
 as before. Nothing here authorizes anything.
 
 Audit: every write (submit, cancel) records the actor in the kernel AuditLog BEFORE the queue row
-changes. No audit row, no write.
+changes. No audit row, no write. A runtime with no audit log at all (audit is None: the kernel
+leaves it unopened on a store blocker) is "audit unavailable" and is refused the same way.
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ MAX_GOAL = 8000
 MAX_REPO_PATH = 4096
 API_ACTOR = "api"
 QUEUE_DB = "platform_queue.db"       # same file build_daemon() opens in the data dir
+LIST_LIMIT = 1000                    # most rows `list` prints
 
 # CLI exit codes (same values as jarvis_platform.__main__).
 EXIT_OK, EXIT_FAILED, EXIT_REFUSED, EXIT_HALTED, EXIT_USAGE, EXIT_CONFIG = 0, 1, 2, 3, 64, 78
@@ -126,11 +128,12 @@ def task_context(item: QueueItem) -> Optional[Dict[str, Any]]:
 # ----------------------------------------------------------------- audit + writes
 def audit_task(audit: Any, actor: str, decision: str, detail: str,
                correlation_id: Optional[str] = None) -> Optional[str]:
-    """One AUTHORIZATION row (no tool: intake runs none). Returns the correlation id, "" when the
-    runtime has no audit log (in-process test doubles only), or None when the row could not be
-    written."""
+    """One AUTHORIZATION row (no tool: intake runs none). Returns the correlation id, or None when
+    the row was not written: the write raised, or there is no audit log at all (audit is None).
+    None means "audit unavailable": the caller must change nothing. There is no success value for
+    a missing audit log (review F1); a test that wants no real log passes a recording fake."""
     if audit is None:
-        return ""
+        return None
     try:
         from core.identity import EntityType, new_id
         corr = correlation_id or new_id(EntityType.CORRELATION)
@@ -147,12 +150,16 @@ def submit_task(queue: MissionQueue, audit: Any, *, goal: str, repo: str, budget
     corr = audit_task(audit, actor, "allow",
                       f"task.submit: repo={repo[:160]}; budget={json.dumps(budget, sort_keys=True)}; "
                       f"goal_sha256={digest}; goal={goal[:120]}")
-    if corr is None:
-        raise AuditUnavailable("audit log not writable: task not queued")
+    if not corr:
+        raise AuditUnavailable(f"{_audit_problem(audit)}: task not queued")
     tid = queue.enqueue(goal, repo=repo, budget=budget, actor=actor)
-    if corr:   # second row ties the queue id to the submit row (same correlation id); best effort
-        audit_task(audit, actor, "info", f"task.queued: id={tid}; goal_sha256={digest}", corr)
+    # second row ties the queue id to the submit row (same correlation id); best effort
+    audit_task(audit, actor, "info", f"task.queued: id={tid}; goal_sha256={digest}", corr)
     return tid
+
+
+def _audit_problem(audit: Any) -> str:
+    return "audit log unavailable" if audit is None else "audit log not writable"
 
 
 def cancel_task(queue: MissionQueue, audit: Any, task_id: int, actor: str) -> Tuple[str, str]:
@@ -166,16 +173,15 @@ def cancel_task(queue: MissionQueue, audit: Any, task_id: int, actor: str) -> Tu
     if item.state is not QState.QUEUED:
         return "not_queued", f"task {task_id} is {item.state.value}: only a QUEUED task can be cancelled"
     corr = audit_task(audit, actor, "allow", f"task.cancel: id={task_id}")
-    if corr is None:
-        return "audit", "audit log not writable: task not cancelled"
+    if not corr:
+        return "audit", f"{_audit_problem(audit)}: task not cancelled"
     if queue.cancel(task_id):
         return "cancelled", f"task {task_id} cancelled"
     # the daemon claimed it between the check and the write
     now = queue.get(task_id)
     state = now.state if now is not None else None
-    if corr:
-        audit_task(audit, actor, "info", f"task.cancel: id={task_id} not cancelled; state="
-                                         f"{state.value if state else 'gone'}", corr)
+    audit_task(audit, actor, "info", f"task.cancel: id={task_id} not cancelled; state="
+                                     f"{state.value if state else 'gone'}", corr)
     if state is QState.RUNNING:
         return "running", RUNNING_CANCEL_MESSAGE.format(id=task_id)
     return "not_queued", f"task {task_id} is {state.value if state else 'gone'}: not cancelled"
@@ -195,12 +201,33 @@ def cli_actor() -> str:
         return "cli:unknown"
 
 
-def halt_file_present(env: Optional[dict] = None) -> bool:
-    """Best-effort, not a boundary: only the halt FILE is looked at (the CLI builds no kill switch,
-    so a halt held only in the safety DB is not seen here). The daemon's own kill-switch check is
-    what stops work; this only lets `submit` say so early."""
-    e = os.environ if env is None else env
-    return os.path.lexists(e.get("JARVIS_HALT_FILE") or "/etc/jarvis/HALT")
+def halt_state() -> Tuple[bool, str]:
+    """(halted, detail) from the real kill switch: core.safety.KillSwitch.status(), so every halt
+    source the API and the daemon see (HALT file, safety DB, witness, binding) is seen here too.
+    The switch is built the way core.bootstrap.Runtime builds it (same path rules; only an
+    explicit JARVIS_SAFETY_DB / JARVIS_HALT_FILE is passed as an override). status() only reads.
+
+    Fail closed: any error (bad path, unreadable file or directory, no permission, binding not
+    verifiable for this user) counts as halted. The daemon's own check at every tick is still the
+    boundary that stops work; this makes `submit` refuse on the same answer the API gives."""
+    try:
+        from core.bootstrap import _resolve_state_path, env as _env
+        from core.safety import KillSwitch
+        data = _resolve_state_path("JARVIS_DATA", data_dir(), "DATA")
+        safety_db = _resolve_state_path(
+            "JARVIS_SAFETY_DB", _env("JARVIS_SAFETY_DB", os.path.join(data, "jarvis_safety.db")),
+            "SAFETY_DB")
+        halt_file = _resolve_state_path(
+            "JARVIS_HALT_FILE", _env("JARVIS_HALT_FILE", "/etc/jarvis/HALT"), "HALT_FILE")
+        switch = KillSwitch(db_path=safety_db if "JARVIS_SAFETY_DB" in os.environ else None,
+                            halt_file=halt_file if "JARVIS_HALT_FILE" in os.environ else None,
+                            _defer_status=True)
+        status = switch.status()
+        if status.halted is False:
+            return False, ""
+        return True, str(getattr(status, "detail", "") or "halted")
+    except Exception as exc:
+        return True, f"the halt state could not be read ({type(exc).__name__}); treated as halted"
 
 
 def _open_audit(data: str) -> Any:
@@ -296,24 +323,31 @@ def main(argv: List[str]) -> int:
         return EXIT_FAILED
     try:
         if cmd == "list":
-            items = sorted(queue.list(limit=1000), key=lambda it: it.id)
+            items = sorted(queue.list(limit=LIST_LIMIT), key=lambda it: it.id)
             if not items:
                 print("no tasks")
             else:
                 print("id\tstate\tactor\trepo\tgoal")
                 for it in items:
                     print(_line(it))
+                if len(items) >= LIST_LIMIT:
+                    print(f"(showing the first {LIST_LIMIT} tasks in queue order; there may be more)")
             return EXIT_OK
         if cmd == "report":
             return _report(queue, tid)
-        if cmd == "submit" and halt_file_present():
-            print("refused: the HALT file is present, so nothing will run; task not queued. "
-                  "Submit again after the operator clears the halt.")
-            return EXIT_HALTED
+        if cmd == "submit":
+            halted, why = halt_state()
+            if halted:
+                print(f"refused: JARVIS is halted ({' '.join(why.split())[:300]}), so nothing will "
+                      "run; task not queued. Submit again after the operator clears the halt.")
+                return EXIT_HALTED
         try:
             audit = _open_audit(data)
         except Exception as exc:
             print(f"failed: audit log not available ({type(exc).__name__}): nothing was changed")
+            return EXIT_FAILED
+        if audit is None:
+            print("failed: audit log unavailable: nothing was changed")
             return EXIT_FAILED
         actor = cli_actor()
         if cmd == "submit":
@@ -341,7 +375,7 @@ def _report(queue: MissionQueue, tid: int) -> int:
         return EXIT_FAILED
     try:
         from jarvis_platform.report import morning
-    except ImportError:
+    except Exception:      # absent, or broken at import time: either way there is no report
         print(f"report unavailable: the Morning Report module (jarvis_platform.report.morning) is not "
               f"in this build. Task {tid} is {item.state.value}"
               f"{' (' + item.reason + ')' if item.reason else ''}"

@@ -153,7 +153,17 @@ def test_submit_list_survives_restart_and_runs_at_next_tick(env, capsys):
     listed = capsys.readouterr().out
     assert f"{tid}\tQUEUED\tcli:" in listed and "investigate the failing test" in listed
 
-    # restart: nothing is kept in memory; a new process would open the same file
+    # A first daemon starts and stops on the queue file without ticking (review F4): start() runs
+    # the crash-recovery step (interrupt_running), which must leave a QUEUED task alone.
+    q1 = MissionQueue(env.qdb)
+    eng1 = RecordingEngine()
+    d1 = JarvisDaemon(rt=FakeRt(), engine=eng1, queue=q1, sleep=lambda s: None)
+    d1.start()
+    d1.stop()
+    assert eng1.goals == [] and q1.get(tid).state is QState.QUEUED
+    q1.close()
+
+    # restart: nothing is kept in memory; the second daemon opens the same file again
     q = MissionQueue(env.qdb)
     item = q.get(tid)
     budget = {"wall_clock_s": 1800.0, "max_cost_usd": 2.5, "max_steps": 10}
@@ -171,6 +181,7 @@ def test_submit_list_survives_restart_and_runs_at_next_tick(env, capsys):
     eng = RecordingEngine()
     d = JarvisDaemon(rt=FakeRt(), engine=eng, queue=q, sleep=lambda s: None)
     d.start()
+    assert q.get(tid).state is QState.QUEUED                 # the restart did not interrupt it
     res = d.tick()
     assert res["ran"] == [{"queue_id": tid, "mission_id": "mis_1", "outcome": "DONE", "reason": ""}]
     assert eng.goals == ["investigate the failing test"]
@@ -296,8 +307,81 @@ def test_plain_directory_is_accepted_with_a_note(env, capsys):
 def test_submit_is_refused_while_the_halt_file_is_present(env, capsys):
     open(os.environ["JARVIS_HALT_FILE"], "w").close()
     code, out, _ = submit(capsys, "goal", "--repo", env.repo)
-    assert code == 3 and "HALT file is present" in out and "not queued" in out
+    assert code == 3 and "JARVIS is halted" in out and "halt file present" in out and "not queued" in out
     assert MissionQueue(env.qdb).counts()["QUEUED"] == 0
+    assert not os.path.exists(env.audit_db)                  # refused before the audit log is opened
+
+
+def test_submit_is_refused_on_a_halt_held_only_in_the_safety_db(env, capsys, monkeypatch):
+    """Review F3: the CLI reads the real kill switch, like the API. No HALT file exists here."""
+    import core.safety as safety
+    safety.KillSwitch(os.environ["JARVIS_SAFETY_DB"], os.environ["JARVIS_HALT_FILE"]).trip("test halt")
+    monkeypatch.setattr(safety, "_LATCH_REASON", None)       # a new CLI process has no latch yet
+    assert not os.path.lexists(os.environ["JARVIS_HALT_FILE"])
+    code, out, _ = submit(capsys, "goal", "--repo", env.repo)
+    assert code == 3 and "JARVIS is halted" in out and "TRIPPED" in out and "not queued" in out
+    assert MissionQueue(env.qdb).counts()["QUEUED"] == 0
+    assert M.main(["list"]) == 0                             # reading stays possible while halted
+
+
+@pytest.mark.parametrize("error", [PermissionError("denied"), OSError("io"), RuntimeError("boom")])
+def test_submit_fails_closed_when_the_halt_state_cannot_be_read(env, capsys, monkeypatch, error):
+    """Review F3: any error reading the kill switch counts as halted (same rule as the API)."""
+    import core.safety as safety
+
+    def broken(self):
+        raise error
+    monkeypatch.setattr(safety.KillSwitch, "status", broken)
+    code, out, _ = submit(capsys, "goal", "--repo", env.repo)
+    assert code == 3 and "could not be read" in out and type(error).__name__ in out
+    assert "treated as halted" in out and "not queued" in out
+    assert MissionQueue(env.qdb).counts()["QUEUED"] == 0
+
+
+def test_submit_fails_closed_on_a_halt_path_the_runtime_would_refuse(env, capsys, monkeypatch):
+    monkeypatch.setenv("JARVIS_HALT_FILE", "relative/HALT")  # Runtime refuses a relative state path
+    code, out, _ = submit(capsys, "goal", "--repo", env.repo)
+    assert code == 3 and "treated as halted" in out
+    assert MissionQueue(env.qdb).counts()["QUEUED"] == 0
+
+
+def test_cancel_is_still_possible_while_halted(env, capsys):
+    """Unchanged by F3: removing queued work needs no halt check (same as the API)."""
+    code, out, _ = submit(capsys, "queued before the halt", "--repo", env.repo)
+    tid = int(out.strip())
+    open(os.environ["JARVIS_HALT_FILE"], "w").close()
+    assert M.main(["cancel", str(tid)]) == 0
+    assert MissionQueue(env.qdb).get(tid).state is QState.CANCELLED
+
+
+def test_a_missing_audit_log_is_audit_unavailable_not_success(env, capsys, monkeypatch):
+    """Review F1: audit None is never treated as "written". Nothing changes."""
+    q = MissionQueue(env.qdb)
+    with pytest.raises(intake.AuditUnavailable, match="audit log unavailable: task not queued"):
+        intake.submit_task(q, None, goal="g", repo=env.real_repo, budget={}, actor="cli:x")
+    assert sum(q.counts().values()) == 0
+    tid = q.enqueue("queued earlier", repo=env.real_repo, actor="cli:x")
+    assert intake.cancel_task(q, None, tid, "cli:x") == (
+        "audit", "audit log unavailable: task not cancelled")
+    assert q.get(tid).state is QState.QUEUED
+    assert intake.audit_task(None, "cli:x", "allow", "x") is None
+
+    monkeypatch.setattr(intake, "_open_audit", lambda data: None)        # the CLI path
+    code, out, _ = submit(capsys, "goal", "--repo", env.repo)
+    assert code == 1 and "audit log unavailable: nothing was changed" in out
+    assert M.main(["cancel", str(tid)]) == 1
+    assert "audit log unavailable: nothing was changed" in capsys.readouterr().out
+    assert q.counts()["QUEUED"] == 1 and q.get(tid).state is QState.QUEUED
+
+
+def test_list_says_when_it_stops_at_the_limit(env, capsys, monkeypatch):
+    for n in range(3):
+        submit(capsys, f"goal {n}", "--repo", env.repo)
+    capsys.readouterr()
+    assert M.main(["list"]) == 0 and "showing the first" not in capsys.readouterr().out
+    monkeypatch.setattr(intake, "LIST_LIMIT", 2)
+    assert M.main(["list"]) == 0
+    assert "(showing the first 2 tasks in queue order; there may be more)" in capsys.readouterr().out
 
 
 def test_no_audit_row_no_write(env, capsys, monkeypatch):
@@ -339,6 +423,20 @@ def test_report_says_clearly_when_the_report_module_is_absent(env, capsys, monke
     assert "report unavailable" in msg and "jarvis_platform.report.morning" in msg
     assert f"Task {tid} is QUEUED" in msg
     assert M.main(["report", "424242"]) == 1 and "unknown task 424242" in capsys.readouterr().out
+
+
+def test_report_says_clearly_when_the_report_module_is_broken(env, capsys, monkeypatch):
+    """Review F6: a report module that fails at import time (not ImportError) is no traceback."""
+    code, out, _ = submit(capsys, "goal", "--repo", env.repo)
+    tid = out.strip()
+
+    class Broken(types.ModuleType):
+        def __getattr__(self, name):
+            raise RuntimeError("broken at import time")
+    monkeypatch.setitem(sys.modules, "jarvis_platform.report", Broken("jarvis_platform.report"))
+    monkeypatch.delitem(sys.modules, "jarvis_platform.report.morning", raising=False)
+    assert M.main(["report", tid]) == 1
+    assert "report unavailable" in capsys.readouterr().out
 
 
 def test_report_delegates_to_morning_render(env, capsys, monkeypatch):

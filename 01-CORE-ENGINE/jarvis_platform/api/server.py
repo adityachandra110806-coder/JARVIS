@@ -536,17 +536,17 @@ class _Handler(BaseHTTPRequestHandler):
         extra = sorted(set(b) - {"goal", "repo", "max_minutes", "max_cost", "max_steps"})
         if extra:
             return self._send(400, {"error": "unknown field: " + ", ".join(str(k)[:40] for k in extra[:5])})
+        queue = self._task_queue()
+        if queue is None:
+            return
+        if self._halted():     # before the repo is looked at: no directory probing while halted
+            return self._send(503, {"error": "halted: task not queued (nothing runs while halted)"})
         try:
             goal = intake.validate_goal(b.get("goal"))
             repo = intake.validate_repo(b.get("repo"), require_absolute=True)
             budget = intake.build_budget(b.get("max_minutes"), b.get("max_cost"), b.get("max_steps"))
         except intake.IntakeError as exc:
             return self._send(400, {"error": str(exc)})
-        queue = self._task_queue()
-        if queue is None:
-            return
-        if self._halted():
-            return self._send(503, {"error": "halted: task not queued (nothing runs while halted)"})
         try:
             tid = intake.submit_task(queue, getattr(self.ctx.rt, "audit", None), goal=goal, repo=repo,
                                      budget=budget, actor=intake.API_ACTOR)

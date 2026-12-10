@@ -187,6 +187,33 @@ def test_no_audit_row_no_write(api):
     assert api.queue.counts()["QUEUED"] == 1 and api.queue.get(tid).state is QState.QUEUED
 
 
+def test_a_runtime_with_no_audit_log_gets_503_and_nothing_changes(api):
+    """Review F1: Runtime.audit is None on a store blocker. Cancel has no halt check, so the
+    missing audit log itself must refuse both writes."""
+    tid = api.queue.enqueue("existing", repo=api.real_repo)
+    api.rt.audit = None
+    assert api.rt.kill_switch.status().halted is False                   # not saved by the halt check
+    code, b = call(api, "POST", "/api/tasks", {"goal": "g", "repo": api.repo})
+    assert code == 503 and "audit log unavailable: task not queued" in b["error"]
+    code, b = call(api, "POST", f"/api/tasks/{tid}/cancel")
+    assert code == 503 and b["cancelled"] is False
+    assert "audit log unavailable: task not cancelled" in b["error"]
+    assert api.queue.counts()["QUEUED"] == 1 and api.queue.get(tid).state is QState.QUEUED
+    del api.rt.audit                                                     # no attribute at all: same answer
+    assert call(api, "POST", "/api/tasks", {"goal": "g", "repo": api.repo})[0] == 503
+    assert call(api, "POST", f"/api/tasks/{tid}/cancel")[0] == 503
+    assert api.queue.counts()["QUEUED"] == 1 and api.queue.get(tid).state is QState.QUEUED
+    assert call(api, "GET", "/api/tasks")[0] == 200                      # reading still works
+
+
+def test_while_halted_the_repo_is_not_looked_at(api):
+    """Review F5: the halt answer comes before validation, so a halted API is no directory probe."""
+    assert call(api, "POST", "/api/halt")[0] == 200
+    for repo in (api.repo, str(api.tmp / "does-not-exist")):
+        code, b = call(api, "POST", "/api/tasks", {"goal": "g", "repo": repo})
+        assert code == 503 and "halted" in b["error"]
+
+
 def test_503_when_no_queue_is_wired(api):
     api.ctx.queue = None
     assert call(api, "GET", "/api/tasks")[0] == 503
