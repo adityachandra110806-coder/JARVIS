@@ -699,3 +699,231 @@ def test_malformed_context_reply_raises_directly(rt, ledger, mission_id):
             tier3_step(), derive_correlation_id(mission_id, "s"), ["r"], 3,
             index=0, step_id="s", gate="G4",
         )
+
+
+# ============================================== REVIEW A FIXES (2026-12-10)
+# Owner Decision 16 (2026-12-10): an opted-in (`accepts_context is True`)
+# approver that approves WITHOUT a valid decision id is DENIED (fail closed,
+# step BLOCKED). Review A finding 1: the decision id and the principal must
+# match strict patterns, so the approver cannot forge audit structure. Review
+# A finding 4: the approver gets a copy of the reasons (kills mutation M7).
+
+FORGED = "FORGED-MARKER"
+
+
+def all_audit_rows(rt, correlation_id):
+    return rt.audit.conn.execute(
+        "SELECT phase, decision, actor, reason FROM audit_log "
+        "WHERE correlation_id = ? ORDER BY seq",
+        (correlation_id,),
+    ).fetchall()
+
+
+def assert_refused_malformed(rt, outcome, dispatcher, approver, what):
+    """BLOCKED, zero dispatch, approver consulted once, no approval row, an
+    AUTHORIZATION deny row with a clear reason, reconstruct() == DENIED, and
+    none of the rejected text written anywhere in the audit trail."""
+    assert len(approver.calls) == 1
+    assert dispatcher.calls == []
+    assert outcome.status is StepStatus.BLOCKED, outcome.reason
+    assert "MalformedApproval" in outcome.reason
+    assert f"context approver approved without a valid {what}" in outcome.reason
+    assert approval_rows(rt, outcome.correlation_id) == []
+    rows = all_audit_rows(rt, outcome.correlation_id)
+    denies = [r for r in rows if r[1] == "deny"]
+    assert len(denies) == 1
+    assert f"without a valid {what}" in denies[0][3]
+    for _phase, _decision, _actor, reason in rows:
+        assert FORGED not in (reason or "")
+        assert "\n" not in (reason or "")
+    assert rt.audit.reconstruct(outcome.correlation_id).status is ActionStatus.DENIED
+
+
+@pytest.mark.parametrize("note", ["", "   ", "\n", None])
+def test_context_approval_without_decision_id_is_denied(rt, ledger, mission_id, note):
+    """Decision 16: no decision id -> BLOCKED, zero dispatch."""
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    approver = ContextApprover(answer=True, note=note, principal="aditya-operator")
+    runner = make_runner(rt, mission_id, ledger, dispatcher, approver)
+
+    outcome = runner.run_step(tier3_step(), 0)
+
+    assert_refused_malformed(rt, outcome, dispatcher, approver, "decision id")
+
+
+@pytest.mark.parametrize("note", [
+    f"DEC-1\nOUTCOME {FORGED}",                                    # newline
+    f"DEC-1; approval-principal=root; {FORGED}",                   # ';' and '='
+    f"DEC-1 | {FORGED}",                                           # '|' and spaces
+    f"DEC-1\r{FORGED}",                                            # carriage return
+    " DEC-1",                                                      # leading space (no strip)
+    "DEC-1 ",                                                      # trailing space
+    "DEC-1\n",                                                     # trailing newline
+    "A" * 65,                                                      # too long
+    "DEC.1",                                                       # '.' not allowed in ids
+    "D\u00c9C-1",                                                  # non-ASCII letter
+    "DEC\u200b1",                                                  # zero-width space
+    "\uff24EC-1",                                                  # fullwidth look-alike
+    42,                                                            # not a string
+], ids=["newline", "semicolon", "pipe", "cr", "lead-space", "trail-space",
+        "trail-newline", "too-long", "dot", "non-ascii", "zwsp", "fullwidth", "int"])
+def test_context_approval_with_malformed_decision_id_is_denied(rt, ledger, mission_id, note):
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    approver = ContextApprover(answer=True, note=note, principal="aditya-operator")
+    runner = make_runner(rt, mission_id, ledger, dispatcher, approver)
+
+    outcome = runner.run_step(tier3_step(), 0)
+
+    assert_refused_malformed(rt, outcome, dispatcher, approver, "decision id")
+
+
+@pytest.mark.parametrize("principal", [
+    None,
+    "",
+    "   ",
+    "aditya operator",                       # whitespace
+    f"aditya\n{FORGED}",                     # newline
+    f"aditya; approval-binding sha256={FORGED}",
+    f"aditya|{FORGED}",
+    f"aditya={FORGED}",
+    " aditya",                               # leading space (no strip)
+    "a" * 65,                                # too long
+    "adit\u0443a",                           # Cyrillic look-alike
+], ids=["none", "empty", "blank", "space", "newline", "semicolon", "pipe", "equals",
+        "lead-space", "too-long", "cyrillic"])
+def test_context_approval_with_malformed_principal_is_denied(
+    rt, ledger, mission_id, principal
+):
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    approver = ContextApprover(answer=True, note="DEC-01J9ZK", principal=principal)
+    runner = make_runner(rt, mission_id, ledger, dispatcher, approver)
+
+    outcome = runner.run_step(tier3_step(), 0)
+
+    assert_refused_malformed(rt, outcome, dispatcher, approver, "principal")
+
+
+def test_decision_id_check_raises_directly_before_any_approval_row(rt, ledger, mission_id):
+    approver = ContextApprover(answer=True, note="", principal="aditya-operator")
+    runner = make_runner(rt, mission_id, ledger, CountingDispatcher(), approver)
+    correlation_id = derive_correlation_id(mission_id, "s")
+    with pytest.raises(MalformedApproval, match="valid decision id"):
+        runner._ask_approval(
+            tier3_step(), correlation_id, ["r"], 3, index=0, step_id="s", gate="G4",
+        )
+    assert approval_rows(rt, correlation_id) == []
+
+
+@pytest.mark.parametrize("decision_id,principal", [
+    ("DEC_01-J9ZK", "aditya.operator@host-1"),
+    ("A" * 64, "p" * 64),                    # both at the length bound
+    ("7", "x"),                              # both at the minimum
+])
+def test_valid_decision_id_and_principal_are_accepted_and_recorded_exactly(
+    rt, ledger, mission_id, decision_id, principal
+):
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    approver = ContextApprover(answer=True, note=decision_id, principal=principal)
+    runner = make_runner(rt, mission_id, ledger, dispatcher, approver)
+
+    outcome = runner.run_step(tier3_step(), 0)
+
+    assert outcome.status is StepStatus.DISPATCHED, outcome.reason
+    assert len(dispatcher.calls) == 1
+    (decision, actor, reason), = approval_rows(rt, outcome.correlation_id)
+    assert (decision, actor) == ("approve", principal)
+    shown, _context = approver.calls[0]
+    assert reason.startswith("; ".join(shown) + f"; approval-principal={principal}; "
+                             "approval-binding sha256=")
+    assert reason.endswith(
+        f"; approval-decision-id={decision_id}; "
+        f"approval-broker-principal={principal} | {decision_id}"
+    )
+    assert reason.count("approval-principal=") == 1
+    assert reason.count("approval-decision-id=") == 1
+    assert reason.count(" | ") == 1
+    assert "\n" not in reason
+
+
+@pytest.mark.parametrize("note,principal", [
+    ("", None),                                       # no id, no principal
+    ("operator said ok; free text | with = signs", "legacy approver with spaces"),
+])
+def test_legacy_approver_is_not_subject_to_the_decision_id_check(
+    rt, ledger, mission_id, note, principal
+):
+    """Decision 16 applies only to opted-in approvers: a legacy approver's
+    free-text note and principal are handled exactly as before."""
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    approver = LegacyApprover(answer=True, note=note, principal=principal)
+    runner = make_runner(rt, mission_id, ledger, dispatcher, approver)
+
+    outcome = runner.run_step(tier3_step(), 0)
+
+    assert outcome.status is StepStatus.DISPATCHED, outcome.reason
+    assert len(dispatcher.calls) == 1
+    (decision, actor, reason), = approval_rows(rt, outcome.correlation_id)
+    expected_actor = principal.strip() if principal else "UNKNOWN"
+    assert (decision, actor) == ("approve", expected_actor)
+    assert "approval-decision-id=" not in reason
+    if note:
+        assert reason.endswith(" | " + note)
+    else:
+        assert " | " not in reason
+
+
+def test_context_denial_is_not_subject_to_the_decision_id_check(rt, ledger, mission_id):
+    """A context approver's refusal needs no decision id: it is DENIED as
+    before (an invalid note cannot turn a refusal into anything else)."""
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    approver = ContextApprover(answer=False, note="", principal=None)
+    runner = make_runner(rt, mission_id, ledger, dispatcher, approver)
+
+    outcome = runner.run_step(tier3_step(), 0)
+
+    assert dispatcher.calls == []
+    assert outcome.status is StepStatus.DENIED
+    (decision, _actor, _reason), = approval_rows(rt, outcome.correlation_id)
+    assert decision == "deny"
+
+
+@pytest.mark.parametrize("kind", ["context", "legacy"])
+def test_approver_mutating_reasons_does_not_change_the_audit_record(
+    rt, ledger, mission_id, kind
+):
+    """Review A finding 4 (kills M7: `reasons` passed by reference instead of
+    `list(reasons)`). The approver may scribble on the list it is handed; the
+    audit row must still record the reasons the runner actually showed."""
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    shown = []
+
+    def scribble(reasons):
+        shown.append(list(reasons))
+        reasons.clear()
+        reasons.append(FORGED)
+
+    if kind == "context":
+        approver = ContextApprover(
+            answer=True, on_call=lambda step, reasons, context: scribble(reasons)
+        )
+    else:
+        def approver(step, reasons):
+            scribble(reasons)
+            return True, "ok", "legacy-approver"
+
+    runner = make_runner(rt, mission_id, ledger, dispatcher, approver)
+    outcome = runner.run_step(tier3_step(), 0)
+
+    assert outcome.status is StepStatus.DISPATCHED, outcome.reason
+    (original,) = shown
+    assert original and FORGED not in original
+    (_decision, _actor, reason), = approval_rows(rt, outcome.correlation_id)
+    assert reason.startswith("; ".join(original) + "; approval-principal=")
+    assert FORGED not in reason

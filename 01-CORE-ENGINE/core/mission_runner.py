@@ -116,6 +116,7 @@ from core.f108_errors import UncertainDispatch
 import hashlib
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass
 from enum import Enum
@@ -381,6 +382,16 @@ def _authorization_reason(authorization: Any) -> str:
 
 
 UNKNOWN_APPROVING_PRINCIPAL = "UNKNOWN"
+
+# F-102 S2, owner Decision 16 (2026-12-10): an approval from a context
+# approver (`accepts_context is True`) must carry a decision id and a principal
+# that match these patterns EXACTLY (no stripping), or the reply is malformed:
+# BLOCKED, zero dispatch, no approval row. Only values that passed these checks
+# are ever written into the approval audit reason, so a reply cannot forge
+# `;`-separated provenance keys, ` | ` separators or line breaks there.
+# Explicit ASCII classes (not \w) so Unicode look-alikes are refused too.
+_DECISION_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_BROKER_PRINCIPAL_RE = re.compile(r"[A-Za-z0-9_.@-]{1,64}")
 
 
 def _approval_content(step: Step, risk_tier: int) -> str:
@@ -1787,7 +1798,11 @@ class MissionRunner:
         approver is called exactly as before. For such a context approver, an
         approving answer's note is its decision id, and the decision id and
         the approving (broker) principal are appended to the approval audit
-        reason's provenance. Shape checks are identical for both kinds.
+        reason's provenance. Shape checks are identical for both kinds; in
+        addition (owner Decision 16, 2026-12-10), a context approver's
+        approval must carry a decision id matching `_DECISION_ID_RE` and a
+        principal matching `_BROKER_PRINCIPAL_RE`, or it raises
+        `MalformedApproval` (BLOCKED, zero dispatch, no approval row).
         """
         approval_content = _approval_content(step, risk_tier)
         if self.approver is None:
@@ -1864,6 +1879,25 @@ class MissionRunner:
                 "approver returned a non-string approving principal; it must be a "
                 "string or None when identity is unavailable"
             )
+        if accepts_context and approved_raw is True:
+            # Owner Decision 16 (2026-12-10): an opted-in approver's approval
+            # without a valid decision id, or without a valid principal, is
+            # refused (fail closed -> BLOCKED). The message is constant text:
+            # the rejected values are never echoed into the audit trail.
+            if not isinstance(note, str) or _DECISION_ID_RE.fullmatch(note) is None:
+                raise MalformedApproval(
+                    "context approver approved without a valid decision id "
+                    "(required: 1-64 characters from A-Z a-z 0-9 _ -); "
+                    "an approval that cannot be reconciled is not consent"
+                )
+            if (
+                not isinstance(principal_raw, str)
+                or _BROKER_PRINCIPAL_RE.fullmatch(principal_raw) is None
+            ):
+                raise MalformedApproval(
+                    "context approver approved without a valid principal "
+                    "(required: 1-64 characters from A-Z a-z 0-9 _ . @ -)"
+                )
         approving_principal = (
             principal_raw.strip()
             if isinstance(principal_raw, str) and principal_raw.strip()
@@ -1877,13 +1911,14 @@ class MissionRunner:
             f"approval-principal={approving_principal}; "
             f"approval-binding sha256={approval_binding}"
         )
-        if accepts_context and approved and note.strip():
+        if accepts_context and approved:
             # F-102 S2: a context approver's approving note is its decision id
-            # (the broker's `decision_id`). Recorded with the principal it
+            # (the broker's `decision_id`), validated above (Decision 16), so
+            # it is always present here. Recorded with the principal it
             # returned so the row can be reconciled against the broker's own
             # decision log. Audit text only: no gate reads it.
             provenance += (
-                f"; approval-decision-id={note.strip()}; "
+                f"; approval-decision-id={note}; "
                 f"approval-broker-principal={approving_principal}"
             )
         reason = f"{'; '.join(reasons)}; {provenance}{(' | ' + note) if note else ''}"
