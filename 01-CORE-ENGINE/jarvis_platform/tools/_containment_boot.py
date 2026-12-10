@@ -68,8 +68,13 @@ sys.path, so this bootstrap uses the standard library only. Before any model-wri
       - os.symlink: refused outright (a dangling link inside the run dir could point anywhere);
       - import: ctypes/_ctypes (and the CPython test/subinterpreter extension modules) are refused
         by name and by file name, and a NATIVE extension module (.pyd/.so/.dll: the "import" event
-        that carries a file name) loads only from the Python installation, never from a write
-        root, the workspace or the temp directory (#1, #4);
+        that carries a file name) loads only from the BASE interpreter's stdlib extension dir
+        (Windows: <base_prefix>/DLLs; POSIX: lib/pythonX.Y/lib-dynload), never from a venv or any
+        site-packages, a write root, the workspace or the temp directory (#1, #4;
+        REVIEW-FIX-P4-24f7048 F1). Pillow's native modules (PIL._imaging*, _webp, _avif), numpy
+        and cv2 are also refused by name. os.add_dll_directory stays refused (unlisted): it is how numpy/cv2
+        locate their DLLs, and adding a DLL search directory would let a native library load
+        from anywhere;
       - every ctypes.* event (dlopen, dlsym, call_function, cdata, addressof, string_at, ...)
         refused (#1); mmap.__new__ refused (named shared memory, tagname is not in the event) (#5);
       - process start (subprocess.Popen, os.system/exec*/spawn*/posix_spawn/fork, os.startfile,
@@ -122,6 +127,13 @@ walk a caught refusal's traceback into the hook's frames and empty the roots. No
     the stderr object refusals are reported to (model code could close it: refusals still raise).
 
 WHAT THIS DOES NOT DO (honest limits; this is defence-in-depth, not a boundary):
+  * NATIVE EXTENSIONS PERFORM I/O WITHOUT AUDIT EVENTS. Code inside a C extension opens files,
+    grabs the screen or talks to the network with direct OS calls the hook never sees (the
+    round-3 review captured the desktop with Pillow's ImageGrab and read a font file outside the
+    read roots through FreeType). That is why extension loads are limited to the base
+    interpreter's own stdlib extension dir; but those stdlib extensions (e.g. _socket, _ssl,
+    _sqlite3, _winapi, _overlapped, mmap) are themselves C code, and only the calls that raise
+    audit events are checked (unaudited ones are listed below and refused where known).
   * Native code that does not go through an audited CPython API, a CPython bug or a
     memory-corruption trick bypasses every check here. marshal.loads and code.__new__ are now
     refused for model code (above), which closes the review's crafted-bytecode route, but that
@@ -216,9 +228,15 @@ _BANNED_MODULES = frozenset({
     "_xxinterpqueues", "_interpreters", "_interpchannels", "_interpqueues", "_xxtestfuzz",
     # raw overlapped I/O: BindLocal/ConnectEx/WSAConnect/ConnectPipe raise no audit event
     # (REVIEW-FIX-P4-38f7479 #2); install() puts a stub in sys.modules for asyncio's import
-    "_overlapped"})
+    "_overlapped",
+    # defence in depth on top of the stdlib-only extension rule (REVIEW-FIX-P4-24f7048 F1):
+    # their native code reads/writes files, the screen and cameras with no audit event
+    "cv2", "numpy"})
+# Module-name prefixes refused at the "import" event.
+_BANNED_MODULE_PREFIXES = ("ctypes.", "PIL._imaging", "PIL._webp", "PIL._avif", "cv2.", "numpy.")
 # File-name prefixes refused for a native extension load under any module name.
-_BANNED_EXT_PREFIXES = ("_ctypes", "_testcapi", "_testinternalcapi", "_overlapped")
+_BANNED_EXT_PREFIXES = ("_ctypes", "_testcapi", "_testinternalcapi", "_overlapped", "_imaging",
+                        "_webp", "_avif", "cv2", "_multiarray")
 # Events a hook re-entered by ITS OWN frame/.pyc lookups may raise (only while the per-thread
 # token (tid, 1) is set by _t_frames, during which no model code runs).
 _TOKEN_EVENTS = frozenset({"sys._getframe", "object.__getattr__", "open"})
@@ -497,7 +515,8 @@ def _t_winreg(event, args, R):
 
 def _t_check(event, args, C):
     (check_path, exact, norm, within, winapi, winreg_, loopback, frames, srepr,
-     nat_ok, nat_bad, ext_bad, my_pid, net, posix, read_ok_flags, allowed, banned_mods,
+     nat_ok, nat_bad, ext_ok, ext_bad, mod_prefixes, my_pid, net, posix, read_ok_flags, allowed,
+     banned_mods,
      w1, w2, dfd1, dfd2, dfd3, spawn, introspect, rd_events, walk_events, sep, func_attrs,
      function_t, sealed_g,
      type_, issub, int_t, bool_t, str_t, bytes_t, tuple_t, len_) = C
@@ -547,8 +566,12 @@ def _t_check(event, args, C):
     if event == "import":
         name = args[0] if n > 0 else None
         fn = args[1] if n > 1 else None
-        if type_(name) is str_t and (name in banned_mods or name.startswith("ctypes.")):
-            return ("module import", name)
+        if type_(name) is str_t:
+            if name in banned_mods:
+                return ("module import", name)
+            for pre in mod_prefixes:
+                if name.startswith(pre):
+                    return ("module import", name)
         if fn is None:
             return None
         e = exact(fn)
@@ -559,7 +582,10 @@ def _t_check(event, args, C):
         for pre in ext_bad:
             if base.startswith(pre):
                 return ("module import", full)
-        if within(full, nat_bad) or not within(full, nat_ok):
+        # native extensions do file/screen/network I/O WITHOUT audit events, so only the base
+        # interpreter's own stdlib extension dir is allowed: never venv or base site-packages
+        # (Pillow ImageGrab / FreeType read the desktop and C:\Windows\Fonts; REVIEW-FIX-P4-24f7048 F1)
+        if within(full, nat_bad) or not within(full, ext_ok):
             return ("native extension load outside the Python installation", full)
         return None
     if event in rd_events:              # os.listdir, os.scandir, os.getxattr, os.listxattr
@@ -847,6 +873,16 @@ def make_hook(cfg, err=None):
                                                                         "/dev/shm"]
     native_ok = roots(install_dirs)
     native_bad = roots(write_cfg + read_cfg + [t for t in temp_dirs if t])
+    # native extension modules: ONLY the base interpreter's stdlib extension dir (Windows:
+    # <base_prefix>\DLLs; POSIX: lib/pythonX.Y/lib-dynload), never a venv or site-packages
+    # (REVIEW-FIX-P4-24f7048 F1)
+    if nt:
+        ext_dirs = [os.path.join(p, "DLLs") for p in (sys.base_prefix, sys.base_exec_prefix)]
+    else:
+        ext_dirs = [os.path.join(p, getattr(sys, "platlibdir", "lib"),
+                                 "python%d.%d" % sys.version_info[:2], "lib-dynload")
+                    for p in (sys.base_prefix, sys.base_exec_prefix)]
+    ext_ok = roots(ext_dirs)
 
     check_path = _seal(_t_check_path, G, (exact, resolve, is_devnull, within, fdpath, write_roots,
                                        read_roots, read_exclude, excl_ok, type, int, bool))
@@ -885,7 +921,8 @@ def make_hook(cfg, err=None):
                             "cpython.PyInterpreterState_Clear"})
     rd_events = frozenset({"os.listdir", "os.scandir", "os.getxattr", "os.listxattr"})
     check = _seal(_t_check, G, (check_path, exact, resolve, within, winapi, winreg_, loopback,
-                             frames, srepr, native_ok, native_bad, _BANNED_EXT_PREFIXES,
+                             frames, srepr, native_ok, native_bad, ext_ok, _BANNED_EXT_PREFIXES,
+                             _BANNED_MODULE_PREFIXES,
                              os.getpid(), net, not nt, read_ok, _ALLOWED_EVENTS, _BANNED_MODULES,
                              w1, w2, dfd1, dfd2, dfd3, spawn, introspect, rd_events, _WALK_EVENTS,
                              os.sep, _FUNCTION_STATE_ATTRS, _FunctionType, G,

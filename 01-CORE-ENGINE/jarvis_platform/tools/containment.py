@@ -24,9 +24,13 @@ Used by code_run / code_fix_loop / app_test / app_test_bound / app_run and the a
    audit hook; network refused AT THE PYTHON LEVEL (no socket objects at all; app_run: loopback
    bind/listen only; _overlapped never loaded), reads outside the workspace and of other runs'
    private dirs refused, writes outside the private per-run directory refused, process start,
-   ctypes, native extension modules from writable locations, unmarshalling of anything but the
-   installation's own .pyc files, and mmap refused. NOT blocked: os.stat/os.path.exists probing
-   of any path (no audit event), UNC paths probed that way (Windows contacts the host over SMB).
+   ctypes, native extension modules from anywhere but the base interpreter's stdlib extension
+   dir (no venv/site-packages extensions: Pillow, numpy, cv2 are refused), unmarshalling of
+   anything but the installation's own .pyc files, and mmap refused. NOT blocked: native
+   extensions perform I/O without audit events (file, screen and network calls made inside C
+   code are invisible to the hook; that is why only stdlib extensions may load), os.stat/
+   os.path.exists probing of any path (no audit event), UNC paths probed that way (Windows
+   contacts the host over SMB).
    Audit hooks are BYPASSABLE by code in the same process (CPython bugs, memory corruption,
    native code): defence-in-depth only.
 

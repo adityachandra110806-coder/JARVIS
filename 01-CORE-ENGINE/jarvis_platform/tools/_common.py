@@ -166,6 +166,7 @@ def contained_python(target: List[str], private: str, extra_write: Optional[List
 _PYTEST_CONFIGS = (("pytest.ini", None), (".pytest.ini", None),
                    ("pyproject.toml", "[tool.pytest.ini_options]"), ("tox.ini", "[pytest]"),
                    ("setup.cfg", "[tool:pytest]"))
+_PYTEST_CONFIG_MAX = 1024 * 1024   # bytes; a larger config candidate is refused
 
 
 def pytest_config_args(cwd: str, private: str) -> List[str]:
@@ -175,22 +176,43 @@ def pytest_config_args(cwd: str, private: str) -> List[str]:
     setup.cfg / pyproject.toml (outside the workspace those reads are refused and pytest would
     crash; inside it, a parent's config is not this step's). The config is the first file in
     `cwd` that pytest itself would use; if there is none, an empty one written into the private
-    run dir (removed with it)."""
+    run dir (removed with it).
+
+    This runs in the DAEMON, outside containment (REVIEW-FIX-P4-24f7048 F2): a UNC or \\\\?\\ working
+    directory is refused, a candidate that is a symlink/junction/other reparse point is refused
+    (lstat, never followed: a link could point at an SMB share or anywhere on the host), and a
+    candidate larger than _PYTEST_CONFIG_MAX bytes is refused; the read itself is capped too."""
+    import stat as _stat
+    if cwd.replace("/", "\\").startswith("\\\\"):
+        raise ToolError(f"pytest working directory must be a local drive path: {cwd!r} refused")
     cfg = None
     for name, section in _PYTEST_CONFIGS:
         p = os.path.join(cwd, name)
-        if not os.path.isfile(p):
+        try:
+            st = os.lstat(p)
+        except OSError:
             continue
+        if _stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
+            raise ToolError(f"pytest config {name!r} is a symlink/junction: refused")
+        if not _stat.S_ISREG(st.st_mode):
+            continue
+        if st.st_size > _PYTEST_CONFIG_MAX:
+            raise ToolError(f"pytest config {name!r} is larger than {_PYTEST_CONFIG_MAX} bytes: "
+                            "refused")
         if section is None:
             cfg = p
             break
         try:
-            with open(p, encoding="utf-8", errors="replace") as f:
-                if section in f.read():
-                    cfg = p
-                    break
+            with open(p, "rb") as f:
+                data = f.read(_PYTEST_CONFIG_MAX + 1)
         except OSError:
             continue
+        if len(data) > _PYTEST_CONFIG_MAX:
+            raise ToolError(f"pytest config {name!r} is larger than {_PYTEST_CONFIG_MAX} bytes: "
+                            "refused")
+        if section in data.decode("utf-8", "replace"):
+            cfg = p
+            break
     if cfg is None:
         cfg = os.path.join(private, "pytest.ini")
         with open(cfg, "w", encoding="utf-8") as f:

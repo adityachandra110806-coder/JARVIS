@@ -142,10 +142,12 @@ TOOLS = [
      "description": "Scaffold a small web app in the workspace."},
     {"action": "app_test", "tier": 3, "scopes": ["proc.spawn"], "run": test,
      "description": "Run the scaffolded app's tests on a private copy with resource limits; network "
-                    "refused at the Python level only (bypassable; containment: best-effort, NOT "
-                    "a security sandbox)."},
+                    "refused at the Python level only (bypassable: native extensions do I/O "
+                    "without audit events, so only stdlib extensions load; containment: "
+                    "best-effort, NOT a security sandbox)."},
     {"action": "app_run", "tier": 3, "scopes": ["proc.spawn", "net.listen.local"], "run": serve,
      "description": "Run the app locally on 127.0.0.1 (Python level: loopback listen only, "
-                    "outbound connect refused; bypassable; containment: best-effort, NOT a "
+                    "outbound connect refused; bypassable: native extensions do I/O without "
+                    "audit events, so only stdlib extensions load; containment: best-effort, NOT a "
                     "security sandbox)."},
 ]
