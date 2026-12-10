@@ -48,8 +48,20 @@ install the unit.
     not from the main process, so `Restart=on-failure` may still retry every `RestartSec`.
   - Never list `jarvis-platform.service` in `JARVIS_AUTORECOVER_SERVICES`: the permanent
     deny list in `core/recovery_authorization.py` names `jarvis` and `jarvis-daemon`, not
-    `jarvis-platform` (checked 2026-12-10; reported, not changed here).
+    `jarvis-platform` (checked 2026-12-10; reported, not changed here). Owner Decision 46
+    (2026-12-11) orders a deny rule for `jarvis` and every `jarvis-*` unit as a separate
+    reviewed code change; this instruction holds whether or not that change is present.
   - Hardening keys are asserted by tests/platform/ambient and tests/platform/deploy.
+  - UNVERIFIED (needs a Gate-B VM test): this hardening against a rootless container engine.
+    `NoNewPrivileges`, `RestrictNamespaces`, `ProtectHome` and `PrivateDevices` will very
+    likely stop a rootless Docker/Podman engine that the daemon starts itself (user
+    namespaces, setuid `newuidmap`/`newgidmap`, storage under the home directory). The
+    drafted layout is a separate engine service with only its socket visible to the daemon
+    (`deploy/nightshift/jarvis-rootless-docker.service`, `/run/jarvis-docker/docker.sock`);
+    whether the daemon can use that socket from inside this unit is not tested. Do not
+    loosen this unit to make an engine work. If the only engine the daemon can reach is
+    rootful, the host's kill switch and ScopeGuard are ADVISORY
+    (`deploy/sandbox/README.md`, "Rootless is the default").
 - `jarvis-platform-compose.service`: brings up `deploy/compose` via docker compose.
 
 Known gap (recorded, not fixed here): the kernel preflight REQUIRES `JARVIS_CODEX_BIN`

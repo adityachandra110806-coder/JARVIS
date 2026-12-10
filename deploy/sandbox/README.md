@@ -77,6 +77,12 @@ Things to check on the host (they are host setup, not done by this repo):
 - The daemon user must be able to use the engine **without** the `docker` group: run the engine
   rootless as that user (see "Rootless is the default"). `docker` group membership is
   **root-equivalent on that host** and is reported as ADVISORY.
+- UNVERIFIED (needs a Gate-B VM test): the daemon unit of record
+  (`deploy/systemd/jarvis-platform.service`) sets `NoNewPrivileges`, `RestrictNamespaces`,
+  `ProtectHome` and `PrivateDevices`. A rootless engine started by the daemon itself will very
+  likely fail under it. The drafted layout runs the engine as its own service
+  (`deploy/nightshift/jarvis-rootless-docker.service`) and gives the daemon only the socket;
+  that has not been tested either. Do not loosen the unit; an unreachable engine means refusal.
 - `/etc/wsl.conf` keeps automount and interop off (`deploy/wsl/wsl.conf.template`). Otherwise
   `/mnt/c` exists inside the distro. The container still does not get it (only the task
   workspace is mounted), but keep it off.

@@ -421,10 +421,20 @@ The H0 kernel (`core/`, `security/`, `infrastructure/`) uses only the standard
 library; tests need pytest (pytest-cov provides coverage tooling). There is no
 root `requirements.txt`. `capabilities/requirements.txt` is scoped to the
 capabilities layer, but its installation is mandatory for the documented full
-hermetic baseline: collection imports Pillow, OpenCV and Playwright. Marker
-deselection and selecting only `tests/` do not avoid those imports. Preserve
+hermetic baseline. Since 2026-12-10 (AUD-1211-032) collection no longer needs
+Pillow, OpenCV or Playwright: they are imported only when a test uses them, and
+without them the suite still collects with zero errors
+(`tests/test_optional_deps_lazy_import.py` guards this). The tests that need
+them then skip with a reason, and a skipped test is not a passed test, so a run
+without these packages is not the full baseline. Preserve
 `pytest.ini`'s `not live` exclusion; no reduced baseline is offered here.
 Review dependencies before these privileged installs.
+pytest must be installed in this venv itself (as above), not reached through
+`PYTHONPATH` or a user site: contained tool children run as `python -I`, which
+ignores both, and the tests that start a contained `python -m pytest` skip when
+`python -I -c "import pytest"` fails.
+This stage does not install `jarvis_platform/requirements.txt` (most of its
+lines are still `PIN PENDING`; known gap, see the Stage 9 notes). Platform tests that need one of its packages skip.
 pytest is pinned to the release the Stage 8 baseline was last proven on (9.2.0,
 Gate B VM run, 2026-12-04). An unpinned install picked up 9.2.0 on install day,
 whose output capture calls `os.fstat()` and broke a test that faked `os.fstat`
@@ -995,7 +1005,41 @@ sudo systemd-analyze verify /etc/systemd/system/jarvis-platform.service
 > deny list in `core/recovery_authorization.py` names `jarvis` and
 > `jarvis-daemon`, not `jarvis-platform` (checked 2026-12-10; reported, code
 > not changed by this edit). Never put `jarvis-platform.service` in
-> `JARVIS_AUTORECOVER_SERVICES`.
+> `JARVIS_AUTORECOVER_SERVICES`. Owner Decision 46 (2026-12-11) orders a deny
+> rule for `jarvis` and every `jarvis-*` unit; it is a separate reviewed code
+> change, and this instruction holds whether or not that change is present.
+>
+> **Night Shift sandbox engine (added 2026-12-11, Owner Decisions 40 and 45;
+> nothing here has been run on a host).** This runbook has no stage for the
+> container engine. The ready-to-run host scripts and the ordered owner steps
+> are in root `deploy/nightshift/` (start with `OWNER-CHECKLIST.md`); they are
+> UNVERIFIED-ON-HOST and grant no deployment authority. Two rules apply to any
+> host built from this runbook:
+>
+> - **A rootful engine makes this host's enforcement ADVISORY.** If the
+>   `jarvis` account can reach a rootful container engine (membership of the
+>   `docker` group, or a rootful socket), it is root-equivalent: it could mount
+>   `/` in a container and remove the root-owned `/etc/jarvis/HALT` or rewrite
+>   governance files. On such a host describe the kill switch and ScopeGuard
+>   as ADVISORY, whatever the ownership checks say. Never run
+>   `usermod -aG docker jarvis`. The default is a rootless engine run as
+>   `jarvis`. Check with
+>   `python -c "from jarvis_platform.sandbox import engine_enforcement_report as r; print(r())"`:
+>   only `ROOTLESS` is acceptable; `ADVISORY` and `UNVERIFIED` both mean stop.
+>   This is a report, not a control.
+> - **UNVERIFIED (needs a Gate-B VM test): the unit above may block a rootless
+>   engine.** `NoNewPrivileges=true`, `RestrictNamespaces=true`,
+>   `ProtectHome=true` and `PrivateDevices=true` are likely to stop a rootless
+>   engine that the daemon starts itself (user namespaces, setuid
+>   `newuidmap`/`newgidmap`, storage under the home directory). The drafted
+>   layout is a separate engine service
+>   (`deploy/nightshift/jarvis-rootless-docker.service`, socket
+>   `/run/jarvis-docker/docker.sock`) with only the socket visible to the
+>   daemon. Whether the daemon can use that socket from inside this unit is
+>   not tested. Do not loosen the unit to make an engine work; if the engine
+>   cannot be reached, code and test runs in a registered task workspace are
+>   refused (they do not fall back to the host), which is the intended
+>   fail-closed state.
 >
 > Known gaps this edit does not close (the unit has never been run under
 > systemd):

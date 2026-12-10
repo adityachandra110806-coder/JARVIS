@@ -21,7 +21,7 @@ deployed.
 | [`04-AUDIT-AND-VERIFICATION/`](04-AUDIT-AND-VERIFICATION/) | 2026-09-25/26 repository-audit records (historical) |
 | `05-BACKUP-ARCHIVES/` | Local-only backups; only its README is tracked |
 | [`apps/`](apps/) | Clients of the local API: the API contract, a desktop app and a phone page. Not deployed. |
-| [`deploy/`](deploy/) | Host-side drafts for the platform daemon: systemd units, env example, WSL2 setup scripts, enforcement check, compose stack, installer script. Not part of the deployed app tree; none has been run on a real host. |
+| [`deploy/`](deploy/) | Host-side drafts for the platform daemon: systemd units, env example, WSL2 setup scripts, Night Shift host scripts and owner checklist, the sandbox image, enforcement check, compose stack, installer script. Not part of the deployed app tree; none has been run on a real host. |
 
 Inside `01-CORE-ENGINE/`: `core/`, `security/`, `infrastructure/` (the kernel),
 `capabilities/`, `jarvis_platform/` (the platform layer), `tests/` (platform
@@ -31,9 +31,10 @@ runbook's unit and env blocks; the runbook stays the authority).
 ## Quick start
 
 ```bash
-pip install pytest
-# The kernel (core/, security/, infrastructure/) needs nothing else; the
-# capabilities layer's tests also need Pillow, OpenCV, NumPy and Playwright:
+pip install pytest==9.2.0     # the pin CI and the runbook use
+# The kernel (core/, security/, infrastructure/) needs nothing else. Pillow,
+# OpenCV, NumPy and Playwright are optional: without them the suite still
+# collects, and the tests that need them skip with a reason (a skip is not a pass).
 pip install -r 01-CORE-ENGINE/capabilities/requirements.txt
 pytest -q                     # whole hermetic suite, from the repo root
 
@@ -46,7 +47,13 @@ python -m core.bootstrap preflight
 
 The platform tests (`tests/platform/`) are part of the root `pytest -q` run.
 Some of them need packages from `01-CORE-ENGINE/jarvis_platform/requirements.txt`
-(unpinned).
+(14 of its 16 lines are still `PIN PENDING`; it does not list Pillow or NumPy,
+which some platform code also imports)
+and skip without them. `01-CORE-ENGINE/requirements-dev.txt` holds exact pins
+for the test suite in one file; its hashes are still pending, so CI does not
+install it yet. Tests that start a contained `python -I -m pytest` need pytest
+in the interpreter's own site-packages (a venv), not on `PYTHONPATH`; otherwise
+they skip. Tests marked `requires_docker` skip without a container engine.
 
 ## The daemon
 
@@ -81,6 +88,56 @@ Expect it to **refuse to start** unless the host is fully provisioned:
   unrelated to the goal; it is only good for checking the gates.
 - **Tier 3.** No approver is wired (F-102), so tier-3 steps are denied.
 
+## Night Shift
+
+One bounded overnight job: you queue a goal against one repository, the daemon
+works on it inside limits the model cannot change, and you read a report in
+the morning that can be re-checked against the records. It is built and
+unit-tested on a Windows developer host. **It has not run on Linux, against a
+real container engine, or under systemd**, and the daemon cannot run a mission
+on any host until B6 enrollment and F-093/F-094 are cleared.
+
+```bash
+cd 01-CORE-ENGINE
+python -m jarvis_platform submit "<goal>" --repo <path> [--max-minutes N] [--max-cost X] [--max-steps N]
+python -m jarvis_platform list            # id, state, actor, repo, goal
+python -m jarvis_platform cancel <id>     # only a task that has not started
+python -m jarvis_platform report <id>     # the Morning Report
+python -m jarvis_platform.report <id> --verify   # exit 0 = every line matches the records
+```
+
+- **Commands.** They work on the queue in `JARVIS_DATA` and start nothing.
+  `submit` prints the task id, and is refused while JARVIS is halted. `cancel`
+  does not stop running work; the halt does.
+- **Approved repositories.** Give JARVIS its own clone of the repository,
+  never your only copy and never JARVIS's own folders. The task works in a git
+  worktree on a branch `jarvis/night/<task id>`; your HEAD, index and files
+  must stay unchanged, and `git push` is refused. Whether the daemon itself
+  refuses an unapproved path depends on the approved-repository check from the
+  safety-hardening change; read `CLAUDE.md` ("Night Shift") for its state.
+- **Budgets.** Wall-clock minutes, retries, steps, tokens and cost, enforced
+  outside the model (defaults 45 min, 2 retries, 50 steps, 100,000 tokens,
+  $2.00; root sets them and their ceilings with `JARVIS_BUDGET_*`). A limit hit
+  ends the task FAILED with `BUDGET_EXCEEDED`. Also set a spend cap on the API
+  key itself.
+- **Sandbox requirements.** Docker Engine or Podman inside the WSL2 distro
+  (not Docker Desktop), **rootless**, run as the daemon account; the
+  `jarvis-sandbox:py312` image built from a digest-pinned base; and the
+  `requires_docker` validation tests passing, not skipping, on that host.
+  Without a usable engine, code and test runs in a registered task workspace are refused;
+  they never fall back to the host. A rootful engine (or `docker` group
+  membership) makes the daemon root-equivalent: the kill switch and ScopeGuard
+  are then ADVISORY. Whether a rootless engine works next to the hardened
+  systemd unit is untested (needs a Gate-B VM test).
+- **Report.** Lines tagged `VERIFIED` render stored records; `NOT RECORDED`
+  means no record holds the value; model-written text sits in a
+  `MODEL-EXPLAINED` block and is never VERIFIED.
+- **Honest labels.** In-process guard: "best-effort, NOT a security sandbox".
+  Container: "sandbox-enforced (tested config)", and only after validation on
+  that host. Neither is "OS-enforced". Host scripts: "UNVERIFIED-ON-HOST".
+- **Host setup.** [`deploy/nightshift/OWNER-CHECKLIST.md`](deploy/nightshift/OWNER-CHECKLIST.md):
+  11 ordered owner steps, none run yet.
+
 ## Honest status
 
 Not deployed, not certified. Open findings, including High-severity ones, are
@@ -91,5 +148,8 @@ the B6 safety store) only exists on a Linux host set up per
 [`HARDWARE_RUNBOOK.md`](02-DOCUMENTATION/03-governance/HARDWARE_RUNBOOK.md);
 elsewhere the gates report `ADVISORY`. The audit log is tamper-*evident*
 (hash chain + watermark), not tamper-proof. The platform's in-process tool
-containment is app-level and best-effort, not a boundary; there is no sandbox
-yet. The simulation results are SIMULATED on a developer host.
+containment is app-level and best-effort, not a boundary. A container sandbox
+runner is built but has never run against a real engine, so nothing is
+sandbox-enforced yet. The simulation results are SIMULATED on a developer host,
+and the committed `jarvis_platform/sim/LAST-RUN-REPORT.md` (2026-12-09) is older
+than the current code.
