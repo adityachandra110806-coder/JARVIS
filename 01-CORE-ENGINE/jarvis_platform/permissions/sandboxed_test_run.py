@@ -56,8 +56,12 @@ class NotASandboxedTestRun(ValueError):
     """The argv / step does not belong to the sandboxed test-run class."""
 
 
-def _path_value(arg: str) -> str:
-    return arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
+def _path_values(arg: str) -> Tuple[str, ...]:
+    """The strings in one argv token that may name a path: the token itself, and the value after
+    `=` for both `--opt=value` and a bare `name=value` (e.g. the `cache_dir=/x` of `-o cache_dir=/x`).
+    Best-effort only: an option's value in a form this does not recognise is not caught. The
+    sandbox mount (only the task worktree is visible in the container) is the control."""
+    return (arg, arg.split("=", 1)[1]) if "=" in arg else (arg,)
 
 
 def _escapes_workdir(value: str) -> bool:
@@ -98,7 +102,7 @@ def validate_argv(argv: Any) -> List[str]:
         raise NotASandboxedTestRun(
             "command not in SANDBOXED_TEST_COMMANDS: " + " ".join(argv[:3])[:80])
     for a in argv[len(prefix):]:
-        if _escapes_workdir(_path_value(a)):
+        if any(_escapes_workdir(v) for v in _path_values(a)):
             raise NotASandboxedTestRun(f"argument points outside the task worktree: {a[:80]!r}")
     return list(argv)
 
@@ -112,7 +116,13 @@ def is_sandboxed_test_run(step: Any, sandbox_result_or_runner: Any) -> bool:
       * a SandboxResult: its `sandboxed` attribute must be exactly True.
 
     None (no runner available) is always False: the same argv with no sandbox does not qualify.
-    Pure check: it runs nothing and authorizes nothing."""
+    Pure check: it runs nothing and authorizes nothing.
+
+    The tool (tools/sandbox_test.py `run_sandboxed_test`) calls this on the production path, once
+    with the runner before the run and once with the result after it. The contract's third
+    condition, "the workdir is the task worktree", cannot be seen from these two arguments: the
+    tool enforces it itself (the mount is always the worktree bound by `bound_task`, and the tool
+    refuses when none is bound). So True here is necessary, not sufficient."""
     if not isinstance(step, dict) or step.get("action") != SANDBOXED_TEST_ACTION:
         return False
     args = step.get("args")
