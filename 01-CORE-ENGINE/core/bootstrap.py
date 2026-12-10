@@ -142,6 +142,10 @@ STATE_PATH_NOT_ABSOLUTE_MESSAGE = (
     "{name} must be an absolute path with no leading or trailing whitespace "
     "and no NUL character")
 STATE_PATH_PREFLIGHT_BLOCKER = "state path not absolute: {name}"
+# B6 x F-144 (review fix, diagnostic only): the stored value is None only
+# because B6 never bound the switch or never opened the store. Still a
+# blocker in the same place; only the text names the real state.
+STATE_PATH_UNAVAILABLE_BLOCKER = "state path unavailable ({reason}): {name}"
 
 
 def _resolve_state_path(name: str, value: Any, prefix: str) -> str:
@@ -314,23 +318,38 @@ class Runtime:
         checks["executable_identity_bound"] = executable_reason is None
         # F-144 / HALT path, defense in depth: re-test the stored effective
         # state paths (the values the gates actually use).
+        # Review fix (B6 x F-144, diagnostic only): a value that is None
+        # because B6 never bound the switch (no override supplied) or never
+        # opened the autonomy store (startup blocker set) is still refused,
+        # with the same count and verdict, but is reported as unavailable
+        # rather than as a path misconfiguration. Any other value, including
+        # a missing attribute on an opened store, is reported as before.
+        safety_unbound = getattr(self.kill_switch, "bound_paths", True) is None
+        autonomy_unopened = self.autonomy is None and bool(self._store_blocker)
         state_path_refusals = []
-        for name, prefix, value in (
-            ("JARVIS_DATA", "DATA", getattr(self, "data", None)),
-            ("JARVIS_SAFETY_DB", "SAFETY_DB", getattr(self.kill_switch, "db_path", None)),
-            ("JARVIS_AUTONOMY_DB", "AUTONOMY_DB", getattr(self.autonomy, "db_path", None)),
-            ("JARVIS_HALT_FILE", "HALT_FILE", getattr(self, "halt_file", None)),
-            ("JARVIS_HALT_FILE", "HALT_FILE", getattr(self.kill_switch, "halt_file", None)),
+        for name, prefix, value, unavailable in (
+            ("JARVIS_DATA", "DATA", getattr(self, "data", None), None),
+            ("JARVIS_SAFETY_DB", "SAFETY_DB", getattr(self.kill_switch, "db_path", None),
+             "safety binding unavailable" if safety_unbound else None),
+            ("JARVIS_AUTONOMY_DB", "AUTONOMY_DB", getattr(self.autonomy, "db_path", None),
+             "store not opened" if autonomy_unopened else None),
+            ("JARVIS_HALT_FILE", "HALT_FILE", getattr(self, "halt_file", None), None),
+            ("JARVIS_HALT_FILE", "HALT_FILE", getattr(self.kill_switch, "halt_file", None), None),
         ):
             try:
                 _resolve_state_path(name, value, prefix)
             except StateConfigurationError:
-                if name not in state_path_refusals:
-                    state_path_refusals.append(name)
+                if name not in [n for n, _ in state_path_refusals]:
+                    state_path_refusals.append(
+                        (name, unavailable if value is None else None))
         checks["state_paths_absolute"] = not state_path_refusals
         blockers = []
-        for name in state_path_refusals:
-            blockers.append(STATE_PATH_PREFLIGHT_BLOCKER.format(name=name))
+        for name, unavailable in state_path_refusals:
+            if unavailable:
+                blockers.append(STATE_PATH_UNAVAILABLE_BLOCKER.format(reason=unavailable,
+                                                                      name=name))
+            else:
+                blockers.append(STATE_PATH_PREFLIGHT_BLOCKER.format(name=name))
         if executable_reason:
             blockers.append(f"executable configuration: {executable_reason}")
         if status.halted:

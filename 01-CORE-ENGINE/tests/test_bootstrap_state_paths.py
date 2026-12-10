@@ -211,9 +211,26 @@ def test_halt_default_refused_on_windows_accepted_on_posix(state_env, monkeypatc
         # The effective default "/etc/jarvis/HALT" passed validation; B6
         # passes no derived HALT path to KillSwitch (the fixed manifest
         # supplies it), so the switch is bound to the manifest's HALT.
+        validated = _spy_resolve_state_path(monkeypatch)
         recorder = _construct_with_fakes(monkeypatch)
+        # Review fix (A, "slight weakening"): the literal POSIX default is
+        # what was validated, before any constructor.
+        assert ("JARVIS_HALT_FILE", "/etc/jarvis/HALT", "HALT_FILE") in validated
         assert recorder.kwargs("KillSwitch")["halt_file"] is None
         assert recorder.runtime.halt_file == str(state_env.halt_file)
+
+
+def _spy_resolve_state_path(monkeypatch):
+    """Record every (name, value, prefix) Runtime passes to the F-144 check."""
+    seen = []
+    real = bootstrap_mod._resolve_state_path
+
+    def spy(name, value, prefix):
+        seen.append((name, value, prefix))
+        return real(name, value, prefix)
+
+    monkeypatch.setattr(bootstrap_mod, "_resolve_state_path", spy)
+    return seen
 
 
 def test_audit_refused_first_then_state_order(state_env, monkeypatch):
@@ -336,8 +353,12 @@ def test_posix_defaults_accepted_under_posixpath(monkeypatch, tmp_path):
     # tmp_path so no real /etc/jarvis is read and no latch leaks.
     db, halt = setup_enrollment(tmp_path / "safety" / "jarvis_safety.db",
                                 tmp_path / "anchor" / "HALT", monkeypatch)
+    validated = _spy_resolve_state_path(monkeypatch)
     recorder = _construct_with_fakes(monkeypatch)
     data = os.path.join("/srv/jarvis", "data")
+    # Review fix (A, "slight weakening"): the literal POSIX HALT default is
+    # the effective value validated (this test also runs on Windows).
+    assert ("JARVIS_HALT_FILE", "/etc/jarvis/HALT", "HALT_FILE") in validated
     assert recorder.runtime.data == data
     # The effective defaults (data-derived safety DB, /etc/jarvis/HALT)
     # passed validation, and B6 passes no derived path to KillSwitch.
@@ -419,6 +440,76 @@ def test_preflight_state_paths_check_refuses_missing_attribute(target, name, sta
     assert report["go"] is False
 
 
+def _unbound_runtime(state_env, monkeypatch, *, safety_db_set):
+    """B6 review fix (REVIEW-B6-REBASE-1210 A F-5 / B F1): every configured
+    path is absolute, but the fixed manifest is gone, so the switch never
+    binds and the stores stay unopened."""
+    from core import safety_binding
+
+    if not safety_db_set:
+        monkeypatch.delenv("JARVIS_SAFETY_DB")
+    (state_env.halt_file.parent / safety_binding.MANIFEST).unlink()
+    rt = Runtime()
+    assert rt.kill_switch.bound_paths is None
+    assert rt.autonomy is None and rt.audit is None
+    return rt
+
+
+def _state_blockers(report):
+    return [b for b in report["blockers"] if b.startswith("state path ")]
+
+
+def test_preflight_unbound_switch_reports_unavailable_not_relative(state_env, monkeypatch):
+    # Before the fix: "state path not absolute: JARVIS_SAFETY_DB" and
+    # "... JARVIS_AUTONOMY_DB", although no configured path was relative.
+    rt = _unbound_runtime(state_env, monkeypatch, safety_db_set=False)
+    report = rt.preflight()
+    assert report["go"] is False                              # still NO-GO
+    assert report["checks"]["state_paths_absolute"] is False  # still not proven
+    assert _state_blockers(report) == [                       # same count, honest text
+        "state path unavailable (safety binding unavailable): JARVIS_SAFETY_DB",
+        "state path unavailable (store not opened): JARVIS_AUTONOMY_DB",
+    ]
+    assert not [b for b in report["blockers"] if b.startswith("state path not absolute")]
+    assert any(b.startswith("kill switch halted") for b in report["blockers"])
+    assert any(b.startswith("safety binding or restart block unverified")
+               for b in report["blockers"])
+
+
+def test_preflight_unbound_switch_with_safety_override_names_only_store(state_env,
+                                                                        monkeypatch):
+    # JARVIS_SAFETY_DB is set (validated absolute), so the switch keeps it
+    # and only the unopened autonomy store is reported, as unavailable.
+    rt = _unbound_runtime(state_env, monkeypatch, safety_db_set=True)
+    report = rt.preflight()
+    assert report["go"] is False
+    assert _state_blockers(report) == [
+        "state path unavailable (store not opened): JARVIS_AUTONOMY_DB"]
+
+
+@pytest.mark.parametrize("target,name", [
+    ("data", "JARVIS_DATA"),
+    ("kill_switch.db_path", "JARVIS_SAFETY_DB"),
+    ("halt_file", "JARVIS_HALT_FILE"),
+    ("kill_switch.halt_file", "JARVIS_HALT_FILE"),
+])
+def test_preflight_unbound_switch_still_refuses_relative_path(target, name, state_env,
+                                                              monkeypatch, tmp_path):
+    # The relabel applies only to a None value from an unbound switch or an
+    # unopened store; a genuinely relative value keeps the not-absolute text.
+    monkeypatch.chdir(tmp_path)
+    rt = _unbound_runtime(state_env, monkeypatch, safety_db_set=False)
+    obj = rt
+    *parents, attr = target.split(".")
+    for part in parents:
+        obj = getattr(obj, part)
+    monkeypatch.setattr(obj, attr, "rel-state-path")
+    report = rt.preflight()
+    assert report["go"] is False
+    assert report["checks"]["state_paths_absolute"] is False
+    assert f"state path not absolute: {name}" in report["blockers"]
+
+
 # ------------------------------------------------- 4. cross-cwd subprocess test
 
 def _child_env(state_env, **overrides):
@@ -440,6 +531,53 @@ import core.bootstrap as bootstrap
 emulate(Path(sys.argv[1]), pytest.MonkeyPatch())
 raise SystemExit(bootstrap.main(["status"]))
 """
+
+
+# Review fix (REVIEW-B6-REBASE-1210 A, "slight weakening"): the probe above
+# calls main() directly. This one executes core.bootstrap as __main__ through
+# runpy.run_module, the machinery `python -m core.bootstrap status` uses, so
+# the module's `if __name__ == "__main__"` entry is exercised behind the same
+# emulated enrollment (a plain `-m` child cannot see the fixture's emulation).
+_MODULE_STATUS_PROBE = r"""
+import runpy
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests._cp0708_service_worker import emulate
+
+emulate(Path(sys.argv[1]), pytest.MonkeyPatch())
+assert "core.bootstrap" not in sys.modules
+sys.argv = ["core.bootstrap", "status"]
+runpy.run_module("core.bootstrap", run_name="__main__", alter_sys=True)
+"""
+
+
+def test_module_entry_point_status_in_enrolled_fixture(state_env, tmp_path):
+    probe = tmp_path / "module_status_probe.py"
+    probe.write_text(_MODULE_STATUS_PROBE, encoding="utf-8")
+    child = _child_env(state_env)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+
+    def run():
+        return subprocess.run(
+            [sys.executable, str(probe), str(state_env.halt_file.parent)], cwd=cwd,
+            env=child, capture_output=True, text=True, timeout=120)
+
+    proc = run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = proc.stdout.splitlines()
+    assert lines[0] == "halted:   False  (armed)", proc.stdout
+    assert lines[1].startswith("autonomy: "), proc.stdout
+    assert lines[2].startswith("audit:    "), proc.stdout
+
+    state_env.halt_file.write_text("", encoding="utf-8")       # operator halts
+    proc = run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout.splitlines()[0].startswith("halted:   True"), proc.stdout
+    assert "halt file present" in proc.stdout.splitlines()[0]
 
 
 def _run_status(cwd, child_env):

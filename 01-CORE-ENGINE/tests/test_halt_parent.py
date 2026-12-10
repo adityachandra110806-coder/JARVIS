@@ -24,6 +24,20 @@ through the emulated enrollment used by B6's own tests
 fail-closed scenario still asserts halted + FAIL_CLOSED; the status-detail
 text is B6's ("cannot verify protected HALT: <OS error>"), and the report
 keeps F-146's ``halt_dir_exists`` key and advisory cause phrases.
+
+Review fixes (2026-12-10, REVIEW-B6-REBASE-1210 A and B):
+- Each fail-closed test asserts the cause of the HALT-check refusal itself
+  (the ``cannot verify protected HALT: <cause>`` segment), not just that
+  segment's presence, so a test cannot pass when the switch fails closed for
+  a different reason. The anchor and flag refusal texts are those of the
+  emulated pin used on every platform (tests/_cp0708_service_worker.py).
+- Owner Decision 13 (Aditya, 2026-12-10; OWNER-DECISIONS-2026-12-10.md):
+  a symlinked HALT file or a symlinked HALT anchor directory halts
+  FAIL_CLOSED, never armed. B6 supersedes the two Council-ruled F-146
+  controls; binding names ``test_halt_symlink_to_file_is_halt_file_source``
+  and ``test_symlinked_parent_to_real_dir_is_armed`` were renamed to
+  ``test_halt_symlink_to_file_halts_fail_closed`` and
+  ``test_symlinked_parent_to_real_dir_halts_fail_closed``.
 """
 
 import os
@@ -112,6 +126,26 @@ def _assert_fail_closed(st):
     assert "cannot verify protected HALT" in st.detail
 
 
+_HALT_PREFIX = "cannot verify protected HALT: "
+# Refusal texts of the emulated pin (tests/_cp0708_service_worker.py), which
+# setup_enrollment installs on every platform: test_pin refuses a missing,
+# non-directory or aliased anchor component; TestDirectory.check_file refuses
+# a HALT entry that is not one plain regular file (only verified_flag reaches
+# check_file inside the HALT check).
+_ANCHOR_ALIAS = "test path contains a directory alias"
+_FLAG_NOT_REGULAR = "test path is not a unique regular file"
+
+
+def _halt_cause(st):
+    """Assert fail-closed and return the cause of the HALT check's own
+    refusal (the text after ``cannot verify protected HALT: ``)."""
+    _assert_fail_closed(st)
+    causes = [part[len(_HALT_PREFIX):] for part in st.detail.split("; ")
+              if part.startswith(_HALT_PREFIX)]
+    assert len(causes) == 1, st.detail
+    return causes[0]
+
+
 # ------------------------------------------------------- 1-7: fail closed
 
 def test_missing_parent_dir_fails_closed(enrolled):
@@ -119,9 +153,10 @@ def test_missing_parent_dir_fails_closed(enrolled):
     ks = _ks(enrolled)
     assert ks.status().running
     _remove_anchor(anchor)
-    st = ks.status()
-    _assert_fail_closed(st)
-    assert _names_path(st.detail, anchor)
+    cause = _halt_cause(ks.status())
+    # The anchor directory itself cannot be found (not the HALT entry).
+    assert _names_path(cause, anchor)
+    assert not _names_path(cause, anchor / "HALT")
 
 
 def test_mistyped_parent_hides_operator_halt_no_longer(enrolled, tmp_path):
@@ -141,7 +176,8 @@ def test_dangling_halt_symlink_fails_closed(enrolled):
     anchor, _ = enrolled
     ks = _ks(enrolled)
     _symlink_or_skip(anchor / "does-not-exist", anchor / "HALT")
-    _assert_fail_closed(ks.status())
+    # The no-follow stat sees the link; the flag check refuses it.
+    assert _halt_cause(ks.status()) == _FLAG_NOT_REGULAR
 
 
 def test_dangling_halt_symlink_fails_closed_monkeypatched(enrolled, monkeypatch):
@@ -149,7 +185,7 @@ def test_dangling_halt_symlink_fails_closed_monkeypatched(enrolled, monkeypatch)
     anchor, _ = enrolled
     ks = _ks(enrolled)
     _patch_stat(monkeypatch, {str(anchor / "HALT"): _stat_result(stat.S_IFLNK | 0o777)})
-    _assert_fail_closed(ks.status())
+    assert _halt_cause(ks.status()) == _FLAG_NOT_REGULAR
 
 
 def test_dangling_parent_symlink_fails_closed(enrolled):
@@ -157,7 +193,7 @@ def test_dangling_parent_symlink_fails_closed(enrolled):
     ks = _ks(enrolled)
     _remove_anchor(anchor)
     _symlink_or_skip(anchor.with_name("missing-dir"), anchor, target_is_directory=True)
-    _assert_fail_closed(ks.status())
+    assert _halt_cause(ks.status()) == _ANCHOR_ALIAS
 
 
 def test_parent_stat_permission_error_fails_closed(enrolled, monkeypatch):
@@ -166,16 +202,18 @@ def test_parent_stat_permission_error_fails_closed(enrolled, monkeypatch):
     _patch_stat(monkeypatch, {
         str(anchor): PermissionError(13, "Permission denied", str(anchor)),
     })
-    st = ks.status()
-    _assert_fail_closed(st)
-    assert _names_path(st.detail, anchor)
+    cause = _halt_cause(ks.status())
+    # The anchor's own stat error, not the HALT entry's.
+    assert "Permission denied" in cause
+    assert _names_path(cause, anchor)
+    assert not _names_path(cause, anchor / "HALT")
 
 
 def test_parent_not_a_directory_fails_closed(enrolled, monkeypatch):
     anchor, _ = enrolled
     ks = _ks(enrolled)
     _patch_stat(monkeypatch, {str(anchor): _stat_result(stat.S_IFREG | 0o644)})
-    _assert_fail_closed(ks.status())
+    assert _halt_cause(ks.status()) == _ANCHOR_ALIAS
 
 
 def test_parent_not_a_directory_fails_closed_real_fs(enrolled):
@@ -184,7 +222,7 @@ def test_parent_not_a_directory_fails_closed_real_fs(enrolled):
     ks = _ks(enrolled)
     _remove_anchor(anchor)
     anchor.write_text("x")
-    _assert_fail_closed(ks.status())
+    assert _halt_cause(ks.status()) == _ANCHOR_ALIAS
 
 
 def test_lstat_other_error_fails_closed(enrolled, monkeypatch):
@@ -194,7 +232,10 @@ def test_lstat_other_error_fails_closed(enrolled, monkeypatch):
     ks = _ks(enrolled)
     halt = str(anchor / "HALT")
     _patch_stat(monkeypatch, {halt: PermissionError(13, "Permission denied", halt)})
-    _assert_fail_closed(ks.status())
+    cause = _halt_cause(ks.status())
+    # The HALT entry's own error (the anchor pin succeeded).
+    assert "Permission denied" in cause
+    assert _names_path(cause, halt)
 
 
 # ------------------------------------------------------------ 8: controls
@@ -206,27 +247,33 @@ def test_existing_parent_absent_halt_is_armed(enrolled):
     assert st.detail == "armed"
 
 
-def test_halt_symlink_to_file_is_halt_file_source(enrolled):
-    # B6 accepts only a plain regular protected flag: a HALT symlink, even to
-    # a real file, is never read as absent or as a verified flag. It halts
-    # (FAIL_CLOSED) instead of reporting HALT_FILE. Still halted.
+def test_halt_symlink_to_file_halts_fail_closed(enrolled):
+    """Formerly ``test_halt_symlink_to_file_is_halt_file_source`` (F-146
+    control: HALT_FILE source). Superseded by owner Decision 13 (Aditya,
+    2026-12-10): a symlinked HALT file halts FAIL_CLOSED, never armed. B6
+    accepts only a plain regular protected flag, so a HALT symlink, even to a
+    real file, is never read as absent or as a verified flag."""
     anchor, _ = enrolled
     ks = _ks(enrolled)
     target = anchor.parent / "real_halt"
     target.write_text("")
     _symlink_or_skip(target, anchor / "HALT")
-    _assert_fail_closed(ks.status())
+    st = ks.status()
+    assert _halt_cause(st) == _FLAG_NOT_REGULAR
+    assert HaltSource.HALT_FILE not in st.sources
 
 
-def test_symlinked_parent_to_real_dir_is_armed(enrolled):
-    # B6 pins the anchor with no-follow opens: an anchor that is a symlink to
-    # a real directory is a directory alias and halts (FAIL_CLOSED), which is
-    # stricter than F-146's "armed" control.
+def test_symlinked_parent_to_real_dir_halts_fail_closed(enrolled):
+    """Formerly ``test_symlinked_parent_to_real_dir_is_armed`` (F-146
+    control: armed). Superseded by owner Decision 13 (Aditya, 2026-12-10):
+    a symlinked HALT anchor directory (/etc/jarvis) halts FAIL_CLOSED, never
+    armed. B6 pins the anchor with no-follow opens, so an anchor that is a
+    symlink to a real directory is a directory alias."""
     anchor, _ = enrolled
     ks = _ks(enrolled)
     moved = _remove_anchor(anchor)
     _symlink_or_skip(moved, anchor, target_is_directory=True)
-    _assert_fail_closed(ks.status())
+    assert _halt_cause(ks.status()) == _ANCHOR_ALIAS
 
 
 # ---------------------------------------------------- 9-12: the self-report

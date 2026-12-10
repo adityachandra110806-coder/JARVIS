@@ -152,6 +152,13 @@ sudo chown root:root /etc/jarvis/HALT
 )
 ```
 
+**No symlinks on the HALT path.** `/etc/jarvis` must be a real directory and
+`/etc/jarvis/HALT` a real regular file, never a symlink (and `/etc/jarvis` must
+not sit under a symlinked `/etc`). Halt with `touch`, never `ln -s`. With the B6
+kill switch, a symlinked anchor directory or HALT file makes JARVIS halt
+permanently (source `FAIL_CLOSED`, never armed). This is by design (owner
+Decision 13, 2026-12-10).
+
 **Verify jarvis genuinely cannot clear its own halt:**
 
 ```bash
