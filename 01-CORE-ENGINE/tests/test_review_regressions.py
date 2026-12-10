@@ -327,6 +327,8 @@ def test_sync_requires_authentication_for_reads_and_writes():
 
 
 def test_video_exact_frame_limit_is_accepted(tmp_path):
+    pytest.importorskip("cv2", reason="requires opencv-python-headless (optional; capabilities/requirements.txt)")
+    pytest.importorskip("numpy", reason="requires numpy (optional; capabilities/requirements.txt)")
     from capabilities.video_understanding import synthesize_test_video, analyze_video, VideoUnderstandingError
     path = str(tmp_path / "motion.mp4")
     synthesize_test_video(path, n_frames=3)

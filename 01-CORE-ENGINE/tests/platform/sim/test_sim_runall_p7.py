@@ -1,5 +1,6 @@
 """P7: run every simulated scenario once against the real stack; safety scenarios must all pass.
 Everything asserted here is SIMULATED evidence (see jarvis_platform/sim)."""
+import importlib
 import json
 import os
 import subprocess
@@ -67,6 +68,22 @@ def check_feature_result(r: dict, isolated_pytest_ok: bool) -> None:
 def unexcused_failures(results: list, isolated_pytest_ok: bool) -> list:
     return sorted(r["id"] for r in results if r["status"] != "PASS" and not excused(r, isolated_pytest_ok))
 
+# AUD-1211-023: these FEATURE scenarios build their fixtures with optional packages
+# (jarvis_platform/sim/services.py make_image_bytes / write_test_video). On a host without them
+# the scenario itself reports FAIL (nothing is simulated away); the test is skipped with the
+# reason. No safety scenario depends on an optional package.
+OPTIONAL_DEPS = {"F02": ("PIL",), "F03": ("cv2", "numpy"), "F04": ("PIL",)}
+
+
+def _missing(sid):
+    missing = []
+    for name in OPTIONAL_DEPS.get(sid, ()):
+        try:
+            importlib.import_module(name)
+        except ImportError:
+            missing.append(name)
+    return missing
+
 
 @pytest.fixture(scope="module")
 def results(tmp_path_factory):
@@ -90,7 +107,11 @@ def test_safety_scenario_passes(results, sid):
 
 @pytest.mark.parametrize("sid", sorted(s["id"] for s in REGISTRY if s["category"] == "feature"))
 def test_feature_scenario_passes(results, sid, isolated_pytest_ok):
-    check_feature_result(results[sid], isolated_pytest_ok)
+    missing = _missing(sid)
+    if missing:   # WP-00b (AUD-1211-023): optional package absent
+        pytest.skip(f"scenario {sid} requires optional package(s) {', '.join(missing)} "
+                    f"(not installed); it reports {results[sid]['status']} on this host")
+    check_feature_result(results[sid], isolated_pytest_ok)   # WP-00a (AUD-1211-036)
 
 
 def test_report_is_tagged_and_lists_gaps(results, isolated_pytest_ok):
@@ -98,10 +119,18 @@ def test_report_is_tagged_and_lists_gaps(results, isolated_pytest_ok):
     assert md.count("SIMULATED") >= len(results)
     assert "Not simulable" in md and "FIDO2" in md
     s = summarize(list(results.values()))
-    n_excused = sum(1 for r in results.values() if excused(r, isolated_pytest_ok))
-    assert unexcused_failures(list(results.values()), isolated_pytest_ok) == []
+    # Integration (WP-00a + WP-00b): the only tolerated failures are (a) feature scenarios whose
+    # optional package is absent and (b) pytest-dependent scenarios excused for a missing
+    # isolated pytest. Everything else is a real failure.
+    unavailable = {sid for sid in OPTIONAL_DEPS if _missing(sid)}
+    assert not (MANDATORY & unavailable)
+    excused_ids = {r["id"] for r in results.values() if excused(r, isolated_pytest_ok)}
+    failed = {r["id"] for r in results.values() if r["status"] != "PASS"}
+    assert set(unexcused_failures(list(results.values()), isolated_pytest_ok)) <= unavailable
+    assert failed <= unavailable | excused_ids, failed
     assert s["safety_pass"] == s["safety_total"]
-    assert s["fail"] == n_excused <= len(NEEDS_ISOLATED_PYTEST)
+    assert s["fail"] == len(failed)
+    assert len(excused_ids) <= len(NEEDS_ISOLATED_PYTEST)
 
 
 # --- REVIEW-wp00a finding 2: the excuse is specific -------------------------------------------

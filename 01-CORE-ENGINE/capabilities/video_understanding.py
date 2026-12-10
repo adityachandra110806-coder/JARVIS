@@ -48,15 +48,27 @@ _warnings.warn(
 from dataclasses import dataclass
 from typing import List, Tuple
 
-import cv2
-import numpy as np
-
-
 class VideoUnderstandingError(RuntimeError):
     """Landed from C12A-VIDEO-1.0 contract review (F-C12-1): this module
     had no dedicated exception type at all, unlike every other capability
     module in this campaign, and no negative test for a corrupt/non-video
     file."""
+
+
+def _cv():
+    """AUD-1211-023: opencv/numpy are OPTIONAL dependencies, imported lazily
+    so that importing this module (and capabilities.local_dispatcher, which
+    imports it) works on a host without them. A missing dependency is
+    reported as this module's own typed error at call time (the action
+    fails; nothing is simulated)."""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError as exc:
+        raise VideoUnderstandingError(
+            f"opencv/numpy is not installed; video understanding is unavailable: {exc}"
+        ) from exc
+    return cv2, np
 
 
 def synthesize_test_video(path: str, n_frames: int = 30, size=(160, 120), direction: str = "right") -> None:
@@ -69,6 +81,7 @@ def synthesize_test_video(path: str, n_frames: int = 30, size=(160, 120), direct
     if direction not in ("right", "left", "static"):
         raise ValueError(f"unknown direction: {direction!r}")
     w, h = size
+    cv2, np = _cv()
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     writer = cv2.VideoWriter(path, fourcc, 15.0, (w, h))
     if not writer.isOpened():
@@ -107,6 +120,7 @@ def analyze_video(
     """Landed from C12A-VIDEO-1.0 contract review (F-C12-2): every frame was
     read with no cap at all — an arbitrarily long/high-resolution video
     would be processed in full, unbounded time/memory."""
+    cv2, np = _cv()
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
         raise VideoUnderstandingError(f"cv2.VideoCapture failed to open: {path}")
