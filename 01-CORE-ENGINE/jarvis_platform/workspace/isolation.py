@@ -544,11 +544,14 @@ def worktrees_root() -> str:
 
 
 def _task_id_of(context: dict, fallback: str) -> str:
-    task = context.get("task") or {}
-    tid = task.get("id", task.get("task_id"))
-    if isinstance(tid, int) and not isinstance(tid, bool):
-        tid = str(tid)
-    return _check_task_id(tid if tid not in (None, "") else fallback)
+    # The ONE task key shared with procs, the budget and the sandbox (task_wiring.task_key):
+    # context["task"]["id"] (or "task_id"), else the mission id. It must also be a valid
+    # directory / branch name here; an unusable id is refused, never replaced.
+    from jarvis_platform.task_wiring import TaskKeyError, task_key
+    try:
+        return _check_task_id(task_key(fallback, context))
+    except TaskKeyError as exc:
+        raise IsolationError(str(exc)) from None
 
 
 def last_result(task_id: str) -> Optional[dict]:

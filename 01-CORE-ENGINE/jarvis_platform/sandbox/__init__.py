@@ -30,10 +30,11 @@ that mounts `/` and remove the root-owned HALT file, rewrite root-owned governan
 the env file. H0's "OS-enforced" kill switch and ScopeGuard are then ADVISORY on that host.
 The documented default is therefore a ROOTLESS engine (rootless Podman or rootless Docker).
 `engine_enforcement_report()` detects a rootful (or unverifiable) engine and reports it as
-ADVISORY with the label ROOTFUL_ENGINE_LABEL; preflight / enforcement reporting should call it and
-downgrade the kill-switch and ScopeGuard verdicts accordingly (wiring into core.bootstrap is a
-Phase 4 integration step; this package only provides the function and logs the advisory at
-daemon start).
+ADVISORY with the label ROOTFUL_ENGINE_LABEL. Since Phase 4 the daemon surfaces it at PLATFORM
+level (JarvisDaemon._sandbox_engine): in the `status` snapshot, in /api/state (`sandbox_engine`)
+and in the "daemon.started" audit row. It is still NOT wired into the kernel preflight
+(core/bootstrap.py is unchanged): the kernel's own ENFORCED/ADVISORY labels for the kill switch
+and ScopeGuard are not downgraded by it, so on such a host read the two together.
 """
 from __future__ import annotations
 

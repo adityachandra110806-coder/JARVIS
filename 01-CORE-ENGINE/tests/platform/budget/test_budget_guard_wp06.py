@@ -166,11 +166,12 @@ def test_ac5_each_limit_stops_the_task_and_names_the_limit(tmp_path, limit, case
     # usage rows were recorded for the model calls that did happen
     assert u["calls"] >= 1 and u["rows"] and u["tokens"] > 0
     assert all(r["provider"] == "claude" and r["cost_usd"] is not None for r in u["rows"])
-    # one audit row, and the task's processes are killed (task id and mission id)
+    # one audit row, and the task's processes are killed by the ONE task key (Phase 4 wiring:
+    # the registry, the sandbox and the budget row share it; the mission id is no second key)
     rows = [a for a in b.rt.audit.rows if a["reason"].startswith("budget.exceeded")]
     assert len(rows) == 1 and rows[0]["decision"] == "deny" and rows[0]["actor"] == "budget_guard"
     assert f"limit={limit}" in rows[0]["reason"] and "task=T-1" in rows[0]["reason"]
-    assert b.killed == ["T-1", mid]
+    assert b.killed == ["T-1"]
     # it stays stopped: a second run of the same task id is refused with the same limit
     with pytest.raises(BudgetExceeded) as ei:
         b.guard.check("T-1", "step")
@@ -258,10 +259,10 @@ def test_watchdog_fires_during_a_long_step_and_calls_procs_kill_task(tmp_path, m
         rec = b.eng.run(mid, ctx(wall_clock_s=600))
     finally:
         b.guard.stop_watchdog()
-    assert killed[:2] == ["T-1", mid]
+    assert killed == ["T-1"]                           # one kill, by the one task key
     assert rec.state is MissionState.FAILED and rec.reason.startswith("BUDGET_EXCEEDED:wall_clock")
     assert len(r.calls) == 1                           # no re-plan, no further step
-    assert b.hook.kills["T-1"] == 2
+    assert b.hook.kills["T-1"] == 1
     assert len([a for a in b.rt.audit.rows if "limit=wall_clock" in a["reason"]]) == 1
 
 
@@ -390,7 +391,8 @@ def test_model_never_sees_the_limits(tmp_path):
                "tools": ["read_file"]}
     rec = b.eng.run(b.eng.create("fix the test"), context)
     assert rec.state is MissionState.DONE
-    assert spy[0]["task"] == {"id": "T-1", "actor": "op"}          # budget stripped, rest kept
+    # Phase 4 wiring: the planner gets NO context["task"] at all (so no budget either); rest kept
+    assert "task" not in spy[0] and spy[0]["tools"] == ["read_file"]
     assert context["task"]["budget"]["max_tokens"] == 77777          # caller's dict untouched
     prompt = json.dumps({"system": seen["system"], "messages": seen["messages"]})
     assert "77777" not in prompt and "1.2345" not in prompt and "budget" not in prompt.lower()

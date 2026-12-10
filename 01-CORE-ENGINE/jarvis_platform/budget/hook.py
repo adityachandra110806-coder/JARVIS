@@ -3,8 +3,9 @@
 MissionEngine.run() hands the whole run to MissionBudgetHook.run(); the engine loop calls
 check(mid, "step") before each step, check(mid, "retry") before each re-plan and check(mid, "final")
 before it may report DONE. When a limit is hit the mission ends FAILED with reason
-"BUDGET_EXCEEDED:<limit>", one audit row is written, and the task's processes are killed through
-jarvis_platform.daemon.procs.kill_task when that module exists.
+"BUDGET_EXCEEDED:<limit>", one audit row is written, and the task's process trees and sandbox
+containers are killed through jarvis_platform.daemon.procs.kill_task(<task key>) when that module
+exists. The task key is the one key of jarvis_platform.task_wiring (queue task id, else mission id).
 
 The budget record is authoritative: a mission whose budget row is BUDGET_EXCEEDED never ends DONE,
 even when the watchdog fired during the last step and that step still succeeded. The final mission
@@ -65,12 +66,12 @@ class MissionBudgetHook:
 
     @staticmethod
     def task_id_for(mid: str, context: Any) -> str:
-        """The queue task id when the daemon supplied one (context["task"]["id"]), else the mission id."""
-        task = context.get("task") if isinstance(context, Mapping) else None
-        tid = task.get("id") if isinstance(task, Mapping) else None
-        if isinstance(tid, bool) or not isinstance(tid, (int, str)) or str(tid).strip() == "":
-            return mid
-        return str(tid)
+        """The budget row's key: the ONE task key shared with isolation, procs and the sandbox
+        (jarvis_platform.task_wiring.task_key): the queue task id when the daemon supplied one
+        (context["task"]["id"]), else the mission id. An id that is present but unusable raises
+        (begin() then refuses the run: no budget record = no run)."""
+        from jarvis_platform.task_wiring import task_key
+        return task_key(mid, context)
 
     def begin(self, mid: str, context: Any) -> str:
         task = context.get("task") if isinstance(context, Mapping) else None
@@ -105,17 +106,14 @@ class MissionBudgetHook:
                     f"task stopped ({reason_for(limit)})"[:500], actor="budget_guard")
             except Exception as exc:   # the task is stopped regardless; the gap stays visible
                 self.last_audit_error = type(exc).__name__
-        results = []
-        for target in dict.fromkeys([task_id, mid]):   # the registry may key on either id
-            if not target:
-                continue
-            try:
-                results.append(self._kill(target))
-            except Exception as exc:
-                results.append(f"kill failed: {type(exc).__name__}")
-        counts = [r for r in results if isinstance(r, int)]
-        errors = [r for r in results if isinstance(r, str)]
-        self.kills[task_id] = errors[0] if errors else (sum(counts) if counts else None)
+        # Phase 4 wiring: ONE key. The process registry, the sandbox containers and this budget
+        # row are all keyed by `task_id` (task_wiring.task_key), so one kill_task(task_id) stops
+        # the task's process trees and containers. (Before the keys were unified this tried the
+        # task id and the mission id.)
+        try:
+            self.kills[task_id] = self._kill(task_id)
+        except Exception as exc:
+            self.kills[task_id] = f"kill failed: {type(exc).__name__}"
 
     def _stop(self, engine: Any, mid: str, limit: str) -> Any:
         """End the mission as FAILED "BUDGET_EXCEEDED:<limit>". The budget record wins over

@@ -65,6 +65,9 @@ class DaemonState:
                 "preflight_blockers": list(self.preflight_blockers),
                 "objection_log": getattr(self, "objection_log", "unknown"),
                 "world": getattr(self, "world", None), "ambient": getattr(self, "ambient", None),
+                # Phase 4 wiring: sandbox.engine_enforcement_report() summary (None until a daemon
+                # start / api authorization ran the check). A rootful engine = ADVISORY host.
+                "sandbox_engine": getattr(self, "sandbox_engine", None),
                 "at": self.clock(),
             }
 

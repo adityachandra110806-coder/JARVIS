@@ -190,7 +190,9 @@ def test_unreplaced_preflight_row_still_says_strict_preflight_passed():
     rt = FakeRt()
     d = mk(rt)
     d.start()
-    assert reasons(rt, "started") == ["daemon.started: strict preflight passed"]
+    # Phase 4 wiring: the row also records the container-engine check ("; sandbox engine <status>")
+    (row,) = reasons(rt, "started")
+    assert row.startswith("daemon.started: strict preflight passed; sandbox engine ")
     rt2 = FakeRt()
     mk(rt2).authorize_missions()
     assert reasons(rt2, "api_authorized") == [

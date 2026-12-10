@@ -40,8 +40,13 @@ class JarvisDaemon:
                  initiative_interval: float = 60.0, reflect_interval: float = 3600.0, scheduler: Any = None,
                  max_missions_per_tick: int = 1, preflight: Optional[Callable[[], Dict[str, Any]]] = None,
                  snapshot_path: Optional[str] = None, source: str = "daemon",
-                 world: Any = None, presence: Any = None, halt_watcher: Any = None) -> None:
+                 world: Any = None, presence: Any = None, halt_watcher: Any = None,
+                 engine_report: Optional[Callable[[], Dict[str, Any]]] = None) -> None:
         self.rt, self.engine, self.queue, self.bus = rt, engine, queue, bus
+        # Phase 4 wiring: `engine_report` replaces sandbox.engine_enforcement_report (the read-only
+        # container-engine check) for in-process tests only; see _sandbox_engine().
+        self._engine_probe = engine_report
+        self._engine_summary: Optional[Dict[str, Any]] = None
         # WP-05: a daemon.procs.HaltWatcher (or None). Started when missions may run, stopped by stop().
         self.halt_watcher = halt_watcher
         self._watch_on = False                      # True while the watcher is supposed to run
@@ -218,10 +223,60 @@ class JarvisDaemon:
         # alias so WP-07 callers keep working.
         return self._preflight_note()
 
+    def _sandbox_engine(self) -> Dict[str, Any]:
+        """Phase 4 wiring (REVIEW-wp04 F4; Decisions 40/45): run the read-only container-engine
+        check once per daemon object and keep its summary in the visible state (`status`
+        snapshot, /api/state). A ROOTFUL engine reachable by the daemon user (or one that cannot
+        be verified rootless) makes this host ADVISORY: root-owned HALT / governance files are
+        not protected from the daemon process.
+
+        Platform-level REPORT only: it does not change the kernel preflight, its blockers or its
+        ENFORCED/ADVISORY labels (core/bootstrap.py is not touched) and it blocks nothing. A
+        status that is not advisory proves nothing by itself either: it only means this check
+        found no reason to downgrade. FAIL CLOSED in what it says: a check that raises or returns
+        something unusable is reported as UNVERIFIED (advisory). Never raises; starts no
+        container."""
+        if self._engine_summary is not None:
+            return self._engine_summary
+        try:
+            probe = self._engine_probe
+            if probe is None:
+                from jarvis_platform.sandbox import engine_enforcement_report as probe
+            rep = probe()
+            if not isinstance(rep, dict) or not isinstance(rep.get("status"), str) \
+                    or not isinstance(rep.get("advisory"), bool):
+                raise TypeError("engine report has no status/advisory")
+        except Exception as exc:
+            rep = {"status": "UNVERIFIED", "advisory": True, "engine": None, "rootless": None,
+                   "docker_group": None, "label": "container engine check failed",
+                   "downgrades": ["kill_switch_os_enforced", "scope_guard_os_enforced"],
+                   "verdict": f"ADVISORY - the container engine check failed "
+                              f"({type(exc).__name__}); treated as a rootful engine"}
+        out = {k: rep.get(k) for k in ("status", "advisory", "engine", "rootless", "docker_group",
+                                       "label", "downgrades", "verdict")}
+        out["os_enforcement"] = ("ADVISORY on this host (kill switch and ScopeGuard file ownership "
+                                 "do not bind the daemon user)" if out["advisory"]
+                                 else "not downgraded by the engine check (this check alone does "
+                                      "not prove ENFORCED)")
+        self._engine_summary = out
+        self.state.sandbox_engine = dict(out)
+        return out
+
+    def _started_note(self) -> str:
+        """The "started" audit row's detail: the preflight wording plus the engine check, both
+        bounded so neither can push the other out of the 500-character row."""
+        e = self._sandbox_engine()
+        note = f"sandbox engine {str(e['status'])[:20]}"
+        if e["advisory"]:
+            label = "".join(ch if ch.isprintable() else "?" for ch in str(e.get("label") or ""))[:60]
+            note += f": OS enforcement ADVISORY on this host ({label})"
+        return f"{self._preflight_note()[:330]}; {note}"
+
     def authorize_missions(self) -> None:
         """Standalone API process (`python -m jarvis_platform api`): the SAME halt check and strict
         preflight as start(), without the loop, crash recovery or session bookkeeping (another
         process may be the daemon that owns the queue). Raises DaemonRefused."""
+        self._sandbox_engine()   # shown in /api/state also when the check below refuses
         self._check_start(owns_queue=False)
         if not self._audit("api_authorized", "allow", "standalone api: " + self._preflight_note()):
             self.state.preflight_blockers = ["audit log not writable"]
@@ -303,8 +358,10 @@ class JarvisDaemon:
     def start(self) -> None:
         """Preflight (read-only), halt check, crash recovery, identity recall."""
         self._reap_leftovers()   # WP-05: before the halt check, so a refused start reaps too
+        self._sandbox_engine()   # Phase 4: in the state / snapshot also when the start is refused
         self._check_start()
-        if not self._audit("started", "allow", self._preflight_note()):
+        # the row records the engine check too (rootful engine = ADVISORY host)
+        if not self._audit("started", "allow", self._started_note()):
             self.state.preflight_blockers = ["audit log not writable"]
             self.state.set_phase("refused")
             self._snapshot_out()
