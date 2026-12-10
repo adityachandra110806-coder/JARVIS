@@ -440,6 +440,27 @@ def test_preflight_state_paths_check_refuses_missing_attribute(target, name, sta
     assert report["go"] is False
 
 
+def test_preflight_bound_switch_with_none_db_path_reads_not_absolute(state_env,
+                                                                     monkeypatch, tmp_path):
+    # Review F-1 (REVIEW-B6-FIX-074eaab): the switch IS bound here, so a None
+    # kill_switch.db_path must be reported as "not absolute", never as
+    # "unavailable (safety binding unavailable)". Kills a mutation that forces
+    # safety_unbound=True. (A delattr variant is not usable: preflight's
+    # KillSwitch.enforcement_report reads self.db_path directly and raises
+    # AttributeError, core/safety.py:502.)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    rt = Runtime()
+    assert rt.kill_switch.bound_paths is not None
+    monkeypatch.setattr(rt.kill_switch, "db_path", None)
+    report = rt.preflight()
+    assert report["checks"]["state_paths_absolute"] is False
+    assert "state path not absolute: JARVIS_SAFETY_DB" in report["blockers"]
+    assert not any(b.startswith("state path unavailable") for b in report["blockers"])
+    assert report["go"] is False
+
+
 def _unbound_runtime(state_env, monkeypatch, *, safety_db_set):
     """B6 review fix (REVIEW-B6-REBASE-1210 A F-5 / B F1): every configured
     path is absolute, but the fixed manifest is gone, so the switch never
