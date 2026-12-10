@@ -287,6 +287,9 @@ class MissionEngine:
             if index is None or index >= len(steps):
                 return self._finish(mid, MissionState.DONE, "all steps completed")
             step = steps[index]
+            # WP-05 hook: this step's child processes belong to `mid` (lazy import: daemon -> mission)
+            from jarvis_platform.daemon import procs as _procs
+            _procs.set_current_task(mid)
             try:  # kill switch before EVERY step (run_step re-checks it too)
                 self.rt.kill_switch.assert_running(f"mission {mid} step {index}")
                 outcome = runner.run_step(step, index)
@@ -405,6 +408,9 @@ class MissionEngine:
             pass
 
     def _finish(self, mid: str, state: MissionState, reason: str) -> MissionRecord:
+        # WP-05 hook (other half): the mission is over; later processes are not attributed to it
+        from jarvis_platform.daemon import procs as _procs
+        _procs.set_current_task(None)
         rec = self._move(mid, state, reason=reason)
         self._ledger(f"{mid}:final", {"mission_id": mid, "state": state.value, "reason": reason})
         return rec

@@ -316,14 +316,25 @@ def run_cmd(argv: List[str], cwd: Optional[str] = None, timeout: float = 30.0,
                           limits=limits or default_limits(), output_cap=OUTPUT_CAP)
         except cm.ContainmentUnavailable as exc:
             raise ToolError(f"containment could not be applied ({exc}): refused, nothing was run") from None
-    run = runner or subprocess.run
+    run = runner
+    if run is None:
+        # WP-05 (AUD-1211-006): the child is registered to the current task and a timeout kills
+        # the whole process tree (subprocess.run killed only the direct child)
+        from jarvis_platform.daemon import procs as _procs
+        run = _procs.run
     kw: Dict[str, Any] = dict(cwd=cwd, capture_output=True, text=True, timeout=timeout, shell=False)
     if env is not None:
         kw["env"] = env
     if isolate and runner is None:
         kw["errors"] = "replace"
     try:
-        p = run(argv, **kw)
+        if runner is None:
+            try:   # WP-05: same error type as the contained path; fail closed, nothing was run
+                p = run(argv, **kw)
+            except _procs.ProcessTrackingUnavailable as exc:
+                raise ToolError(str(exc)) from None
+        else:
+            p = run(argv, **kw)
     except subprocess.TimeoutExpired:
         res = {"ok": False, "returncode": None, "stdout": "", "stderr": "timeout", "timed_out": True}
     else:

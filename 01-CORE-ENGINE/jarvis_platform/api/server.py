@@ -883,6 +883,20 @@ def run_from_env(argv: Optional[list] = None) -> int:
     if refusal:
         print(f"refused: {refusal}", flush=True)
         print("jarvis api: serving status and halt only; /api/chat (missions) is REFUSED", flush=True)
+    # --- WP-05 (review F-3): /api/chat runs missions in THIS process, so it needs the halt watcher
+    # too (a halt kills running children within about 1 s). owns_queue=False: it never touches
+    # queue rows (another process may be the daemon), and it keeps no leftover ledger (its
+    # children are not a dead daemon's). Fail closed: if the watcher cannot start, the daemon
+    # object audits it and the mission gate refuses /api/chat (JarvisDaemon.mission_refusal).
+    from jarvis_platform.daemon import procs as _procs
+    _procs.configure_ledger(None)
+    if not refusal:
+        try:
+            d._halt_watch(True, owns_queue=False)
+        except Exception as exc:
+            print(f"refused: {exc}", flush=True)
+            print("jarvis api: serving status and halt only; /api/chat (missions) is REFUSED", flush=True)
+    # --- end WP-05
     srv = make_server(ctx, host, port)
     print(f"jarvis api on {host}:{port} (token file: {os.path.join(d.rt.data, 'api_token')})",
           flush=True)
@@ -891,5 +905,6 @@ def run_from_env(argv: Optional[list] = None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        d._halt_watch(False)   # WP-05: stop the watcher thread; never raises
         srv.shutdown()
     return 0

@@ -127,7 +127,17 @@ def serve(params: dict) -> dict:
             shutil.rmtree(private, ignore_errors=True)
             raise ToolError(f"containment could not be applied ({exc}): refused, nothing was run") from None
     else:
-        p = subprocess.Popen(argv, cwd=private, env=isolated_env(private), shell=False)
+        # WP-05: no limits, no policy (trusted wiring), but still registered BEFORE it runs, so a
+        # halt / kill_task stops its whole tree (Windows: suspended into the task job; POSIX: own
+        # process group). Fail closed like the contained path.
+        try:
+            p, _job = cm.spawn(argv, None, cwd=private, env=isolated_env(private), shell=False)
+        except cm.ContainmentUnavailable as exc:
+            shutil.rmtree(private, ignore_errors=True)
+            raise ToolError(f"process-tree tracking could not be applied ({exc}): refused, "
+                            "nothing was run") from None
+        if _job is not None:
+            _job.close()   # per-run handle without kill-on-close; the task job holds the tree
     return {"ok": True, "pid": getattr(p, "pid", None), "url": f"http://127.0.0.1:{port}/",
             "run_dir": private, "containment": cm.LABEL if _containment else cm.DISABLED_LABEL}
 

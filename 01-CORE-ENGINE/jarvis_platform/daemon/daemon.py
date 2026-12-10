@@ -40,8 +40,13 @@ class JarvisDaemon:
                  initiative_interval: float = 60.0, reflect_interval: float = 3600.0, scheduler: Any = None,
                  max_missions_per_tick: int = 1, preflight: Optional[Callable[[], Dict[str, Any]]] = None,
                  snapshot_path: Optional[str] = None, source: str = "daemon",
-                 world: Any = None, presence: Any = None) -> None:
+                 world: Any = None, presence: Any = None, halt_watcher: Any = None) -> None:
         self.rt, self.engine, self.queue, self.bus = rt, engine, queue, bus
+        # WP-05: a daemon.procs.HaltWatcher (or None). Started when missions may run, stopped by stop().
+        self.halt_watcher = halt_watcher
+        self._watch_on = False                      # True while the watcher is supposed to run
+        self._watch_owns_queue = True
+        self._watch_error: Optional[str] = None     # set when it could not be started: missions refused
         # world: a WorldFeed (jarvis_platform.world.feed) stepped once per tick, bounded.
         # presence: an AmbientPresence; every initiative notice is delivered through it and the
         # per-backend outcome ("delivered" / "UNAVAILABLE: ..." / ...) is kept with the notice.
@@ -120,11 +125,19 @@ class JarvisDaemon:
             if self._latched:
                 return
             self._latched = True
+        try:   # WP-05 backstop: also without the watcher thread, a halt kills every registered tree
+            from . import procs
+            kill_note = f"; killed={procs.kill_all()}"
+            errs = procs.drain_errors()
+            if errs:
+                kill_note += f"; kill_errors={len(errs)}: " + " | ".join(e[:100] for e in errs[-3:])
+        except Exception as exc:   # never hidden: the row says the backstop kill itself failed
+            kill_note = f"; kill_all FAILED: {type(exc).__name__}"
         self.state.halted = True
         self.state.set_phase("halted")
         self.state.set_current(None)
         self._publish("daemon.halted", {"reason": "kill switch"})
-        self._audit("halted", "deny", f"kill switch; ticks={self.state.ticks}")
+        self._audit("halted", "deny", f"kill switch; ticks={self.state.ticks}{kill_note}")
         if self.presence is not None:
             try:
                 self.state.ambient_last = {"halted": self.presence.set_state("halted")}
@@ -208,6 +221,51 @@ class JarvisDaemon:
         self._authorized = True
         self.state.set_phase("api-only")
 
+    def _halt_watch(self, on: bool, owns_queue: bool = True) -> None:
+        """WP-05: start/stop the halt watcher (kills running children within about 1 s of a halt).
+        It only reads the kill switch. It runs for the lifetime of run() / run_once() (both always
+        end in stop()) and of the standalone API; a caller that drives start()/tick() itself gets
+        the _latch() backstop instead (trees are killed at the first halted tick).
+
+        Starting is FAIL CLOSED: if the watcher cannot be started, one audit row
+        (daemon.halt_watcher_unavailable, deny) is written, missions are refused
+        (mission_refusal) and DaemonRefused is raised. Stopping never raises."""
+        hw = self.halt_watcher
+        if hw is None:
+            return
+        if not on:
+            self._watch_on = False
+            try:
+                hw.stop()
+            except Exception:
+                pass
+            return
+        self._watch_owns_queue = owns_queue
+        try:
+            hw.interrupt_queue = owns_queue
+            hw.start()
+            if getattr(hw, "running", True) is not True:
+                raise RuntimeError("the watcher thread is not running after start()")
+        except Exception as exc:
+            self._watch_on = False
+            self._watch_error = f"halt watcher unavailable: {type(exc).__name__}: {exc}"[:300]
+            self.state.preflight_blockers = [self._watch_error]
+            self.state.set_phase("refused")
+            self._audit("halt_watcher_unavailable", "deny",
+                        f"{self._watch_error}; missions refused in this process")
+            self._snapshot_out()
+            raise DaemonRefused(self._watch_error) from None
+        self._watch_on = True
+        self._watch_error = None
+
+    def _check_halt_watch(self) -> None:
+        """WP-05 liveness (called by tick): a watcher that should be running but is not is audited
+        once per death and restarted; if it cannot be restarted _halt_watch raises DaemonRefused."""
+        hw = self.halt_watcher
+        if self._watch_on and hw is not None and getattr(hw, "running", True) is not True:
+            self._audit("halt_watcher_died", "deny", "the watcher thread was not running; restarting it")
+            self._halt_watch(True, self._watch_owns_queue)
+
     def _audit_objection_log_off(self) -> bool:
         """Owner decision 6 (2026-12-10): an objection log that is off must be visible, never silent.
         Called by every path that lets missions run (start() and the standalone API's
@@ -224,6 +282,8 @@ class JarvisDaemon:
             return "halted by kill switch; operator action required"
         if self._stopped:
             return "daemon stopped"
+        if self._watch_error:       # WP-05: no missions without the halt watcher (fail closed)
+            return self._watch_error
         if not (self._started or self._authorized):
             if self.state.preflight_blockers:
                 return "preflight refused: " + "; ".join(self.state.preflight_blockers)
@@ -232,6 +292,7 @@ class JarvisDaemon:
 
     def start(self) -> None:
         """Preflight (read-only), halt check, crash recovery, identity recall."""
+        self._reap_leftovers()   # WP-05: before the halt check, so a refused start reaps too
         self._check_start()
         if not self._audit("started", "allow", self._preflight_note()):
             self.state.preflight_blockers = ["audit log not writable"]
@@ -258,6 +319,23 @@ class JarvisDaemon:
         self._publish("daemon.started", {"interrupted": n, "greeting": self.state.greeting})
         self._snapshot_out()
 
+    def _reap_leftovers(self) -> None:
+        """WP-05 controller-death recovery: a daemon that was killed hard could not stop what it
+        had started. Kill those leftover process groups now (procs.reap_leftovers: POSIX ledger;
+        on Windows the old daemon's task jobs already died with it). Audited when anything was
+        found; never raises (start() goes on to its own fail-closed checks). Only start() calls
+        this: the standalone API does not own the processes of a running daemon."""
+        try:
+            from . import procs
+            n = procs.reap_leftovers()
+            errs = procs.drain_errors() if n else []
+        except Exception as exc:
+            self._audit("reap_failed", "deny", f"leftover process check failed: {type(exc).__name__}")
+            return
+        if n:
+            self._audit("reaped", "info", f"{n} leftover process tree(s) of a previous daemon killed"
+                        + (f"; errors={len(errs)}: " + " | ".join(e[:100] for e in errs[-3:]) if errs else ""))
+
     def resume(self, operator: bool = False) -> None:
         """Only an operator may clear a halt latch, and only if the kill switch is clear."""
         if operator is not True:
@@ -277,6 +355,7 @@ class JarvisDaemon:
 
     def stop(self) -> None:
         self._stopped = True
+        self._halt_watch(False)
         # A halt stays visible: `status` and the API must say "halted", not "stopped".
         self.state.set_phase("halted" if self._latched else "stopped")
         self.state.set_current(None)
@@ -302,6 +381,7 @@ class JarvisDaemon:
             raise RuntimeError("start() first")
         if self._stop.is_set():
             return res
+        self._check_halt_watch()
         if self._latched or self._halted():
             self._latch()
             res["halted"] = True
@@ -404,6 +484,11 @@ class JarvisDaemon:
             ok, reason = False, "halted by kill switch"
         except Exception as exc:
             ok, reason = False, f"{type(exc).__name__}: {exc}"
+        try:   # WP-05: the mission is over; later processes are not attributed to it
+            from . import procs
+            procs.set_current_task(None)
+        except Exception:
+            pass
         if not ok and self._halted():
             self._latch()
             self.queue.finish(item.id, QState.INTERRUPTED, reason or "halted")
@@ -443,10 +528,22 @@ class JarvisDaemon:
                         pass
         self.start()
         try:
+            self._halt_watch(True)
             while not self._stop.is_set():
                 self.tick()
                 if self._latched and not hold_on_halt:
                     break  # a halt ends the loop; an operator must restart/resume
                 self.sleep(self.poll_interval)
+        finally:
+            self.stop()
+
+    def run_once(self) -> Dict[str, Any]:
+        """The `once` verb: start(), ONE tick with the halt watcher running, stop(). A halt tripped
+        during that tick's long step is acted on within about 1 s, as in run(); the watcher thread
+        cannot outlive the call (stop() is in the finally)."""
+        self.start()
+        try:
+            self._halt_watch(True)
+            return self.tick()
         finally:
             self.stop()
