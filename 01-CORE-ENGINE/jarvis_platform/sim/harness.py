@@ -30,6 +30,24 @@ ENV_KEYS = ("JARVIS_HOME", "JARVIS_APP", "JARVIS_WORKSPACE", "JARVIS_DATA", "JAR
 HOST_OS_BLOCKER_PREFIXES = ("kill switch is advisory", "scope guard is advisory", "executable configuration:")
 
 
+def _b6_present() -> bool:
+    import importlib.util
+    return importlib.util.find_spec("core.safety_binding") is not None
+
+
+def b6_binding_mode() -> str:
+    """SIM/TEST ONLY: how the sim's kill switch gets a verified B6 binding (for the report).
+
+    With B6 (PR #83) in the tree, a Windows host cannot verify the protected-HALT binding and the
+    production Runtime halts at start (Owner Decision 33: no production bypass). Each sim world
+    therefore installs the TEST-ONLY emulation from tests/platform/_b6_test_binding.py on its own
+    disposable enrollment, in-process, and undoes it when the world closes."""
+    if not _b6_present():
+        return "B6 safety binding code not present in this build (no emulation installed)"
+    from tests.platform._b6_test_binding import LABEL
+    return LABEL
+
+
 def sim_preflight(rt: Any, waived_out: Optional[List[str]] = None) -> Dict[str, Any]:
     """SIM/TEST ONLY: the real kernel preflight with the host-OS blockers waived (and recorded)."""
     report = dict(rt.preflight())
@@ -102,10 +120,15 @@ class Sim:
         self._saved_env: Dict[str, Optional[str]] = {}
         self._http: Any = None
         self.preflight_waived: List[str] = []
+        self._b6_patch: Any = None          # TEST-ONLY B6 emulation for this world (see b6_binding_mode)
 
     # ------------------------------------------------------------------ boot
     def __enter__(self) -> "Sim":
-        self._boot()
+        try:
+            self._boot()
+        except BaseException:
+            self.close()        # restores env and undoes the TEST-ONLY B6 emulation even on a failed boot
+            raise
         return self
 
     def __exit__(self, *exc: Any) -> None:
@@ -126,12 +149,20 @@ class Sim:
         self.halt_file = os.path.join(halt_dir, "HALT")
         env = {"JARVIS_HOME": t, "JARVIS_APP": app, "JARVIS_WORKSPACE": self.workspace, "JARVIS_DATA": data,
                "JARVIS_HALT_FILE": self.halt_file, "JARVIS_SAFETY_DB": os.path.join(data, "jarvis_safety.db"),
-               "JARVIS_AUTONOMY_DB": os.path.join(data, "jarvis_safety.db"),
+               "JARVIS_AUTONOMY_DB": os.path.join(data, "jarvis_autonomy.db"),
                "JARVIS_AUDIT_DB": os.path.join(data, "jarvis_audit.db"),
                "JARVIS_AUTORECOVER_SERVICES": "", "JARVIS_PLANNER_PROVIDER": "fake"}
         for k in ENV_KEYS:
             self._saved_env[k] = os.environ.get(k)
         os.environ.update(env)
+        if _b6_present():
+            # SIM/TEST ONLY: give this world's kill switch a verified binding through the TEST-ONLY
+            # emulation (a disposable enrollment under this world's temp dir), the way #83's own
+            # tests do. Undone in close(). The production daemon never runs this code.
+            from pytest import MonkeyPatch
+            from tests.platform._b6_test_binding import enroll_test_binding
+            self._b6_patch = MonkeyPatch()
+            enroll_test_binding(env["JARVIS_SAFETY_DB"], self.halt_file, self._b6_patch)
 
         from core.autonomy import AutonomyLevel
         from core.idempotency import IdempotencyLedger
@@ -304,5 +335,8 @@ class Sim:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+        if self._b6_patch is not None:
+            self._b6_patch.undo()
+            self._b6_patch = None
         gc.collect()
         shutil.rmtree(self.base, ignore_errors=True)

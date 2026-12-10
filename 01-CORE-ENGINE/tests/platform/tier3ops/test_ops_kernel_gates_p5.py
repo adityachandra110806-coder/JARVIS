@@ -27,7 +27,7 @@ SIM_PRINCIPAL = "SIMULATED-operator"
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def world(tmp_path, monkeypatch, b6_binding):
     app = tmp_path / "app"
     (app / "core").mkdir(parents=True)
     (app / "core" / "safety.py").write_text("# stand-in\n")
@@ -38,10 +38,11 @@ def world(tmp_path, monkeypatch):
     for k, v in {"JARVIS_HOME": tmp_path, "JARVIS_APP": app, "JARVIS_WORKSPACE": app / "workspace",
                  "JARVIS_DATA": data, "JARVIS_HALT_FILE": tmp_path / "halt" / "HALT",
                  "JARVIS_SAFETY_DB": data / "jarvis_safety.db",
-                 "JARVIS_AUTONOMY_DB": data / "jarvis_safety.db",
+                 "JARVIS_AUTONOMY_DB": data / "jarvis_autonomy.db",
                  "JARVIS_AUDIT_DB": data / "jarvis_audit.db"}.items():
         monkeypatch.setenv(k, str(v))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
+    b6_binding(data / "jarvis_safety.db", tmp_path / "halt" / "HALT")  # TEST-ONLY; no-op without B6
     rt = Runtime()
     rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
 
