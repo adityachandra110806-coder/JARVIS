@@ -1,0 +1,37 @@
+# Development / test requirements for the JARVIS test suite.
+# AUD-1211-032, AUD-1211-023 (Decision 39). Exact pins, taken from
+# `python -m pip freeze` on the build host (Windows, Python 3.12.10, 2026-12-10).
+#
+#     python -m pip install -r requirements-dev.txt        (from 01-CORE-ENGINE/)
+#
+# The H0 kernel (core/, security/, infrastructure/) needs nothing here at run
+# time: it is standard library only. This file is what the TEST SUITE needs.
+#
+# Not done yet (needs a network host): `--require-hashes` hashes for every line.
+# Note: .github/workflows/hermetic-tests.yml installs pytest==9.2.0; this file
+# records the version the suite was actually run with on the build host. One of
+# the two should be changed so that CI and this file agree.
+
+# --- required: the test runner and its own dependencies ---
+pytest==9.1.1
+iniconfig==2.3.0
+packaging==26.3
+pluggy==1.6.0
+Pygments==2.20.0
+colorama==0.4.6 ; sys_platform == "win32"
+
+# --- optional: without these the suite still collects with zero errors; the
+# --- tests that need them skip with a reason (pytest.importorskip).
+# Same pins as capabilities/requirements.txt.
+pillow==12.3.0
+opencv-python-headless==5.0.0.93
+numpy==2.5.2
+playwright==1.62.0
+greenlet==3.5.5            # playwright dependency
+pyee==13.0.1               # playwright dependency
+typing_extensions==4.16.0  # pyee dependency
+
+# --- PIN PENDING (not installed on the build host, so no version to record) ---
+# pytest-cov      only for `python -m pytest --cov=core`
+# anthropic, openpyxl, python-pptx, PyYAML
+#                 a few platform tests importorskip these and skip without them

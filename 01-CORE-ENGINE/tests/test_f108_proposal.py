@@ -24,6 +24,31 @@ from core.f108_errors import UncertainDispatch
 from core.route_entrypoint import main
 
 
+# AUD-1211-038 (TEST-ONLY determinism).
+#   * The F-115 high-water latch is process-global. A test elsewhere that let
+#     two threads read the real clock could close it for good, after which every
+#     real-clock supervise() here reported "route deadline elapsed" at once
+#     (seen as test_terminal_requires_ledger_audit_and_managed_process and
+#     test_legacy_codes_pass_real_reconciliation failing only in a full run).
+#     Each test now gets a fresh process latch.
+#   * Fake-clock deadlines use a frozen tick and a frozen civil time, so a slow
+#     host cannot run out a 5 s deadline between admission and the worker.
+#   * BOUNDED_SECONDS is the "supervise returned at its own short deadline"
+#     bound. It only has to be far below the 35 s default deadline.
+FROZEN_TICK = 10**12
+FROZEN_WALL = 1_000_000.0
+BOUNDED_SECONDS = 10.0
+
+
+def frozen_clock():
+    return f108_clock.FakeClock(tick=FROZEN_TICK, wall=FROZEN_WALL)
+
+
+@pytest.fixture(autouse=True)
+def fresh_process_latch(monkeypatch):
+    monkeypatch.setattr(f108_clock, "_PROCESS_LATCH", f108_clock._Latch())
+
+
 def fake_executable_binding():
     """TEST-ONLY descriptor for mocked tool process creation."""
     return SimpleNamespace(open_bound=lambda: os.open(os.devnull, os.O_RDONLY))
@@ -55,7 +80,8 @@ def test_parent_deadline_and_preclaim_admission_blocks_retry(tmp_path, monkeypat
     start = time.monotonic()
     first = f108.supervise(payload(), rt)
     assert first["status"] == "uncertain"
-    assert time.monotonic() - start < 0.5
+    assert first["reason"] == "route deadline elapsed"
+    assert time.monotonic() - start < BOUNDED_SECONDS
     assert first["attempt_id"] != "unallocated"
     with f108._connect(rt.data) as connection:
         assert connection.execute("SELECT count(*) FROM attempts").fetchone() == (1,)
@@ -110,17 +136,17 @@ def test_parent_deadline_with_independent_blocked_process(tmp_path, monkeypatch)
     short_deadline(monkeypatch)
     rt = FakeRuntime(tmp_path)
     f108.initialize_store(rt.data)
-    blocker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1)"],
+    blocker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
                                cwd=Path(__file__).resolve().parents[1])
     request = payload()
     request["dispatcher"]["timeout_seconds"] = 0.2
     start = time.monotonic()
     result = f108.supervise(request, rt)
-    assert time.monotonic() - start < 0.5
+    assert time.monotonic() - start < BOUNDED_SECONDS
     assert result["status"] == "uncertain"
     assert blocker.poll() is None
     blocker.terminate()
-    blocker.wait(timeout=2)
+    blocker.wait(timeout=30)
 
 
 def test_cli_exit_nine_for_uncertain(monkeypatch, capsys):
@@ -158,10 +184,10 @@ def test_legacy_code_survives_worker_result_and_cli(code, flag, monkeypatch, cap
               "mac":f108.result_mac(key,"a","terminal",result)}
     assert f108.verify_result(key,f108.canonical(record),"a","d")["result"]["route"] == route
     f108.initialize_store(str(tmp_path))
-    clock = f108_clock.FakeClock()
+    clock = frozen_clock()
     with f108._connect(str(tmp_path)) as connection, f108_clock.seam(clock):
         attempt, digest, _ = f108.admit(connection,str(tmp_path),payload(),
-                                        f108_clock.make_deadline(clock.sample(),5.0,time.time()+5))
+                                        f108_clock.make_deadline(clock.sample(),5.0,FROZEN_WALL+5))
         connection.execute("UPDATE attempts SET state='go' WHERE attempt_id=?",(attempt,))
     def fail(_):
         raise exc
@@ -302,11 +328,11 @@ def test_terminal_requires_ledger_audit_and_managed_process(tmp_path, monkeypatc
     rt = FakeRuntime(tmp_path)
     f108.initialize_store(rt.data)
     with f108._connect(rt.data) as connection:
-        clock = f108_clock.FakeClock()
+        clock = frozen_clock()
         with f108_clock.seam(clock):
             attempt, digest, _ = f108.admit(
                 connection, rt.data, payload(),
-                f108_clock.make_deadline(clock.sample(), 5.0, time.time()+5))
+                f108_clock.make_deadline(clock.sample(), 5.0, FROZEN_WALL+5))
         request = payload()
         step_id = step_id_for(request["step"], 0)
         route = {"status":"dispatched", "dispatched":True,
@@ -372,11 +398,11 @@ def test_legacy_codes_pass_real_reconciliation(code, tmp_path, monkeypatch):
 
     monkeypatch.setattr(route_entrypoint, "run_one_step", raise_legacy)
     f108.initialize_store(str(tmp_path))
-    clock = f108_clock.FakeClock()
+    clock = frozen_clock()
     with f108._connect(str(tmp_path)) as connection, f108_clock.seam(clock):
         attempt, digest, _ = f108.admit(
             connection, str(tmp_path), payload(),
-            f108_clock.make_deadline(clock.sample(), 5.0, time.time() + 5))
+            f108_clock.make_deadline(clock.sample(), 5.0, FROZEN_WALL + 5))
         connection.execute("UPDATE attempts SET state='go' WHERE attempt_id=?", (attempt,))
     before = {name: os.environ.get(name) for name in (
         "JARVIS_F108_WORKER", "JARVIS_F108_ATTEMPT",

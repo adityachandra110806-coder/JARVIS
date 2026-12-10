@@ -33,12 +33,35 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import sync_playwright
-
-
 class MessagingError(RuntimeError):
     pass
+
+
+def _load_playwright():
+    """AUD-1211-023: playwright is an OPTIONAL dependency, imported lazily so
+    that importing this module works on a host without it. A missing
+    playwright is reported as MessagingError at call time (the probe fails;
+    nothing is simulated)."""
+    try:
+        from playwright.sync_api import Error, sync_playwright
+    except ImportError as exc:
+        raise MessagingError(
+            f"playwright is not installed; the WhatsApp probe is unavailable: {exc}"
+        ) from exc
+    return Error, sync_playwright
+
+
+def __getattr__(name: str):
+    # PEP 562: keeps `module.PlaywrightError` / `module.sync_playwright`
+    # readable (and monkeypatchable) exactly as when they were top-level
+    # imports, without importing playwright at module import time.
+    if name in ("PlaywrightError", "sync_playwright"):
+        try:
+            error_cls, sync_pw = _load_playwright()
+        except MessagingError as exc:
+            raise AttributeError(str(exc)) from exc
+        return error_cls if name == "PlaywrightError" else sync_pw
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclass
@@ -91,6 +114,9 @@ def probe_whatsapp_web_login_boundary(screenshot_path: str, timeout_ms: int = 30
         raise MessagingError(
             f"screenshot_path must be a non-empty str, got {screenshot_path!r}"
         )
+    PlaywrightError, _default_sync_playwright = _load_playwright()
+    # A module-level `sync_playwright` (set by a test) takes precedence.
+    sync_playwright = globals().get("sync_playwright", _default_sync_playwright)
     try:
         with sync_playwright() as p:
             # Found by running this probe for real, twice: BOTH Playwright's

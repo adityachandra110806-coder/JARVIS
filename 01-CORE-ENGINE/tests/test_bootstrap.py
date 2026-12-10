@@ -1151,6 +1151,23 @@ def test_f109_supplied_runtime_keeps_bindings_and_normal_preflight(env, monkeypa
 )
 @pytest.mark.parametrize("ordering", ["publication_first", "deadline_first"])
 def test_f109_released_worker_blank_audit_orderings(ordering, env, monkeypatch, capsys):
+    # AUD-1211-038 (TEST-ONLY determinism). The parent runs in a thread and the
+    # worker in this thread, so both read one F-115 high-water latch. With the
+    # real clock and a 2.1 s civil deadline this test raced twice on a slow
+    # host: (1) the deadline could elapse before the worker was released
+    # (worker rc 2), and (2) a sample taken by one thread and observed after
+    # the other thread's later sample closed the latch for good. Both orderings
+    # need the parent deadline to pass, so the boot clock is a test-controlled
+    # fake tick: frozen until the test advances it past the deadline. The civil
+    # deadline is wide (60 s) and is never the one that fires.
+    from core import f108_clock
+    monkeypatch.setattr(f108_clock, "_PROCESS_LATCH", f108_clock._Latch())
+    ticks = [10**12]
+    clock = f108_clock.FakeClock(tick=lambda: ticks[0])
+
+    def pass_boot_deadline():
+        ticks[0] += f108_clock.MAX_DURATION_TICKS[f108_clock.FAKE_ID] + 1
+
     monkeypatch.setattr(f108, "ROUTE_OVERHEAD_SECONDS", 0.05)
     monkeypatch.setattr(f108, "CLEANUP_GRACE_SECONDS", 0.05)
     rt = Runtime()  # valid parent configuration
@@ -1159,12 +1176,17 @@ def test_f109_released_worker_blank_audit_orderings(ordering, env, monkeypatch, 
     db = Path(rt.data) / f108.DB_NAME
     payload = {"mission_id": "test-mission", "index": 0,
                "step": {"step_id": "s1", "action": "fake"},
-               "dispatcher": {"timeout_seconds": 2.0}}
+               "dispatcher": {"timeout_seconds": 60.0}}
     monkeypatch.setattr("core.bootstrap.Runtime", lambda: rt)
 
     route_rc = []
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
-    parent = threading.Thread(target=lambda: route_rc.append(route_entrypoint.main()))
+
+    def run_parent():
+        with f108_clock.seam(clock):
+            route_rc.append(route_entrypoint.main())
+
+    parent = threading.Thread(target=run_parent, daemon=True)
     parent.start()
 
     def observe():
@@ -1173,7 +1195,7 @@ def test_f109_released_worker_blank_audit_orderings(ordering, env, monkeypatch, 
                 "SELECT intent_key,attempt_id,request_digest,request_json,state,"
                 "result_json,containment FROM attempts").fetchall()
 
-    give_up = time.monotonic() + 10
+    give_up = time.monotonic() + 60
     while not observe():
         assert time.monotonic() < give_up
         time.sleep(0.005)
@@ -1200,7 +1222,8 @@ def test_f109_released_worker_blank_audit_orderings(ordering, env, monkeypatch, 
         def paused_key_path(*args):
             # Pause after the typed refusal and before publication until the
             # real parent deadline commit is visible from a separate connection.
-            stop = time.monotonic() + 15
+            pass_boot_deadline()
+            stop = time.monotonic() + 60
             while observe()[0][4] != "uncertain":
                 assert time.monotonic() < stop
                 time.sleep(0.005)
@@ -1208,8 +1231,12 @@ def test_f109_released_worker_blank_audit_orderings(ordering, env, monkeypatch, 
 
         monkeypatch.setattr(f108_worker, "_key_path", paused_key_path)
 
-    worker_rc = f108_worker.work(rt.data, attempt_id)
-    parent.join(30)
+    worker_rc = f108_worker.work(rt.data, attempt_id, clock=clock)
+    if ordering == "publication_first":
+        # The worker has published; only now does the parent deadline pass.
+        assert observe()[0][4] == "go" and observe()[0][5] is not None
+        pass_boot_deadline()
+    parent.join(60)
     assert not parent.is_alive()
     out = capsys.readouterr().out
     route_result = json.loads(out.strip().splitlines()[-1])
@@ -1233,6 +1260,7 @@ def test_f109_released_worker_blank_audit_orderings(ordering, env, monkeypatch, 
 
     assert route_rc == [9]
     assert route_result["status"] == "uncertain"
+    assert route_result["reason"] == "route deadline elapsed"
     assert route_result["dispatched"] == "unknown"
     assert route_result["attempt_id"] == attempt_id
 

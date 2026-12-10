@@ -117,6 +117,7 @@ def test_probe_rejects_empty_screenshot_path():
 
 
 def test_probe_wraps_playwright_error_as_messagingerror(tmp_path, monkeypatch):
+    pytest.importorskip("playwright", reason="requires playwright (optional; capabilities/requirements.txt)")
     import capabilities.messaging_whatsapp as mod
 
     class _FakeContext:
@@ -138,6 +139,7 @@ def test_probe_wraps_playwright_error_as_messagingerror(tmp_path, monkeypatch):
 
 @pytest.mark.live
 def test_real_browser_reaches_whatsapp_qr_login_surface(tmp_path):
+    pytest.importorskip("playwright", reason="requires playwright (optional; capabilities/requirements.txt)")
     shot = str(tmp_path / "whatsapp_probe.png")
     result = probe_whatsapp_web_login_boundary(shot)
     assert result.reached_login_surface is True

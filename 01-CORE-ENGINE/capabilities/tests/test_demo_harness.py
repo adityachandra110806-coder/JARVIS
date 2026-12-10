@@ -343,6 +343,9 @@ def test_schedule_task_step_produces_real_authorization_and_audit_rows():
 
 
 def test_describe_image_and_analyze_video_steps_produce_real_audit_rows():
+    pytest.importorskip("PIL", reason="requires Pillow (optional; capabilities/requirements.txt)")
+    pytest.importorskip("cv2", reason="requires opencv-python-headless (optional; capabilities/requirements.txt)")
+    pytest.importorskip("numpy", reason="requires numpy (optional; capabilities/requirements.txt)")
     """C11A/C12A structural gap resolution: real Authorization/Audit
     evidence via MissionRunner, where none existed before at all."""
     from capabilities.image_understanding import synthesize_test_image

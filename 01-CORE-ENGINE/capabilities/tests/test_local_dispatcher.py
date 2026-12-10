@@ -1088,6 +1088,7 @@ def test_check_task_exists_requires_task_name(dispatcher):
 
 
 def test_describe_image_analyzes_real_synthesized_image(dispatcher, tmp_path):
+    pytest.importorskip("PIL", reason="requires Pillow (optional; capabilities/requirements.txt)")
     from capabilities.image_understanding import synthesize_test_image
 
     workdir = dispatcher.workdir
@@ -1098,6 +1099,7 @@ def test_describe_image_analyzes_real_synthesized_image(dispatcher, tmp_path):
 
 
 def test_describe_image_refuses_path_outside_workdir(dispatcher, tmp_path):
+    pytest.importorskip("PIL", reason="requires Pillow (optional; capabilities/requirements.txt)")
     outside = tmp_path / "outside.png"
     from capabilities.image_understanding import synthesize_test_image
     synthesize_test_image(str(outside))
@@ -1116,6 +1118,8 @@ def test_describe_image_wraps_underlying_error(dispatcher):
 
 
 def test_analyze_video_analyzes_real_synthesized_video(dispatcher):
+    pytest.importorskip("cv2", reason="requires opencv-python-headless (optional; capabilities/requirements.txt)")
+    pytest.importorskip("numpy", reason="requires numpy (optional; capabilities/requirements.txt)")
     from capabilities.video_understanding import synthesize_test_video
 
     workdir = dispatcher.workdir
@@ -1126,6 +1130,8 @@ def test_analyze_video_analyzes_real_synthesized_video(dispatcher):
 
 
 def test_analyze_video_refuses_path_outside_workdir(dispatcher, tmp_path):
+    pytest.importorskip("cv2", reason="requires opencv-python-headless (optional; capabilities/requirements.txt)")
+    pytest.importorskip("numpy", reason="requires numpy (optional; capabilities/requirements.txt)")
     outside = tmp_path / "outside.avi"
     from capabilities.video_understanding import synthesize_test_video
     synthesize_test_video(str(outside), n_frames=5)
@@ -1144,6 +1150,7 @@ def test_analyze_video_wraps_underlying_error(dispatcher):
 
 
 def test_describe_image_hardlink_to_external_file_is_blocked(dispatcher, tmp_path):
+    pytest.importorskip("PIL", reason="requires Pillow (optional; capabilities/requirements.txt)")
     """describe_image had the same _confine()-is-blind-to-hardlinks gap as
     read_file/write_file, but as a DISCLOSURE bug rather than a corruption
     one: without this check, a hardlink inside workdir aliasing a real
@@ -1162,6 +1169,7 @@ def test_describe_image_hardlink_to_external_file_is_blocked(dispatcher, tmp_pat
 
 
 def test_describe_image_ordinary_single_link_file_still_succeeds(dispatcher):
+    pytest.importorskip("PIL", reason="requires Pillow (optional; capabilities/requirements.txt)")
     from capabilities.image_understanding import synthesize_test_image
 
     img_path = os.path.join(str(dispatcher.workdir), "ordinary_probe.png")
@@ -1171,6 +1179,8 @@ def test_describe_image_ordinary_single_link_file_still_succeeds(dispatcher):
 
 
 def test_analyze_video_hardlink_to_external_file_is_blocked(dispatcher, tmp_path):
+    pytest.importorskip("cv2", reason="requires opencv-python-headless (optional; capabilities/requirements.txt)")
+    pytest.importorskip("numpy", reason="requires numpy (optional; capabilities/requirements.txt)")
     """Same disclosure-bug class as describe_image immediately above."""
     from capabilities.video_understanding import synthesize_test_video
 
@@ -1185,6 +1195,8 @@ def test_analyze_video_hardlink_to_external_file_is_blocked(dispatcher, tmp_path
 
 
 def test_analyze_video_ordinary_single_link_file_still_succeeds(dispatcher):
+    pytest.importorskip("cv2", reason="requires opencv-python-headless (optional; capabilities/requirements.txt)")
+    pytest.importorskip("numpy", reason="requires numpy (optional; capabilities/requirements.txt)")
     from capabilities.video_understanding import synthesize_test_video
 
     video_path = os.path.join(str(dispatcher.workdir), "ordinary_probe.avi")
