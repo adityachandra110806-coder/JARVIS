@@ -80,8 +80,8 @@ def expected_header(rel: str) -> str:
         "# if the text after this header differs from that block by one byte.\n"
         "# Deployment is blocked by F-093/F-094 (FINDINGS.md): do not install,\n"
         "# enable or start any JARVIS unit, including registration for future boots.\n"
-        "# jarvis.service's ExecStart (python -m main) is a placeholder (G5 hold):\n"
-        "# no daemon entry point exists. No installer exists, by design.\n"
+        "# jarvis.service's ExecStart runs the platform daemon entry point\n"
+        "# (python -m jarvis_platform daemon --api). Nothing here installs a unit.\n"
         + HEADER_END
     )
 
@@ -235,6 +235,58 @@ def test_polkit_block_matches_governed_rules_file_read_only():
     )
     assert match is not None
     assert match.group(1) == _lf(POLKIT_RULES.read_bytes())
+
+
+# --- AUD-1211-020: every unit runs a module that exists. --------------------
+
+_EXEC_MODULE = re.compile(r"^ExecStart=/srv/jarvis/venv/bin/python -m (\S+)(.*)$", re.M)
+PLATFORM_UNIT = REPO / "deploy" / "systemd" / "jarvis-platform.service"
+
+
+def _exec_starts(text: str) -> list[tuple[str, str]]:
+    return [(m.group(1), m.group(2).strip()) for m in _EXEC_MODULE.finditer(text)]
+
+
+def _module_exists(module: str) -> bool:
+    base = ENGINE.joinpath(*module.split("."))
+    return base.with_suffix(".py").is_file() or (base / "__main__.py").is_file()
+
+
+def test_every_mirrored_unit_runs_a_module_that_exists():
+    seen = {}
+    for rel in sorted(MIRRORS):
+        if not rel.endswith(".service"):
+            continue
+        starts = _exec_starts(_lf((ENGINE / rel).read_bytes()))
+        assert len(starts) == 1, rel
+        seen[rel] = starts[0]
+        assert _module_exists(starts[0][0]), f"{rel}: python -m {starts[0][0]} does not exist"
+    assert seen["deploy/systemd/jarvis.service"] == ("jarvis_platform", "daemon --api")
+    assert not _module_exists("main")          # the old placeholder never existed
+    assert "python -m main\n" not in _runbook()   # no unit line runs it (prose may name it)
+
+
+def test_runbook_unit_matches_the_platform_unit_entry_point():
+    if not PLATFORM_UNIT.is_file():
+        pytest.skip("root deploy/systemd/jarvis-platform.service not in this tree")
+    runbook_unit = _lf((ENGINE / "deploy/systemd/jarvis.service").read_bytes())
+    platform_unit = _lf(PLATFORM_UNIT.read_bytes())
+    assert _exec_starts(runbook_unit) == _exec_starts(platform_unit) == [
+        ("jarvis_platform", "daemon --api")]
+
+    def lines(text, prefix):
+        return [ln for ln in text.splitlines() if ln.startswith(prefix)]
+    # same user, working directory, base environment file and HALT refusal
+    for prefix in ("User=", "Group=", "WorkingDirectory=", "ExecStartPre=", "ReadWritePaths="):
+        assert lines(runbook_unit, prefix) == lines(platform_unit, prefix) != [], prefix
+    assert "EnvironmentFile=/etc/jarvis/jarvis.env" in runbook_unit.splitlines()
+    assert "EnvironmentFile=/etc/jarvis/jarvis.env" in platform_unit.splitlines()
+
+
+def test_daemon_cli_accepts_exactly_what_the_unit_passes():
+    # The unit's arguments must be a command line the entry point accepts (64 = usage error).
+    src = (ENGINE / "jarvis_platform" / "__main__.py").read_text(encoding="utf-8")
+    assert '"daemon": {"--api"}' in src
 
 
 # --- The check itself must catch drift (in-memory mutations only). ---------

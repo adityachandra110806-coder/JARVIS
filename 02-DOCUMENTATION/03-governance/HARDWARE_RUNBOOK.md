@@ -847,7 +847,7 @@ WorkingDirectory=/srv/jarvis/app
 # Refuse to start if the halt file is present. Belt to the code's braces.
 # The message and exit status 3 make the refusal attributable (Stage 13, test 1).
 ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present" >&2; exit 3; fi'
-ExecStart=/srv/jarvis/venv/bin/python -m main
+ExecStart=/srv/jarvis/venv/bin/python -m jarvis_platform daemon --api
 
 Restart=on-failure
 RestartSec=10
@@ -879,15 +879,35 @@ sudo systemd-analyze verify /etc/systemd/system/jarvis.service
 # Do not enable/start: F-093/F-094 remain unresolved.
 ```
 
-> **No daemon entry point exists yet.** There is no `main` module in this
-> repository (`python -m main` fails with "No module named main"), and there is
-> no root `requirements.txt` (Stage 4 installs `capabilities/requirements.txt`).
-> `-m main` is a placeholder for a Phase 4 entry point that has not been
-> written or reviewed; `systemd-analyze verify` checks the unit configuration
-> and that the executable exists, but it does not resolve Python `-m` module
-> arguments, so it does not catch this. Do not substitute another module (for example
+> **Daemon entry point (changed 2026-12-10; Owner Decision 39, AUD-1211-020;
+> second-person check pending).** `ExecStart` runs the platform daemon,
+> `python -m jarvis_platform daemon --api` (`jarvis_platform/__main__.py`;
+> `--api` serves the local API on 127.0.0.1 from inside the daemon process).
+> It replaces the placeholder `python -m main`, a module that never existed.
+> The daemon's strict preflight is `core.bootstrap.Runtime.preflight()`; it has
+> no bypass flag. Do not substitute another module (for example
 > `core.route_entrypoint`, a per-step subprocess, not a daemon) without a
 > separately reviewed decision.
+>
+> `deploy/systemd/jarvis-platform.service` (repository root; not part of the
+> deployed `/srv/jarvis/app` tree) is a draft of the same service with more
+> confinement keys, the optional `/etc/jarvis/jarvis-platform.env` override and
+> `RestartPreventExitStatus=2 3 64 78`. Install one unit or the other, never
+> both: they run the same daemon on the same state. Which one is the unit of
+> record is an open owner/Council decision.
+>
+> Known gaps this edit does not close (the unit has never been run under
+> systemd):
+>
+> - Stage 5 sets neither `JARVIS_CODEX_BIN` nor `JARVIS_SYSTEMCTL_BIN`. The
+>   preflight requires both, so on a host built from this runbook as written
+>   the daemon refuses to start (exit 2, blocker `executable configuration`).
+> - Stage 4 does not install `jarvis_platform/requirements.txt`, and there is
+>   no root `requirements.txt`.
+> - This unit has no `RestartPreventExitStatus` for exit 2 (preflight refused)
+>   or 3 (halted), so `Restart=on-failure` retries those every 10 seconds.
+> - `systemd-analyze verify` checks the unit configuration and that the
+>   executable exists; it does not resolve Python `-m` module arguments.
 
 ---
 
