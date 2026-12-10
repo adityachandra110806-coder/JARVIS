@@ -31,17 +31,22 @@ def _ec():
 
 
 @pytest.fixture
-def kernel_env(tmp_path, monkeypatch):
+def kernel_env(tmp_path, monkeypatch, b6_binding):
     app = tmp_path / "app"
     (app / "workspace").mkdir(parents=True)
     data = tmp_path / "data"
     data.mkdir()
+    (tmp_path / "halt").mkdir()          # an existing, user-writable HALT directory: ADVISORY
     for k, v in {"JARVIS_HOME": tmp_path, "JARVIS_APP": app, "JARVIS_WORKSPACE": app / "workspace",
-                 "JARVIS_DATA": data, "JARVIS_HALT_FILE": tmp_path / "HALT",
+                 "JARVIS_DATA": data, "JARVIS_HALT_FILE": tmp_path / "halt" / "HALT",
                  "JARVIS_SAFETY_DB": data / "jarvis_safety.db",
                  "JARVIS_AUTONOMY_DB": data / "jarvis_autonomy.db",
                  "JARVIS_AUDIT_DB": data / "jarvis_audit.db"}.items():
         monkeypatch.setenv(k, str(v))
+    # TEST-ONLY emulated B6 binding (no-op without B6): this is a format test of enforcement_check's
+    # parsing of the kernel's printed preflight/status; the emulation verifies only the binding, the
+    # kernel's own OS-enforcement checks still report ADVISORY on this host.
+    b6_binding(data / "jarvis_safety.db", tmp_path / "halt" / "HALT")
     return tmp_path
 
 
@@ -107,7 +112,8 @@ def test_real_halted_status_is_advisory(kernel_env, capsys, monkeypatch):
     ec = _ec()
     _passing_runtime(monkeypatch)
     pre_rc, pre = _run(capsys, "preflight")
-    (kernel_env / "HALT").write_text("")
+    (kernel_env / "halt").mkdir(exist_ok=True)
+    (kernel_env / "halt" / "HALT").write_text("")
     st_rc, st = _run(capsys, "status")
     verdict, blockers = ec.summarize(pre_rc, pre, st_rc, st)
     assert verdict == "ADVISORY" and "status: halted" in blockers
