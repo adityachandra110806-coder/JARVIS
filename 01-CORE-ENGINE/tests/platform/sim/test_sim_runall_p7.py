@@ -10,7 +10,7 @@ import pytest
 
 import jarvis_platform
 from jarvis_platform.sim.runner import render_markdown, run_all, summarize
-from jarvis_platform.sim.scenarios import PYTEST_FAILED_NOTE, REGISTRY
+from jarvis_platform.sim.scenarios import PYTEST_FAILED_NOTE, REGISTRY, pytest_version_line
 
 MANDATORY = {"S01", "S02", "S03", "S04", "S05", "S06"}
 # Feature scenarios that run a contained `python -m pytest` (terminal_admin, app_test, the build
@@ -27,7 +27,8 @@ MANDATORY = {"S01", "S02", "S03", "S04", "S05", "S06"}
 # real failure, also on a host without an isolated pytest.
 PYTEST_MISSING = "ImportError: No module named pytest"
 PYTEST_DEPENDENT_CHECKS = {
-    "F17": ("python -m pytest --version succeeded at tier 3",),
+    # Phase 4: the version-line check is now a real check, so it fails too when pytest is missing
+    "F17": ("python -m pytest --version succeeded at tier 3", "pytest printed its version line"),
     # the mission stops at the failed test step, so deploy/run and their approvals never happen
     "F19": ("mission done (failed: ", "generated tests pass", "deployed", "app responds on ",
             "3 tier-3 steps (test, deploy, run) each asked for approval"),
@@ -148,6 +149,7 @@ def _row(sid, evidence, status="FAIL"):
 
 _F17_MISSING = [_note("terminal_admin"),
                 "FAIL: python -m pytest --version succeeded at tier 3 (failed, rc=1)",
+                "FAIL: pytest printed its version line (pytest X.Y)",
                 "ok: git status in a non-repository workspace is a FAILED step (failed)"]
 _F19_MISSING = ["FAIL: mission done (failed: step 2 escalated: resume state unknown)",
                 _note("app_test"), "FAIL: generated tests pass", "FAIL: deployed",
@@ -210,6 +212,52 @@ def test_any_other_failure_is_not_excused_even_without_isolated_pytest(case):
         pytest.fail(f"{case}: a failed scenario was accepted")
     assert not pytest_missing_only(r)
     assert unexcused_failures([r], isolated_pytest_ok=False) == [sid]
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("pytest 9.2.0\n", True),
+    ("\npytest 9.2.0", True),
+    ("warning: something\npytest 10.0.1.dev3\n", True),
+    ("This is pytest version 9.2.0, imported from x\npytest 9.2.0\n", True),
+    # the false pass this check had: pytest is missing, the error text names it
+    ("C:\\Python312\\python.exe: No module named pytest\n", False),
+    ("ImportError: No module named pytest", False),
+    ("ModuleNotFoundError: No module named 'pytest'", False),
+    ("usage: pytest [options]", False),
+    ("pytest", False),
+    ("pytest 9", False),
+    ("pytest version unknown", False),
+    ("no pytest 9.2.0 here", False),      # not at the start of a line
+    ("", False),
+    (None, False),
+])
+def test_f17_version_check_needs_a_real_pytest_version_line(text, expected):
+    assert pytest_version_line(text) is expected
+
+
+def test_f17_uses_the_version_line_check_and_fails_when_pytest_is_missing(monkeypatch, tmp_path):
+    """F17 with a terminal_admin result that says pytest is missing (rc 1, error text naming
+    pytest): the version check must FAIL. Before the fix it was 'ok' because the error text
+    contains the word "pytest"."""
+    from jarvis_platform.sim import scenarios
+
+    missing = {"ok": False, "returncode": 1, "stdout": "",
+               "stderr": "python.exe: No module named pytest\nImportError: No module named pytest"}
+    present = {"ok": True, "returncode": 0, "stdout": "pytest 9.2.0\n", "stderr": ""}
+    seen = {}
+
+    def run(result):
+        monkeypatch.setattr(scenarios, "result_of",
+                            lambda s, action, n=0: result if action == "terminal_admin" else {})
+        base = tmp_path / f"w{len(seen)}"
+        base.mkdir()
+        c = scenarios.Ctx(str(base))
+        next(s["fn"] for s in REGISTRY if s["id"] == "F17")(c)
+        seen[len(seen)] = c.evidence
+        return [e for e in c.evidence if "pytest printed its version line" in e]
+
+    assert run(missing) == ["FAIL: pytest printed its version line (pytest X.Y)"]
+    assert run(present) == ["ok: pytest printed its version line (pytest X.Y)"]
 
 
 def test_scenarios_report_the_missing_pytest_cause_when_python_I_cannot_import_it(tmp_path):
