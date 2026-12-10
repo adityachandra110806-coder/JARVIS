@@ -103,6 +103,16 @@ def check_result(action: Any, result: Any) -> Any:
     raise ToolFailed(f"{action}: tool reported failure: {detail}")
 
 
+def _note_evidence(step: Any, result: Any) -> None:
+    """WP-07 hook: hand the raw tool result to the evidence store (same thread; the Mission Engine
+    collects it after the step). Records only: it can never change or block a dispatch result."""
+    try:
+        from jarvis_platform.evidence.store import note_result
+        note_result(step, result)
+    except Exception:
+        pass
+
+
 class CheckedDispatcher:
     """Wraps a dispatcher: same call contract, but `ok: False` results raise (see module docstring).
     Refusal subclasses unknown to the engine are normalised to a known non-retriable name."""
@@ -125,13 +135,16 @@ class CheckedDispatcher:
             if type(exc).__name__ in NON_RETRIABLE_ERRORS:
                 raise
             raise ToolRefused(f"{type(exc).__name__}: {exc}") from None
+        _note_evidence(step, result)   # WP-07: keep returncode/stdout/stderr BEFORE ok=False raises
         return check_result(step.get("action") if isinstance(step, dict) else None, result)
 
     def recovery(self, action: str, service: str) -> Any:
         fn = getattr(self.inner, "recovery", None)
         if not callable(fn):
             raise ToolRefused("no recovery dispatch available: refused")
-        return check_result(action, fn(action, service))
+        result = fn(action, service)
+        _note_evidence({"action": action, "service": service}, result)   # WP-07
+        return check_result(action, result)
 
 
 def tool_catalog(dispatcher: Any) -> Optional[Dict[str, Dict[str, Any]]]:

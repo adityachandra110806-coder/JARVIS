@@ -166,12 +166,22 @@ class JarvisDaemon:
             self._snapshot_out()
             raise DaemonRefused(why)
 
+    def _preflight_label(self) -> str:
+        """What the lifecycle audit row may claim about preflight (AUD-1211-022). The kernel
+        Runtime.preflight is the strict check; when an injected callable replaced it (in-process
+        test/sim callers only), the row names that waiver instead of saying "strict"."""
+        if self._preflight is None:
+            return "strict preflight passed"
+        name = getattr(self._preflight, "__qualname__", None) or type(self._preflight).__name__
+        return (f"preflight WAIVED: replaced by injected callable {str(name)[:120]!r} (kernel "
+                "Runtime.preflight was NOT run); the replacement reported no blockers")
+
     def authorize_missions(self) -> None:
         """Standalone API process (`python -m jarvis_platform api`): the SAME halt check and strict
         preflight as start(), without the loop, crash recovery or session bookkeeping (another
         process may be the daemon that owns the queue). Raises DaemonRefused."""
         self._check_start(owns_queue=False)
-        if not self._audit("api_authorized", "allow", "standalone api: strict preflight passed"):
+        if not self._audit("api_authorized", "allow", "standalone api: " + self._preflight_label()):
             self.state.preflight_blockers = ["audit log not writable"]
             self.state.set_phase("refused")
             raise DaemonRefused("audit log not writable: lifecycle event could not be recorded")
@@ -204,7 +214,7 @@ class JarvisDaemon:
     def start(self) -> None:
         """Preflight (read-only), halt check, crash recovery, identity recall."""
         self._check_start()
-        if not self._audit("started", "allow", "strict preflight passed"):
+        if not self._audit("started", "allow", self._preflight_label()):
             self.state.preflight_blockers = ["audit log not writable"]
             self.state.set_phase("refused")
             self._snapshot_out()
