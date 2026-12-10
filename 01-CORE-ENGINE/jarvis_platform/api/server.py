@@ -356,8 +356,9 @@ class _Handler(BaseHTTPRequestHandler):
         writes the durable sinks; when a sink is not confirmed it raises TripPersistenceError.
         That is still a halt, so it is reported as one: 200 `halted: true, durable: false` plus a
         warning (and an AuditLog row when the log is writable). This route never answers
-        `halted: false`: if the trip failed and the kill switch does not read halted, the answer
-        is a 500 that says the halt FAILED."""
+        `halted: false`: if the trip failed with any other error and the kill switch does not
+        CONFIRM halted (a status that cannot be read confirms nothing), the answer is a 500 that
+        says the halt FAILED."""
         try:
             self.ctx.rt.kill_switch.trip("operator halt via local API", by="api")
             return self._send(200, {"halted": True, "durable": True})
@@ -369,9 +370,13 @@ class _Handler(BaseHTTPRequestHandler):
                 from core.safety import TripPersistenceError as latched_errors
             except ImportError:   # a kernel without the B6 trip contract
                 latched_errors = ()
-            if not isinstance(exc, latched_errors) and not self._halted():
+            # Strict read here (review wp00c finding 2): an unknown trip failure is reported as
+            # a halt only when status() itself CONFIRMS halted. _halted() treats an unreadable
+            # status as halted, which is right for gating but would let this route claim a
+            # halt that nothing confirms.
+            if not isinstance(exc, latched_errors) and not self._halt_confirmed():
                 return self._send(500, {"error": f"halt FAILED ({code}): the kill switch does not "
-                                                 "read halted. Stop JARVIS on the host (create the "
+                                                 "confirm halted. Stop JARVIS on the host (create the "
                                                  "HALT file as the operator, or stop the service)."})
         restart_refused = getattr(result, "restart_refusal_confirmed", False) is True
         warning = (f"halted in this process only ({code}): "
@@ -379,7 +384,9 @@ class _Handler(BaseHTTPRequestHandler):
                       if restart_refused else
                       "no durable halt record could be confirmed, so a restart may not stay halted. ")
                    + "Create the HALT file on the host as the operator to make the halt durable.")
-        audited = self._audit_api("api.halt", "info", warning)
+        # Decision "allow" (the operator halt was accepted and latched), as the other api/daemon
+        # rows use allow/deny; the event name says what is missing (review wp00c NIT 6).
+        audited = self._audit_api("api.halt.not_durable", "allow", warning)
         return self._send(200, {"halted": True, "durable": False, "code": code,
                                 "restart_refusal_confirmed": restart_refused,
                                 "warning": warning, "audited": audited})
@@ -405,10 +412,19 @@ class _Handler(BaseHTTPRequestHandler):
         return dial
 
     def _halted(self) -> bool:
+        """Gating read: fail closed, an unreadable status counts as halted."""
         try:
             return bool(self.ctx.rt.kill_switch.status().halted)
         except Exception:
             return True
+
+    def _halt_confirmed(self) -> bool:
+        """Reporting read for /api/halt only: True only when status() answers and says halted.
+        An unreadable status confirms nothing. Never use this to gate work (use _halted)."""
+        try:
+            return self.ctx.rt.kill_switch.status().halted is True
+        except Exception:
+            return False
 
     def _missions_blocked(self) -> Optional[str]:
         """Why chat/missions are refused right now, or None. Fail closed on any error."""

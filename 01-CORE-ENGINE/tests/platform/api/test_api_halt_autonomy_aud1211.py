@@ -127,8 +127,9 @@ def test_halt_with_no_durable_sink_is_200_durable_false_with_warning_and_audit_r
     rows = api_rows(audit)
     assert len(rows) == 1
     phase, actor, decision, reason = rows[0]
-    assert (phase, actor, decision) == ("authorization", "api", "info")
-    assert reason.startswith("api.halt: halted in this process only (NO_DURABLE_HALT_CONFIRMED)")
+    assert (phase, actor, decision) == ("authorization", "api", "allow")     # review wp00c NIT 6
+    assert reason.startswith(
+        "api.halt.not_durable: halted in this process only (NO_DURABLE_HALT_CONFIRMED)")
     assert audit.verify_chain()["intact"] is True
     # the state route agrees: halted
     assert api.call("GET", "/api/state")[1]["halted"] is True
@@ -173,6 +174,29 @@ def test_trip_that_fails_without_latching_is_an_honest_500_never_halted_false(se
                 audit=None)
     code, b = api.call("POST", "/api/halt")
     assert code == 500 and "halt FAILED" in b["error"]
+
+
+def test_unknown_trip_error_plus_unreadable_status_is_500_not_a_claimed_halt(serve, tmp_path):
+    # Review wp00c finding 2 (Decision 45): trip() raised something that is not the kernel's
+    # "latched" error AND status() cannot be read. Nothing confirms a halt, so the route must
+    # not answer halted:true. The gating read stays fail-closed (state still shows halted).
+    audit = AuditLog(str(tmp_path / "au.db"))
+    ks = FakeSwitch(raises=OSError("disk"), latch_first=False, status_raises=True)
+    api = serve(kill_switch=ks, autonomy=None, audit=audit)
+    code, b = api.call("POST", "/api/halt")
+    assert code == 500 and "halt FAILED" in b["error"] and "OSError" in b["error"]
+    assert "halted" not in b and "durable" not in b
+    assert api_rows(audit) == []                      # no "halted in this process" row either
+    assert api.call("GET", "/api/state")[1]["halted"] is True   # gating read: fail closed
+
+
+def test_unknown_trip_error_with_a_non_true_halted_value_is_not_confirmed(serve):
+    # The strict read needs status().halted to be exactly True.
+    ks = FakeSwitch(raises=OSError("disk"), latch_first=False)
+    ks.halted = None
+    api = serve(kill_switch=ks, autonomy=None, audit=None)
+    code, b = api.call("POST", "/api/halt")
+    assert code == 500 and "halted" not in b
     assert "halted" not in b and "durable" not in b
 
 

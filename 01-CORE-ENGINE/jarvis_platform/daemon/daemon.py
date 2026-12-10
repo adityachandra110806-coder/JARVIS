@@ -159,7 +159,10 @@ class JarvisDaemon:
         """Wording for the lifecycle audit row (AUD-1211-022). The kernel preflight is the only
         production path; when an in-process test/sim caller replaced it (constructor `preflight=`
         or `_preflight`), the row must not claim "strict preflight passed": it names the
-        replacement instead. Records only: this grants nothing and adds no way to replace it."""
+        replacement instead. Records only: this grants nothing and adds no way to replace it.
+        Known limit (disclosed, review wp00c NIT 7): only `_preflight` is looked at. A test that
+        patches `rt.preflight` or `core.bootstrap.Runtime.preflight` directly still gets "strict
+        preflight passed" in its own (test-only) audit log; the daemon cannot see that patch."""
         fn = self._preflight
         if fn is None:
             return "strict preflight passed"
