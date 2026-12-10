@@ -68,6 +68,13 @@ if (@('Ubuntu', 'Ubuntu-24.04', 'Ubuntu-22.04') -contains $Distro) {
     Write-Host "REFUSED: '$Distro' is a general-purpose distro; W3 requires a NEW dedicated distro (fresh install, no earlier JARVIS state)."
     exit 1
 }
+# W3: an already-registered distro has earlier history; only the dedicated 'jarvis-kernel' itself
+# may be found registered (read-only registry check, before anything else).
+$all = @(Get-RegisteredDistro)
+if ($Distro -cne 'jarvis-kernel' -and ($all | Where-Object { $_.Name -ieq $Distro })) {
+    Write-Host "REFUSED: '$Distro' is already registered and is not 'jarvis-kernel'; W3 requires a NEW dedicated distro (fresh install, no earlier JARVIS state)."
+    exit 1
+}
 
 # 1. wsl.exe
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
@@ -84,7 +91,6 @@ if (-not (Test-HypervisorRunning)) {
 Write-Host 'ok: a hypervisor is running'
 
 # 3. dedicated distro (read-only)
-$all = @(Get-RegisteredDistro)
 $mine = $all | Where-Object { $_.Name -eq $Distro } | Select-Object -First 1
 if ($mine) {
     Write-Host "ok: $Distro is registered (WSL version $($mine.Version), $($mine.BasePath))"

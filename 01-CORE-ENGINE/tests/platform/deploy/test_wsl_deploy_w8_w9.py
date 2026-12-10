@@ -82,11 +82,11 @@ def test_bootstrap_creates_b6_layout_with_runbook_owners_and_modes():
             "run sudo install -d -o root -g jarvis -m 1770 /srv/jarvis/safety",
             "run sudo install -d -o root -g root -m 0700 /var/lib/jarvis-interlock",
             "run sudo touch /etc/jarvis/HALT",
-            "run sudo chown root:root /etc/jarvis/HALT",
+            "run sudo chown -h root:root /etc/jarvis/HALT",
             "run sudo chmod 0644 /etc/jarvis/HALT"):
         assert needed in lines, needed
     # touch -> chown -> chmod, all before the jarvis-cannot-remove check
-    i = [text.index(s) for s in ("sudo touch /etc/jarvis/HALT", "sudo chown root:root /etc/jarvis/HALT",
+    i = [text.index(s) for s in ("sudo touch /etc/jarvis/HALT", "sudo chown -h root:root /etc/jarvis/HALT",
                                  "sudo chmod 0644 /etc/jarvis/HALT", "sudo -u jarvis rm -f /etc/jarvis/HALT 2>")]
     assert i == sorted(i)
     # Decision 13: never a symlink or install(1) for HALT; symlinks on the path STOP first
@@ -94,6 +94,19 @@ def test_bootstrap_creates_b6_layout_with_runbook_owners_and_modes():
     assert not re.search(r"install[^\n]*/etc/jarvis/HALT", text)
     assert 'if [ -L "$p" ]; then die' in text
     assert text.index('if [ -L "$p" ]') < text.index("sudo touch /etc/jarvis/HALT")
+
+
+def test_bootstrap_rechecks_halt_path_after_locking_etc_jarvis():
+    """Review F3: after /etc/jarvis is root:root 755, re-check it and the HALT symlink right before
+    the write, and chown with -h (never follow a link)."""
+    text = _bootstrap()
+    lock = text.index("run sudo chmod 755 /etc/jarvis")
+    recheck_mode = text.index('test "$(stat -c \'%U:%G %a %F\' /etc/jarvis)" = "root:root 755 directory" || die')
+    recheck_link = text.index("if [ -L /etc/jarvis ] || [ -L /etc/jarvis/HALT ]; then die")
+    touch = text.index("run sudo touch /etc/jarvis/HALT")
+    assert lock < recheck_mode < touch and lock < recheck_link < touch
+    assert "run sudo chown -h root:root /etc/jarvis" in text
+    assert not re.search(r"chown root:root /etc/jarvis", _code(text))     # every chown there has -h
 
 
 def test_bootstrap_read_only_checks_fail_loudly():
@@ -108,10 +121,19 @@ def test_bootstrap_read_only_checks_fail_loudly():
     # same mount and same device as /
     assert 'findmnt -n -o TARGET --target "$d")" = / || die' in text
     assert "root_dev=$(stat -c '%d' /)" in text and '= "$root_dev" || die' in text
-    assert "for d in /etc /etc/jarvis /srv /srv/jarvis /srv/jarvis/safety; do" in text
-    # POSIX ACL absence: only ENODATA counts (EOPNOTSUPP refuses), as core/safety_binding.py
+    # Review F5: /var, /var/lib and the interlock dir are walked too
+    assert ("for d in /etc /etc/jarvis /srv /srv/jarvis /srv/jarvis/safety /var /var/lib "
+            "/var/lib/jarvis-interlock; do") in text
+    # POSIX ACL absence: only ENODATA counts (EOPNOTSUPP refuses), as the runbook Stage 2 block
     assert "system.posix_acl_access" in text and "system.posix_acl_default" in text
     assert "errno.ENODATA" in text and "STOP: POSIX ACL present" in text
+    assert ("sudo python3 -I - / /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety "
+            "/var /var/lib /var/lib/jarvis-interlock <<'PY'") in text
+    # Review F5: /etc (and /var, /var/lib) owner and mode are checked
+    assert "for d in / /etc /srv /srv/jarvis; do" in text
+    assert "for d in / /etc /var /var/lib; do" in text and "(( 8#$o_mode & 8#022 ))" in text
+    assert ("for p in /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety /var /var/lib "
+            "/var/lib/jarvis-interlock; do") in text
     # account sanity: system UID range, not uid/gid 0, nologin, own group only, locked
     for frag in ("SYS_UID_MAX", '"$uid" -eq 0', '"$gid" -eq 0', '"$uid" -gt "$sys_uid_max"',
                  "/usr/sbin/nologin", '"$(id -G jarvis)" != "$gid"', "passwd -S jarvis", "!= L ]]"):
@@ -119,13 +141,53 @@ def test_bootstrap_read_only_checks_fail_loudly():
     assert "sudo -l -U jarvis" in text
 
 
+def test_bootstrap_sudo_review_gate_is_enforced():
+    """Review F1: listed grants STOP, an inconclusive answer STOPs, and the operator must type YES
+    after reading the output, before any layout command."""
+    text = _bootstrap()
+    gate = text.index("sudo_out=$(LC_ALL=C sudo -l -U jarvis 2>&1) || true")
+    grants = text.index("grep -q 'may run the following commands'")
+    inconclusive = text.index("grep -q 'is not allowed to run sudo'")
+    yes = text.index('[ "$ans2" = "YES" ] || { echo aborted; exit 1; }')
+    layout = text.index("run sudo mkdir -p /etc/jarvis")
+    assert gate < grants < inconclusive < yes < layout
+    assert 'die "sudo grants apply to jarvis' in text and "was inconclusive" in text
+
+
+def test_bootstrap_installs_files_from_the_reviewed_commit_and_refuses_cr():
+    """Review F2: env files and wsl.conf come from `git show $FULL:path`, never the working tree;
+    CR or a BOM refuses."""
+    text = _bootstrap()
+    assert 'git -C "$APP_SRC" show "$FULL:$1" > "$2"' in text
+    assert "if grep -q $'\\r' \"$2\"; then die" in text
+    assert "efbbbf ]; then die" in text
+    assert "install_env 01-CORE-ENGINE/deploy/env/jarvis.env.template /etc/jarvis/jarvis.env" in text
+    assert "install_env deploy/env/jarvis-platform.env.example /etc/jarvis/jarvis-platform.env" in text
+    assert 'from_commit deploy/wsl/wsl.conf.template "$tpl"' in text
+    # no install straight from a checkout path any more
+    assert "$APP_SRC/01-CORE-ENGINE/deploy/env" not in text and "$APP_SRC/deploy/" not in text
+    # FULL is resolved before the first YES, so every later step uses the same commit
+    assert text.index('FULL=$(git -C "$APP_SRC" rev-parse --verify "$COMMIT^{commit}")') < \
+        text.index('read -r -p "Type YES to continue: "')
+    # the env template is LF by attribute
+    attrs = (ROOT / "01-CORE-ENGINE/deploy/.gitattributes").read_text(encoding="utf-8").splitlines()
+    assert "env/*.template text eol=lf" in attrs
+
+
 def test_bootstrap_copies_app_root_owned_with_jarvis_workspace():
     text = _bootstrap()
     assert 'git -C "$APP_SRC" archive --format=tar "$FULL" 01-CORE-ENGINE |' in text
     assert "--no-same-owner" in text
-    assert 'sudo find "$APP" -exec chown -h root:root {} +' in text
-    assert 'run sudo install -d -o jarvis -g jarvis -m 0750 "$APP/workspace"' in text
-    assert "/srv/jarvis/app.source-commit" in text
+    # Review F10: normalized in the staging dir before publishing, workspace writable by jarvis,
+    # receipt published atomically
+    chown = text.index('sudo find "$STAGE/app" -exec chown -h root:root {} +')
+    ws = text.index('run sudo install -d -o jarvis -g jarvis -m 0750 "$STAGE/app/workspace"')
+    publish = text.index('run sudo mv -T -- "$STAGE/app" "$APP"')
+    assert chown < ws < publish
+    assert 'sudo -u jarvis test -w "$APP/workspace" || die' in text
+    assert "PENDING=$(sudo mktemp /srv/jarvis/.app-source-commit.XXXXXXXX)" in text
+    assert 'run sudo mv -T -- "$PENDING" /srv/jarvis/app.source-commit' in text
+    assert "sudo tee /srv/jarvis/app.source-commit" not in text
     # never over an existing app (a redeploy is runbook Stage 3's staged swap)
     assert 'if [ -e "$APP" ] || [ -L "$APP" ]; then' in text
 
@@ -146,11 +208,29 @@ def test_bootstrap_does_not_enroll_b6_and_says_so():
 
 def test_bootstrap_installs_wsl_conf_for_a_plain_admin_user():
     text = _bootstrap()
-    assert 'WSLCONF="${APP_SRC:+$APP_SRC/deploy/wsl/wsl.conf.template}"' in text
+    assert "if in_commit deploy/wsl/wsl.conf.template; then" in text
     assert 's/__DEFAULT_USER__/$me/' in text
     assert '"$me" != root && "$me" != jarvis' in text
     assert 'run sudo install -o root -g root -m 0644 "$tmp" /etc/wsl.conf' in text
     assert "ps -p 1 -o comm=" in text                 # systemd PID-1 check (warns; applies after shutdown)
+    # Review F9: a differing existing file is shown, backed up with a timestamp, replaced only on YES
+    assert 'diff -u /etc/wsl.conf "$tmp" || true' in text
+    assert 'backup="/etc/wsl.conf.bak.$(date +%Y%m%dT%H%M%S)"' in text
+    assert '[ "$ans3" = "YES" ] || replace=no' in text
+    assert text.index('run sudo cp -p /etc/wsl.conf "$backup"') < text.index('read -r -p "Type YES to replace')
+
+
+def test_bootstrap_venv_follows_runbook_stage_4():
+    """Review F8: sudo -H, python -I, pytest + capabilities requirements, root normalization."""
+    text = _bootstrap()
+    lines = [ln.strip() for ln in text.splitlines()]
+    for needed in ("run sudo -H python3 -I -m venv /srv/jarvis/venv",
+                   "run sudo -H /srv/jarvis/venv/bin/python -I -m pip install pytest pytest-cov",
+                   'run sudo -H /srv/jarvis/venv/bin/python -I -m pip install -r "$APP/capabilities/requirements.txt"',
+                   "run sudo chown -hR root:root /srv/jarvis/venv",
+                   "run sudo find /srv/jarvis/venv -type d -exec chmod 0755 {} +",
+                   "run sudo find /srv/jarvis/venv -type f -exec chmod u=rwX,go=rX {} +"):
+        assert needed in lines, needed
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="on Windows, 'bash' may be WSL's bash.exe (would start WSL)")
@@ -222,6 +302,41 @@ def test_setup_wsl_refuses_general_purpose_distro():
     assert p.returncode == 1 and "REFUSED" in p.stdout
 
 
+def _registered_distros():
+    import winreg
+    names = []
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Lxss")
+    except OSError:
+        return names
+    with key:
+        for i in range(winreg.QueryInfoKey(key)[0]):
+            with winreg.OpenKey(key, winreg.EnumKey(key, i)) as sub:
+                try:
+                    names.append(str(winreg.QueryValueEx(sub, "DistributionName")[0]))
+                except OSError:
+                    pass
+    return names
+
+
+def test_setup_wsl_refuses_any_registered_distro_but_jarvis_kernel_source():
+    """Review F6: the refusal runs before the hypervisor check and covers every registered name."""
+    text = (WSL / "setup-wsl.ps1").read_text(encoding="utf-8")
+    assert "if ($Distro -cne 'jarvis-kernel' -and ($all | Where-Object { $_.Name -ieq $Distro })) {" in text
+    assert text.index("$Distro -cne 'jarvis-kernel' -and") < text.index("if (-not (Test-HypervisorRunning))")
+
+
+@pytest.mark.skipif(sys.platform != "win32" or not _powershell(), reason="needs Windows PowerShell")
+def test_setup_wsl_refuses_an_existing_non_dedicated_distro():
+    others = [n for n in _registered_distros()
+              if n != "jarvis-kernel" and n not in ("Ubuntu", "Ubuntu-24.04", "Ubuntu-22.04")
+              and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", n)]
+    if not others:
+        pytest.skip("no other registered distro on this host")
+    p = _ps(WSL / "setup-wsl.ps1", "-CheckOnly", "-Distro", others[0])
+    assert p.returncode == 1 and "is already registered and is not 'jarvis-kernel'" in p.stdout, p.stdout
+
+
 # ------------------------------------------------------------------ token helper (W8: G5)
 TOKEN = "Ab3_-" + "x" * 38                                 # 43 chars, like server.py's tokens
 
@@ -263,10 +378,48 @@ def test_token_helper_refuses_a_destination_the_app_would_not_read(tmp_path):
     assert not dst.exists()
 
 
+_ACL_PS = (
+    "$a = Get-Acl -LiteralPath $args[0]; "
+    "$r = $a.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]); "
+    "'protected=' + $a.AreAccessRulesProtected; "
+    "foreach ($x in $r) { 'rule=' + $x.IdentityReference.Value + ' inherited=' + $x.IsInherited }; "
+    "'me=' + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"
+)
+
+
+def _acl(path):
+    p = subprocess.run([_powershell(), "-NoProfile", "-NonInteractive", "-Command",
+                        "& {" + _ACL_PS + "}", str(path)], capture_output=True, text=True, timeout=60)
+    lines = p.stdout.split()
+    me = [x for x in lines if x.startswith("me=")][0][3:]
+    rules = [x[5:] for x in lines if x.startswith("rule=")]
+    return "protected=True" in lines, rules, [x for x in lines if x.startswith("inherited=")], me
+
+
+@needs_ps
+def test_token_helper_sets_a_private_acl_and_replaces_an_existing_file(tmp_path):
+    """Review F4: protected ACL with only the current user and SYSTEM; an existing file (with a
+    broader ACL) is replaced, not written through."""
+    (tmp_path / "out").mkdir()
+    old = tmp_path / "out" / "api_token"
+    old.write_bytes(b"old")
+    p, dst = _copy_token(tmp_path, TOKEN.encode())
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert dst.read_bytes() == TOKEN.encode("ascii")
+    protected, rules, inherited, me = _acl(dst)
+    assert protected
+    assert sorted(set(rules)) == sorted({me, "S-1-5-18"})
+    assert all(x == "inherited=False" for x in inherited)
+
+
 def test_token_helper_uses_raw_bytes_not_a_powershell_redirect():
     text = (WSL / "copy-api-token.ps1").read_text(encoding="utf-8")
-    assert "[System.IO.File]::WriteAllBytes($Destination, $bytes)" in text
+    assert "$fs.Write($Bytes, 0, $Bytes.Length)" in text and "[System.IO.FileMode]::CreateNew" in text
+    assert "SetAccessRuleProtection($true, $false)" in text
     assert "StandardOutput.BaseStream.CopyTo" in text      # raw wsl.exe stdout, no console decoding
+    # Review F11: stderr drained concurrently, started before stdout is read
+    assert text.index("$p.StandardError.ReadToEndAsync()") < text.index("StandardOutput.BaseStream.CopyTo")
+    assert "ReparsePoint" in text
     assert "cat /srv/jarvis/data/api_token" in text
     for bad in ("Set-Content", "Out-File", "Add-Content"):
         assert bad not in _code(text), bad
@@ -284,6 +437,10 @@ def test_desktop_app_shows_daemon_down_hint_not_a_fake_halted():
     # header: HALTED only from the daemon's own state; unreachable -> DAEMON NOT RUNNING + hint
     assert '{state?.halted ? "HALTED" : state ? "RUNNING" : down ? "DAEMON NOT RUNNING" : "OFFLINE"}' in app
     assert "e instanceof DaemonUnreachable" in app and "setState(null)" in app
+    # Review F7: 'down' follows the error type (an HTTP error clears it); approvals cleared too
+    assert "const unreachable = e instanceof DaemonUnreachable;" in app
+    assert "setDown(unreachable);" in app
+    assert "if (unreachable) { setState(null); setApprovals([]); }" in app
     assert "title={!state && down ? DAEMON_DOWN_HINT" in app
     assert app.count('"HALTED"') == 1
 

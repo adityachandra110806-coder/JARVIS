@@ -5,7 +5,7 @@
 # The desktop app's read_token (apps/desktop/src-tauri/src/main.rs) trims whitespace but not
 # U+FEFF, so a BOM makes it refuse the file. This script captures wsl.exe's raw stdout bytes,
 # checks they are one token (32-128 chars of A-Z a-z 0-9 - _), and writes exactly those ASCII bytes
-# with [IO.File]::WriteAllBytes: no BOM, no CR, no newline.
+# with a FileStream: no BOM, no CR, no newline, and a protected ACL (you + SYSTEM only).
 #
 #   powershell -ExecutionPolicy Bypass -File deploy\wsl\copy-api-token.ps1
 #   (then set the desktop app's Settings "Token file path" to %LOCALAPPDATA%\JARVIS\api_token)
@@ -47,12 +47,54 @@ function Read-WslTokenBytes([string]$Name) {
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $p = [System.Diagnostics.Process]::Start($psi)
+    $errTask = $p.StandardError.ReadToEndAsync()  # drained concurrently: a full stderr pipe cannot block
     $ms = New-Object System.IO.MemoryStream
     $p.StandardOutput.BaseStream.CopyTo($ms)     # raw bytes, no console decoding
-    $null = $p.StandardError.ReadToEnd()          # never echoed: it could contain token text
     $p.WaitForExit()
+    $null = $errTask.Result                       # never echoed: it could contain token text
     if ($p.ExitCode -ne 0) { throw "wsl.exe could not read the token (exit $($p.ExitCode)); has the daemon created /srv/jarvis/data/api_token?" }
     return ,$ms.ToArray()
+}
+
+# The token file gets a PROTECTED ACL: only the current user and SYSTEM, nothing inherited. So a
+# destination under a shared folder (C:\Users\Public, C:\ProgramData) does not leak it to other
+# local users. An existing destination is removed first (never written through, so its old ACL
+# or a reparse point at that path is not reused); a reparse point or directory there is refused.
+function New-PrivateFileSecurity {
+    $sec = New-Object System.Security.AccessControl.FileSecurity
+    $sec.SetAccessRuleProtection($true, $false)
+    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+    $system = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-18'
+    foreach ($sid in @($me, $system)) {
+        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'Allow')
+        $sec.AddAccessRule($rule)
+    }
+    return $sec
+}
+
+function Write-PrivateFile([string]$Path, [byte[]]$Bytes) {
+    if (Test-Path -LiteralPath $Path) {
+        $item = Get-Item -LiteralPath $Path -Force
+        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'refused: the destination is a reparse point (link)' }
+        if ($item.PSIsContainer) { throw 'refused: the destination is a directory' }
+        Remove-Item -LiteralPath $Path -Force
+    }
+    $fs = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::CreateNew,
+        [System.Security.AccessControl.FileSystemRights]::Write, [System.IO.FileShare]::None, 4096,
+        [System.IO.FileOptions]::None, (New-PrivateFileSecurity))
+    try { $fs.Write($Bytes, 0, $Bytes.Length) } finally { $fs.Dispose() }
+}
+
+function Assert-PrivateAcl([string]$Path) {
+    $acl = Get-Acl -LiteralPath $Path
+    $allowed = @([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18')
+    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    if (-not $acl.AreAccessRulesProtected) { throw 'refused: the token file ACL still inherits' }
+    foreach ($r in $rules) {
+        if ($r.IsInherited -or ($allowed -notcontains $r.IdentityReference.Value)) {
+            throw 'refused: the token file ACL grants someone other than you and SYSTEM'
+        }
+    }
 }
 
 try {
@@ -63,7 +105,8 @@ try {
     $bytes = Get-TokenBytes $raw
     $dir = Split-Path -Parent $Destination
     if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    [System.IO.File]::WriteAllBytes($Destination, $bytes)
+    Write-PrivateFile $Destination $bytes
+    Assert-PrivateAcl $Destination
     $back = [System.IO.File]::ReadAllBytes($Destination)
     if ($back.Length -ne $bytes.Length -or ($back -contains 13) -or ($back -contains 10) -or ($back.Length -ge 3 -and $back[0] -eq 0xEF -and $back[1] -eq 0xBB -and $back[2] -eq 0xBF)) {
         throw 'refused: read-back check failed'

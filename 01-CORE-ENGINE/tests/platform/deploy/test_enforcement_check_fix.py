@@ -167,7 +167,8 @@ def test_wsl_bootstrap_starts_halted_and_checks_jarvis_cannot_clear_it():
     text = raw.decode("utf-8")
     assert "HALT:-0" not in text                         # HALT is no longer opt-in
     lines = [ln.strip() for ln in text.splitlines()]
-    assert "run sudo touch /etc/jarvis/HALT" in lines and "run sudo chown root:root /etc/jarvis/HALT" in lines
+    # chown -h: never follow a symlink (review F3 of 66425b4)
+    assert "run sudo touch /etc/jarvis/HALT" in lines and "run sudo chown -h root:root /etc/jarvis/HALT" in lines
     assert "sudo -u jarvis rm -f /etc/jarvis/HALT 2>/dev/null || true" in lines
     assert text.index("sudo touch /etc/jarvis/HALT") < text.index("sudo -u jarvis rm -f /etc/jarvis/HALT 2>")
     assert "wsl.exe -u root" in (ROOT / "deploy/wsl/README.md").read_text(encoding="utf-8")

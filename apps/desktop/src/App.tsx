@@ -30,7 +30,10 @@ export default function App() {
       setApprovals(await api.approvals());
       setErr("");
     } catch (e) {
-      if (e instanceof DaemonUnreachable) { setDown(true); setState(null); }   // never keep a stale RUNNING
+      // Only "no HTTP response" means not running; an HTTP error (401, 503...) means it answered.
+      const unreachable = e instanceof DaemonUnreachable;
+      setDown(unreachable);
+      if (unreachable) { setState(null); setApprovals([]); }   // never keep stale RUNNING / approvals
       setErr(errMsg(e));
     }
   }, []);
