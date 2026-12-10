@@ -78,6 +78,9 @@ APPROVAL_DECISION_UNSUPPORTED = ("approval decisions not supported yet (F-102 pe
                                  "approved or denied; Tier-3 steps stay denied")
 
 
+AUTONOMY_UNAVAILABLE = "autonomy store unavailable"
+
+
 class BrokerUnavailable(RuntimeError):
     """The approval broker could not be asked, or it refused the verb."""
 
@@ -307,7 +310,10 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/audit":
                 return self._send(200, {"rows": self._audit(_int(q, "limit", 50, 1, 500))})
             if path == "/api/autonomy":
-                return self._send(200, {"level": c.rt.autonomy.current().name})
+                try:
+                    return self._send(200, {"level": self._dial().current().name})
+                except Exception:   # AUD-1211-010: an unavailable store is 503, not 500
+                    return self._send(503, {"error": AUTONOMY_UNAVAILABLE})
             if path == "/api/approvals":
                 return self._approvals_get()
             if path == "/api/memory":
@@ -339,12 +345,64 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/autonomy":
             return self._autonomy_post()
         if path == "/api/halt":
-            c.rt.kill_switch.trip("operator halt via local API", by="api")
-            return self._send(200, {"halted": True})
+            return self._halt_post()
         m = re.fullmatch(r"/api/approvals/([A-Za-z0-9_\-]{1,80})", path)
         if m:
             return self._approval_post(m.group(1))
         self._send(404, {"error": "not found"})
+
+    def _halt_post(self) -> None:
+        """Operator halt (AUD-1211-009). The kernel trip() latches this process FIRST and then
+        writes the durable sinks; when a sink is not confirmed it raises TripPersistenceError.
+        That is still a halt, so it is reported as one: 200 `halted: true, durable: false` plus a
+        warning (and an AuditLog row when the log is writable). This route never answers
+        `halted: false`: if the trip failed and the kill switch does not read halted, the answer
+        is a 500 that says the halt FAILED."""
+        try:
+            self.ctx.rt.kill_switch.trip("operator halt via local API", by="api")
+            return self._send(200, {"halted": True, "durable": True})
+        except Exception as exc:
+            result = getattr(exc, "result", None)
+            code = getattr(result, "code", None)
+            code = code if isinstance(code, str) else type(exc).__name__
+            try:
+                from core.safety import TripPersistenceError as latched_errors
+            except ImportError:   # a kernel without the B6 trip contract
+                latched_errors = ()
+            if not isinstance(exc, latched_errors) and not self._halted():
+                return self._send(500, {"error": f"halt FAILED ({code}): the kill switch does not "
+                                                 "read halted. Stop JARVIS on the host (create the "
+                                                 "HALT file as the operator, or stop the service)."})
+        restart_refused = getattr(result, "restart_refusal_confirmed", False) is True
+        warning = (f"halted in this process only ({code}): "
+                   + ("one of the two durable halt records was confirmed, the other was not. "
+                      if restart_refused else
+                      "no durable halt record could be confirmed, so a restart may not stay halted. ")
+                   + "Create the HALT file on the host as the operator to make the halt durable.")
+        audited = self._audit_api("api.halt", "info", warning)
+        return self._send(200, {"halted": True, "durable": False, "code": code,
+                                "restart_refusal_confirmed": restart_refused,
+                                "warning": warning, "audited": audited})
+
+    def _audit_api(self, event: str, decision: str, detail: str) -> bool:
+        """One AUTHORIZATION row, actor "api". False when no row could be written (never raises)."""
+        audit = getattr(self.ctx.rt, "audit", None)
+        if audit is None:
+            return False
+        try:
+            from core.identity import EntityType, new_id
+            audit.record_authorization(new_id(EntityType.CORRELATION), decision,
+                                       f"{event}: {detail}"[:500], actor="api")
+            return True
+        except Exception:
+            return False
+
+    def _dial(self) -> Any:
+        """The AutonomyDial, or raise: a Runtime whose autonomy store did not open has None."""
+        dial = getattr(self.ctx.rt, "autonomy", None)
+        if dial is None:
+            raise RuntimeError(AUTONOMY_UNAVAILABLE)
+        return dial
 
     def _halted(self) -> bool:
         try:
@@ -434,14 +492,19 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(name, str) or name.strip().upper() not in AutonomyLevel.__members__:
             return self._send(400, {"error": "level must be one of " + ", ".join(AutonomyLevel.__members__)})
         new = AutonomyLevel[name.strip().upper()]
-        dial = self.ctx.rt.autonomy
-        if new > dial.current():
-            return self._send(403, {"error": "raising autonomy is operator-only; operator path not built"})
+        # AUD-1211-010: no dial (the store did not open) or a dial that raises is 503, not 500.
+        # Nothing is changed in that case; the kernel gates keep reading the store fail-closed.
         try:
+            dial = self._dial()
+            if new > dial.current():
+                return self._send(403, {"error": "raising autonomy is operator-only; operator path not built"})
             dial.set_level(new, by="api", operator=False)
+            level = dial.current().name
         except AutonomyViolation as exc:
             return self._send(403, {"error": str(exc)})
-        self._send(200, {"level": dial.current().name})
+        except Exception:
+            return self._send(503, {"error": AUTONOMY_UNAVAILABLE})
+        self._send(200, {"level": level})
 
     def _approvals_get(self) -> None:
         fn = self.ctx.approvals_list
