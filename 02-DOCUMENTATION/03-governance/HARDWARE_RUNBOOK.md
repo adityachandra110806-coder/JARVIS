@@ -484,7 +484,17 @@ grep -rn "os.environ\|getenv" /srv/jarvis/app --include=*.py | grep -v test
 
 ## STAGE 5b — B6 SAFETY ENROLLMENT (manifest, store, witness)
 
-**DRAFT (owner Decision 18, 2026-12-10). Fresh, disposable VM only.** This is
+> **STOP: needs a reviewed enrollment command (no reviewed live enrollment
+> CLI exists; the B0-B3 ceremony is not implemented).** Do not enroll a real
+> host. The draft maintenance helper's command line offers manifest
+> prepublication only (`deploy/cp0708/README.md`, "Ceremony gates"). Until a
+> reviewed enrollment command exists, the B6 kill switch on a real host has
+> no enrolled store, fails closed, and preflight cannot report
+> `safety binding verified: True`. (Owner Decision 20, 2026-12-10.)
+
+### Reference for a fresh disposable VM only — not for any real host
+
+**DRAFT (owner Decisions 18 and 20, 2026-12-10). Fresh, disposable VM only.** This is
 first-time enrollment of a brand-new safety store (`P1`) on a machine with no
 earlier JARVIS safety state. It is **not** the authorized B0–B3 migration or
 maintenance ceremony described in `01-CORE-ENGINE/deploy/cp0708/README.md`: it
@@ -690,7 +700,9 @@ update. Ancestor-chain preflight changes need a separate protected-code proposal
 > obtain a pass. Deployment cannot proceed pending a separately approved remedy
 > and verification.
 >
-> The B6 layout adds further instances of the same F-093 conflict. ScopeGuard
+> The B6 layout adds further instances of the same
+> [F-093](../04-reports-and-reviews/FINDINGS.md) conflict (recorded as F-093
+> evidence, owner Decision 21, 2026-12-10). ScopeGuard
 > registers the bound safety DB, witness and sidecars (and the default
 > `/srv/jarvis/data/jarvis_safety.db` name) as protected safety paths and
 > reports each one the daemon can write, and each writable parent directory.
@@ -699,8 +711,10 @@ update. Ancestor-chain preflight changes need a separate protected-code proposal
 > so `scope_guard_os_enforced` stays `False` under the Stage 5b layout even
 > with F-093's data-directory entries resolved. Expected with B6 enrolled:
 > `safety binding verified: True`, `[ok] kill_switch_os_enforced = True`,
-> `[FAIL] scope_guard_os_enforced = False`. The same remedy decision must
-> cover these entries; do not change the B6 owners or modes to silence them.
+> `[FAIL] scope_guard_os_enforced = False`. The fix belongs to the
+> F-093/NTI account-split design (pending; waits for Javed), not to this
+> runbook or to a code change here. Do not change the B6 owners or modes to
+> silence these entries.
 >
 > If `safety binding verified: False`, the detail names the failed B6 check
 > (missing or non-canonical manifest, wrong owner/mode/link count, ACL, mount,
