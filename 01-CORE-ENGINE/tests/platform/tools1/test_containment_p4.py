@@ -178,8 +178,13 @@ def test_posix_rlimits_applied(ws):
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file-size rlimit does not exist on Windows")
 def test_posix_file_size_limit(ws):
-    r = run(f"open('big.bin', 'wb').write(b'x' * ({_common.FILE_SIZE} + 1024))")
-    assert r["ok"] is False, r
+    # explicit close inside the script: CPython ignores SIGXFSZ, so the write past the limit fails
+    # with EFBIG, and an error in the implicit flush at interpreter exit would be swallowed (rc 0)
+    r = run("import os\nwith open('big.bin', 'wb') as f:\n"
+            f"    f.write(b'x' * ({_common.FILE_SIZE} + 1024))\n"
+            "print('WROTE', os.path.getsize('big.bin'))")
+    assert r["ok"] is False and "WROTE" not in r["stdout"], r
+    assert "File too large" in r["stderr"] or "file size" in r["limit_hit"], r
 
 
 # ---------------------------------------------------------------- fail closed / who may disable
