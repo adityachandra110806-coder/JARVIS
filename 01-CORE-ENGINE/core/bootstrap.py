@@ -22,6 +22,7 @@ from typing import Any, Dict
 
 from core.audit_log import AuditLog
 from core.autonomy import AutonomyDial, AutonomyLevel
+from core.objection_entrypoint import ObjectionLog, objection_store_report
 from core.recovery_authorization import BlastRadius, RecoveryAuthorizer
 from core.safety import KillSwitch
 from security.protected_state_registry import (
@@ -182,6 +183,10 @@ class Runtime:
         self.workspace = env("JARVIS_WORKSPACE", os.path.join(self.home, "workspace"))
         self.data = data
         self.halt_file = halt_file
+        # F-002 Track 2B: the ObjectionLog store location. Only the path is
+        # bound here; nothing is created or opened (see open_objection_log).
+        self.objections_dir = os.path.join(data, "objections")
+        self._objection_log = None
 
         self.kill_switch = KillSwitch(
             db_path=safety_db,
@@ -216,6 +221,31 @@ class Runtime:
                 max_total_recoveries_per_window=int(env("JARVIS_BLAST_TOTAL", "4")),
             ),
         )
+
+    # ------------------------------------------------------------- objections
+
+    def open_objection_log(self) -> ObjectionLog:
+        """F-002 Track 2B: LAZY, cached ObjectionLog for an independent
+        recording caller (core/objection_entrypoint.py).
+
+        Never called by __init__, status, preflight, supervision or
+        reconciliation: constructing the log creates its store, takes its
+        checkpoint lock and fsyncs, and recording must never delay an action.
+        """
+        if self._objection_log is None:
+            self._objection_log = ObjectionLog(self.objections_dir)
+        return self._objection_log
+
+    def _objection_log_report(self) -> str:
+        """Non-blocking preflight report: 'absent', 'intact' or 'broken: <reason>'.
+
+        Read-only and lock-free (see objection_store_report): it never creates
+        the store and never constructs the ObjectionLog.
+        """
+        directory = getattr(self, "objections_dir", None)
+        if not isinstance(directory, str):
+            return "broken: objections_dir not bound"
+        return objection_store_report(directory)
 
     # ------------------------------------------------------------- preflight
 
@@ -295,6 +325,12 @@ class Runtime:
             blockers.append(f"workspace not writable: {self.workspace}")
         if not checks["data_writable"]:
             blockers.append(f"data not writable: {self.data}")
+        # F-002 Track 2B: report only. Objection integrity is NOT a preflight
+        # blocker (that would be an owner decision); it never changes "go".
+        try:
+            objection_log = self._objection_log_report()
+        except Exception as exc:
+            objection_log = f"broken: {type(exc).__name__}"
 
         return {
             "go": not blockers,
@@ -309,6 +345,7 @@ class Runtime:
             "halted": status.halted,
             "kill_switch": ks,
             "scope_guard": sg,
+            "objection_log": objection_log,
         }
 
 
@@ -347,6 +384,7 @@ def main(argv=None) -> int:
     report = rt.preflight()
     print(f"halted:   {report['halted']}")
     print(f"autonomy: {report['autonomy']}")
+    print(f"objection_log: {report.get('objection_log')}  (report only, not a blocker)")
     print()
     for name, ok in report["checks"].items():
         mark = "ok  " if (ok if name != "running_as_root" else not ok) else "FAIL"

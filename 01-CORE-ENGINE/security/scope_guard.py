@@ -98,6 +98,10 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
                                    # by the Director as part of establishing A1's trust
                                    # boundary, deliberately BEFORE the selector was
                                    # implemented -- not by the selector's own code.
+    "core/objection.py",          # added (F-002 Track 2B / F-038): ObjectionLog is
+                                   # wired into the production Runtime
+    "core/objection_entrypoint.py",  # added (F-002 Track 2B): the objection
+                                     # recording entrypoint
 )
 
 FORBIDDEN_PATTERNS = (

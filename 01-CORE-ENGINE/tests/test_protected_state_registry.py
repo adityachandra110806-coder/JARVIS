@@ -66,6 +66,13 @@ def test_resolve_runtime_protected_paths_covers_every_protected_artifact(tmp_pat
         os.path.join(data_dir, "f108_attempts.sqlite3"),
         os.path.join(data_dir, "f108_attempts.sqlite3-journal"),
         os.path.join(data_dir, "f108_secrets"),
+        # F-002 Track 2B: ObjectionLog's store under JARVIS_DATA/objections.
+        *(os.path.join(data_dir, "objections", name) for name in (
+            "objections.checkpoint", "objections.checkpoint.lock",
+            "objections.sqlite3", "objections.sqlite3-wal", "objections.sqlite3-shm",
+            "objection_state.sqlite3", "objection_state.sqlite3-wal",
+            "objection_state.sqlite3-shm", "objections.pending",
+            "objections.pending.tmp")),
     }
     assert resolved == expected
 
@@ -73,7 +80,6 @@ def test_resolve_runtime_protected_paths_covers_every_protected_artifact(tmp_pat
 def test_unresolved_artifacts_are_explicit_not_silently_dropped():
     ids = {a.artifact_id for a in unresolved_artifacts()}
     assert ids == {
-        "objection_log_checkpoint",
         "decision_ledger",
         "campaign_state_cli_admin_db",
     }

@@ -13,8 +13,9 @@ docstring on this distinction).
 
 UNRESOLVED entries mark artifacts whose production file path cannot be
 resolved because the owning component has no production caller today
-(core/objection.py's ObjectionLog, core/decision_ledger.py via the
-still-dormant core/coordinator.py). Inventing a path for a component
+(core/decision_ledger.py via the still-dormant core/coordinator.py;
+core/objection.py's ObjectionLog was in this group until F-002 Track 2B
+bound it to JARVIS_DATA/objections). Inventing a path for a component
 that nothing in production constructs would itself be a fabricated
 production claim -- Council explicitly forbade this. The gap is
 recorded here so it is visible as unresolved coverage, never silently
@@ -72,6 +73,15 @@ class RuntimeArtifact:
 
 def _under_data(filename: str) -> Callable[[str], str]:
     return lambda data_dir: os.path.join(data_dir, filename)
+
+
+# F-002 Track 2B: core.bootstrap.Runtime binds ObjectionLog's storage_dir to
+# JARVIS_DATA/objections (Runtime.objections_dir; pinned by a test).
+OBJECTIONS_SUBDIR = "objections"
+
+
+def _under_objections(filename: str) -> Callable[[str], str]:
+    return lambda data_dir: os.path.join(data_dir, OBJECTIONS_SUBDIR, filename)
 
 
 # ---------------------------------------------------------------- SOURCE
@@ -140,6 +150,13 @@ SOURCE_ARTIFACTS: Sequence[SourceArtifact] = (
                     "silencing tests is a governance change"),
     SourceArtifact("configs/objectives.json", Classification.PROTECTED,
                     "A1's objective-eligibility authority source"),
+    SourceArtifact("core/objection.py", Classification.PROTECTED,
+                    "F-002 Track 2B / F-038 (objection part): ObjectionLog is now "
+                    "wired into the production Runtime; an editable dissent log "
+                    "is not a dissent log"),
+    SourceArtifact("core/objection_entrypoint.py", Classification.PROTECTED,
+                    "F-002 Track 2B: the production objection-recording "
+                    "entrypoint and preflight's objection_log report"),
 )
 
 # tools/registry.py is deliberately NOT in SOURCE_ARTIFACTS: it is the stale
@@ -186,18 +203,62 @@ RUNTIME_ARTIFACTS: Sequence[RuntimeArtifact] = (
         "F-004: persisted blast-radius counters",
         resolve=_under_data(RECOVERY_AUTHORIZER_STATE_FILENAME),
     ),
+    # F-002 Track 2B (Council scope 1209-r1; owner decision 35): reclassified
+    # UNRESOLVED -> PROTECTED. core.bootstrap.Runtime binds ObjectionLog's
+    # storage_dir to JARVIS_DATA/objections (lazy open_objection_log()), so
+    # every file ObjectionLog opens there is enumerated: the 4 files, the
+    # SQLite WAL sidecars of both databases, and the F-015 pending record.
+    # Wired in code; host activation (dedicated writer identity, OS
+    # protection of the directory) is pending B4 / F-093.
     RuntimeArtifact(
-        "objection_log_checkpoint", Classification.UNRESOLVED,
-        "F-002 / Council 2026-09-10: core/objection.py's ObjectionLog is "
-        "constructed nowhere outside its own test file (confirmed by "
-        "repo-wide search). Its persistent files are objections.sqlite3, "
-        "objection_state.sqlite3, objections.checkpoint, "
-        "objections.checkpoint.lock, and the F-015 durable pending record "
-        "objections.pending (staged via objections.pending.tmp). It has no production storage_dir binding to "
-        "resolve a path from. Council explicitly forbade inventing a "
-        "production location for an unwired component -- do not activate "
-        "C-4 to make this resolvable. Revisit if/when Council authorizes "
-        "production activation.",
+        "objection_log_checkpoint", Classification.PROTECTED,
+        "F-002: ObjectionLog's independent checkpoint witness",
+        resolve=_under_objections("objections.checkpoint"),
+    ),
+    RuntimeArtifact(
+        "objection_log_checkpoint_lock", Classification.PROTECTED,
+        "F-002: ObjectionLog's checkpoint kernel-lock file",
+        resolve=_under_objections("objections.checkpoint.lock"),
+    ),
+    RuntimeArtifact(
+        "objection_log_db", Classification.PROTECTED,
+        "F-002: ObjectionLog's hash-chained history database",
+        resolve=_under_objections("objections.sqlite3"),
+    ),
+    RuntimeArtifact(
+        "objection_log_db_wal", Classification.PROTECTED,
+        "F-002: SQLite WAL sidecar of the history database",
+        resolve=_under_objections("objections.sqlite3-wal"),
+    ),
+    RuntimeArtifact(
+        "objection_log_db_shm", Classification.PROTECTED,
+        "F-002: SQLite shared-memory sidecar of the history database",
+        resolve=_under_objections("objections.sqlite3-shm"),
+    ),
+    RuntimeArtifact(
+        "objection_state_db", Classification.PROTECTED,
+        "F-002: ObjectionLog's current-pointer CAS database",
+        resolve=_under_objections("objection_state.sqlite3"),
+    ),
+    RuntimeArtifact(
+        "objection_state_db_wal", Classification.PROTECTED,
+        "F-002: SQLite WAL sidecar of the current-pointer database",
+        resolve=_under_objections("objection_state.sqlite3-wal"),
+    ),
+    RuntimeArtifact(
+        "objection_state_db_shm", Classification.PROTECTED,
+        "F-002: SQLite shared-memory sidecar of the current-pointer database",
+        resolve=_under_objections("objection_state.sqlite3-shm"),
+    ),
+    RuntimeArtifact(
+        "objection_pending", Classification.PROTECTED,
+        "F-015 sub-claim 2 / F-111: durable pending objection record",
+        resolve=_under_objections("objections.pending"),
+    ),
+    RuntimeArtifact(
+        "objection_pending_tmp", Classification.PROTECTED,
+        "F-015 sub-claim 2 / F-111: staging file for the pending record",
+        resolve=_under_objections("objections.pending.tmp"),
     ),
     RuntimeArtifact(
         "decision_ledger", Classification.UNRESOLVED,
@@ -283,11 +344,11 @@ KNOWN_FILENAMES: Set[str] = {
     "jarvis_audit.db.checkpoint.lock",
     "jarvis_decisions.db",        # core/decision_ledger.py -- UNRESOLVED (F-014)
     "jarvis_campaign_state.db",   # core/campaign_state.py -- UNRESOLVED (CLI admin path)
-    "objections.sqlite3",         # core/objection.py -- UNRESOLVED (F-002)
+    "objections.sqlite3",         # core/objection.py -- PROTECTED (F-002 Track 2B)
     "objection_state.sqlite3",
-    "objections.checkpoint",      # core/objection.py -- UNRESOLVED (F-002)
+    "objections.checkpoint",      # core/objection.py -- PROTECTED (F-002 Track 2B)
     "objections.checkpoint.lock",
-    "objections.pending",         # core/objection.py -- UNRESOLVED (F-002), F-015 durable pending record
+    "objections.pending",         # core/objection.py -- PROTECTED (F-002 Track 2B), F-015 durable pending record
     "objections.pending.tmp",
     "f108_attempts.sqlite3",  # F-108 protected attempt store; registry entry above
 }
