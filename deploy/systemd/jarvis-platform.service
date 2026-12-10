@@ -11,8 +11,9 @@ User=jarvis
 Group=jarvis
 EnvironmentFile=/etc/jarvis/jarvis.env
 # Platform overrides, loaded AFTER jarvis.env so they win (see deploy/env/jarvis-platform.env.example).
-# Needed today: the runbook's jarvis.env sets JARVIS_PLANNER_PROVIDER=deterministic, which is not a
-# provider the platform knows. Without this file the daemon exits 78 (config error) and is not restarted.
+# The runbook's Stage 5 jarvis.env now sets JARVIS_PLANNER_PROVIDER=fake (owner decision 1, 2026-12-10);
+# older copies set 'deterministic', which the platform does not know (exit 78, config error, no restart).
+# This optional file overrides such a stale value; it is not needed with the current runbook.
 EnvironmentFile=-/etc/jarvis/jarvis-platform.env
 WorkingDirectory=/srv/jarvis/app
 

@@ -46,7 +46,9 @@ def test_python_m_pytest_refused_at_tier2_allowed_at_tier3(fake_runner, monkeypa
     assert fake_runner == []
     assert ADMIN({"argv": ["python", "-m", "pytest", "-q"]})["ok"]
     argv, kw = fake_runner[0]
-    assert argv == [sys.executable, "-I", "-m", "pytest", "-p", "no:cacheprovider", "-q"]
+    # P4 containment: same isolated pytest command, now started through the containment bootstrap
+    assert argv[:2] == [sys.executable, "-I"] and argv[2].endswith("_containment_boot.py")
+    assert argv[4:] == ["-m", "pytest", "-p", "no:cacheprovider", "-q"]
     assert "JARVIS_FAKE_API_KEY" not in kw["env"] and "sk-should-not-leak" not in str(kw["env"])
     with pytest.raises(ToolError, match="pytest only"):
         ADMIN({"argv": ["python", "-m", "http.server"]})

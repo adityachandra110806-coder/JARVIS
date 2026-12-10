@@ -6,20 +6,26 @@ variables (API keys, tokens, JARVIS_* paths) are never inherited by a spawned co
 `python -m pytest` is TIER 3 (terminal_admin) only. pytest imports conftest.py and test modules from
 the workspace, i.e. it runs arbitrary workspace code; without a real sandbox (not built) that cannot
 be made safe at tier 2, so it is raised to the human-approved tier (fail closed). It is run as
-`<this python> -I -m pytest -p no:cacheprovider ...` with the scrubbed env. `python -m pip` is not
-allowed through `python -m` at any tier: installing is `pip install` (tier 3).
+`<this python> -I <containment bootstrap> <policy> -m pytest -p no:cacheprovider ...` with the
+scrubbed env (HOME/TMP pointed at a private per-run dir inside the workspace) under
+tools/containment.py -- best-effort, NOT a security sandbox: OS resource limits on the whole child
+tree (fail closed), no network, no reads outside the workspace, writes only in the private run dir
+and the step's working directory, no process start, no ctypes (audit-hook policy, bypassable by
+determined native code). `python -m pip` is not allowed through `python -m` at any tier:
+installing is `pip install` (tier 3).
 """
 from __future__ import annotations
 
 import os
-import sys
+import shutil
 from typing import Dict, List, Tuple
 
 from security import path_containment as pc
 
-from ._common import ToolError, need, run_cmd, workspace, workspace_root
+from ._common import ToolError, contained_python, need, run_cmd, run_dir, workspace, workspace_root
 
 _runner = None
+_containment = True  # trusted wiring only (configure); never read from a step
 
 # (program, first-arg or None) -> allowed; separate tables per tier
 READ: Dict[Tuple[str, str], int] = {
@@ -54,9 +60,10 @@ def _timeout(params: dict) -> float:
     return float(t)
 
 
-def configure(runner=None) -> None:
-    global _runner
-    _runner = runner
+def configure(runner=None, containment: bool = True) -> None:
+    """containment=False disables the pytest child's limits and policy: trusted wiring code only."""
+    global _runner, _containment
+    _runner, _containment = runner, containment is not False
 
 
 def _check_path_args(args: List[str], cwd: str) -> None:
@@ -97,8 +104,19 @@ def _make(table):
         cwd = workspace(params)
         _check_path_args(argv[1:], cwd)
         if prog == "python" and first == "-m":
-            # runs workspace code (conftest.py / tests): tier 3 only, isolated mode, no cache writes
-            argv = [sys.executable, "-I", "-m", "pytest", "-p", "no:cacheprovider"] + argv[3:]
+            # runs workspace code (conftest.py / tests): tier 3 only, isolated mode, no cache writes,
+            # contained (best-effort, NOT a security sandbox) in a private run dir
+            private = run_dir("jarvis_pytest_")
+            try:
+                env = terminal_env()
+                env.update({"HOME": private, "USERPROFILE": private, "TEMP": private, "TMP": private,
+                            "TMPDIR": private})
+                argv = contained_python(["-m", "pytest", "-p", "no:cacheprovider"] + argv[3:], private,
+                                        extra_write=[cwd], containment=_containment)
+                return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=env, isolate=True,
+                               containment=_containment)
+            finally:
+                shutil.rmtree(private, ignore_errors=True)
         return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=terminal_env())
     return run
 
@@ -109,5 +127,6 @@ TOOLS = [
     {"action": "terminal_exec", "tier": 2, "scopes": ["proc.spawn"], "run": _make(EXEC),
      "description": "Allowlisted state-changing commands in the workspace."},
     {"action": "terminal_admin", "tier": 3, "scopes": ["proc.spawn.admin"], "run": _make(ADMIN),
-     "description": "Allowlisted high-risk commands (push, install, service control, python -m pytest)."},
+     "description": "Allowlisted high-risk commands (push, install, service control, python -m pytest; "
+                    "pytest is contained: best-effort, NOT a security sandbox)."},
 ]

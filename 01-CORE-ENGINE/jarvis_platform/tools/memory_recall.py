@@ -37,4 +37,6 @@ def run(params: dict) -> dict:
 
 
 TOOLS = [{"action": "memory_recall", "tier": 0, "scopes": ["memory.read"], "run": run,
-          "description": "Search memory by meaning (read-only)."}]
+          "description": ("Search memory by words (read-only). Lexical (improved), NOT semantic: "
+                          "matches words, word forms, accents and partial words; synonyms like "
+                          "'vehicle'/'automobile' still do not match until an embedding model exists.")}]

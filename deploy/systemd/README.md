@@ -9,8 +9,9 @@ been run under systemd.
   `jarvis` user.
   - Env: `/etc/jarvis/jarvis.env` (runbook Stage 5), then the optional
     `/etc/jarvis/jarvis-platform.env` (copy of `deploy/env/jarvis-platform.env.example`),
-    which wins. The override is needed today because the runbook env names a planner
-    provider (`deterministic`) the platform does not have.
+    which wins. The runbook env now sets `JARVIS_PLANNER_PROVIDER=fake` (owner decision 1,
+    2026-12-10); the override is only needed for an older jarvis.env that still names
+    `deterministic`, a provider the platform does not have.
   - Refuses to start if root-owned `/etc/jarvis/HALT` exists (path is fixed in the unit,
     like the runbook's `jarvis.service`; it does not follow `JARVIS_HALT_FILE`).
   - Writable paths: `/srv/jarvis/app/workspace`, `/srv/jarvis/data`, `/srv/jarvis/backups`
