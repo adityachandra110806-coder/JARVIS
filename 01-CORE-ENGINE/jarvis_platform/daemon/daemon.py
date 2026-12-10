@@ -145,20 +145,48 @@ class JarvisDaemon:
                 pass
 
     # ---- lifecycle
+    def _collect_blockers(self) -> None:
+        """Run the preflight once and keep its blockers in the visible state. Fail closed: a
+        preflight that raises, or a report that is not a mapping with a list of blockers, is
+        itself a blocker."""
+        try:
+            report = (self._preflight or self.rt.preflight)()
+            self.state.preflight_blockers = [str(b) for b in list(report.get("blockers", []))]
+        except Exception as exc:
+            self.state.preflight_blockers = [f"preflight failed: {type(exc).__name__}"]
+
+    def _preflight_note(self) -> str:
+        """Wording for the lifecycle audit row (AUD-1211-022). The kernel preflight is the only
+        production path; when an in-process test/sim caller replaced it (constructor `preflight=`
+        or `_preflight`), the row must not claim "strict preflight passed": it names the
+        replacement instead. Records only: this grants nothing and adds no way to replace it.
+        Known limit (disclosed, review wp00c NIT 7): only `_preflight` is looked at. A test that
+        patches `rt.preflight` or `core.bootstrap.Runtime.preflight` directly still gets "strict
+        preflight passed" in its own (test-only) audit log; the daemon cannot see that patch."""
+        fn = self._preflight
+        if fn is None:
+            return "strict preflight passed"
+        name = getattr(fn, "waiver_name", None)
+        if not isinstance(name, str) or not name.strip():
+            name = getattr(fn, "__qualname__", None) or type(fn).__name__
+        name = "".join(ch if ch.isprintable() else "?" for ch in str(name))[:120]
+        return (f"PREFLIGHT WAIVER (test/sim only): kernel preflight replaced in-process by "
+                f"'{name}'; the replacement reported no blockers; strict kernel preflight NOT "
+                "confirmed by this row")
+
     def _check_start(self, owns_queue: bool = True) -> None:
         """Halt check + strict preflight. Raises DaemonRefused; every refusal is audited.
         owns_queue=False (standalone API): never touch queue rows, another process may own them."""
         if self._halted():
             self._latch(interrupt_queue=owns_queue)
             self._audit("refused", "deny", "kill switch is halted")
+            # AUD-1211-017: the refusal is the halt, but `status` and /api/state must still show
+            # what else blocks a start (e.g. a host that halts at build because nothing is
+            # provisioned). Report only: the read-only preflight changes no decision here.
+            self._collect_blockers()
             self._snapshot_out()
             raise DaemonHaltedAtStart("kill switch is halted; operator action required")
-        try:
-            report = (self._preflight or self.rt.preflight)()
-            self.state.preflight_blockers = list(report.get("blockers", []))
-        except Exception as exc:
-            report = None
-            self.state.preflight_blockers = [f"preflight failed: {type(exc).__name__}"]
+        self._collect_blockers()
         if self.state.preflight_blockers:
             self.state.set_phase("refused")
             why = "preflight blockers: " + "; ".join(self.state.preflight_blockers)
@@ -171,7 +199,7 @@ class JarvisDaemon:
         preflight as start(), without the loop, crash recovery or session bookkeeping (another
         process may be the daemon that owns the queue). Raises DaemonRefused."""
         self._check_start(owns_queue=False)
-        if not self._audit("api_authorized", "allow", "standalone api: strict preflight passed"):
+        if not self._audit("api_authorized", "allow", "standalone api: " + self._preflight_note()):
             self.state.preflight_blockers = ["audit log not writable"]
             self.state.set_phase("refused")
             raise DaemonRefused("audit log not writable: lifecycle event could not be recorded")
@@ -204,7 +232,7 @@ class JarvisDaemon:
     def start(self) -> None:
         """Preflight (read-only), halt check, crash recovery, identity recall."""
         self._check_start()
-        if not self._audit("started", "allow", "strict preflight passed"):
+        if not self._audit("started", "allow", self._preflight_note()):
             self.state.preflight_blockers = ["audit log not writable"]
             self.state.set_phase("refused")
             self._snapshot_out()
