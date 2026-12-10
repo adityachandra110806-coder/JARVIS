@@ -143,7 +143,7 @@ def test_f1_report_redaction_ignores_the_environment(make_engine, env, monkeypat
 # ---------------------------------------------------------------- F2: verify covers the whole report
 @pytest.mark.parametrize("old,new", [
     ("**This task FAILED.** Nothing in this report means it succeeded.", "**This task SUCCEEDED.**"),
-    ("- **NOT RECORDED** tokens and cost: not recorded (budget module not available)",
+    ("- **NOT RECORDED** tokens and cost: not recorded (no budget database exists in the data directory)",
      "- tokens and cost: 10 tokens, $0.01"),
     ("> - step s1: run the test suite", "> - step s1: all tests were run and they passed"),
     ("## 9. Unresolved", "## 9. Nothing is unresolved"),

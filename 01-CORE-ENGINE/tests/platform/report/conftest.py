@@ -119,15 +119,12 @@ def make_engine(rt, env):
 
 @pytest.fixture
 def fake_workspace(monkeypatch, tmp_path):
-    """Stand-in for WP-03's jarvis_platform.workspace.isolation (not in this branch): the contract's
-    TaskWorkspace + capture_diff, returning a fixed stat and a real patch file."""
-    @dataclass(frozen=True)
-    class TaskWorkspace:
-        task_id: str
-        path: str
-        branch: str
-        base_commit: str
-        original_repo: str
+    """WP-03's real jarvis_platform.workspace.isolation with only capture_diff replaced (a fixed
+    stat and a real patch file). Integration: the branch version put a partial stand-in module
+    in sys.modules; with WP-03 merged the engine's repo-isolation hook imports the real module,
+    so the real TaskWorkspace is used and only the diff call is stubbed."""
+    from jarvis_platform.workspace import isolation as iso
+    TaskWorkspace = iso.TaskWorkspace
 
     patch = tmp_path / "patches" / "T-1.patch"
     patch.parent.mkdir()
@@ -138,13 +135,7 @@ def fake_workspace(monkeypatch, tmp_path):
         calls.append(ws)
         return {"stat": DIFF_STAT, "patch_path": str(patch), "head": "abc1234"}
 
-    iso = types.ModuleType("jarvis_platform.workspace.isolation")
-    iso.TaskWorkspace, iso.capture_diff = TaskWorkspace, capture_diff
-    pkg = types.ModuleType("jarvis_platform.workspace")
-    pkg.isolation = iso
-    pkg.__path__ = []
-    monkeypatch.setitem(sys.modules, "jarvis_platform.workspace", pkg)
-    monkeypatch.setitem(sys.modules, "jarvis_platform.workspace.isolation", iso)
+    monkeypatch.setattr(iso, "capture_diff", capture_diff)
     ws = TaskWorkspace("T-1", str(tmp_path / "wt"), "jarvis/night/T-1", "base000", str(tmp_path / "repo"))
     return SimpleNamespace(ws=ws, patch=patch, calls=calls, task={"task_id": "T-1", "workspace": ws})
 

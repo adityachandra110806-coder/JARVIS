@@ -55,9 +55,9 @@ def test_ac7_report_matches_the_records_and_verifies(seeded, env):
     # evidence: audit seqs joined by correlation id
     ev_line = _line(text, "step 1 `s1`", "correlation id `cor_", "audit seqs")
     assert "(intent)" in ev_line and "(outcome: error)" in ev_line
-    # investigated = the tier-0 read; cost is honestly not recorded (no budget module in this branch)
+    # investigated = the tier-0 read; cost is honestly not recorded (integration: WP-06 is merged, but this test run has no budget DB)
     _line(text, "step 0 `s0`", "tier 0")
-    assert "- **NOT RECORDED** tokens and cost: not recorded (budget module not available)" in text
+    assert "- **NOT RECORDED** tokens and cost: not recorded (no budget database exists in the data directory)" in text
     # unresolved + decisions come from the records
     _line(text, "the mission did not complete: FAILED")
     _line(text, "DECIDE: review the patch")

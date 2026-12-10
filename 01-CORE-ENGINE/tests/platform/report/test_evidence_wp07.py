@@ -89,7 +89,10 @@ def test_no_workspace_module_is_recorded_not_raised(make_engine, monkeypatch):
     real = builtins.__import__
 
     def no_workspace(name, *a, **k):
-        if name.startswith("jarvis_platform.workspace"):
+        # integration: only the EVIDENCE store's import is refused. With WP-03 merged the engine's
+        # own repo-isolation hook imports the same module and must keep working (it is not optional).
+        importer = a[0].get("__name__") if a and isinstance(a[0], dict) else None
+        if name.startswith("jarvis_platform.workspace") and importer == "jarvis_platform.evidence.store":
             raise ImportError(name)
         return real(name, *a, **k)
     monkeypatch.setattr(builtins, "__import__", no_workspace)
