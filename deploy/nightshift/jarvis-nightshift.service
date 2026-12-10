@@ -1,0 +1,33 @@
+# JARVIS Night Shift: one night (roadmap WP-11, AC8; owner Decisions 34, 40, 44, 45).
+# Installed by `nightshift-nightly.sh --install-timer`; started by jarvis-nightshift.timer.
+# STATUS: UNVERIFIED-ON-HOST (never run under systemd). Do not enable before AC1-AC7 pass.
+#
+# Runs as root so that NIGHTS-LOG.md and the report copies are root-owned (the daemon account
+# cannot edit the record the owner judges). Every command that touches the queue, the
+# databases or the engine is run as the 'jarvis' account by the script (runuser).
+#
+# ProtectSystem=strict plus ReadOnlyPaths=/etc/jarvis: this service cannot remove
+# /etc/jarvis/HALT or change a governance file, even by a bug. It never un-halts.
+# It does not start jarvis-platform.service: if the daemon is not running, the night is
+# logged as not run.
+[Unit]
+Description=JARVIS Night Shift: submit the approved task, wait, report, log the night
+After=jarvis-platform.service jarvis-rootless-docker.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/bin/bash /usr/local/lib/jarvis-nightshift/nightshift-nightly.sh
+# The script has its own wait timeout (NIGHTSHIFT_WAIT_TIMEOUT_MIN); this is the outer limit.
+TimeoutStartSec=10h
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/etc/jarvis
+# The log and reports, plus the paths the jarvis-run commands write (same set as the daemon unit).
+ReadWritePaths=/var/lib/jarvis-nightshift /srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /srv/jarvis/safety /var/lib/jarvis-interlock
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true

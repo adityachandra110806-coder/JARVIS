@@ -67,3 +67,11 @@ So on a laptop:
 
 HARDWARE_RUNBOOK.md has no WSL stage; this folder is a convenience path, not a governed
 procedure.
+
+## Night Shift host scripts (index)
+
+Ready-to-run host scripts for Night Shift (owner Decisions 34, 40, 44, 45), all
+UNVERIFIED-ON-HOST: `New-JarvisKernelDistro.ps1` (create the distro, hardened wsl.conf) and
+`provision-jarvis-kernel.sh` (as root: layout, pinned venv, unit of record) are in this folder;
+the rest and the ordered owner steps are in `deploy/nightshift/` (start with
+`OWNER-CHECKLIST.md`).
