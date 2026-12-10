@@ -110,7 +110,7 @@ def _make(table):
         if prog == "python" and first == "-m":
             # runs workspace code (conftest.py / tests): tier 3 only, isolated mode, no cache writes,
             # contained (best-effort, NOT a security sandbox) in a private run dir
-            private = run_dir("jarvis_pytest_")
+            private = run_dir("jarvis_pytest_", near=cwd)   # WP-04 F2: inside the task worktree
             try:
                 env = terminal_env()
                 env.update({"HOME": private, "USERPROFILE": private, "TEMP": private, "TMP": private,

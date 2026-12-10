@@ -4,7 +4,15 @@ Every run is `<engine> run` with, always:
   --rm, --pull never                     no leftover container, no image pull at run time
   --network none                         unless network=True AND the constructor allow flag is set
   --read-only + --tmpfs /tmp             read-only root filesystem, small noexec scratch
-  ONE --mount: workdir -> /work (rw)     nothing else from the host; never an engine socket
+  ONE rw --mount: workdir -> /work       nothing else from the host; never an engine socket
+  + <workdir>/.git -> /work/.git (ro)    only when the workdir has a .git file/dir (REVIEW F3):
+                                         container code cannot rewrite or repoint the git metadata
+                                         that host-side git later reads. This protects `.git` from
+                                         the CONTAINER only; hardening host-side git itself
+                                         (gitdir recomputed from the daemon's own record, no
+                                         ext-diff/textconv/filters) is WP-03 / Phase 4.
+  bounded engine log                     docker: json-file max-size=1m max-file=1;
+                                         podman: k8s-file max-size=1mb (REVIEW F7)
   --user <non-root uid:gid>, --cap-drop ALL, --security-opt no-new-privileges
   --pids-limit, --memory (+ equal --memory-swap), --cpus
   --label jarvis.sandbox=1, --label jarvis.task=<task_id>, --name jarvis-sbx-<task>-<random>
@@ -16,17 +24,31 @@ in a step can change them. There is no flag that turns the restrictions off.
 
 Label: SANDBOX_LABEL ("sandbox-enforced (tested config)"), not "OS-enforced". Whether the flags
 hold on a given host is what tests/test_sandbox_validation_docker.py checks (requires_docker).
-Rootless Podman note: the non-root --user may not be able to write the bind mount without a
-matching user namespace mapping; Docker Engine is the first tested target (see deploy/sandbox).
+
+ROOTLESS IS THE DEFAULT TARGET (owner Decision 40 allows Docker Engine or Podman; REVIEW F4).
+A ROOTFUL engine reachable by the daemon user (membership of the `docker` group) is
+root-equivalent on that host: the daemon could start a container that mounts `/` and then remove
+the root-owned HALT file or rewrite governance files. The container confines MODEL code; it does
+not confine the DAEMON. `engine_security()` detects the mode and
+`jarvis_platform.sandbox.engine_enforcement_report()` surfaces a rootful engine as ADVISORY
+("rootful engine: docker group is root-equivalent") for preflight / enforcement reporting.
+Rootless Podman: trusted wiring adds `--userns keep-id` (constructor flag userns_keep_id, set by
+get_runner() only when Podman reports rootless) so the daemon's own uid can write /work.
+Rootless Docker has no keep-id: /work write access for the non-root container uid needs host
+setup (see deploy/sandbox/README.md). Neither rootless mode has been run on a real host yet.
 """
 from __future__ import annotations
 
+import json
+import logging
 import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import threading
+import time
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from security import path_containment as pc
@@ -46,6 +68,18 @@ DEFAULT_CPUS = "1.0"
 DEFAULT_OUTPUT_CAP = 8000               # chars kept per stream (tail)
 DEFAULT_MAX_TIMEOUT_S = 3600.0
 ENGINE_CMD_TIMEOUT_S = 15.0             # kill / ps / inspect
+ENGINE_ERROR_RC = 125                   # docker/podman: the ENGINE failed, the command did not start
+GIT_NAME = ".git"
+# Bounded engine-side log per container (REVIEW F7): a chatty process must not fill the host disk.
+LOG_ARGS = {"docker": ("--log-driver", "json-file", "--log-opt", "max-size=1m",
+                       "--log-opt", "max-file=1"),
+            "podman": ("--log-driver", "k8s-file", "--log-opt", "max-size=1mb")}
+# After a timeout/interrupt whose kill-by-name did not work (container still starting, engine
+# slow): waits between the by-name cleanup checks, about 10 s in total (REVIEW F6).
+CLEANUP_DELAYS_S = (0.0, 0.5, 1.0, 2.0, 3.0, 3.5)
+CLEANUP_QUIET_CHECKS = 3                # consecutive "no such container" answers = gone
+
+_log = logging.getLogger("jarvis.sandbox")
 # Environment: explicit allowlist only. Everything else in a caller's env is dropped.
 DEFAULT_ENV_ALLOWLIST = ("LANG", "LC_ALL", "TZ", "PYTHONHASHSEED", "PYTHONUNBUFFERED",
                          "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE",
@@ -132,7 +166,8 @@ class DockerRunner:
                  cpus: str = DEFAULT_CPUS, allow_network: bool = False,
                  env_allowlist: Iterable[str] = DEFAULT_ENV_ALLOWLIST,
                  output_cap: int = DEFAULT_OUTPUT_CAP,
-                 max_timeout_s: float = DEFAULT_MAX_TIMEOUT_S, launcher=None):
+                 max_timeout_s: float = DEFAULT_MAX_TIMEOUT_S, launcher=None,
+                 userns_keep_id: bool = False, sleeper=None):
         if not isinstance(engine_path, str) or not engine_path.strip() or "\x00" in engine_path:
             raise ValueError("engine_path must be a non-empty string")
         if engine_kind not in ENGINES:
@@ -161,6 +196,10 @@ class DockerRunner:
         self.env_allowlist, self.output_cap = frozenset(allow), output_cap
         self.max_timeout_s = float(max_timeout_s)
         self._launch = launcher or _default_launcher
+        # rootless Podman only (trusted wiring; never from a step): map the daemon's uid to the
+        # same uid inside the container so --user <daemon uid> can write the bind mount
+        self.userns_keep_id = userns_keep_id is True and engine_kind == "podman"
+        self._sleep = sleeper or time.sleep
 
     # ---- argv construction (pure: no process is started) ----
     def _workdir(self, workdir: str) -> str:
@@ -177,6 +216,25 @@ class DockerRunner:
             if os.path.lexists(os.path.join(real, name)):
                 raise SandboxRefused(f"workdir holds a container engine socket ({name}): refused")
         return real
+
+    @staticmethod
+    def _git_mount(real_workdir: str) -> List[str]:
+        """A read-only bind of <workdir>/.git over /work/.git, when the workdir has one (F3).
+        In a linked git worktree `.git` is a FILE naming the host gitdir; in a plain repo it is a
+        directory holding `config` and hooks. Either way the container may read it, not change
+        it. A `.git` that is a symlink / junction / special file is refused (never followed)."""
+        p = os.path.join(real_workdir, GIT_NAME)
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
+            raise SandboxRefused(f"workdir .git cannot be inspected ({type(exc).__name__}): "
+                                 "refused") from None
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400 \
+                or not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise SandboxRefused("workdir .git is a symlink, junction or special file: refused")
+        return ["--mount", f"type=bind,source={p},target={CONTAINER_WORKDIR}/{GIT_NAME},readonly"]
 
     def _container_cwd(self, real_workdir: str, cwd: Optional[str]) -> str:
         if cwd is None:
@@ -236,8 +294,11 @@ class DockerRunner:
                 "--network", "bridge" if network else "none",
                 "--read-only", "--tmpfs", TMPFS_SPEC,
                 "--mount", f"type=bind,source={real},target={CONTAINER_WORKDIR}",
+                *self._git_mount(real),
                 "--workdir", self._container_cwd(real, cwd),
                 "--user", self.user,
+                *(("--userns", "keep-id") if self.userns_keep_id else ()),
+                *LOG_ARGS[self.engine_kind],
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--pids-limit", str(self.pids_limit),
                 "--memory", self.memory, "--memory-swap", self.memory,
@@ -301,13 +362,66 @@ class DockerRunner:
         rc, _, _ = self._engine(["image", "inspect", self.image])
         return rc == 0
 
+    def engine_security(self) -> Dict[str, object]:
+        """Is the engine rootless? {"rootless": True | False | None, "detail": str}.
+        None = the engine did not answer or the answer was not understood (callers must treat
+        that as NOT verified rootless). Read-only `info` query; starts no container.
+          docker: `info --format {{json .SecurityOptions}}` lists "name=rootless" when rootless
+          podman: `info --format {{.Host.Security.Rootless}}` prints true / false"""
+        if self.engine_kind == "podman":
+            rc, out, _ = self._engine(["info", "--format", "{{.Host.Security.Rootless}}"])
+            val = out.strip().lower()
+            if rc == 0 and val in ("true", "false"):
+                return {"rootless": val == "true", "detail": f"podman reports rootless={val}"}
+            return {"rootless": None, "detail": "podman info gave no usable answer"}
+        rc, out, _ = self._engine(["info", "--format", "{{json .SecurityOptions}}"])
+        try:
+            opts = json.loads(out) if rc == 0 else None
+        except ValueError:
+            opts = None
+        if not isinstance(opts, list) or not all(isinstance(o, str) for o in opts):
+            return {"rootless": None, "detail": "docker info gave no usable answer"}
+        rootless = any(o.strip().split(",")[0] == "name=rootless" for o in opts)
+        return {"rootless": rootless,
+                "detail": "docker SecurityOptions " + ("list" if rootless else "do not list")
+                          + " name=rootless"}
+
+    def _cleanup_by_name(self, name: str) -> bool:
+        """Make sure no container called `name` is left (REVIEW F6). Used when the kill-by-name
+        after a timeout/interrupt did not work: the container may not have been created yet, and
+        killing the CLI client does not stop a container the engine goes on to start. Looks the
+        name up (any state) and force-removes it, repeatedly over about 10 s, until the engine
+        has answered "no such container" CLEANUP_QUIET_CHECKS times in a row. Returns True when
+        that was reached; False (logged) means a container may be left for the start-up reaper."""
+        quiet = 0
+        for delay in CLEANUP_DELAYS_S:
+            if delay:
+                self._sleep(delay)
+            rc, out, _ = self._engine(["ps", "-a", "-q", "--no-trunc", "--filter", f"name={name}"])
+            if rc != 0:
+                quiet = 0
+                continue
+            ids = [x for x in out.split() if _ID_RE.match(x)]
+            if ids:
+                quiet = 0
+                self._engine(["rm", "-f"] + ids)
+                continue
+            quiet += 1
+            if quiet >= CLEANUP_QUIET_CHECKS:
+                return True
+        _log.warning("sandbox container %s could not be confirmed gone after a timeout; the "
+                     "start-up reaper removes leftovers", name)
+        return False
+
     # ---- SandboxRunner contract ----
     def run(self, argv: List[str], *, workdir: str, timeout_s: float, network: bool = False,
             env: Optional[dict] = None, task_id: Optional[str] = None,
             cwd: Optional[str] = None) -> SandboxResult:
         """Run argv in a fresh container with `workdir` mounted read-write at /work.
         `cwd` (optional extension to the contract) is a directory inside `workdir` to start in.
-        On timeout the container is killed by name (`<engine> kill`) and timed_out=True."""
+        On timeout the container is killed by name (`<engine> kill`) and timed_out=True; if that
+        kill fails or the engine client stays hung, the client is killed and the container is
+        looked up and force-removed by name for about 10 s (_cleanup_by_name)."""
         if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) \
                 or not 0 < timeout_s <= self.max_timeout_s:
             raise SandboxRefused(f"timeout_s must be a number in (0, {self.max_timeout_s:g}]")
@@ -324,15 +438,21 @@ class DockerRunner:
                 proc.wait(timeout=float(timeout_s))
             except subprocess.TimeoutExpired:
                 timed_out = True
-                self._engine(["kill", name])          # stops every process in the container
+                killed, _, _ = self._engine(["kill", name])   # stops every process in the container
+                clean = killed == 0
                 try:
-                    proc.wait(timeout=10)
+                    proc.wait(timeout=10 if clean else 2)
                 except subprocess.TimeoutExpired:
                     self._kill_proc(proc)
+                    clean = False
+                if not clean:       # not created yet / engine slow: do not leave it behind (F6)
+                    self._cleanup_by_name(name)
         except BaseException:
             # controller interrupted (KeyboardInterrupt, ...): do not leave the container running
-            self._engine(["kill", name])
+            killed, _, _ = self._engine(["kill", name])
             self._kill_proc(proc)
+            if killed != 0:
+                self._cleanup_by_name(name)
             raise
         out, err = self._finish(proc, tails)
         rc = proc.returncode if isinstance(proc.returncode, int) else -1

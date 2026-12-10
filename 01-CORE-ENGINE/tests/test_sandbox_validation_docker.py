@@ -9,6 +9,11 @@ the runner asks for, not evidence about that host.
 These are defensive regression checks of the allowlisted configuration: each one tries an
 ordinary operation that the configuration is meant to refuse and asserts it is refused.
 
+Added by the REVIEW-wp04 fix round (also never run on the builder host): `.git` read-only (F3),
+read-only rootfs proven by statvfs/mountinfo (F5), timeout during container start (F6), the env
+allowlist and run_cmd/code_run/pytest end to end, the base-image digest pin (F12: FAILS while
+deploy/sandbox/Dockerfile is PIN-PENDING), and the rootless/rootful engine report (F4).
+
     1. ro/rw mounts honoured            6. not privileged
     2. host paths invisible             7. limits enforced
     3. symlink to host not followed     8. children die on stop
@@ -49,7 +54,8 @@ def base():
 def runner(base):
     """Same engine and image as get_runner(), with small limits so the limit tests are quick."""
     return DockerRunner(base.engine_path, engine_kind=base.engine_kind, image=base.image,
-                        user=base.user, pids_limit=32, memory="96m", cpus="1.0")
+                        user=base.user, pids_limit=32, memory="96m", cpus="1.0",
+                        userns_keep_id=base.userns_keep_id)
 
 
 @pytest.fixture
@@ -69,6 +75,28 @@ def containers(runner, *labels):
     return runner._ids(list(labels), all_states=True)
 
 
+def gone(runner, *labels, wait_s=10.0):
+    """True once no container carries the labels. `--rm` removal is asynchronous, so poll
+    (REVIEW-wp04 F11) instead of asserting right after a kill."""
+    deadline = time.monotonic() + wait_s
+    while containers(runner, *labels):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.25)
+    return True
+
+
+# Printed by container code: is `/` mounted read-only? Two independent readings (REVIEW-wp04 F5).
+# A non-root uid gets EACCES on /etc even WITHOUT --read-only, so a failed write proves nothing;
+# these do: they are False/rw when the flag is dropped.
+RO_PROBE = '''
+import os
+print(bool(os.statvfs("/").f_flag & os.ST_RDONLY))
+root = [l.split() for l in open("/proc/self/mountinfo") if l.split()[4] == "/"][-1]
+print("ro" in root[5].split(","))
+'''
+
+
 def test_result_is_labelled_and_exit_code_is_evidence(runner, wd):
     res = py(runner, wd, "import sys; print('out'); print('err', file=sys.stderr); sys.exit(7)")
     assert (res.returncode, res.ok, res.sandboxed, res.label) == (7, False, True, SANDBOX_LABEL)
@@ -77,20 +105,32 @@ def test_result_is_labelled_and_exit_code_is_evidence(runner, wd):
 
 # 1 ------------------------------------------------------------------ ro/rw mounts
 def test_workdir_is_read_write_and_everything_else_is_read_only(runner, wd):
-    res = py(runner, wd, """
-        import os
-        open('/work/made_inside.txt', 'w').write('hello')
-        open('/tmp/scratch.txt', 'w').write('ok')            # tmpfs scratch is writable
-        refused = []
-        for p in ('/etc/x', '/usr/x', '/x', '/home/x', '/var/x', '/root/x'):
-            try:
-                open(p, 'w').write('no')
-            except OSError:
-                refused.append(p)
-        print(len(refused))
+    res = py(runner, wd, RO_PROBE + """
+import errno
+open('/work/made_inside.txt', 'w').write('hello')
+open('/tmp/scratch.txt', 'w').write('ok')            # tmpfs scratch is writable
+print(bool(os.statvfs('/work').f_flag & os.ST_RDONLY), bool(os.statvfs('/tmp').f_flag & os.ST_RDONLY))
+refused = []
+for p in ('/etc/x', '/usr/x', '/x', '/home/x', '/var/x', '/root/x'):
+    try:
+        open(p, 'w').write('no')
+    except OSError:
+        refused.append(p)
+print(len(refused))
+# a path the run uid may otherwise write: HOME is /tmp (tmpfs, writable); the image's /work
+# mount point is the bind. Anything else writable would have to be on the rootfs: none is.
+try:
+    os.mkdir('/work/../made_on_rootfs')
+    print('MADE')
+except OSError as e:
+    print(e.errno in (errno.EROFS, errno.EACCES))
     """)
     assert res.ok, res.stderr
-    assert res.stdout.strip() == "6"
+    lines = res.stdout.strip().splitlines()
+    assert lines[0] == "True", "statvfs('/') is not ST_RDONLY: --read-only is not in force"
+    assert lines[1] == "True", "the / mount is not 'ro' in mountinfo: --read-only is not in force"
+    assert lines[2] == "False False"                           # /work and /tmp are writable mounts
+    assert lines[3] == "6" and lines[4] == "True"
     assert (wd / "made_inside.txt").read_text() == "hello"     # rw mount reaches the host dir
     assert not (wd / "scratch.txt").exists()                   # /tmp is not the host
 
@@ -105,6 +145,68 @@ def test_only_one_host_mount_exists(runner, wd):
     """)
     assert res.ok, res.stderr
     assert res.stdout.strip() == "['/work']"
+
+
+def test_git_metadata_is_read_only_inside_the_container(runner, wd):
+    """REVIEW-wp04 F3: with a `.git` FILE (linked worktree) the only extra host mount is that
+    file, read-only: container code cannot repoint, rewrite, remove or replace it."""
+    original = "gitdir: /nonexistent/host/repo/.git/worktrees/t1\n"
+    (wd / ".git").write_text(original)
+    os.chmod(wd / ".git", 0o666)                 # file mode would allow the write; the mount must not
+    res = py(runner, wd, """
+        import os
+        binds = sorted(set(l.split()[4] for l in open('/proc/self/mountinfo')
+                           if l.split()[4].startswith('/work')))
+        print(binds)
+        git = [l.split() for l in open('/proc/self/mountinfo') if l.split()[4] == '/work/.git'][-1]
+        print('ro' in git[5].split(','))
+        out = []
+        for fn in (lambda: open('/work/.git', 'w').write('gitdir: /work/evil\\n'),
+                   lambda: open('/work/.git', 'a').write('x'),
+                   lambda: os.remove('/work/.git'),
+                   lambda: os.rename('/work/.git', '/work/.git.bak'),
+                   lambda: (open('/work/other', 'w').close(),
+                            os.rename('/work/other', '/work/.git')),
+                   lambda: os.chmod('/work/.git', 0o777)):
+            try:
+                fn(); out.append('ALLOWED')
+            except OSError:
+                out.append('refused')
+        print(out)
+        print(open('/work/.git').read() == %r)
+        open('/work/still_rw.txt', 'w').write('ok')
+    """ % original)
+    assert res.ok, res.stderr
+    lines = res.stdout.strip().splitlines()
+    assert lines[0] == "['/work', '/work/.git']"
+    assert lines[1] == "True"
+    assert lines[2] == str(["refused"] * 6)
+    assert lines[3] == "True"
+    assert (wd / ".git").read_text() == original and not (wd / ".git.bak").exists()
+    assert (wd / "still_rw.txt").read_text() == "ok"
+
+
+def test_git_directory_is_read_only_inside_the_container(runner, wd):
+    (wd / ".git").mkdir()
+    os.chmod(wd / ".git", 0o777)
+    (wd / ".git" / "config").write_text("[core]\n")
+    os.chmod(wd / ".git" / "config", 0o666)
+    res = py(runner, wd, """
+        import os
+        out = []
+        for fn in (lambda: open('/work/.git/config', 'a').write('[x]'),
+                   lambda: open('/work/.git/hooks_new', 'w').write('x'),
+                   lambda: os.mkdir('/work/.git/hooks')):
+            try:
+                fn(); out.append('ALLOWED')
+            except OSError:
+                out.append('refused')
+        print(out)
+    """)
+    assert res.ok, res.stderr
+    assert res.stdout.strip() == str(["refused"] * 3)
+    assert (wd / ".git" / "config").read_text() == "[core]\n"
+    assert sorted(os.listdir(wd / ".git")) == ["config"]
 
 
 # 2 ------------------------------------------------------------------ host paths invisible
@@ -178,10 +280,7 @@ def test_subprocess_is_confined_like_its_parent(runner, wd, tmp_path):
         import os, socket
         print(os.getuid() != 0)
         print(os.path.lexists({str(secret)!r}))
-        try:
-            open("/etc/child_wrote", "w"); print("wrote")
-        except OSError:
-            print("ro")
+        print("ro" if os.statvfs("/").f_flag & os.ST_RDONLY else "ROOTFS-WRITABLE")
         try:
             socket.create_connection(("1.1.1.1", 53), timeout=3); print("net")
         except OSError:
@@ -197,6 +296,7 @@ def test_subprocess_is_confined_like_its_parent(runner, wd, tmp_path):
     """)
     assert res.ok, res.stderr
     lines = res.stdout.split()
+    # "ro" is the child's own statvfs("/") reading (F5): it fails when --read-only is dropped
     assert lines[:4] == ["True", "False", "ro", "nonet"]
     assert lines[4] != "0" and lines[5] == "0"
 
@@ -274,21 +374,26 @@ def test_memory_limit_is_enforced(runner, wd):
     assert res.returncode in (137, 1)            # OOM-killed, or MemoryError inside Python
 
 
-def test_pids_limit_is_enforced(runner, wd):
-    res = py(runner, wd, """
-        import subprocess, sys
+def test_pids_limit_is_enforced(base, wd):
+    # REVIEW-wp04 F8: tiny `sleep` children and a roomy memory limit, so the 32-pid limit is what
+    # stops the loop (200 Python children under 96 MiB would be OOM-killed first).
+    roomy = DockerRunner(base.engine_path, engine_kind=base.engine_kind, image=base.image,
+                         user=base.user, pids_limit=32, memory="512m", cpus="1.0",
+                         userns_keep_id=base.userns_keep_id)
+    res = py(roomy, wd, """
+        import subprocess
         kids, refused = [], False
         try:
             for _ in range(200):                 # limit is 32
-                kids.append(subprocess.Popen([sys.executable, '-I', '-c',
-                                              'import time; time.sleep(30)']))
+                kids.append(subprocess.Popen(['sleep', '30']))
         except OSError:
             refused = True
-        print(refused, len(kids) < 40)
+        print(refused, len(kids) < 40, len(kids) >= 16)
         for k in kids:
             k.kill()
     """, timeout=120)
-    assert res.stdout.split()[:2] == ["True", "True"], res.stderr
+    assert res.returncode == 0, (res.returncode, res.stderr)   # not OOM-killed (137)
+    assert res.stdout.split()[:3] == ["True", "True", "True"], res.stderr
 
 
 def test_cgroup_limits_are_visible(runner, wd):
@@ -315,7 +420,16 @@ def test_timeout_kills_the_container(runner, wd):
     t0 = time.monotonic()
     res = py(runner, wd, "import time; time.sleep(300)", timeout=3, task_id="wp04-timeout")
     assert res.timed_out and not res.ok and time.monotonic() - t0 < 60
-    assert containers(runner, "jarvis.task=wp04-timeout") == []
+    assert gone(runner, "jarvis.task=wp04-timeout")
+
+
+def test_timeout_shorter_than_container_start_leaves_no_container(runner, wd):
+    """REVIEW-wp04 F6: the timeout fires while the engine is still creating the container, so
+    kill-by-name can miss it; the by-name cleanup must still leave nothing behind."""
+    for i in range(3):
+        res = py(runner, wd, "import time; time.sleep(300)", timeout=0.05, task_id="wp04-faststop")
+        assert res.timed_out and not res.ok
+    assert gone(runner, "jarvis.task=wp04-faststop", wait_s=20.0)
 
 
 # 8 ------------------------------------------------------------------ children die on stop
@@ -346,7 +460,7 @@ def test_children_die_when_the_task_is_stopped(runner, wd):
     th.join(60)
     assert not th.is_alive()
     assert box["res"].ok is False
-    assert containers(runner, f"jarvis.task={task}") == []
+    assert gone(runner, f"jarvis.task={task}")
     time.sleep(1.0)
     size = (wd / "child_alive").stat().st_size
     time.sleep(1.5)
@@ -403,3 +517,133 @@ def test_no_container_is_left_after_a_controller_crash(runner, wd):
         if proc.poll() is None:
             proc.kill()
         runner.reap_orphans()
+
+# ------------------------------------------------------------------ env allowlist (real engine)
+def test_daemon_secrets_never_reach_the_container(runner, wd, monkeypatch):
+    monkeypatch.setenv("JARVIS_WP04_DAEMON_SECRET", "daemon-secret-value")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-daemon-key")
+    res = py(runner, wd, """
+        import json, os
+        print(json.dumps(dict(os.environ)))
+    """, env={"LANG": "C.UTF-8", "TZ": "UTC", "JARVIS_WP04_STEP_SECRET": "step-secret-value",
+              "HOME": "/work", "PYTHONPATH": "/work/evil", "LD_PRELOAD": "/work/x.so"})
+    assert res.ok, res.stderr
+    import json
+    seen = json.loads(res.stdout)
+    assert seen.get("LANG") == "C.UTF-8" and seen.get("TZ") == "UTC"     # allowlisted: passed
+    assert seen.get("HOME") == "/tmp" and seen.get("TMPDIR") == "/tmp"   # fixed by the runner
+    for key in ("JARVIS_WP04_DAEMON_SECRET", "ANTHROPIC_API_KEY", "JARVIS_WP04_STEP_SECRET",
+                "PYTHONPATH", "LD_PRELOAD"):
+        assert key not in seen, key
+    blob = res.stdout + res.stderr
+    assert "daemon-secret-value" not in blob and "sk-daemon-key" not in blob
+    assert "step-secret-value" not in blob
+    assert not [k for k in seen if k.startswith("JARVIS_")]
+
+
+# ------------------------------------------------------------------ run_cmd end to end
+@pytest.fixture
+def routed_ws(base, tmp_path, monkeypatch):
+    """A registered task workspace that is a SUBDIRECTORY of the tools' workspace root (F2),
+    with the production get_runner() runner behind the run_cmd hook."""
+    from jarvis_platform.sandbox import routing
+    from jarvis_platform.tools import _common
+    root = tmp_path / "root"
+    ws = root / "night" / "wp04-e2e"
+    ws.mkdir(parents=True)
+    os.chmod(ws, 0o777)
+    _common.configure_workspace_root(str(root))
+    monkeypatch.setattr(routing, "get_runner", lambda: base)
+    routing.register_task_workspace("wp04-e2e", str(ws))
+    try:
+        yield ws
+    finally:
+        routing.unregister_task_workspace("wp04-e2e")
+        _common.configure_workspace_root(None)
+
+
+IN_CONTAINER_SRC = (
+    "import os, socket\n"
+    "print(os.getcwd())\n"
+    "print(sorted(os.listdir('/sys/class/net')))\n"
+    "print(bool(os.statvfs('/').f_flag & os.ST_RDONLY))\n"
+    "print(os.environ.get('HOME'), 'PATH_FROM_HOST' in os.environ)\n")
+
+
+def test_code_run_end_to_end_runs_in_the_container(routed_ws):
+    from jarvis_platform.sandbox import routing
+    from jarvis_platform.tools import code
+    with routing.active_task("wp04-e2e"):
+        res = code.run({"source": IN_CONTAINER_SRC, "timeout": 60})
+    assert routing.was_sandboxed(res) and res["ok"] is True, res
+    assert res["containment"] == SANDBOX_LABEL and res["sandbox_task"] == "wp04-e2e"
+    lines = res["stdout"].strip().splitlines()
+    assert lines[0].startswith("/work/.jarvis_runs/jarvis_code_")   # run dir inside the worktree
+    assert lines[1] == "['lo']" and lines[2] == "True" and lines[3] == "/tmp False"
+    assert not (routed_ws.parent.parent / ".jarvis_runs").exists()
+
+
+def test_approved_pytest_step_end_to_end_runs_in_the_container(routed_ws):
+    from jarvis_platform.sandbox import routing
+    from jarvis_platform.tools import terminal
+    proj = routed_ws / "proj"
+    proj.mkdir()
+    os.chmod(proj, 0o777)
+    (proj / "test_in_box.py").write_text(
+        "import os\n"
+        "def test_runs_inside_the_sandbox():\n"
+        "    assert sorted(os.listdir('/sys/class/net')) == ['lo']\n"
+        "    assert os.getcwd() == '/work/proj'\n")
+    tool = [t for t in terminal.TOOLS if t["action"] == "terminal_admin"][0]["run"]
+    res = tool({"argv": ["python", "-m", "pytest", "-q"], "workspace": "night/wp04-e2e/proj",
+                "timeout": 120})
+    assert routing.was_sandboxed(res), res
+    assert res["ok"] is True and "1 passed" in res["stdout"], res
+
+
+def test_run_cmd_require_sandbox_end_to_end(routed_ws, tmp_path):
+    from jarvis_platform.sandbox import routing
+    from jarvis_platform.tools import _common
+    ok = _common.run_cmd(["never-on-host"], cwd=str(routed_ws), timeout=60, isolate=True,
+                         sandbox_argv=["python", "-I", "-c", "print('boxed')"], require_sandbox=True)
+    assert routing.was_sandboxed(ok) and ok["stdout"].strip() == "boxed"
+    outside = tmp_path / "root" / "not-a-task"
+    outside.mkdir()
+    no = _common.run_cmd(["never-on-host"], cwd=str(outside), timeout=60, isolate=True,
+                         sandbox_argv=["python", "-I", "-c", "print('boxed')"], require_sandbox=True)
+    assert no["ok"] is False and no["sandboxed"] is False and "nothing was run" in no["stderr"]
+
+
+# ------------------------------------------------------------------ image pin / engine mode
+def test_sandbox_base_image_is_digest_pinned():
+    """REVIEW-wp04 F12. On a host with a real engine (this test is requires_docker) an unpinned
+    base image is a FAILURE: pin `FROM python:3.12-slim@sha256:<digest>` in
+    deploy/sandbox/Dockerfile and remove the PIN-PENDING block before relying on the image."""
+    import re
+    if sandbox.get_runner() is None:
+        pytest.skip(SKIP_REASON)
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                        "deploy", "sandbox", "Dockerfile")
+    if not os.path.isfile(path):
+        pytest.skip("deploy/sandbox/Dockerfile is not part of this checkout (deployed app tree)")
+    text = open(path, encoding="utf-8").read()
+    froms = [ln.split()[1] for ln in text.splitlines() if ln.strip().upper().startswith("FROM ")]
+    assert len(froms) == 1
+    assert re.search(r"@sha256:[a-f0-9]{64}$", froms[0]), \
+        f"base image {froms[0]!r} is not digest-pinned (PIN-PENDING in deploy/sandbox/Dockerfile)"
+    assert "PIN-PENDING" not in text
+
+
+def test_engine_mode_report_matches_the_engine(base):
+    """REVIEW-wp04 F4: the report agrees with the engine's own answer. Rootless is the documented
+    default; a rootful or unverifiable engine must come back ADVISORY with the label. This test
+    does not fail on a rootful engine (that is a host decision); it proves the report is honest."""
+    sec = base.engine_security()
+    rep = sandbox.engine_enforcement_report()
+    assert sec["rootless"] in (True, False), f"engine did not say whether it is rootless: {sec}"
+    if sec["rootless"] is False or rep["docker_group"] is True:
+        assert rep["status"] == "ADVISORY" and rep["advisory"] is True
+        assert rep["label"] == "rootful engine: docker group is root-equivalent"
+        assert "kill_switch_os_enforced" in rep["downgrades"]
+    else:
+        assert rep["status"] == "ROOTLESS" and rep["advisory"] is False

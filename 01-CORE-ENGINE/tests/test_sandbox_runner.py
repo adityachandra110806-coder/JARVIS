@@ -47,9 +47,10 @@ class FakeProc:
 class FakeLauncher:
     """Stands in for subprocess.Popen on the ENGINE CLI only. Records every argv."""
 
-    def __init__(self, run_proc=None, ps_out=b"", image_rc=0, fail=False):
+    def __init__(self, run_proc=None, ps_out=b"", image_rc=0, fail=False, info_out=b"", info_rc=0):
         self.calls, self.run_proc, self.ps_out = [], run_proc or FakeProc(), ps_out
         self.image_rc, self.fail = image_rc, fail
+        self.info_out, self.info_rc = info_out, info_rc
 
     def __call__(self, argv):
         self.calls.append(list(argv))
@@ -67,6 +68,8 @@ class FakeLauncher:
             return FakeProc(out=self.ps_out)
         if verb == "image":
             return FakeProc(rc=self.image_rc)
+        if verb == "info":
+            return FakeProc(rc=self.info_rc, out=self.info_out)
         raise AssertionError(f"unexpected engine call: {argv}")
 
     def verbs(self):
@@ -75,6 +78,7 @@ class FakeLauncher:
 
 def make(launcher=None, **kw):
     kw.setdefault("user", "1000:1000")
+    kw.setdefault("sleeper", lambda s: None)             # cleanup waits are not slept in tests
     return DockerRunner(ENGINE, launcher=launcher or FakeLauncher(), **kw)
 
 
@@ -88,6 +92,21 @@ def wd(tmp_path):
     d = tmp_path / "ws"
     d.mkdir()
     return str(d)
+
+
+def link_dir(target, link):
+    """A directory symlink, or on Windows without the symlink privilege a junction. Skips the
+    test when neither can be made."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return
+    except (OSError, NotImplementedError):
+        pass
+    try:
+        import _winapi
+        _winapi.CreateJunction(target, link)
+    except (ImportError, AttributeError, OSError):
+        pytest.skip("cannot create a symlink or junction on this host")
 
 
 @pytest.fixture(autouse=True)
@@ -131,6 +150,9 @@ def test_run_argv_has_every_hardening_flag(wd):
     assert opt(a, "--cpus") == ["0.5"]
     assert opt(a, "--workdir") == ["/work"]
     assert opt(a, "--label") == ["jarvis.sandbox=1", "jarvis.task=task-1"]
+    # F7: the engine-side log is bounded (a print loop must not fill the host disk)
+    assert opt(a, "--log-driver") == ["json-file"]
+    assert opt(a, "--log-opt") == ["max-size=1m", "max-file=1"]
     name = opt(a, "--name")
     assert len(name) == 1 and name[0].startswith("jarvis-sbx-task-1-")
     # the image, then the command, are the tail: nothing of the command is parsed as a flag
@@ -420,12 +442,18 @@ def test_reap_orphans_removes_every_sandbox_container():
     assert rm == [ENGINE, "rm", "-f", ID1]
 
 
-def test_startup_reap_without_engine_is_a_no_op(monkeypatch):
+@pytest.fixture
+def quiet_engine_report(monkeypatch):
+    monkeypatch.setattr(sandbox, "engine_enforcement_report",
+                        lambda env=None, in_docker_group=None: {"advisory": False, "verdict": ""})
+
+
+def test_startup_reap_without_engine_is_a_no_op(monkeypatch, quiet_engine_report):
     monkeypatch.setattr(sandbox, "get_runner", lambda: None)
     assert sandbox.startup_reap() == 0
 
 
-def test_startup_reap_never_raises(monkeypatch):
+def test_startup_reap_never_raises(monkeypatch, quiet_engine_report):
     class Boom:
         def reap_orphans(self):
             raise RuntimeError("engine gone")
@@ -478,7 +506,7 @@ def test_get_runner_is_none_on_bad_configuration(monkeypatch):
 
 
 def test_get_runner_returns_a_real_docker_runner_when_usable(monkeypatch):
-    launcher = FakeLauncher(image_rc=0)
+    launcher = FakeLauncher(image_rc=0, info_out=b"false\n")
     monkeypatch.setattr(sbx_docker, "detect_engine", lambda env=None, which=None: ("podman", ENGINE))
     monkeypatch.setattr(sbx_docker, "_default_launcher", launcher)
     monkeypatch.setenv("JARVIS_SANDBOX_IMAGE", "registry.local/jarvis/sbx:1")
@@ -486,7 +514,9 @@ def test_get_runner_returns_a_real_docker_runner_when_usable(monkeypatch):
     r = sandbox.get_runner()
     assert type(r) is DockerRunner and r.engine_kind == "podman"
     assert (r.image, r.pids_limit, r.allow_network) == ("registry.local/jarvis/sbx:1", 32, False)
-    assert launcher.calls == [[ENGINE, "image", "inspect", "registry.local/jarvis/sbx:1"]]
+    assert launcher.calls == [[ENGINE, "info", "--format", "{{.Host.Security.Rootless}}"],
+                              [ENGINE, "image", "inspect", "registry.local/jarvis/sbx:1"]]
+    assert r.userns_keep_id is False                     # podman did not report rootless
     assert sandbox.get_runner() is r                     # cached
 
 
@@ -519,9 +549,34 @@ def test_route_is_none_without_task_workspace_or_runner(monkeypatch, task_ws):
     routing.register_task_workspace("t1", task_ws)
     assert routing.route(None, **kw) is None                         # caller gave no container form
     assert routing.route(["python", "x.py"], cwd=None, timeout=5) is None
-    monkeypatch.setattr(routing, "get_runner", lambda: None)
-    assert routing.route(["python", "x.py"], **kw) is None          # no engine: legacy path
     assert launcher.calls == []
+
+
+def test_registered_workspace_without_engine_is_refused_not_run_on_the_host(monkeypatch, task_ws):
+    """REVIEW-wp04 F1: no engine + registered task workspace = refusal ("absence is not
+    consent"), never the best-effort host path."""
+    monkeypatch.setattr(routing, "get_runner", lambda: None)
+    routing.register_task_workspace("t1", task_ws)
+    res = routing.route(["python", "x.py"], cwd=task_ws, timeout=5)
+    assert res is not None and res["ok"] is False and "nothing was run" in res["stderr"]
+    assert "no usable sandbox engine" in res["stderr"]
+    assert res["sandboxed"] is False and res["sandbox_refused"] is True
+    assert routing.was_sandboxed(res) is False
+    # through the real tools: the host interpreter is never started
+    ran = []
+    monkeypatch.setattr(_common.subprocess, "run", lambda *a, **k: ran.append(a))
+    from jarvis_platform.tools import containment as cm
+    monkeypatch.setattr(cm, "run", lambda *a, **k: ran.append(a))
+    marker = os.path.join(task_ws, "host_ran.txt")
+    res = code.run({"source": f"open({marker!r}, 'w').write('x')"})
+    assert res["ok"] is False and "nothing was run" in res["stderr"]
+    assert res["sandboxed"] is False and res["containment"] == SANDBOX_LABEL
+    assert ran == [] and not os.path.exists(marker)
+    proj = os.path.join(task_ws, "proj")
+    os.makedirs(proj)
+    tool = [t for t in terminal.TOOLS if t["action"] == "terminal_admin"][0]["run"]
+    res = tool({"argv": ["python", "-m", "pytest", "-q"], "workspace": "proj"})
+    assert res["ok"] is False and "nothing was run" in res["stderr"] and ran == []
 
 
 def test_code_run_in_task_workspace_goes_through_the_sandbox(monkeypatch, task_ws):
@@ -574,6 +629,8 @@ def test_sandbox_call_never_falls_back_when_refused(monkeypatch, task_ws, tmp_pa
     res = routing.route(["python", outside], cwd=task_ws, timeout=5)
     assert res["ok"] is False and "nothing was run" in res["stderr"]
     assert res["containment"] == SANDBOX_LABEL and launcher.calls == []
+    assert res["sandboxed"] is False and res["sandbox_refused"] is True   # no container ran
+    assert routing.was_sandboxed(res) is False
     res = routing.route(["python", "--rootdir=" + outside], cwd=task_ws, timeout=5)
     assert res["ok"] is False and launcher.calls == []
 
@@ -613,10 +670,9 @@ def test_trusted_wiring_overrides_do_not_reach_the_sandbox(monkeypatch, task_ws)
     assert launcher.calls == [] and "containment" not in res
 
 
-def test_without_engine_code_run_keeps_the_best_effort_label(monkeypatch, task_ws):
+def test_without_registered_workspace_code_run_keeps_the_best_effort_label(monkeypatch, task_ws):
     monkeypatch.setattr(routing, "get_runner", lambda: None)
-    routing.register_task_workspace("t1", task_ws)
-    res = code.run({"source": "print('legacy')"})
+    res = code.run({"source": "print('legacy')"})        # no task workspace registered: old path
     assert res["containment"] == "best-effort, NOT a security sandbox"
     assert "sandboxed" not in res
     assert res["ok"] is True and "legacy" in res["stdout"]
@@ -635,5 +691,318 @@ def test_task_workspace_registry(tmp_path):
     assert routing.task_for_path(str(b / "x"))[0] == "outer"
     with pytest.raises(ValueError):
         routing.register_task_workspace("t", str(tmp_path / "missing"))
+    for bad in ("", "a b", "--rm", "x;y", "a/b", "_none", "a" * 65, None):   # F10: same rule as
+        with pytest.raises(ValueError):                                      # the runner's
+            routing.register_task_workspace(bad, str(a))
+
+# ================================================================ REVIEW-wp04 fixes (Decision 45)
+# ---------------------------------------------------------------- F1: require_sandbox / was_sandboxed
+def test_require_sandbox_refuses_whatever_would_not_run_in_a_container(monkeypatch, task_ws, tmp_path):
+    launcher = FakeLauncher(FakeProc(rc=0, out=b"ok\n"))
+    use_runner(monkeypatch, launcher)
+    ran = []
+    from jarvis_platform.tools import containment as cm
+    monkeypatch.setattr(cm, "run", lambda *a, **k: ran.append(a))
+    kw = dict(timeout=5, isolate=True, sandbox_argv=["python", "-c", "pass"], require_sandbox=True)
+    # workspace not registered: without require this is the host path; with it, a refusal
+    res = _common.run_cmd(["host-prog"], cwd=task_ws, **kw)
+    assert res["ok"] is False and "nothing was run" in res["stderr"] and res["sandboxed"] is False
+    assert routing.was_sandboxed(res) is False
+    routing.register_task_workspace("t1", task_ws)
+    # no container form
+    res = _common.run_cmd(["host-prog"], cwd=task_ws, timeout=5, isolate=True, require_sandbox=True)
+    assert res["ok"] is False and "nothing was run" in res["stderr"]
+    # overrides that bypass the hook are refused outright
+    with pytest.raises(_common.ToolError, match="sandbox required"):
+        _common.run_cmd(["x"], cwd=task_ws, runner=lambda *a, **k: ran.append(a), **kw)
+    with pytest.raises(_common.ToolError, match="sandbox required"):
+        _common.run_cmd(["x"], cwd=task_ws, containment=False, **kw)
+    with pytest.raises(_common.ToolError, match="sandbox required"):
+        _common.run_cmd(["x"], cwd=task_ws, timeout=5, sandbox_argv=["python"], require_sandbox=True)
+    with pytest.raises(_common.ToolError, match="sandbox required"):     # truthy, not only True
+        _common.run_cmd(["x"], cwd=task_ws, timeout=5, sandbox_argv=["python"], require_sandbox=1)
+    assert ran == [] and launcher.calls == []
+    # the real thing: routed, and the result says so
+    res = _common.run_cmd(["host-prog"], cwd=task_ws, **kw)
+    assert res["ok"] is True and res["sandboxed"] is True and routing.was_sandboxed(res) is True
+    assert launcher.verbs() == ["run"] and ran == []
+
+
+def test_was_sandboxed_is_false_for_host_and_malformed_results():
+    for bad in (None, {}, {"sandboxed": True}, {"sandboxed": 1, "containment": SANDBOX_LABEL},
+                {"sandboxed": True, "containment": "best-effort, NOT a security sandbox"},
+                {"sandboxed": True, "containment": SANDBOX_LABEL, "sandbox_refused": True}):
+        assert routing.was_sandboxed(bad) is False
+    assert routing.was_sandboxed({"sandboxed": True, "containment": SANDBOX_LABEL, "ok": False})
+
+
+def test_runner_that_does_not_attest_is_not_reported_as_sandboxed(monkeypatch, task_ws):
+    class Unattested:
+        def run(self, argv, **kw):
+            return SandboxResult(ok=True, returncode=0, stdout="x", stderr="", timed_out=False,
+                                 sandboxed=False, label="something else")
+    monkeypatch.setattr(routing, "get_runner", lambda: Unattested())
+    routing.register_task_workspace("t1", task_ws)
+    res = routing.route(["python", "x.py"], cwd=task_ws, timeout=5)
+    assert res["ok"] is False and res["sandboxed"] is False and "discarded" in res["stderr"]
+
+
+# ---------------------------------------------------------------- F9: engine error is not "tests failed"
+def test_engine_exit_125_is_flagged_and_the_runner_is_reprobed(monkeypatch, task_ws):
+    use_runner(monkeypatch, FakeLauncher(FakeProc(rc=125, err=b"Cannot connect to the daemon")))
+    resets = []
+    monkeypatch.setattr(routing, "reset_runner_cache", lambda: resets.append(1))
+    routing.register_task_workspace("t1", task_ws)
+    res = routing.route(["python", "-m", "pytest"], cwd=task_ws, timeout=5)
+    assert res["ok"] is False and res["engine_error"] is True and res["returncode"] == 125
+    assert res["stderr"].startswith("sandbox engine error") and resets == [1]
+    use_runner(monkeypatch, FakeLauncher(FakeProc(rc=1, err=b"1 failed")))
+    res = routing.route(["python", "-m", "pytest"], cwd=task_ws, timeout=5)
+    assert "engine_error" not in res and res["returncode"] == 1 and resets == [1]
+
+
+# ---------------------------------------------------------------- F2: run dirs inside the task worktree
+@pytest.fixture
+def nested_ws(tmp_path):
+    """The WP-03 shape the review names: the task worktree is a SUBDIRECTORY of the tools' root."""
+    root = tmp_path / "root"
+    ws = root / "night" / "t1"
+    ws.mkdir(parents=True)
+    _common.configure_workspace_root(str(root))
+    routing.register_task_workspace("t1", str(ws))
+    return str(root), str(ws)
+
+
+def test_code_run_dir_is_inside_the_task_worktree_when_it_is_a_subdirectory(monkeypatch, nested_ws):
+    root, ws = nested_ws
+    launcher = FakeLauncher(FakeProc(rc=0, out=b"42\n"))
+    use_runner(monkeypatch, launcher)
+    seen = []
+    real_run_dir = _common.run_dir
+    monkeypatch.setattr(code, "run_dir", lambda *a, **k: seen.append(real_run_dir(*a, **k)) or seen[-1])
+    with routing.active_task("t1"):
+        res = code.run({"source": "print(42)"})
+    assert routing.was_sandboxed(res) and res["sandbox_task"] == "t1" and res["ok"] is True
+    assert os.path.normcase(os.path.dirname(os.path.dirname(seen[0]))) \
+        == os.path.normcase(os.path.realpath(ws))
+    assert not os.path.exists(os.path.join(root, ".jarvis_runs"))     # nothing outside the worktree
+    (a,) = launcher.calls
+    tail = a[a.index("jarvis-sandbox:py312") + 1:]
+    assert tail[2].startswith("/work/.jarvis_runs/jarvis_code_") and tail[2].endswith("/main.py")
     with pytest.raises(ValueError):
-        routing.register_task_workspace("", str(a))
+        with routing.active_task("unknown-task"):
+            pass
+
+
+def test_pytest_step_without_a_config_is_routed_not_refused(monkeypatch, nested_ws):
+    """Before F2 the generated pytest.ini lay in <root>/.jarvis_runs, outside the mount."""
+    root, ws = nested_ws
+    launcher = FakeLauncher(FakeProc(rc=0, out=b"1 passed\n"))
+    use_runner(monkeypatch, launcher)
+    os.makedirs(os.path.join(ws, "proj"))
+    tool = [t for t in terminal.TOOLS if t["action"] == "terminal_admin"][0]["run"]
+    res = tool({"argv": ["python", "-m", "pytest", "-q"], "workspace": "night/t1/proj"})
+    assert routing.was_sandboxed(res) and res["ok"] is True, res
+    (a,) = launcher.calls
+    tail = a[a.index("jarvis-sandbox:py312") + 1:]
+    cfg = tail[tail.index("-c") + 1]
+    assert cfg.startswith("/work/.jarvis_runs/jarvis_pytest_") and cfg.endswith("/pytest.ini")
+    assert tail[tail.index("--rootdir") + 1] == "/work/proj" and opt(a, "--workdir") == ["/work/proj"]
+
+
+def test_run_dir_link_out_of_the_task_worktree_is_refused(monkeypatch, nested_ws):
+    root, ws = nested_ws
+    other = os.path.join(root, "elsewhere")
+    os.makedirs(other)
+    link_dir(other, os.path.join(ws, ".jarvis_runs"))
+    with pytest.raises(_common.ToolError, match="outside the task workspace"):
+        _common.run_dir("jarvis_code_", near=ws)
+    assert os.listdir(other) == []
+
+
+# ---------------------------------------------------------------- F3: .git is read-only in the container
+@pytest.mark.parametrize("kind", ["file", "dir"])
+def test_git_metadata_is_mounted_read_only(wd, kind):
+    git = os.path.join(wd, ".git")
+    if kind == "file":                                   # a linked worktree: `.git` is a FILE
+        with open(git, "w") as f:
+            f.write("gitdir: /host/repo/.git/worktrees/t1\n")
+    else:
+        os.makedirs(git)
+    a = make().build_run_argv(["python", "x.py"], workdir=wd, task_id="t1")
+    mounts = opt(a, "--mount")
+    real = os.path.realpath(wd)
+    assert len(mounts) == 2                              # the worktree (rw) + its .git (ro), no more
+    assert mounts[0] == f"type=bind,source={real},target=/work" or \
+        os.path.normcase(mounts[0]) == os.path.normcase(f"type=bind,source={real},target=/work")
+    assert mounts[1].endswith(",target=/work/.git,readonly")
+    src = mounts[1][len("type=bind,source="):-len(",target=/work/.git,readonly")]
+    assert os.path.normcase(src) == os.path.normcase(os.path.join(real, ".git"))
+    assert "readonly" not in mounts[0]
+    assert not any(x in a for x in ("-v", "--volume", "--volumes-from"))
+
+
+def test_git_symlink_in_workdir_is_refused(wd, tmp_path):
+    target = tmp_path / "elsewhere.git"
+    target.mkdir()
+    link_dir(str(target), os.path.join(wd, ".git"))
+    launcher = FakeLauncher()
+    with pytest.raises(SandboxRefused, match=r"\.git"):
+        make(launcher).run(["a"], workdir=wd, timeout_s=5)
+    assert launcher.calls == []
+
+
+# ---------------------------------------------------------------- F4: rootful engine = ADVISORY
+DOCKER_ROOTFUL = b'["name=apparmor","name=seccomp,profile=builtin","name=cgroupns"]\n'
+DOCKER_ROOTLESS = b'["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]\n'
+
+
+@pytest.mark.parametrize("kind,out,rc,expect", [
+    ("docker", DOCKER_ROOTFUL, 0, False), ("docker", DOCKER_ROOTLESS, 0, True),
+    ("docker", b"", 1, None), ("docker", b"null\n", 0, None), ("docker", b"not json", 0, None),
+    ("docker", b'["name=rootlesskit-lookalike"]', 0, False),
+    ("podman", b"true\n", 0, True), ("podman", b"false\n", 0, False),
+    ("podman", b"", 125, None), ("podman", b"maybe\n", 0, None)])
+def test_engine_security_detects_rootless(kind, out, rc, expect):
+    launcher = FakeLauncher(info_out=out, info_rc=rc)
+    r = make(launcher, engine_kind=kind)
+    assert r.engine_security()["rootless"] is expect
+    assert launcher.verbs() == ["info"]                  # read-only query, no container
+
+
+def _report(monkeypatch, kind, info_out=b"", info_rc=0, group=False):
+    monkeypatch.setattr(sbx_docker, "detect_engine",
+                        lambda env=None, which=None: (kind, ENGINE) if kind else None)
+    launcher = FakeLauncher(info_out=info_out, info_rc=info_rc)
+    monkeypatch.setattr(sbx_docker, "_default_launcher", launcher)
+    return sandbox.engine_enforcement_report({}, in_docker_group=lambda: group), launcher
+
+
+def test_rootful_engine_is_reported_advisory_with_the_label(monkeypatch):
+    assert sandbox.ROOTFUL_ENGINE_LABEL == "rootful engine: docker group is root-equivalent"
+    rep, launcher = _report(monkeypatch, "docker", DOCKER_ROOTFUL)
+    assert rep["status"] == "ADVISORY" and rep["advisory"] is True and rep["rootless"] is False
+    assert rep["label"] == sandbox.ROOTFUL_ENGINE_LABEL and rep["label"] in rep["verdict"]
+    assert rep["verdict"].startswith("ADVISORY")
+    assert rep["downgrades"] == ["kill_switch_os_enforced", "scope_guard_os_enforced"]
+    assert launcher.verbs() == ["info"]                  # works without the sandbox image
+
+
+def test_rootless_engine_and_no_engine_are_not_advisory(monkeypatch):
+    rep, _ = _report(monkeypatch, "docker", DOCKER_ROOTLESS)
+    assert (rep["status"], rep["advisory"], rep["label"], rep["downgrades"]) == ("ROOTLESS", False, "", [])
+    rep, _ = _report(monkeypatch, "podman", b"true\n")
+    assert rep["status"] == "ROOTLESS" and rep["engine"] == "podman"
+    rep, launcher = _report(monkeypatch, None)
+    assert rep["status"] == "NO_ENGINE" and rep["advisory"] is False and launcher.calls == []
+
+
+def test_unverifiable_engine_and_docker_group_fail_closed_to_advisory(monkeypatch):
+    rep, _ = _report(monkeypatch, "docker", b"", info_rc=1)          # engine does not answer
+    assert rep["status"] == "UNVERIFIED" and rep["advisory"] is True
+    assert sandbox.ROOTFUL_ENGINE_LABEL in rep["verdict"]
+    # docker group membership grants the rootful socket whatever the sandbox is configured to use
+    rep, _ = _report(monkeypatch, None, group=True)
+    assert rep["status"] == "ADVISORY" and rep["docker_group"] is True
+    rep, _ = _report(monkeypatch, "podman", b"true\n", group=True)
+    assert rep["status"] == "ADVISORY"
+
+    def boom():
+        raise RuntimeError("x")
+    monkeypatch.setattr(sbx_docker, "detect_engine", lambda env=None, which=None: None)
+    rep = sandbox.engine_enforcement_report({}, in_docker_group=boom)   # never raises
+    assert rep["status"] == "NO_ENGINE" and rep["docker_group"] is None
+
+
+def test_startup_logs_the_rootful_advisory(monkeypatch, caplog):
+    monkeypatch.setattr(sandbox, "get_runner", lambda: None)
+    monkeypatch.setattr(sandbox, "engine_enforcement_report", lambda env=None, in_docker_group=None: {
+        "advisory": True, "verdict": "ADVISORY - " + sandbox.ROOTFUL_ENGINE_LABEL})
+    with caplog.at_level("WARNING", logger="jarvis.sandbox"):
+        assert sandbox.startup_reap() == 0
+    assert sandbox.ROOTFUL_ENGINE_LABEL in caplog.text
+
+
+def test_rootless_podman_gets_keep_id_and_nothing_else_does(monkeypatch, wd):
+    monkeypatch.setattr(sbx_docker, "detect_engine", lambda env=None, which=None: ("podman", ENGINE))
+    monkeypatch.setattr(sbx_docker, "_default_launcher", FakeLauncher(info_out=b"true\n"))
+    r = sandbox._build_runner({})
+    assert r.userns_keep_id is True
+    a = r.build_run_argv(["a"], workdir=wd)
+    assert opt(a, "--userns") == ["keep-id"]
+    assert opt(a, "--log-driver") == ["k8s-file"] and opt(a, "--log-opt") == ["max-size=1mb"]
+    # docker never gets a userns flag, even if wiring asked; only the literal True counts
+    assert make(userns_keep_id=True).userns_keep_id is False
+    assert make(engine_kind="podman", userns_keep_id=1).userns_keep_id is False
+    assert "--userns" not in make().build_run_argv(["a"], workdir=wd)
+
+
+# ---------------------------------------------------------------- F6: timeout during container start
+def test_timeout_while_the_container_is_still_starting_leaves_no_container(wd):
+    proc, cid = FakeProc(hang=True), "c" * 64
+
+    class SlowStart(FakeLauncher):
+        answers = [b"", cid.encode() + b"\n", b"", b"", b""]   # created only after the first look
+
+        def __call__(self, argv):
+            self.calls.append(list(argv))
+            verb = argv[1]
+            if verb == "run":
+                return proc
+            if verb == "kill":
+                return FakeProc(rc=1, err=b"No such container")    # not created yet
+            if verb == "ps":
+                return FakeProc(out=self.answers.pop(0))
+            if verb == "rm":
+                return FakeProc(out=("\n".join(argv[3:]) + "\n").encode())
+            raise AssertionError(argv)
+
+    launcher = SlowStart(proc)
+    slept = []
+    res = make(launcher, sleeper=slept.append).run(["a"], workdir=wd, timeout_s=0.01, task_id="t1")
+    assert res.timed_out is True and res.ok is False and proc.killed is True
+    name = opt(launcher.calls[0], "--name")[0]
+    assert launcher.verbs() == ["run", "kill", "ps", "ps", "rm", "ps", "ps", "ps"]
+    for c in launcher.calls:
+        if c[1] == "ps":
+            assert "-a" in c and opt(c, "--filter") == [f"name={name}"]
+    assert [ENGINE, "rm", "-f", cid] in launcher.calls
+    assert 0 < sum(slept) <= 12
+
+
+def test_clean_timeout_does_no_extra_cleanup_and_unconfirmed_cleanup_is_bounded(wd):
+    launcher = FakeLauncher(FakeProc(hang=True))
+    make(launcher).run(["a"], workdir=wd, timeout_s=0.01)
+    assert launcher.verbs() == ["run", "kill"]           # kill worked: --rm removes the container
+    proc = FakeProc(hang=True)
+
+    class EngineGone(FakeLauncher):
+        def __call__(self, argv):
+            self.calls.append(list(argv))
+            return proc if argv[1] == "run" else FakeProc(rc=1)
+
+    launcher, slept = EngineGone(proc), []
+    res = make(launcher, sleeper=slept.append).run(["a"], workdir=wd, timeout_s=0.01)
+    assert res.timed_out and proc.killed
+    assert launcher.verbs().count("ps") == len(sbx_docker.CLEANUP_DELAYS_S)   # bounded, then gives up
+    assert sum(slept) == pytest.approx(10.0)
+
+
+# ---------------------------------------------------------------- F12: base image pin
+DOCKERFILE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                          "deploy", "sandbox", "Dockerfile")
+
+
+def test_dockerfile_base_image_is_pinned_or_visibly_pin_pending():
+    """Hermetic half: the base image is digest-pinned, or the file still carries the PIN-PENDING
+    marker (so the marker cannot be dropped without pinning). The requires_docker half
+    (tests/test_sandbox_validation_docker.py) FAILS while it is unpinned on a host with an engine."""
+    if not os.path.isfile(DOCKERFILE):
+        pytest.skip("deploy/sandbox/Dockerfile is not part of this checkout (deployed app tree)")
+    text = open(DOCKERFILE, encoding="utf-8").read()
+    froms = [ln.split()[1] for ln in text.splitlines() if ln.strip().upper().startswith("FROM ")]
+    assert len(froms) == 1
+    import re
+    pinned = re.search(r"@sha256:[a-f0-9]{64}$", froms[0]) is not None
+    assert pinned != ("PIN-PENDING" in text), \
+        "pin the base image by digest and remove PIN-PENDING together (never one without the other)"

@@ -21,6 +21,19 @@ succeeds (engine reachable, sandbox image already built; images are never pulled
 run() raises SandboxRefused for a request it will not run (network=True without the constructor
 allow flag, a bad workdir/argv/task id) and SandboxUnavailable when the engine cannot be started.
 In both cases NOTHING was run. Callers must treat them as a refusal, never fall back silently.
+
+WHAT THE SANDBOX DOES NOT COVER (REVIEW-wp04 F4; owner Decision 40 allows Docker Engine or Podman):
+the container confines MODEL-WRITTEN code. It does not confine the DAEMON. If the daemon user can
+reach a ROOTFUL engine (for Docker Engine: membership of the `docker` group), that user is
+root-equivalent on the host: any code execution inside the daemon process could start a container
+that mounts `/` and remove the root-owned HALT file, rewrite root-owned governance files or change
+the env file. H0's "OS-enforced" kill switch and ScopeGuard are then ADVISORY on that host.
+The documented default is therefore a ROOTLESS engine (rootless Podman or rootless Docker).
+`engine_enforcement_report()` detects a rootful (or unverifiable) engine and reports it as
+ADVISORY with the label ROOTFUL_ENGINE_LABEL; preflight / enforcement reporting should call it and
+downgrade the kill-switch and ScopeGuard verdicts accordingly (wiring into core.bootstrap is a
+Phase 4 integration step; this package only provides the function and logs the advisory at
+daemon start).
 """
 from __future__ import annotations
 
@@ -32,6 +45,7 @@ from dataclasses import dataclass
 from typing import Optional, Protocol, runtime_checkable
 
 SANDBOX_LABEL = "sandbox-enforced (tested config)"
+ROOTFUL_ENGINE_LABEL = "rootful engine: docker group is root-equivalent"
 DEFAULT_IMAGE = "jarvis-sandbox:py312"
 _NEGATIVE_TTL_S = 30.0   # how long "no usable engine" is remembered before probing again
 
@@ -89,8 +103,12 @@ def _build_runner(env=None) -> Optional[SandboxRunner]:
             kw["cpus"] = env["JARVIS_SANDBOX_CPUS"]
         if env.get("JARVIS_SANDBOX_PIDS"):
             kw["pids_limit"] = int(env["JARVIS_SANDBOX_PIDS"])
-        runner = DockerRunner(engine_path=path, engine_kind=kind,
-                              image=env.get("JARVIS_SANDBOX_IMAGE") or DEFAULT_IMAGE, **kw)
+        image = env.get("JARVIS_SANDBOX_IMAGE") or DEFAULT_IMAGE
+        runner = DockerRunner(engine_path=path, engine_kind=kind, image=image, **kw)
+        if kind == "podman" and runner.engine_security().get("rootless") is True:
+            # rootless Podman: keep the daemon's uid inside the container so /work is writable
+            runner = DockerRunner(engine_path=path, engine_kind=kind, image=image,
+                                  userns_keep_id=True, **kw)
     except (ValueError, TypeError) as exc:   # bad configuration: no runner (callers stay fail closed)
         _log.warning("sandbox configuration refused, no runner: %s", exc)
         return None
@@ -124,9 +142,91 @@ def reset_runner_cache() -> None:
         _cached, _negative_until = None, 0.0
 
 
+def _in_docker_group() -> Optional[bool]:
+    """True/False: the process is / is not in the host's `docker` group (the group that owns the
+    rootful Docker socket). None: cannot tell on this platform (no grp module, lookup failed)."""
+    try:
+        import grp
+        gid = grp.getgrnam("docker").gr_gid
+    except ImportError:
+        return None
+    except KeyError:
+        return False                         # the host has no docker group
+    except OSError:
+        return None
+    try:
+        return gid in os.getgroups() or gid == os.getegid()
+    except (AttributeError, OSError):
+        return None
+
+
+def engine_enforcement_report(env=None, in_docker_group=None) -> dict:
+    """For preflight / enforcement reporting (REVIEW-wp04 F4): can the daemon user reach a
+    ROOTFUL container engine? If so the daemon is root-equivalent on this host and file-ownership
+    controls (root-owned HALT, ScopeGuard layer 1) must be reported ADVISORY, not ENFORCED.
+
+    Looks at (a) the engine the sandbox is configured to use (JARVIS_SANDBOX_ENGINE; asked with a
+    read-only `info`, whether or not the sandbox image exists) and (b) membership of the `docker`
+    group, which grants the rootful socket whatever the sandbox setting is. Never raises; starts
+    no container. FAIL CLOSED: an engine binary that is present but cannot be verified rootless
+    is reported ADVISORY (status UNVERIFIED).
+
+    Returns {"status": "NO_ENGINE" | "ROOTLESS" | "ADVISORY" | "UNVERIFIED", "advisory": bool,
+             "engine": kind | None, "rootless": True | False | None,
+             "docker_group": True | False | None, "label": ROOTFUL_ENGINE_LABEL or "",
+             "downgrades": names of the bootstrap checks to treat as advisory, "verdict": text}.
+    Limits: it does not find an engine the sandbox is not configured to use other than through
+    the docker group (e.g. a sudoers rule), and it is a report, not a control."""
+    kind, sec = None, {"rootless": None, "detail": "no container engine configured or found"}
+    try:
+        from .docker import DockerRunner, detect_engine
+        found = detect_engine(os.environ if env is None else env)
+        if found is not None:
+            kind = found[0]
+            sec = DockerRunner(engine_path=found[1], engine_kind=kind).engine_security()
+    except Exception as exc:   # noqa: BLE001 - a report must not raise; unknown = not verified
+        sec = {"rootless": None, "detail": f"engine query failed: {type(exc).__name__}"}
+    try:
+        grp_member = (_in_docker_group if in_docker_group is None else in_docker_group)()
+    except Exception:          # noqa: BLE001
+        grp_member = None
+    rootless = sec.get("rootless")
+    if grp_member is True or (kind is not None and rootless is False):
+        status = "ADVISORY"
+    elif kind is None:
+        status = "NO_ENGINE"
+    elif rootless is True:
+        status = "ROOTLESS"
+    else:
+        status = "UNVERIFIED"
+    advisory = status in ("ADVISORY", "UNVERIFIED")
+    if status == "ADVISORY":
+        verdict = (f"ADVISORY - {ROOTFUL_ENGINE_LABEL}: the daemon user can reach a rootful "
+                   "container engine, so root-owned HALT / governance files are not protected "
+                   "from the daemon process. Use a rootless engine (deploy/sandbox/README.md).")
+    elif status == "UNVERIFIED":
+        verdict = (f"ADVISORY - {ROOTFUL_ENGINE_LABEL} (not verified rootless: "
+                   f"{sec.get('detail')}); treated as rootful.")
+    elif status == "ROOTLESS":
+        verdict = "rootless container engine: no root-equivalent engine access found"
+    else:
+        verdict = "no container engine reachable through the sandbox configuration or docker group"
+    return {"status": status, "advisory": advisory, "engine": kind, "rootless": rootless,
+            "docker_group": grp_member, "label": ROOTFUL_ENGINE_LABEL if advisory else "",
+            "downgrades": ["kill_switch_os_enforced", "scope_guard_os_enforced"] if advisory else [],
+            "detail": str(sec.get("detail", "")), "verdict": verdict}
+
+
 def startup_reap() -> int:
     """Controller start: remove sandbox containers left behind by a crashed controller.
-    Returns the number removed (0 when no engine is usable). Never raises."""
+    Returns the number removed (0 when no engine is usable). Never raises.
+    Also logs the rootful-engine advisory (engine_enforcement_report) once per start."""
+    try:
+        rep = engine_enforcement_report()
+        if rep["advisory"]:
+            _log.warning("sandbox engine check: %s", rep["verdict"])
+    except Exception as exc:   # noqa: BLE001 - startup must not die on the advisory check
+        _log.warning("sandbox engine check failed: %s", exc)
     try:
         runner = get_runner()
         reap = getattr(runner, "reap_orphans", None)
@@ -136,6 +236,6 @@ def startup_reap() -> int:
         return 0
 
 
-__all__ = ["SANDBOX_LABEL", "DEFAULT_IMAGE", "SandboxResult", "SandboxRunner", "SandboxError",
+__all__ = ["SANDBOX_LABEL", "ROOTFUL_ENGINE_LABEL", "engine_enforcement_report", "DEFAULT_IMAGE", "SandboxResult", "SandboxRunner", "SandboxError",
            "SandboxRefused", "SandboxUnavailable", "get_runner", "reset_runner_cache",
            "startup_reap"]

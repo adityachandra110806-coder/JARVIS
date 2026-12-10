@@ -134,13 +134,32 @@ def default_limits(cpu: bool = True):
                   max_processes=MAX_PROCS, file_size=FILE_SIZE, open_files=MAX_OPEN_FILES)
 
 
-def run_dir(prefix: str = "jarvis_run_") -> str:
+def run_dir(prefix: str = "jarvis_run_", near: Optional[str] = None) -> str:
     """A fresh private per-run directory INSIDE the configured workspace root
-    (<root>/.jarvis_runs/<prefix>XXXX). Refuses (ToolError) when no workspace is configured."""
+    (<root>/.jarvis_runs/<prefix>XXXX). Refuses (ToolError) when no workspace is configured.
+
+    WP-04 (REVIEW-wp04 F2): when `near` (the step's working directory; default: the root) lies in
+    a registered sandbox task workspace, or a sandbox task is active, the run dir is created under
+    THAT task workspace (<task worktree>/.jarvis_runs/...), so it is inside the container's one
+    mount and the run is really routed. Still always inside the configured root."""
     root = workspace_root()
-    base = contained(root, os.path.join(root, RUNS_DIR), "run dir")
+    home = root
+    from security import path_containment as pc
+    from ..sandbox import routing as _sandbox_routing
+    task_ws = _sandbox_routing.run_dir_base(near if near is not None else root)
+    if task_ws is not None and pc.is_within(pc.resolve(task_ws), root):
+        home = pc.resolve(task_ws)
+    base = contained(root, os.path.join(home, RUNS_DIR), "run dir")
     os.makedirs(base, exist_ok=True)
     d = tempfile.mkdtemp(prefix=prefix, dir=contained(root, base, "run dir"))
+    if home != root:
+        # a .jarvis_runs that is a link out of the task worktree would move the run out of the
+        # sandbox mount (and so onto the host path): refuse
+        try:
+            contained(home, d, "run dir")
+        except ToolError:
+            os.rmdir(d)
+            raise ToolError("task run dir resolves outside the task workspace: refused") from None
     return contained(root, d, "run dir")
 
 
@@ -158,9 +177,14 @@ def contained_python(target: List[str], private: str, extra_write: Optional[List
     writes = [contained(root, private, "run dir")]
     writes += [contained(root, w, "write root") for w in (extra_write or [])]
     # other runs' private dirs (<root>/.jarvis_runs/*) are refused even though they lie inside
-    # the read root (REVIEW-FIX-P4-38f7479 #5); this run's own private dir stays usable
+    # the read root (REVIEW-FIX-P4-38f7479 #5); this run's own private dir stays usable.
+    # WP-04 F2: a run dir may live under a task workspace's own .jarvis_runs; exclude that too.
+    exclude = [os.path.join(root, RUNS_DIR)]
+    parent = os.path.dirname(writes[0])
+    if os.path.basename(parent) == RUNS_DIR and parent not in exclude:
+        exclude.append(parent)
     return python_argv(list(target), [root], writes, net=net, syspath0=syspath0,
-                       read_exclude=[os.path.join(root, RUNS_DIR)])
+                       read_exclude=exclude)
 
 
 _PYTEST_CONFIGS = (("pytest.ini", None), (".pytest.ini", None),
@@ -230,7 +254,8 @@ def scratch_dir(prefix: str = "jarvis_iso_") -> str:
 def run_cmd(argv: List[str], cwd: Optional[str] = None, timeout: float = 30.0,
             runner=None, env: Optional[Dict[str, str]] = None, isolate: bool = False,
             limits=None, containment: bool = True,
-            sandbox_argv: Optional[List[str]] = None) -> Dict[str, Any]:
+            sandbox_argv: Optional[List[str]] = None,
+            require_sandbox: bool = False) -> Dict[str, Any]:
     """subprocess without a shell, with timeout. `runner` is injectable for tests.
 
     isolate=True (model-written code): the child tree runs under OS resource limits
@@ -240,20 +265,33 @@ def run_cmd(argv: List[str], cwd: Optional[str] = None, timeout: float = 30.0,
     "containment": "best-effort, NOT a security sandbox".
     sandbox_argv (WP-04): the same command in container form (program name inside the sandbox
     image, host paths inside the task workspace); used only by the sandbox routing hook below.
+    require_sandbox (WP-04, REVIEW-wp04 F1): anything but the literal False means the caller
+    relies on the container sandbox (e.g. a step pre-authorized because it is sandboxed): the
+    call is REFUSED, nothing run, unless the sandbox actually runs it. A result with
+    result["sandboxed"] is True came from a container; see sandbox.routing.was_sandboxed().
     Output is truncated to OUTPUT_CAP chars per stream."""
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise ToolError("argv must be a non-empty list of strings")
     from . import containment as cm
+    need_sandbox = require_sandbox is not False
+    if need_sandbox and not (isolate and runner is None and containment is True):
+        raise ToolError("sandbox required, but this call cannot be routed to it (not an isolated "
+                        "run, or a test runner / containment override is in force): refused, "
+                        "nothing was run")
     if isolate and runner is None and containment is True:
         # --- WP-04 sandbox routing hook (jarvis_platform/sandbox/routing.py) ---
         # A code/test run inside a registered task workspace goes through the container sandbox
-        # ("sandbox-enforced (tested config)") when get_runner() has an engine; None = not a
-        # sandbox call, so today's best-effort path below runs unchanged.
+        # ("sandbox-enforced (tested config)") or is REFUSED (no engine = refusal, never the
+        # host). None = not a sandbox call (no container form, or cwd outside every registered
+        # task workspace): today's best-effort path below runs unchanged, unless the caller
+        # required the sandbox.
         from ..sandbox import routing as _sandbox_routing
         routed = _sandbox_routing.route(sandbox_argv, cwd=cwd, timeout=timeout, env=env,
-                                        output_cap=OUTPUT_CAP)
+                                        output_cap=OUTPUT_CAP, require=need_sandbox)
         if routed is not None:
             return routed
+        if need_sandbox:
+            raise ToolError("sandbox required, but the call was not routed: refused, nothing was run")
         # --- end WP-04 hook ---
         try:
             return cm.run(argv, cwd=cwd, timeout=timeout, env=env,
