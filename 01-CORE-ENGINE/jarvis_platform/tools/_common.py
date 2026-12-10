@@ -229,7 +229,8 @@ def scratch_dir(prefix: str = "jarvis_iso_") -> str:
 
 def run_cmd(argv: List[str], cwd: Optional[str] = None, timeout: float = 30.0,
             runner=None, env: Optional[Dict[str, str]] = None, isolate: bool = False,
-            limits=None, containment: bool = True) -> Dict[str, Any]:
+            limits=None, containment: bool = True,
+            sandbox_argv: Optional[List[str]] = None) -> Dict[str, Any]:
     """subprocess without a shell, with timeout. `runner` is injectable for tests.
 
     isolate=True (model-written code): the child tree runs under OS resource limits
@@ -237,11 +238,23 @@ def run_cmd(argv: List[str], cwd: Optional[str] = None, timeout: float = 30.0,
     FAIL CLOSED: if the limits cannot be applied this raises ToolError and nothing runs, unless
     trusted wiring code passed containment=False (never taken from a step). The result carries
     "containment": "best-effort, NOT a security sandbox".
+    sandbox_argv (WP-04): the same command in container form (program name inside the sandbox
+    image, host paths inside the task workspace); used only by the sandbox routing hook below.
     Output is truncated to OUTPUT_CAP chars per stream."""
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise ToolError("argv must be a non-empty list of strings")
     from . import containment as cm
     if isolate and runner is None and containment is True:
+        # --- WP-04 sandbox routing hook (jarvis_platform/sandbox/routing.py) ---
+        # A code/test run inside a registered task workspace goes through the container sandbox
+        # ("sandbox-enforced (tested config)") when get_runner() has an engine; None = not a
+        # sandbox call, so today's best-effort path below runs unchanged.
+        from ..sandbox import routing as _sandbox_routing
+        routed = _sandbox_routing.route(sandbox_argv, cwd=cwd, timeout=timeout, env=env,
+                                        output_cap=OUTPUT_CAP)
+        if routed is not None:
+            return routed
+        # --- end WP-04 hook ---
         try:
             return cm.run(argv, cwd=cwd, timeout=timeout, env=env,
                           limits=limits or default_limits(), output_cap=OUTPUT_CAP)

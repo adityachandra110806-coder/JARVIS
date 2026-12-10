@@ -7,3 +7,4 @@
 *.md text eol=lf
 env/*.example text eol=lf
 wsl/*.template text eol=lf
+sandbox/Dockerfile text eol=lf

@@ -148,6 +148,10 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     # halt held only in the runtime's in-memory latch is seen too (not just the halt file / safety DB)
     from jarvis_platform.tools import computer
     computer.configure(kill_switch=rt.kill_switch)
+    # WP-04 sandbox wiring (one block): a starting controller removes sandbox containers left by a
+    # crashed one (reaper). No engine or no sandbox image = nothing to do; never raises.
+    from jarvis_platform.sandbox import startup_reap
+    startup_reap()
     state = DaemonState()
     state.objection_log = objection_status(objections)   # shown in status / the app (decision 6)
     return JarvisDaemon(

@@ -117,11 +117,13 @@ def _make(table):
                             "TMPDIR": private})
                 # --rootdir/-c: pytest never reads a config file above the working directory
                 # (REVIEW-FIX-P4-38f7479 #7)
-                argv = contained_python(["-m", "pytest", "-p", "no:cacheprovider"] +
-                                        pytest_config_args(cwd, private) + argv[3:], private,
-                                        extra_write=[cwd], containment=_containment)
+                target = (["-m", "pytest", "-p", "no:cacheprovider"] +
+                          pytest_config_args(cwd, private) + argv[3:])
+                argv = contained_python(target, private, extra_write=[cwd],
+                                        containment=_containment)
                 return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=env, isolate=True,
-                               containment=_containment)
+                               containment=_containment,
+                               sandbox_argv=["python", "-I"] + target)   # WP-04 container form
             finally:
                 shutil.rmtree(private, ignore_errors=True)
         return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=terminal_env())
