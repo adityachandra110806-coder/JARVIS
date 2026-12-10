@@ -401,7 +401,7 @@ def test_model_never_sees_the_limits(tmp_path):
 # ------------------------------------------------------------------ budgets from configuration
 def test_default_budget_and_env_and_clamp():
     d = default_budget({})
-    assert d == Budget(wall_clock_s=2700.0, max_retries=3, max_steps=25, max_tokens=100_000,
+    assert d == Budget(wall_clock_s=2700.0, max_retries=2, max_steps=50, max_tokens=100_000,
                        max_cost_usd=2.00)
     e = default_budget({"JARVIS_BUDGET_MINUTES": "10", "JARVIS_BUDGET_RETRIES": "0",
                         "JARVIS_BUDGET_STEPS": "7", "JARVIS_BUDGET_TOKENS": "5000",

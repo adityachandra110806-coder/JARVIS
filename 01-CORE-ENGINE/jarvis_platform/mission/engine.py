@@ -280,6 +280,7 @@ class MissionEngine:
             if mid in self._cancel:
                 return self._finish(mid, MissionState.CANCELLED, "cancelled by operator")
             if index is None or index >= len(steps):
+                self._budget_check(mid, "final")   # WP-06: no DONE over an exceeded budget record
                 return self._finish(mid, MissionState.DONE, "all steps completed")
             step = steps[index]
             self._budget_check(mid, "step")   # WP-06: step boundary

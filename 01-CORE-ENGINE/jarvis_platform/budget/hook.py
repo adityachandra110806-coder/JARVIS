@@ -1,9 +1,17 @@
 """Mission Engine <-> BudgetGuard glue (roadmap WP-06).
 
 MissionEngine.run() hands the whole run to MissionBudgetHook.run(); the engine loop calls
-check(mid, "step") before each step and check(mid, "retry") before each re-plan. When a limit is hit
-the mission ends FAILED with reason "BUDGET_EXCEEDED:<limit>", one audit row is written, and the
-task's processes are killed through jarvis_platform.daemon.procs.kill_task when that module exists.
+check(mid, "step") before each step, check(mid, "retry") before each re-plan and check(mid, "final")
+before it may report DONE. When a limit is hit the mission ends FAILED with reason
+"BUDGET_EXCEEDED:<limit>", one audit row is written, and the task's processes are killed through
+jarvis_platform.daemon.procs.kill_task when that module exists.
+
+The budget record is authoritative: a mission whose budget row is BUDGET_EXCEEDED never ends DONE,
+even when the watchdog fired during the last step and that step still succeeded. The final mission
+reason always starts with reason_for(<the row's exceeded_limit>), so a report can take the limit
+from the budget row (guard.read_budget_record) and it will agree with the mission reason. A guard
+that fails inside the loop (e.g. its store breaks) ends the mission FAILED with
+"budget guard error: <type>": no further step runs and the mission is not left RUNNING.
 
 The budget is fixed when the run begins, from context["task"]["budget"] (the operator's task row) or
 the environment defaults, clamped to the configured maxima. Plans, steps and model output are never
@@ -16,8 +24,16 @@ import os
 import threading
 from typing import Any, Callable, Dict, Mapping, Optional
 
-from .guard import (DB_FILE, EXCEEDED, BudgetExceeded, BudgetGuard, budget_for_task, reason_for)
-from .usage import MeteredProvider, PriceTable
+from .guard import DB_FILE, BudgetExceeded, BudgetGuard, budget_for_task, reason_for
+from .usage import CallMeter, MeteredProvider, PriceTable, set_active_meter
+
+
+class BudgetGuardError(RuntimeError):
+    """The guard itself failed at a loop boundary (not a limit). The mission is stopped (fail closed)."""
+
+    def __init__(self, type_name: str) -> None:
+        self.type_name = type_name
+        super().__init__(f"budget guard error: {type_name}")
 
 
 def kill_task_via_procs(task_id: str) -> Optional[int]:
@@ -39,6 +55,7 @@ class MissionBudgetHook:
         self._task_of: Dict[str, str] = {}      # mission id -> task id (this process)
         self._mission_of: Dict[str, str] = {}   # task id -> mission id
         self.last_audit_error = ""
+        self.last_ledger_error = ""
         self.kills: Dict[str, Any] = {}         # task id -> kill_task result (None = no registry)
         guard.add_listener(self._on_exceeded)
 
@@ -59,13 +76,21 @@ class MissionBudgetHook:
         task = context.get("task") if isinstance(context, Mapping) else None
         tid = self.task_id_for(mid, context)
         self.guard.start(tid, budget_for_task(task, self.env))
+        self.guard.bind_mission(tid, mid)
         with self._lock:
             self._task_of[mid], self._mission_of[tid] = tid, mid
         return tid
 
     def check(self, mid: str, kind: str) -> None:
-        """The engine's ONE hook call: before each step ("step") and each re-plan ("retry")."""
-        self.guard.check(self._task_of.get(mid, mid), kind)
+        """The engine's hook call: before each step ("step"), each re-plan ("retry") and before
+        DONE ("final", counts nothing). Raises BudgetExceeded (a limit) or BudgetGuardError (the
+        guard itself failed); either way the engine runs nothing further."""
+        try:
+            self.guard.check(self._task_of.get(mid, mid), kind)
+        except BudgetExceeded:
+            raise
+        except Exception as exc:
+            raise BudgetGuardError(type(exc).__name__) from exc
 
     # ---- BUDGET_EXCEEDED side effects (once per task; from a check or from the watchdog thread)
     def _on_exceeded(self, task_id: str, limit: str) -> None:
@@ -93,18 +118,51 @@ class MissionBudgetHook:
         self.kills[task_id] = errors[0] if errors else (sum(counts) if counts else None)
 
     def _stop(self, engine: Any, mid: str, limit: str) -> Any:
+        """End the mission as FAILED "BUDGET_EXCEEDED:<limit>". The budget record wins over
+        whatever the engine recorded: a generic failure is renamed, and a DONE is turned into
+        FAILED (the limit was hit while the final step ran)."""
         from jarvis_platform.mission.engine import TERMINAL, MissionState
         rec = engine.store.get(mid)
         reason = reason_for(limit)
         if rec.state not in TERMINAL:
-            return engine._finish(mid, MissionState.FAILED, reason)
-        if rec.state is MissionState.FAILED and not rec.reason.startswith(EXCEEDED):
+            return engine._finish(mid, MissionState.FAILED, reason)   # writes the ledger final record
+        if rec.reason.startswith(reason):
+            return rec
+        if rec.state is MissionState.FAILED:
             # the engine already recorded a generic failure (e.g. "planning failed: BudgetExceeded",
             # or a step killed by the watchdog): name the real cause first, keep the old text.
-            engine.store.update(mid, reason=f"{reason} (engine reason: {rec.reason})"[:500])
-            engine._emit(rec.correlation_id, "mission.budget_exceeded",
-                         {"mission_id": mid, "limit": limit})
+            new_reason = f"{reason} (engine reason: {rec.reason})"[:500]
+            engine.store.update(mid, reason=new_reason)
+        elif rec.state is MissionState.DONE:
+            # The limit latched after the engine's last check (while the final record was being
+            # written). The engine's transition table has no DONE -> FAILED; this is the one place
+            # that overrides it, because the budget record is authoritative.
+            new_reason = f"{reason} (hit during the final step; engine reason: {rec.reason})"[:500]
+            engine.store.update(mid, state=MissionState.FAILED, reason=new_reason)
+            engine._emit(rec.correlation_id, "mission.failed",
+                         {"mission_id": mid, "from": rec.state.value, "reason": new_reason})
+        else:   # CANCELLED by the operator: left as it is
+            return rec
+        engine._emit(rec.correlation_id, "mission.budget_exceeded", {"mission_id": mid, "limit": limit})
+        # The engine's "<mid>:final" ledger record carries the old state/reason; add the correction
+        # so the ledger and the mission row tell the same story (review finding 6).
+        try:
+            engine._ledger(f"{mid}:budget", {
+                "mission_id": mid, "state": MissionState.FAILED.value, "reason": new_reason,
+                "limit": limit, "task_id": self._task_of.get(mid, mid),
+                "supersedes": f"{mid}:final", "engine_state": rec.state.value,
+                "engine_reason": rec.reason})
+        except Exception as exc:   # the mission row is already corrected; keep the gap visible
+            self.last_ledger_error = type(exc).__name__
         return engine.store.get(mid)
+
+    def _guard_error(self, engine: Any, mid: str, exc: BudgetGuardError) -> Any:
+        from jarvis_platform.mission.engine import TERMINAL, MissionState
+        rec = engine.store.get(mid)
+        if rec is not None and rec.state not in TERMINAL:
+            return engine._finish(mid, MissionState.FAILED,
+                                  f"budget guard error: {exc.type_name}; mission stopped (fail closed)")
+        return rec
 
     def run(self, engine: Any, mid: str, context: Any, inner: Callable[[str, Any], Any]) -> Any:
         """Run one mission under its budget. `inner` is the engine's own run loop."""
@@ -124,27 +182,47 @@ class MissionBudgetHook:
                 rec = inner(mid, context)
             except BudgetExceeded as exc:
                 return self._stop(engine, mid, exc.limit)
-            limit = self.guard.exceeded(tid)
+            except BudgetGuardError as exc:
+                return self._guard_error(engine, mid, exc)
+            # Stop the task's clock BEFORE reading the record: after finish() the watchdog can no
+            # longer latch this task, so what is read here is the record's final word.
+            self._finish_clock(tid)
+            try:
+                limit = self.guard.exceeded(tid)
+            except Exception as exc:
+                # The run is over and the record cannot be read: nothing more can run. A mission
+                # that is somehow still open is closed FAILED; a terminal one keeps its outcome.
+                return self._guard_error(engine, mid, BudgetGuardError(type(exc).__name__))
             return self._stop(engine, mid, limit) if limit else rec
         finally:
             self._tl.task = prev
-            try:
-                self.guard.finish(tid)
-            except Exception:
-                pass
+            self._finish_clock(tid)
+            with self._lock:   # no unbounded growth in a long-running daemon (review NIT 10)
+                self._task_of.pop(mid, None)
+                if self._mission_of.get(tid) == mid:
+                    self._mission_of.pop(tid, None)
+
+    def _finish_clock(self, tid: str) -> None:
+        try:
+            self.guard.finish(tid)
+        except Exception:
+            pass
 
 
 def attach_budget(engine: Any, rt: Any, data: str, *, env: Optional[Mapping[str, str]] = None,
                   watchdog_interval_s: float = 1.0) -> MissionBudgetHook:
     """build_daemon()'s one wiring call: a durable guard in the data dir, the engine hook, the
-    metered planner provider, and the wall-clock watchdog thread."""
+    metered planner provider, the process-wide call meter (read by the vision tool's direct Claude
+    call and by the tier-3 ProviderRoleLLM), and the wall-clock watchdog thread."""
     guard = BudgetGuard(os.path.join(data, DB_FILE))
     hook = MissionBudgetHook(guard, rt=rt, env=env)
+    prices = PriceTable.from_env(env)
     planner = getattr(engine, "planner", None)
     if planner is not None and getattr(planner, "provider", None) is not None \
             and not isinstance(planner.provider, MeteredProvider):
-        planner.provider = MeteredProvider(planner.provider, guard, hook.current_task,
-                                           PriceTable.from_env(env))
+        planner.provider = MeteredProvider(planner.provider, guard, hook.current_task, prices)
+    hook.meter = CallMeter(guard, hook.current_task, prices)
+    set_active_meter(hook.meter)
     engine.budget = hook
     guard.start_watchdog(watchdog_interval_s)
     return hook

@@ -7,7 +7,14 @@ ever read as a limit.
 
 Enforcement label (honest): this is an application-level control inside the daemon process. It is
 "best-effort, not a boundary": it stops a cooperating mission loop and asks the process registry to
-kill the task's processes. It is not OS-enforced.
+kill the task's processes. It is not OS-enforced. The watchdog is a thread in the daemon process: a
+hung daemon stops the watchdog too, and the watchdog cannot interrupt an in-process model call (a
+Claude / Ollama HTTP request has no child process to kill): such a call runs to its client timeout
+and the next budget check then refuses.
+
+The budget record is authoritative for the outcome: when the row is BUDGET_EXCEEDED the mission ends
+FAILED with reason "BUDGET_EXCEEDED:<limit>", even when the step that was running finished well.
+Reports read the cause with read_budget_record() (read-only; by task id or mission id).
 
 Wall clock: time.monotonic() measures elapsed time inside one process; the accumulated elapsed time and
 the last wall time are persisted at every check and watchdog tick. After a daemon restart the new
@@ -19,6 +26,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import pathlib
 import sqlite3
 import threading
 import time
@@ -26,7 +34,8 @@ from dataclasses import asdict, dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 DB_FILE = "platform_budget.db"
-KINDS = ("step", "retry", "model_call")
+KINDS = ("step", "retry", "model_call")   # the contract's kinds
+FINAL = "final"   # extra, non-counting: the mission loop's last check before it may report DONE
 LIMITS = ("wall_clock", "steps", "retries", "tokens", "cost")
 RUNNING, FINISHED, EXCEEDED = "RUNNING", "FINISHED", "BUDGET_EXCEEDED"
 UNREGISTERED = "unregistered"   # check() on a task that was never start()ed: refused (fail closed)
@@ -57,10 +66,20 @@ def reason_for(limit: str) -> str:
     return f"{EXCEEDED}:{limit}"
 
 
+def limit_from_reason(reason: Any) -> str:
+    """The limit named by a mission reason that starts with 'BUDGET_EXCEEDED:<limit>', else ''."""
+    if not isinstance(reason, str) or not reason.startswith(EXCEEDED + ":"):
+        return ""
+    head = reason[len(EXCEEDED) + 1:].split(" ", 1)[0].strip()
+    return head if head in LIMITS or head == UNREGISTERED else ""
+
+
 # ------------------------------------------------------------------ budgets from configuration
 # Conservative built-in defaults (owner brief, WP-06) and hard ceilings. Each can be changed only
 # through the daemon's environment (root-controlled on a deployed host), never by a plan.
-_DEFAULTS = {"minutes": 45.0, "retries": 3, "steps": 25, "tokens": 100_000, "cost_usd": 2.00}
+# Steps count across re-plans, so the default (50) leaves room for one full-size plan (plan_safety
+# allows 25 steps) plus a re-plan. The default retry budget (2) equals the engine's max_retries.
+_DEFAULTS = {"minutes": 45.0, "retries": 2, "steps": 50, "tokens": 100_000, "cost_usd": 2.00}
 _MAXIMA = {"minutes": 480.0, "retries": 10, "steps": 200, "tokens": 2_000_000, "cost_usd": 20.00}
 _ENV = {"minutes": "MINUTES", "retries": "RETRIES", "steps": "STEPS", "tokens": "TOKENS",
         "cost_usd": "COST_USD"}
@@ -119,7 +138,7 @@ def clamp(budget: Budget, maxima: Budget) -> Budget:
 
 
 def default_budget(env: Optional[Mapping[str, str]] = None) -> Budget:
-    """JARVIS_BUDGET_{MINUTES,RETRIES,STEPS,TOKENS,COST_USD}; built-ins: 45 min, 3 retries, 25 steps,
+    """JARVIS_BUDGET_{MINUTES,RETRIES,STEPS,TOKENS,COST_USD}; built-ins: 45 min, 2 retries, 50 steps,
     100k tokens, $2.00. Always clamped to max_budget()."""
     return clamp(_mk(_env_values("JARVIS_BUDGET_", _DEFAULTS, env)), max_budget(env))
 
@@ -165,6 +184,77 @@ def default_db_path(env: Optional[Mapping[str, str]] = None) -> str:
     return os.path.join(data, DB_FILE)
 
 
+# ------------------------------------------------------------------ shared readers
+def _fetch_row(c: sqlite3.Connection, where: str, value: str) -> Optional[Dict[str, Any]]:
+    cur = c.execute(f"SELECT * FROM budget_tasks WHERE {where}=? ORDER BY last_wall DESC LIMIT 1",
+                    (value,))
+    r = cur.fetchone()
+    return dict(zip([d[0] for d in cur.description], r)) if r else None
+
+
+def _fetch_sums(c: sqlite3.Connection, task_id: str) -> tuple:
+    r = c.execute(
+        "SELECT COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), "
+        "COALESCE(SUM(cost_usd),0.0), COUNT(*), SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END) "
+        "FROM budget_usage WHERE task_id=?", (task_id,)).fetchone()
+    return int(r[0]), int(r[1]), float(r[2]), int(r[3]), int(r[4] or 0)
+
+
+def _usage_dict(c: sqlite3.Connection, task_id: str, row: Optional[Dict[str, Any]],
+                elapsed: Optional[float]) -> Dict[str, Any]:
+    tin, tout, cost, calls, unknown = _fetch_sums(c, task_id)
+    rows = c.execute(
+        "SELECT at,provider,model,input_tokens,output_tokens,cost_usd FROM budget_usage "
+        "WHERE task_id=? ORDER BY seq", (task_id,)).fetchall()
+    limit = row["exceeded_limit"] if row and row["state"] == EXCEEDED else ""
+    return {
+        "task_id": task_id, "mission_id": (row.get("mission_id") or "") if row else "",
+        "state": row["state"] if row else "UNKNOWN",
+        "exceeded_limit": row["exceeded_limit"] if row else "",
+        # the mission reason prefix for this record ('' when the budget did not stop the task)
+        "reason": reason_for(limit) if limit else "",
+        "limits": ({k: row[k] for k in ("wall_clock_s", "max_retries", "max_steps", "max_tokens",
+                                         "max_cost_usd")} if row else None),
+        "elapsed_s": elapsed, "steps": row["steps"] if row else 0,
+        "retries": row["retries"] if row else 0,
+        "input_tokens": tin, "output_tokens": tout, "tokens": tin + tout,
+        "cost_usd": round(cost, 6), "cost_basis": "configured price table (estimate, not billing data)",
+        "calls": calls, "calls_without_cost": unknown,
+        "rows": [{"at": r[0], "provider": r[1], "model": r[2], "input_tokens": r[3],
+                  "output_tokens": r[4], "cost_usd": r[5]} for r in rows]}
+
+
+def read_budget_record(key: str, path: Optional[str] = None, *,
+                       env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+    """Read-only view of one task's budget record, for reports (WP-07/08): the same dict as
+    BudgetGuard.usage() plus "found". `key` is the budget task id, or the id of the mission that last
+    ran under it. The store is opened read-only (never created or changed). A missing store or row
+    gives state "UNKNOWN" and found False. For a task that is still RUNNING, elapsed_s is the last
+    persisted value. `exceeded_limit` / `reason` are the authoritative cause of a budget stop."""
+    key = str(key)
+    p = path or default_db_path(env)
+    if not os.path.isfile(p):
+        return {"task_id": key, "mission_id": "", "found": False, "state": "UNKNOWN",
+                "exceeded_limit": "", "reason": "", "limits": None, "elapsed_s": None, "steps": 0,
+                "retries": 0, "input_tokens": 0, "output_tokens": 0, "tokens": 0, "cost_usd": 0.0,
+                "cost_basis": "configured price table (estimate, not billing data)", "calls": 0,
+                "calls_without_cost": 0, "rows": []}
+    c = sqlite3.connect(pathlib.Path(p).resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        row = _fetch_row(c, "task_id", key)
+        if row is None:
+            try:
+                row = _fetch_row(c, "mission_id", key)
+            except sqlite3.OperationalError:   # a store written before the mission_id column
+                row = None
+        out = _usage_dict(c, row["task_id"] if row else key, row,
+                          float(row["elapsed_s"]) if row else None)
+    finally:
+        c.close()
+    out["found"] = row is not None
+    return out
+
+
 # ------------------------------------------------------------------ the guard
 class BudgetGuard:
     """Durable per-task budget. Thread-safe. `monotonic` / `wall` are injectable for tests."""
@@ -192,6 +282,8 @@ class BudgetGuard:
           output_tokens INTEGER NOT NULL, cost_usd REAL);
         CREATE INDEX IF NOT EXISTS budget_usage_task ON budget_usage(task_id);
         """)
+        if "mission_id" not in [r[1] for r in self._c.execute("PRAGMA table_info(budget_tasks)")]:
+            self._c.execute("ALTER TABLE budget_tasks ADD COLUMN mission_id TEXT NOT NULL DEFAULT ''")
         self._c.commit()
 
     # ---- listeners (called once, when a task first becomes BUDGET_EXCEEDED)
@@ -207,16 +299,10 @@ class BudgetGuard:
 
     # ---- rows
     def _row(self, task_id: str) -> Optional[Dict[str, Any]]:
-        cur = self._c.execute("SELECT * FROM budget_tasks WHERE task_id=?", (task_id,))
-        r = cur.fetchone()
-        return dict(zip([d[0] for d in cur.description], r)) if r else None
+        return _fetch_row(self._c, "task_id", task_id)
 
     def _sums(self, task_id: str) -> tuple:
-        r = self._c.execute(
-            "SELECT COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), "
-            "COALESCE(SUM(cost_usd),0.0), COUNT(*), SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END) "
-            "FROM budget_usage WHERE task_id=?", (task_id,)).fetchone()
-        return int(r[0]), int(r[1]), float(r[2]), int(r[3]), int(r[4] or 0)
+        return _fetch_sums(self._c, task_id)
 
     def _elapsed(self, row: Dict[str, Any], persist: bool = True) -> float:
         """Elapsed seconds now. First sight of a task in this process (start, or after a restart):
@@ -268,6 +354,14 @@ class BudgetGuard:
                 self._elapsed(row)   # adopt after a restart: adds the downtime gap
             self._c.commit()
 
+    def bind_mission(self, task_id: str, mission_id: str) -> None:
+        """Remember which mission is running under this budget row (the latest one wins), so a
+        report can find the record from either id. No effect on limits or counters."""
+        with self._lock:
+            self._c.execute("UPDATE budget_tasks SET mission_id=? WHERE task_id=?",
+                            (str(mission_id), task_id))
+            self._c.commit()
+
     def finish(self, task_id: str) -> None:
         """The task's run ended: stop its clock (state FINISHED unless it is BUDGET_EXCEEDED)."""
         with self._lock:
@@ -288,8 +382,9 @@ class BudgetGuard:
         """Called before every step dispatch ("step"), every re-plan ("retry") and every model call
         ("model_call"). Raises BudgetExceeded(limit=...). Every kind checks wall clock, tokens and
         cost; "step" / "retry" also count one step / retry against their limit. Once a task is
-        BUDGET_EXCEEDED every later check raises the same limit."""
-        if kind not in KINDS:
+        BUDGET_EXCEEDED every later check raises the same limit. "final" (an extra kind) counts
+        nothing: the mission loop calls it before it may report DONE."""
+        if kind not in KINDS and kind != FINAL:
             raise ValueError(f"unknown budget check kind {kind!r}")
         fired = False
         with self._lock:
@@ -349,27 +444,11 @@ class BudgetGuard:
     def usage(self, task_id: str) -> dict:
         with self._lock:
             row = self._row(task_id)
-            tin, tout, cost, calls, unknown = self._sums(task_id)
-            rows = self._c.execute(
-                "SELECT at,provider,model,input_tokens,output_tokens,cost_usd FROM budget_usage "
-                "WHERE task_id=? ORDER BY seq", (task_id,)).fetchall()
             elapsed = None
             if row is not None:
                 elapsed = (self._elapsed(row, persist=False) if row["state"] == RUNNING
                            else float(row["elapsed_s"]))
-        out: Dict[str, Any] = {
-            "task_id": task_id, "state": row["state"] if row else "UNKNOWN",
-            "exceeded_limit": row["exceeded_limit"] if row else "",
-            "limits": ({k: row[k] for k in ("wall_clock_s", "max_retries", "max_steps", "max_tokens",
-                                             "max_cost_usd")} if row else None),
-            "elapsed_s": elapsed, "steps": row["steps"] if row else 0,
-            "retries": row["retries"] if row else 0,
-            "input_tokens": tin, "output_tokens": tout, "tokens": tin + tout,
-            "cost_usd": round(cost, 6), "cost_basis": "configured price table (estimate, not billing data)",
-            "calls": calls, "calls_without_cost": unknown,
-            "rows": [{"at": r[0], "provider": r[1], "model": r[2], "input_tokens": r[3],
-                      "output_tokens": r[4], "cost_usd": r[5]} for r in rows]}
-        return out
+            return _usage_dict(self._c, task_id, row, elapsed)
 
     # ---- watchdog: the wall clock must also fire while one long step is running
     def watchdog_tick(self) -> List[str]:

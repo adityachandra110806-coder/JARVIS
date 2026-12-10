@@ -106,6 +106,76 @@ class PriceTable:
             return None
         return (input_tokens * e["input_per_mtok"] + output_tokens * e["output_per_mtok"]) / 1_000_000.0
 
+    def ceiling_cost(self, input_tokens: int, output_tokens: int) -> float:
+        """Estimated USD at the HIGHEST prices configured anywhere in the table. Used for a call
+        inside a budgeted task whose provider has no configured price, so that an unpriced provider
+        cannot escape the cost limit (it is over-estimated, never counted as $0)."""
+        entries = [e for models in self.table.values() for e in models.values()]
+        if not entries:
+            return 0.0
+        return (input_tokens * max(e["input_per_mtok"] for e in entries)
+                + output_tokens * max(e["output_per_mtok"] for e in entries)) / 1_000_000.0
+
+
+class CallMeter:
+    """Budget check + usage record for ONE model call, wherever the call is made (the planner
+    provider, the vision tool's direct Claude call, the tier-3 build roles).
+
+    before(): BudgetGuard.check(task, "model_call") for the task current on this thread; returns
+    that task id (None = a call outside any budgeted task: not checked). Raises BudgetExceeded, and
+    then the call must not be made.
+    record(): one usage row with the estimated cost. Inside a task a provider with no configured
+    price is charged at the table's highest prices (never $0), and a failure to record is raised
+    (fail closed: unrecorded usage would be unbudgeted usage). Outside a task the row goes to
+    "unattributed" with cost NULL when unpriced; a failure to record there is kept in
+    `last_record_error` and does not break the caller (no budget applies outside a task)."""
+
+    def __init__(self, guard: BudgetGuard, current_task: Callable[[], Optional[str]],
+                 prices: Optional[PriceTable] = None) -> None:
+        self.guard, self.current_task = guard, current_task
+        self.prices = prices or PriceTable.from_env()
+        self.last_record_error = ""
+
+    def before(self) -> Optional[str]:
+        task = self.current_task() or None
+        if task:
+            self.guard.check(task, "model_call")   # raises BudgetExceeded: the call is never made
+        return task
+
+    def record(self, task: Optional[str], provider: str, model: str, usage: Any) -> None:
+        """`usage` = {"input_tokens", "output_tokens"} as the API reported them; anything else
+        (a provider that reports no usage) records nothing."""
+        if not isinstance(usage, Mapping):
+            return
+        tin, tout = int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
+        prov, model = str(provider or "unknown"), str(model or "unknown")
+        cost = self.prices.cost(prov, model, tin, tout)
+        if task:
+            if cost is None:
+                cost = self.prices.ceiling_cost(tin, tout)
+            self.guard.record_usage(task, prov, model, tin, tout, cost)
+            return
+        try:
+            self.guard.record_usage(UNATTRIBUTED, prov, model, tin, tout, cost)
+        except Exception as exc:
+            self.last_record_error = type(exc).__name__
+
+
+# The meter of the running daemon (set by attach_budget; the latest daemon in the process wins).
+# Model callers that have no provider object of their own to wrap (tools/batch2/vision.py) and
+# callers built outside build_daemon (tier3 ProviderRoleLLM) read it at call time. None = no budget
+# supervision in this process (unit tests, tools used outside a daemon): calls are not metered.
+_ACTIVE: Optional[CallMeter] = None
+
+
+def set_active_meter(meter: Optional[CallMeter]) -> None:
+    global _ACTIVE
+    _ACTIVE = meter
+
+
+def active_meter() -> Optional[CallMeter]:
+    return _ACTIVE
+
 
 class MeteredProvider:
     """Wraps a planner provider (ClaudeProvider / OllamaProvider / any with plan()/complete()).
@@ -120,15 +190,14 @@ class MeteredProvider:
     def __init__(self, inner: Any, guard: BudgetGuard, current_task: Callable[[], Optional[str]],
                  prices: Optional[PriceTable] = None) -> None:
         self.inner, self.guard, self.current_task = inner, guard, current_task
-        self.prices = prices or PriceTable.from_env()
+        self.meter = CallMeter(guard, current_task, prices)
+        self.prices = self.meter.prices
 
     def __getattr__(self, name: str) -> Any:   # name, model, ... of the wrapped provider
         return getattr(self.inner, name)
 
     def _metered(self, call: Callable[[], Any]) -> Any:
-        task = self.current_task()
-        if task:
-            self.guard.check(task, "model_call")   # raises BudgetExceeded: the call is never made
+        task = self.meter.before()
         try:
             self.inner.last_usage = None
         except Exception:
@@ -136,13 +205,9 @@ class MeteredProvider:
         try:
             return call()
         finally:
-            u = getattr(self.inner, "last_usage", None)
-            if isinstance(u, Mapping):
-                tin, tout = int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0)
-                prov = str(getattr(self.inner, "name", "unknown"))
-                model = str(getattr(self.inner, "model", "") or "unknown")
-                self.guard.record_usage(task or UNATTRIBUTED, prov, model, tin, tout,
-                                        self.prices.cost(prov, model, tin, tout))
+            self.meter.record(task, getattr(self.inner, "name", "unknown"),
+                              getattr(self.inner, "model", "") or "unknown",
+                              getattr(self.inner, "last_usage", None))
 
     @staticmethod
     def _without_budget(context: Any) -> Any:
@@ -158,3 +223,12 @@ class MeteredProvider:
 
     def complete(self, system: str, user: str) -> str:
         return self._metered(lambda: self.inner.complete(system, user))
+
+
+def metered_complete(provider: Any, system: str, user: str) -> str:
+    """provider.complete(system, user), budget-checked and recorded through the active meter when
+    the provider is not already a MeteredProvider. No active meter = a plain call."""
+    meter = active_meter()
+    if meter is None or isinstance(provider, MeteredProvider):
+        return provider.complete(system, user)
+    return MeteredProvider(provider, meter.guard, meter.current_task, meter.prices).complete(system, user)
