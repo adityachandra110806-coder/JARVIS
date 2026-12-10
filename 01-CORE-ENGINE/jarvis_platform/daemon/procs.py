@@ -303,7 +303,11 @@ def _stop_containers(task_ids: List[str]) -> int:
     if not task_ids:
         return 0
     try:
-        from jarvis_platform import sandbox
+        # integration (WP-04 + WP-05): resolve through sys.modules. `from jarvis_platform import
+        # sandbox` reads the package attribute, which a test stand-in in sys.modules does not replace
+        # once the real module has been imported.
+        import importlib
+        sandbox = importlib.import_module("jarvis_platform.sandbox")
     except ImportError:
         return 0                                 # WP-04 not present: nothing to stop
     try:
