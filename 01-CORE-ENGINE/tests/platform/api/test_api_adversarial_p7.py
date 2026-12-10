@@ -20,9 +20,10 @@ from jarvis_platform.tools.dispatcher import ToolDispatcher, ToolRefused
 TOK = "k" * 43
 
 
-def _rt(tmp_path, level=AutonomyLevel.APPROVE_TO_ACT):
+def _rt(tmp_path, b6_binding, level=AutonomyLevel.APPROVE_TO_ACT):
+    b6_binding(tmp_path / "s.db", tmp_path / "halt" / "HALT")  # TEST-ONLY emulated B6 binding; no-op without B6
     rt = SimpleNamespace(
-        kill_switch=KillSwitch(str(tmp_path / "s.db"), str(tmp_path / "HALT")),
+        kill_switch=KillSwitch(str(tmp_path / "s.db"), str(tmp_path / "halt" / "HALT")),
         autonomy=AutonomyDial(str(tmp_path / "a.db")),
         audit=AuditLog(str(tmp_path / "au.db")))
     rt.autonomy.set_level(level, "t", operator=True)
@@ -49,8 +50,8 @@ def call(base, method, path, body=None, token=TOK, raw=None):
 
 
 @pytest.fixture
-def api(tmp_path):
-    rt = _rt(tmp_path)
+def api(tmp_path, b6_binding):
+    rt = _rt(tmp_path, b6_binding)
     static = tmp_path / "phone"
     static.mkdir()
     (static / "index.html").write_text("<p>ok</p>")
@@ -62,9 +63,9 @@ def api(tmp_path):
 
 
 @pytest.mark.parametrize("weak", ["", "short", None])
-def test_weak_or_empty_configured_token_fails_closed(tmp_path, weak):
+def test_weak_or_empty_configured_token_fails_closed(tmp_path, weak, b6_binding):
     # BUG (fixed): ctx.token == "" let a request with NO token header through (compare_digest("", "")).
-    ctx = ApiContext(rt=_rt(tmp_path), token=weak, bus=InMemoryBus())
+    ctx = ApiContext(rt=_rt(tmp_path, b6_binding), token=weak, bus=InMemoryBus())
     srv, base = _serve(ctx)
     try:
         assert call(base, "GET", "/api/state", token=None)[0] == 401
@@ -121,9 +122,9 @@ def test_no_approval_path_without_broker_and_bad_ids(api):
     assert call(api.base, "GET", "/api/approvals")[1] == {"approvals": [], "broker": False}
 
 
-def test_approval_forward_never_receives_unauthenticated_requests(tmp_path):
+def test_approval_forward_never_receives_unauthenticated_requests(tmp_path, b6_binding):
     seen = []
-    ctx = ApiContext(rt=_rt(tmp_path), token=TOK, bus=InMemoryBus(),
+    ctx = ApiContext(rt=_rt(tmp_path, b6_binding), token=TOK, bus=InMemoryBus(),
                      approvals_forward=lambda cid, body: seen.append(cid) or {"ok": True})
     srv, base = _serve(ctx)
     try:

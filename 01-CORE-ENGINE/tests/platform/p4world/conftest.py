@@ -4,7 +4,7 @@ import pytest
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def env(tmp_path, monkeypatch, b6_binding):
     """Kernel environment in a temp dir (same layout as tests/platform/brain/conftest.py), with no
     ambient backend configured: no ntfy/Home Assistant secrets, TTS not enabled."""
     app = tmp_path / "app"
@@ -16,13 +16,14 @@ def env(tmp_path, monkeypatch):
     halt_dir = tmp_path / "halt"
     halt_dir.mkdir()
     halt_file = halt_dir / "HALT"
+    b6_binding(data / "jarvis_safety.db", halt_file)  # TEST-ONLY emulated B6 binding; no-op without B6
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     monkeypatch.setenv("JARVIS_APP", str(app))
     monkeypatch.setenv("JARVIS_WORKSPACE", str(app / "workspace"))
     monkeypatch.setenv("JARVIS_DATA", str(data))
     monkeypatch.setenv("JARVIS_HALT_FILE", str(halt_file))
     monkeypatch.setenv("JARVIS_SAFETY_DB", str(data / "jarvis_safety.db"))
-    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_safety.db"))
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_autonomy.db"))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(data / "jarvis_audit.db"))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
     monkeypatch.setenv("JARVIS_PLANNER_PROVIDER", "fake")
