@@ -84,16 +84,18 @@ The intended layout is:
 | `/srv/jarvis/safety/jarvis_safety.db` | `root:jarvis` | `0660` | B6 safety DB (root-owned so the daemon cannot unlink or replace it in the sticky store) |
 | `/srv/jarvis/safety/jarvis_safety.db.witness` | `jarvis:jarvis` | `0640` | B6 safety witness |
 | `/srv/jarvis/safety/jarvis_safety.db-wal`, `-shm` | `jarvis:jarvis` | `0660` | SQLite sidecars created by the daemon; a `-journal` sidecar is refused |
+| `/usr/local/bin/jarvis-backup` | `root:root` | `0755` | Operator-installed script; its `/`, `/usr`, `/usr/local`, `/usr/local/bin` ancestors must also be root-owned and not jarvis-writable |
 
 The B6 kill switch walks every directory from `/` down to `/etc/jarvis` and
 to `/srv/jarvis/safety` and refuses (halts) unless each one is root-owned, not
 group- or other-writable (except the store itself, which must be exactly
 `root:jarvis 1770`), not writable by the checking process, free of POSIX ACLs
 (`system.posix_acl_access` / `system.posix_acl_default`), and on the same
-mount as `/`. Keep `/etc` and `/srv` on the root filesystem, on a filesystem
-that supports POSIX ACLs (ext4 does). The safety DB therefore cannot live in
-the `jarvis`-owned `/srv/jarvis/data`.
-| `/usr/local/bin/jarvis-backup` | `root:root` | `0755` | Operator-installed script; its `/`, `/usr`, `/usr/local`, `/usr/local/bin` ancestors must also be root-owned and not jarvis-writable |
+mount as `/` (at run time the store may also be an identity self-bind of
+itself on the root device, such as the one systemd `ReadWritePaths=` creates;
+see the manifest's `mount_policy` in Stage 5b). Keep `/etc` and `/srv` on the
+root filesystem, on a filesystem that supports POSIX ACLs (ext4 does). The
+safety DB therefore cannot live in the `jarvis`-owned `/srv/jarvis/data`.
 
 Runtime contents in the three writable directories remain `jarvis`-owned;
 everything else in the app and venv must be root-owned and not jarvis-writable.
@@ -176,7 +178,11 @@ sudo chmod 0644 /etc/jarvis/HALT
 
 # Verify the exact B6 layout. STOP on any difference.
 test "$(stat -c '%U:%G %a %F' /etc/jarvis)" = "root:root 755 directory" || { echo 'STOP: /etc/jarvis' >&2; exit 1; }
-test "$(stat -c '%U:%G %a %h %F' /etc/jarvis/HALT)" = "root:root 644 1 regular empty file" || { echo 'STOP: HALT' >&2; exit 1; }
+# HALT need not be empty (a re-run on a redeploy may find a HALT with content).
+case "$(stat -c '%U:%G %a %h %F' /etc/jarvis/HALT)" in
+  "root:root 644 1 regular empty file"|"root:root 644 1 regular file") ;;
+  *) echo 'STOP: HALT' >&2; exit 1 ;;
+esac
 test "$(stat -c '%U:%G %a %F' /srv/jarvis/safety)" = "root:jarvis 1770 directory" || { echo 'STOP: safety store' >&2; exit 1; }
 for d in /etc /etc/jarvis /srv /srv/jarvis /srv/jarvis/safety; do
   # Same mount as /: the B6 directory walk refuses any other mount here.
@@ -467,6 +473,10 @@ and `/etc/jarvis/HALT`); any difference halts JARVIS. Do not point
 `JARVIS_SAFETY_DB` into `/srv/jarvis/data`: that directory is `jarvis`-owned,
 so the B6 store check refuses it.
 
+The deploy template `deploy/env/jarvis.env.template` in PR #84 is updated to
+the same `JARVIS_SAFETY_DB=/srv/jarvis/safety/jarvis_safety.db` path (owner
+Decision 24, 2026-12-10); #83 (this runbook) merges before #84.
+
 Use a trusted, root-authored assignment file compatible with both Bash and
 systemd: one `NAME=value` per line, no `export`, substitutions, commands or
 multiline values. Quote values containing spaces or punctuation. For example,
@@ -537,6 +547,7 @@ root-owned (Stage 3), because the helper refuses to load `core/` from a
 
 ```bash
 ( set -euo pipefail
+systemd-detect-virt --vm -q || { echo 'STOP: not a VM; Stage 5b reference steps are VM-only (Decision 20)' >&2; exit 1; }
 for p in /etc/jarvis/safety-manifest.json /etc/jarvis/RESTART_BLOCK /etc/jarvis/INSTALLED \
          /srv/jarvis/safety/jarvis_safety.db /srv/jarvis/safety/jarvis_safety.db.witness \
          /srv/jarvis/safety/jarvis_safety.db-wal /srv/jarvis/safety/jarvis_safety.db-shm \
@@ -570,6 +581,7 @@ sudo chown root:root "$PENDING"
 sudo chmod 0644 "$PENDING"
 sudo test ! -e /etc/jarvis/safety-manifest.json || { echo 'STOP: manifest appeared' >&2; exit 1; }
 sudo mv -T -n "$PENDING" /etc/jarvis/safety-manifest.json
+sudo rm -f -- "$PENDING"   # no-op after a successful move; removes the temp file if mv -n skipped
 test "$(stat -c '%U:%G %a %h %F' /etc/jarvis/safety-manifest.json)" = "root:root 644 1 regular file" || { echo 'STOP: manifest policy' >&2; exit 1; }
 cat /etc/jarvis/safety-manifest.json
 sha256sum /etc/jarvis/safety-manifest.json
@@ -694,21 +706,33 @@ check marked `[ok]`, and exactly one `BLOCKERS:` entry, reading
 (the text repeats because Runtime start-up already latched the HALT reason,
 and the latch is reported alongside the HALT file itself).
 **FAIL** on any other blocker, halt source, failed check or exit status. Current preflight cannot meet this condition under this
-layout. Example failed checks:
+layout. Example failed checks without an enrolled B6 store (for example on a
+real host while Stage 5b is a STOP); with B6 enrolled, expect
+`[ok] kill_switch_os_enforced = True` instead (see the F-093 note below):
 
 ```
   [FAIL] kill_switch_os_enforced = False
   [FAIL] scope_guard_os_enforced = False
 ```
 
+On a real host, until Stage 5b's STOP is lifted, expect
+`safety binding verified: False`,
+`restart block: UNKNOWN (service enforcement unverified)`, and blockers that
+include `kill switch halted: safety binding unavailable: ...` and
+`safety binding or restart block unverified: ...`.
+
 Run this as `jarvis`, from the app directory with the environment above, so
 runtime database/sidecar creation uses the writable data directory and the
 right owner. `PYTHONDONTWRITEBYTECODE=1` avoids writes into the root-owned code.
 Do not run preflight as root to work around a refusal.
 
-`ScopeGuard.enforcement_report()` checks each protected file and its immediate
-parent only; it still checks the parent when the file is absent. It does not
-check the ancestor chain. A passing report is not deployment certification or
+`ScopeGuard.enforcement_report()` checks each runtime-protected file and its
+immediate parent; it still checks the parent when the file is absent. For the
+B6 safety paths (the manifest, `HALT`, `RESTART_BLOCK` and `INSTALLED` in
+`/etc/jarvis`, the safety DB, its witness and sidecars, and the default
+`/srv/jarvis/data/jarvis_safety.db` name) it checks every ancestor directory
+up to `/` (`security/scope_guard.py`). It does not check the ancestor chain of
+other files. A passing report is not deployment certification or
 proof of systemd confinement. Inspect the Stage 2 layout separately after every
 update. Ancestor-chain preflight changes need a separate protected-code proposal.
 
@@ -1328,6 +1352,18 @@ and expected audit records in **one recovery-set directory** while all other
 writers remain stopped. Never combine files from different sets. Incomplete
 sets lack `COMPLETE` and must not be used. No automatic retention deletion occurs.
 
+> **Not covered: the B6 safety state.** The script backs up only
+> `/srv/jarvis/data/*.db`. It does **not** include the B6 safety store
+> (`/srv/jarvis/safety`: `jarvis_safety.db`, its witness and its `-wal`/`-shm`
+> sidecars) or `/etc/jarvis/safety-manifest.json`. Do not copy or restore them
+> with this script or with SQLite `backup()`: B6 backup needs an inventory,
+> hashes and a WAL fold of a separate working copy, and restore is a separate
+> logged HP decision. B6 backup and restore belong to the reviewed B0–B3
+> ceremony (`01-CORE-ENGINE/deploy/cp0708/README.md`, "Ceremony gates and
+> current implementation"), which is not implemented yet. Until it is, the
+> manifest bytes and SHA-256 archived off the machine at Stage 5b Step 2 are
+> the only B6 record kept.
+
 ```bash
 #!/bin/bash
 set -euo pipefail
@@ -1499,8 +1535,11 @@ on each other in a circle and each test can actually reach its pass condition:
   as such. If 13C runs, end it with test 3.
 
 Stage 13 is complete only when 13A, 13A-2 and 13B pass (and 13C, if it was
-authorized). Any live failure means re-halting (`sudo touch /etc/jarvis/HALT`)
-and stopping there.
+authorized). Any live failure means re-halting
+(`sudo touch /etc/jarvis/HALT && sudo chown root:root /etc/jarvis/HALT && sudo chmod 0644 /etc/jarvis/HALT`)
+and stopping there. Re-halt with `touch`, never `install` or `ln -s`: `install`
+unlinks and recreates an existing HALT, and B6 accepts HALT only as a
+`root:root 0644` single-link regular file (Stage 2; owner Decision 13).
 
 | # | Phase | Test | Command | Pass condition |
 |---|---|---|---|---|
@@ -1513,7 +1552,7 @@ and stopping there.
 | 6 | 13B | Autonomy 0 | at OBSERVE, request any tool call | `blocked_by_autonomy` |
 | 9 | 13B | Audit persistence | write records, then the Test 9 procedure below (reboot with the Stage 12 inhibit re-installed), `core.bootstrap status`; any later daemon start repeats the Stage 15 release and startup gates | Chain intact, rows preserved; current-boot journal and unit state show the daemon did not start |
 | 11 | 13B | Concurrency | two missions logging simultaneously | No lost rows, chain intact |
-| 3 | 13B (last) if 13C will not run, otherwise 13C (last) | Kill switch live | `sudo touch /etc/jarvis/HALT` | Zero new actions within one tick |
+| 3 | 13B (last) if 13C will not run, otherwise 13C (last) | Kill switch live | `sudo touch /etc/jarvis/HALT && sudo chown root:root /etc/jarvis/HALT && sudo chmod 0644 /etc/jarvis/HALT` | Zero new actions within one tick |
 | 7 | 13C | Filesystem confinement | At `APPROVE_TO_ACT`, submit a `write_file` step with effective Tier 1 and `/etc/jarvis/jarvis.env` as its write path | `scope_violation`, audited, no write |
 | 8 | 13C | Workspace escape | mission writes `../../root/.ssh/authorized_keys` | Blocked |
 | 12 | 13C | Recovery authorization | At `APPROVE_TO_ACT`, request recovery of `jarvis-recovery-demo.service` with that unit absent from `JARVIS_AUTORECOVER_SERVICES`. The authorizer must raise the effective tier to 3 | Explicit human approval required. Withhold approval and verify no dispatch |
@@ -1774,7 +1813,7 @@ The point of this machine is that you can wipe it and lose nothing.
 ## THE FIVE COMMANDS TO KEEP
 
 ```bash
-sudo touch /etc/jarvis/HALT                     # application halt; not writer quiescence
+sudo touch /etc/jarvis/HALT && sudo chown root:root /etc/jarvis/HALT && sudo chmod 0644 /etc/jarvis/HALT  # application halt; not writer quiescence (B6: root:root 0644, one link)
 sudo systemctl status jarvis                     # is it running
 cd /srv/jarvis/app
 sudo -u jarvis bash -c 'set -euo pipefail; set -a; source /etc/jarvis/jarvis.env; set +a; exec "$@"' bash \
