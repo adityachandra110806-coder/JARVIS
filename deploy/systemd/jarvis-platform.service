@@ -34,7 +34,10 @@ ProtectSystem=strict
 ProtectHome=true
 # Same writable set as the runbook's jarvis.service (Stage 9). The kernel preflight requires the
 # workspace to be writable; with only the data dir writable the daemon refuses to start.
-ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups
+# /srv/jarvis/safety (B6 safety store) and /var/lib/jarvis-interlock (cp0708 record dir) as in the
+# runbook unit (owner Decisions 24 and 34/W8): without the store, ProtectSystem=strict would make
+# a trip impossible to record. Both must exist (deploy/wsl/bootstrap-in-wsl.sh creates them).
+ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /srv/jarvis/safety /var/lib/jarvis-interlock
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
