@@ -25,8 +25,9 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadOnlyPaths=/etc/jarvis
-# The log and reports, plus the paths the jarvis-run commands write (same set as the daemon unit).
-ReadWritePaths=/var/lib/jarvis-nightshift /srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /srv/jarvis/safety /var/lib/jarvis-interlock
+# The log and reports, plus the paths the jarvis-run commands write (the daemon unit's set without the
+# Night Shift clone root). F-093 R1: no protected state (/srv/jarvis/safety, /srv/jarvis/state) is writable here.
+ReadWritePaths=/var/lib/jarvis-nightshift /srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /var/lib/jarvis-interlock
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

@@ -285,7 +285,8 @@ def test_provision_plan_and_pin_refusal(tmp_path):
     rc, out = _sh(PROVISION, "--dry-run")
     assert rc == 0, out
     for want in ("useradd --system --user-group --create-home --home-dir /home/jarvis --shell /usr/sbin/nologin jarvis",
-                 "install -d -o root -g jarvis -m 1770 /srv/jarvis/safety",
+                 "install -d -o root -g jarvis-state -m 1771 /srv/jarvis/safety",
+                 "install -d -o jarvis-state -g jarvis-stateread -m 0710 /srv/jarvis/state",
                  "install -d -o root -g root -m 0700 /var/lib/jarvis-interlock",
                  "touch /etc/jarvis/HALT", "chmod 0644 /etc/jarvis/HALT", "/etc/jarvis/jarvis.env",
                  "python3 -I -m venv /srv/jarvis/venv", "requirements-jarvis-kernel.txt",
@@ -437,7 +438,7 @@ def test_clone_root_is_writable_for_the_daemon_only():
     unit = _unit_lines(UNIT_OF_RECORD)
     rw = [ln for ln in unit if ln.startswith("ReadWritePaths=")]
     assert rw == ["ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
-                  " /srv/jarvis/safety /var/lib/jarvis-interlock /srv/jarvis-repos"]
+                  " /var/lib/jarvis-interlock /srv/jarvis-repos"]
     nightly = next(ln for ln in _unit_lines(NS / "jarvis-nightshift.service") if ln.startswith("ReadWritePaths="))
     assert not any(p.startswith("/srv/jarvis-repos") for p in nightly.split("=", 1)[1].split())
     # both provisioners create it (jarvis:jarvis 0750) before the unit is verified
@@ -720,3 +721,68 @@ def test_ac7_git_cross_check(tmp_path, variant):
                 "released-empty-but-patch-not": "but the saved patch"}[variant]
         assert want in res.stdout, out
     assert not marker.exists(), "a configured filter driver ran during the AC7 cross-check"
+
+
+# ------------------------------------------------------------------ CONTRACT-B6-R1 E-T10 (review S-5)
+def _group_check(groups, stateread_gid="998", gid="1001"):
+    """Run ns_jarvis_no_extra_groups with `id` and `getent` replaced by shell functions."""
+    getent = (f'getent() {{ [ "$1 $2" = "group jarvis-stateread" ] && echo "jarvis-stateread:x:{stateread_gid}:jarvis"; }}'
+              if stateread_gid else 'getent() { return 2; }')
+    script = (f'source "{LIB.as_posix()}"\n'
+              f'id() {{ case "$1" in -G) echo "{groups}" ;; -g) echo "{gid}" ;; *) return 1 ;; esac; }}\n'
+              f'{getent}\n'
+              'if ns_jarvis_no_extra_groups; then echo RESULT=yes; else echo RESULT=no; fi\n')
+    res = subprocess.run([_bash(), "-c", script], capture_output=True, text=True, timeout=60,
+                         stdin=subprocess.DEVNULL)
+    assert res.returncode == 0, res.stderr
+    return res.stdout.strip().splitlines()[-1] == "RESULT=yes"
+
+
+@needs_bash
+@pytest.mark.parametrize("groups,expected", [
+    ("1001", True),                    # {gid}
+    ("1001 998", True),                # {gid, stateread}
+    ("1001 999", False),               # {gid, docker}
+    ("1001 998 999", False),           # {gid, stateread, docker}
+    ("1001 999 998", False),           # any other order/extra group refuses
+    ("1001 27", False),                # {gid, sudo}
+    ("998 1001", False),               # supplementary first: not the id -G shape
+    ("", False),
+])
+def test_e_t10_no_extra_groups_accepts_only_gid_or_gid_plus_stateread(groups, expected):
+    assert _group_check(groups) is expected
+
+
+@needs_bash
+def test_e_t10_stateread_missing_accepts_only_gid():
+    assert _group_check("1001", stateread_gid=None) is True
+    assert _group_check("1001 998", stateread_gid=None) is False
+    assert _group_check("1001 1001", stateread_gid="1001") is False   # stateread may not be the primary gid
+
+
+def test_e_t10_the_three_callers_still_call_it_and_pins_are_intact():
+    for script, label in ((ACCEPT, "the jarvis account is in no extra group except jarvis-stateread (not docker, not sudo)"),
+                          (BUILD, "the jarvis account exists and is in no extra group except jarvis-stateread (not docker)"),
+                          (DOCKER, "the jarvis account is in no extra group except jarvis-stateread (not docker, not sudo)")):
+        assert f'ns_check "{label}" ns_jarvis_no_extra_groups' in _lf_text(script), script.name
+    lib = _lf_text(LIB)
+    assert "ns_jarvis_no_extra_groups() {" in lib and "jarvis-stateread" in lib
+
+
+# ------------------------------------------------------------------ CONTRACT-B6-R1 E-T6 (provision script, static)
+def test_e_t6_provision_creates_r1_accounts_and_layout_without_enrolling():
+    text = _lf_text(PROVISION)
+    code = "\n".join(_code_lines(text))
+    for needed in (
+            "run useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin jarvis-state",
+            "run groupadd --system jarvis-stateread",
+            "run usermod -a -G jarvis-stateread jarvis",
+            "run install -d -o root -g jarvis-state -m 1771 /srv/jarvis/safety",
+            "run install -d -o jarvis-state -g jarvis-stateread -m 0710 /srv/jarvis/state",
+            "/proc/sys/kernel/yama/ptrace_scope"):
+        assert needed in text, needed
+    assert "sysctl" not in code          # reported, never changed
+    for forbidden in ("jarvis-safety-enroll", "safety-manifest.json", "systemctl enable", "systemctl start",
+                      "jarvis-state-writer"):
+        assert forbidden not in code, forbidden
+    assert "rm -f /etc/jarvis/HALT" not in text

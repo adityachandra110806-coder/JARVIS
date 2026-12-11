@@ -41,7 +41,18 @@ ns_is_linux()     { [ "$(uname -s)" = Linux ]; }
 ns_pid1_systemd() { [ "$(ps -p 1 -o comm= | tr -d ' ')" = systemd ]; }
 ns_has_jarvis()   { getent passwd jarvis >/dev/null; }
 # The daemon account must hold its own primary group only: never docker, never sudo.
-ns_jarvis_no_extra_groups() { [ "$(id -G jarvis)" = "$(id -g jarvis)" ]; }
+# The jarvis account may carry exactly one supplementary group, jarvis-stateread (F-093 R1: the
+# traverse-only group of /srv/jarvis/state). Any other group (docker, sudo, adm, lxd, ...) refuses,
+# and so does jarvis-stateread together with any other group.
+ns_jarvis_no_extra_groups() {
+  local groups gid sr
+  groups=$(id -G jarvis) || return 1
+  gid=$(id -g jarvis) || return 1
+  [ -n "$gid" ] || return 1
+  [ "$groups" = "$gid" ] && return 0
+  sr=$(getent group jarvis-stateread | cut -d: -f3)
+  [ -n "$sr" ] && [ "$sr" != "$gid" ] && [ "$groups" = "$gid $sr" ]
+}
 # HALT counts as present for any kind of entry at that path (file, symlink, directory).
 ns_is_halted()    { [ -e "$NS_HALT" ] || [ -L "$NS_HALT" ]; }
 

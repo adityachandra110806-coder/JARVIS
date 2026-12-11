@@ -111,7 +111,7 @@ WAIT_S=$((MAX_MINUTES * 60 + 120))
 ns_say "run-acceptance: AC1-AC7 on the real host (UNVERIFIED-ON-HOST script)"
 if [ "$NS_DRY_RUN" -eq 1 ]; then
   plan "nothing will be changed; this is the plan."
-  plan "start checks: root, Linux, PID 1 systemd, jarvis account in no extra group, engine ROOTLESS, sandbox image matches the recorded id"
+  plan "start checks: root, Linux, PID 1 systemd, jarvis account in no extra group except jarvis-stateread, engine ROOTLESS, sandbox image matches the recorded id"
   plan "if $NS_HALT exists: every check is NOT-RUN and the script exits 3. It NEVER removes HALT."
   plan "results table: $TABLE ; evidence files: $OUT_DIR/"
 fi
@@ -457,7 +457,7 @@ fi
 ns_check "running as root" ns_is_root
 ns_check "this is Linux (inside the distro)" ns_is_linux
 ns_check "PID 1 is systemd" ns_pid1_systemd
-ns_check "the jarvis account is in no extra group (not docker, not sudo)" ns_jarvis_no_extra_groups
+ns_check "the jarvis account is in no extra group except jarvis-stateread (not docker, not sudo)" ns_jarvis_no_extra_groups
 ns_load_all_env
 install -d -o root -g root -m 0755 "$NS_STATE_DIR" "$NS_STATE_DIR/acceptance" "$OUT_DIR"
 ENGINE_STATUS=$(ns_engine_status)
