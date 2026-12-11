@@ -14,9 +14,9 @@ run green on the target host before anyone relies on the label
 
 - `Dockerfile`: `python:3.12-slim` + pinned `pytest`, a non-root user (uid/gid 10001), no extra
   tools. The restrictions are not in the image; the runner applies them on every `run`.
-  **The base image is PIN-PENDING** (not digest-pinned: the builder host had no network). Pin
-  it at the first build as the Dockerfile comment says. Until then
-  `test_sandbox_base_image_is_digest_pinned` fails on any host with a usable engine.
+  The base image is digest-pinned since 2026-12-11 (index digest read from Docker Hub; see
+  the Dockerfile comment). Review pending. `test_sandbox_base_image_is_digest_pinned` checks it
+  on any host with a usable engine.
   The image holds Python and pytest only, not a repo's own dependencies: tests that import
   third-party packages will fail inside it (known gap; a per-repo image story is not defined).
 
