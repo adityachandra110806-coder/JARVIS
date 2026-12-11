@@ -33,6 +33,9 @@ RUNNABLE = [PROVISION, DOCKER, BUILD, ACCEPT, NIGHTLY]
 ALL_SH = RUNNABLE + [LIB]
 UNIT_OF_RECORD = ROOT / "deploy" / "systemd" / "jarvis-platform.service"
 PIN_OK = "python:3.12-slim@sha256:" + "a" * 64
+# COUNCIL-m1-hostfix-r1 B1: the documented clone location, outside /srv/jarvis.
+SAMPLE_REPO = "/srv/jarvis-repos/approved-repo"
+OLD_REPO = "/srv/jarvis/data/repos/approved-repo"
 
 
 def _lf_text(path):
@@ -167,7 +170,8 @@ def test_requirements_are_exact_pins_and_conf_example_parses():
     assert all(hashed) or not any(hashed), "pip --require-hashes needs a hash on every line, or none"
     conf = dict(ln.split("=", 1) for ln in _lf_text(NS / "nightshift.conf.example").splitlines()
                 if ln and not ln.startswith("#"))
-    assert conf["NIGHTSHIFT_REPO"].startswith("/srv/jarvis/data/") and conf["NIGHTSHIFT_GOAL"]
+    assert conf["NIGHTSHIFT_REPO"] == SAMPLE_REPO and conf["NIGHTSHIFT_GOAL"]
+    assert not conf["NIGHTSHIFT_REPO"].startswith("/srv/jarvis/")          # B1: never inside JARVIS_HOME
     assert conf["NIGHTSHIFT_MAX_MINUTES"].isdigit()
 
 
@@ -343,7 +347,7 @@ def test_build_refuses_unpinned_base_and_records_the_pinned_one(tmp_path):
         assert want in out, want
     assert re.search(r"JARVIS_SANDBOX_DOCKERFILE_SHA256=[0-9a-f]{64}", out)
     rc, out = _sh(BUILD, "--dry-run", "--source-dir", (tmp_path / "none").as_posix())
-    assert rc == 0 and "does not exist on this branch" in out
+    assert rc == 0 and "not found under --source-dir" in out and "WP-04" not in out
     rc, out = _sh(BUILD, "--dry-run", "--tag", "Bad Tag")
     assert rc == 1 and "--tag must look like name:tag" in out
 
@@ -356,7 +360,7 @@ def test_acceptance_plan_covers_ac1_to_ac7():
         assert f"DRY-RUN: AC{ac}" in out, ac
     for want in ("systemctl start jarvis-platform.service", "systemctl stop jarvis-platform.service",
                  "-m requires_docker tests/test_sandbox_validation_docker.py", "no skipped / failed / error",
-                 "fingerprint of /srv/jarvis/data/repos/approved-repo", "--max-minutes 0.02", "BUDGET_EXCEEDED",
+                 "fingerprint of " + SAMPLE_REPO, "--max-minutes 0.02", "BUDGET_EXCEEDED",
                  "-m jarvis_platform.report <id> --verify", "It NEVER removes HALT",
                  "AC6: NOT-RUN without --include-halt-test", "exit 0 only if all of AC1-AC7 are PASS"):
         assert want in out, want
@@ -373,7 +377,7 @@ def test_nightly_plan_and_config(tmp_path):
     rc, out = _sh(NIGHTLY, "--dry-run", "--config", (NS / "nightshift.conf.example").as_posix())
     assert rc == 0, out
     for want in ('submit "Run the test suite, find the first failing test, propose a fix on the task branch and report."',
-                 "--repo /srv/jarvis/data/repos/approved-repo --max-minutes 45 --max-cost 2.00",
+                 "--repo " + SAMPLE_REPO + " --max-minutes 45 --max-cost 2.00",
                  "wait up to 60 minute(s)", "It NEVER removes HALT", "It never starts the daemon",
                  "-m jarvis_platform.report <id> --verify", "NIGHTS-LOG.md", "| PENDING |",
                  "only the owner writes USEFUL / NOT-USEFUL"):
@@ -425,3 +429,328 @@ def test_ac8_streak_count(tmp_path, rows, streak, met):
 def test_ac8_streak_without_a_log(tmp_path):
     rc, out = _sh(NIGHTLY, "--streak", "--log", (tmp_path / "none.md").as_posix())
     assert rc == 0 and "AC8 streak: 0 of 7" in out and "AC8: NOT MET" in out
+
+
+# ------------------------------------------------------------------ COUNCIL-m1-hostfix-r1 B1: repository location
+def test_clone_root_is_writable_for_the_daemon_only():
+    """The unit of record lists the clone root; the nightly unit does not (ruling B1 condition 3)."""
+    unit = _unit_lines(UNIT_OF_RECORD)
+    rw = [ln for ln in unit if ln.startswith("ReadWritePaths=")]
+    assert rw == ["ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
+                  " /srv/jarvis/safety /var/lib/jarvis-interlock /srv/jarvis-repos"]
+    nightly = next(ln for ln in _unit_lines(NS / "jarvis-nightshift.service") if ln.startswith("ReadWritePaths="))
+    assert not any(p.startswith("/srv/jarvis-repos") for p in nightly.split("=", 1)[1].split())
+    # both provisioners create it (jarvis:jarvis 0750) before the unit is verified
+    prov = _lf_text(PROVISION)
+    assert "run install -d -o jarvis -g jarvis -m 0750 /srv/jarvis-repos" in prov
+    assert prov.index("/srv/jarvis-repos\n") < prov.index("unit_verifies() {")
+    assert "run sudo install -d -o jarvis -g jarvis -m 0750 /srv/jarvis-repos" in _lf_text(WSL / "bootstrap-in-wsl.sh")
+
+
+def test_owner_checklist_step7_registers_and_checks_the_clone():
+    text = _lf_text(NS / "OWNER-CHECKLIST.md")
+    step7 = text[text.index("### 7."):text.index("### 8.")]
+    for want in ("install -d -o jarvis -g jarvis -m 0750 /srv/jarvis-repos",
+                 'runuser -u jarvis -- git clone "$REPO_SOURCE" /srv/jarvis-repos/approved-repo',
+                 "chmod 0750 /srv/jarvis-repos/approved-repo",
+                 "nano /etc/jarvis/jarvis.env",
+                 "JARVIS_APPROVED_REPOS=/srv/jarvis-repos/approved-repo",
+                 "NIGHTSHIFT_REPO=/srv/jarvis-repos/approved-repo",
+                 "source /root/jarvis-stage/src/deploy/nightshift/lib-nightshift.sh",
+                 "ns_load_all_env",
+                 "ns_jarvis_py -m jarvis_platform.workspace.approved_repos check /srv/jarvis-repos/approved-repo",
+                 "approved: /srv/jarvis-repos/approved-repo"):
+        assert want in step7, want
+    assert "/srv/jarvis/data/repos" not in text
+
+
+def _layout(tmp_path):
+    """A copy of the documented layout under tmp_path: JARVIS_HOME/srv/jarvis with its data dir,
+    and the clone root srv/jarvis-repos next to it (not inside)."""
+    home = tmp_path / "srv" / "jarvis"
+    (home / "data").mkdir(parents=True)
+    (home / "app").mkdir()
+    env = {"JARVIS_HOME": str(home), "JARVIS_DATA": str(home / "data"), "JARVIS_APP": str(home / "app"),
+           "JARVIS_HALT_FILE": str(tmp_path / "etc" / "jarvis" / "HALT")}
+    return home, env
+
+
+def _git_init(path):
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True, capture_output=True, timeout=60)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="no git on this host")
+def test_clone_under_the_new_root_is_refused_until_registered_and_old_root_stays_denied(tmp_path):
+    from jarvis_platform.workspace import approved_repos as ar
+    home, env = _layout(tmp_path)
+    new = tmp_path / "srv" / "jarvis-repos" / "approved-repo"
+    old = home / "data" / "repos" / "approved-repo"
+    _git_init(new)
+    _git_init(old)
+    assert ar.deny_reason(str(new), env) is None
+    # an existing clone there is refused before exact registration ...
+    with pytest.raises(ar.RepoRefused) as exc:
+        ar.check(str(new), env)
+    assert exc.value.code == ar.NOT_APPROVED
+    # ... a parent entry is not an exact registration ...
+    with pytest.raises(ar.RepoRefused):
+        ar.check(str(new), dict(env, JARVIS_APPROVED_REPOS=str(new.parent)))
+    # ... and accepted afterwards
+    assert ar.check(str(new), dict(env, JARVIS_APPROVED_REPOS=str(new))) == ar._real(str(new))
+    # the old documented location stays denied even when explicitly registered
+    both = os.pathsep.join([str(old), str(new)])
+    with pytest.raises(ar.RepoRefused) as exc:
+        ar.check(str(old), dict(env, JARVIS_APPROVED_REPOS=both))
+    assert exc.value.code == ar.DENIED and "JARVIS_HOME" in str(exc.value)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the documented /srv paths are POSIX paths")
+def test_documented_sample_path_clears_the_deny_list_and_the_old_one_does_not():
+    from jarvis_platform.workspace import approved_repos as ar
+    layout = {"JARVIS_HOME": "/srv/jarvis", "JARVIS_DATA": "/srv/jarvis/data"}
+    assert ar.deny_reason(SAMPLE_REPO, layout) is None
+    assert ar.deny_reason(OLD_REPO, layout) is not None
+    assert ar.deny_reason(OLD_REPO, dict(layout, JARVIS_APPROVED_REPOS=OLD_REPO)) is not None
+
+
+# ------------------------------------------------------------------ review B2: the task id comes from stdout only
+_STUB = r'''
+import os, sys
+order = os.environ["STUB_ORDER"]
+if order == "refused":
+    sys.stderr.write("repo refused: not in the approved-repo registry\n")
+    sys.exit(2)
+if order == "garbage":
+    sys.stdout.write("hello\n")
+    sys.exit(0)
+out = lambda: (sys.stdout.write("7\n"), sys.stdout.flush())
+err = lambda: (sys.stderr.write("queued task 7 for /r; started nothing.\n"), sys.stderr.flush())
+if order == "id-first":
+    out(); err()
+elif order == "notice-first":
+    err(); out()
+else:                      # like intake.py: print() to stdout, then to stderr, no explicit flush
+    print("7")
+    print("queued task 7 for /r; started nothing.", file=sys.stderr)
+'''
+
+_DRIVER = r'''
+set -euo pipefail
+. "$LIB"
+# Test double for the account switch only: run the stub instead of `runuser ... $NS_PY`.
+ns_as_jarvis() { shift; "$PYEXE" "$STUB" "$@"; }
+if ns_submit "a goal" /r --max-minutes 5; then echo "RESULT=ID:$NS_TASK_ID"; else echo "RESULT=REFUSED"; fi
+printf 'SUBMIT_OUT<<%s>>\n' "$NS_SUBMIT_OUT"
+# Control: what a merged stdout+stderr stream ends with (the old parsing took this line).
+merged=$("$PYEXE" "$STUB" -m jarvis_platform submit x 2>&1 || true)
+printf 'MERGED_LAST=%s\n' "$(printf '%s\n' "$merged" | tail -n 1)"
+'''
+
+
+def _submit(tmp_path, order, unbuffered):
+    import sys
+    stub = tmp_path / "stub.py"
+    stub.write_text(_STUB, encoding="utf-8", newline="\n")
+    drv = tmp_path / "drv.sh"
+    drv.write_text(_DRIVER, encoding="utf-8", newline="\n")
+    env = dict(os.environ, LIB=LIB.as_posix(), STUB=stub.as_posix(), STUB_ORDER=order,
+               PYEXE=pathlib.Path(sys.executable).as_posix())
+    env.pop("PYTHONUNBUFFERED", None)
+    if unbuffered:
+        env["PYTHONUNBUFFERED"] = "1"
+    res = subprocess.run([_bash(), drv.as_posix()], capture_output=True, text=True, timeout=60, env=env,
+                         stdin=subprocess.DEVNULL)
+    assert res.returncode == 0, res.stderr + res.stdout
+    return res.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("unbuffered", [True, False], ids=["PYTHONUNBUFFERED=1", "unset"])
+@pytest.mark.parametrize("order", ["id-first", "notice-first", "print"])
+def test_ns_submit_reads_the_id_from_stdout_only(tmp_path, order, unbuffered):
+    out = _submit(tmp_path, order, unbuffered)
+    assert "RESULT=ID:7" in out, out
+    assert "queued task 7" in out.split("SUBMIT_OUT<<", 1)[1], "stderr is kept for the log"
+    if order == "id-first" or (order == "print" and unbuffered):
+        # the case that broke: merged output ends with the notice, not the id
+        assert "MERGED_LAST=queued task 7" in out, out
+
+
+@needs_bash
+@pytest.mark.parametrize("order", ["refused", "garbage"])
+def test_ns_submit_refusal_and_non_numeric_stdout(tmp_path, order):
+    out = _submit(tmp_path, order, True)
+    assert "RESULT=REFUSED" in out, out
+    if order == "refused":
+        assert "not in the approved-repo registry" in out.split("SUBMIT_OUT<<", 1)[1]
+
+
+# ------------------------------------------------------------------ review S6/S7: acceptance reads structured lines
+def test_acceptance_reads_the_reports_structured_lines():
+    """AC5/AC7 parse exact report lines; they must match what jarvis_platform.report renders."""
+    morning = (ROOT / "01-CORE-ENGINE" / "jarvis_platform" / "report" / "morning.py").read_bytes().decode(
+        "utf-8").replace("\r\n", "\n")                              # a Python file: CRLF checkouts are fine
+    assert 'VERIFIED = "**VERIFIED**"' in morning and 'return f"- {VERIFIED} {text}"' in morning
+    assert 'f"{VERIFIED} AUDIT CHAIN: {chain[\'status\']} | FINAL MISSION STATE: {fs}"' in morning
+    for frag in ('"budget limit that stopped the task, from the budget record: {code(',
+                 '"diff captured at mission end: branch {code(d.get(\'branch\'), 200)}, base commit "',
+                 '"diff stat summary: {code(stat[-1], 300)}"', '"diff stat: empty (no file changed)"'):
+        assert frag in morning, frag
+    accept = _lf_text(ACCEPT)
+    assert "AC5_FIRST_LINE='**VERIFIED** AUDIT CHAIN: INTACT | FINAL MISSION STATE: BUDGET_EXCEEDED'" in accept
+    assert "grep -m 1 'BUDGET_EXCEEDED'" not in accept            # no match anywhere in the report
+    assert '--verify --report "$OUT_DIR/report-$TASK_MAIN.md"' in accept
+    assert '--filter "label=jarvis.task=$1"' in _lf_text(LIB)
+    assert '--verify --report "$REPORT"' in _lf_text(NIGHTLY)
+
+
+def _report_diff_check_fn():
+    """ac7_hardening + report_diff_check, cut verbatim out of run-acceptance.sh."""
+    text = _lf_text(ACCEPT)
+    start = text.index('AC7_HARD=()\nac7_hardening() {')
+    fn = text.index('DIFF_MSG=""\nreport_diff_check() {', start)
+    end = text.index("\n}\n", fn) + 3
+    return text[start:end]
+
+
+_DIFF_DRIVER = r'''
+set -euo pipefail
+. "$LIB"
+ns_as_jarvis() { "$@"; }
+. "$FN"
+if report_diff_check "$REPORT_FILE"; then echo "RC=0"; else echo "RC=1"; fi
+printf 'MSG=%s\n' "$DIFF_MSG"
+'''
+
+
+@needs_bash
+@pytest.mark.skipif(shutil.which("git") is None, reason="no git on this host")
+@pytest.mark.parametrize("variant", [
+    "agree", "stat-differs", "head-differs", "no-worktree",
+    # REVIEW-M1-fixes finding 1: a normal mission end releases the worktree (isolation._close_scope
+    # -> release), so AC7 falls back to the branch tip plus the saved _patches/<id>.patch.
+    "released-agree", "released-patch-differs", "released-tip-differs", "released-no-patch",
+    "released-empty-but-patch-not",
+    # a HALT keeps the worktree (COUNCIL-m1-safety-r1 S3): the live-worktree path is used even
+    # though the saved patch exists too
+    "halt-kept",
+    # REVIEW-M1-fixes NIT 8: AC7's host git is hardened; a configured filter driver never runs
+    "agree-driver-blanked", "released-driver-blanked",
+    # REVIEW-M1-fixes-delta A: the released path checks the report's base commit and that the
+    # saved patch applies to it; D: positive empty diff, symlinked patch; E: branch-name check
+    "released-wrong-base", "released-patch-not-applicable", "released-empty-agree",
+    "released-patch-symlink", "released-bad-branch"])
+def test_ac7_git_cross_check(tmp_path, variant):
+    def git(*a, cwd, env=None):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false",
+                               *a], cwd=str(cwd), check=True, capture_output=True, text=True, timeout=60,
+                              env=env).stdout
+    repo = tmp_path / "repo"
+    _git_init(repo)
+    (repo / "a.txt").write_bytes(b"1\n")
+    git("add", "a.txt", cwd=repo)
+    git("commit", "-q", "-m", "base", cwd=repo)
+    base = git("rev-parse", "HEAD", cwd=repo).strip()
+    wt = tmp_path / "wt"
+    git("worktree", "add", "-q", "-b", "jarvis/night/7", str(wt), base, cwd=repo)
+    empty = variant == "released-empty-agree"                    # the task changed nothing
+    if not empty:
+        (wt / "a.txt").write_bytes(b"2\n")
+        git("commit", "-q", "-am", "task", cwd=wt)
+    head = git("rev-parse", "HEAD", cwd=wt).strip()
+    if not empty:
+        (wt / "b.txt").write_bytes(b"x\ny\n")                   # untracked: still part of the diff
+    (wt / ".jarvis_runs").mkdir()
+    (wt / ".jarvis_runs" / "junk.txt").write_bytes(b"never counted\n")
+    # the saved patch, written the way isolation.capture_diff writes it
+    data = tmp_path / "data"
+    patches = data / "task_worktrees" / "_patches"
+    patches.mkdir(parents=True)
+    idx_env = dict(os.environ, GIT_INDEX_FILE=str(tmp_path / "tmp.index"))
+    git("add", "-A", "--", ".", ":(exclude).jarvis_runs", cwd=wt, env=idx_env)
+    patch = subprocess.run(["git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--binary",
+                            base], cwd=str(wt), env=idx_env, check=True, capture_output=True, timeout=60).stdout
+    if variant == "released-patch-differs":                   # committed change only: 1 file
+        patch = subprocess.run(["git", "diff", "--binary", base, head], cwd=str(wt), check=True,
+                               capture_output=True, timeout=60).stdout
+    if empty:
+        assert patch == b"", patch
+    if variant == "released-patch-not-applicable":            # same stat, but context not in base
+        assert b"\n-1\n" in patch, patch
+        patch = patch.replace(b"\n-1\n", b"\n-9\n", 1)
+    if variant == "released-patch-symlink":                   # a valid patch, reached via a symlink
+        (tmp_path / "real.patch").write_bytes(patch)
+        try:
+            os.symlink(tmp_path / "real.patch", patches / "7.patch")
+        except (OSError, NotImplementedError) as e:
+            pytest.skip(f"cannot create a symlink on this host: {e}")
+    elif variant != "released-no-patch":
+        (patches / "7.patch").write_bytes(patch)
+    released = variant.startswith("released") or variant == "no-worktree"
+    if released:
+        git("worktree", "remove", "--force", str(wt), cwd=repo)
+        git("worktree", "prune", cwd=repo)
+        assert not wt.exists()
+    marker = tmp_path / "driver-ran"
+    if variant.endswith("driver-blanked"):
+        git("config", "filter.evil.clean", f"sh -c 'touch {marker.as_posix()}; cat'", cwd=repo)
+        git("config", "filter.evil.smudge", f"sh -c 'touch {marker.as_posix()}; cat'", cwd=repo)
+        git("config", "filter.evil.required", "true", cwd=repo)
+        info = repo / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        (info / "attributes").write_bytes(b"* filter=evil\n")
+    summary = "2 files changed, 3 insertions(+), 1 deletion(-)"
+    if variant == "stat-differs":
+        summary = "1 file changed, 1 insertion(+)"
+    if variant in ("head-differs", "released-tip-differs"):
+        head = base
+    branch = {"no-worktree": "jarvis/night/8", "released-bad-branch": "jarvis/night/../7"}.get(
+        variant, "jarvis/night/7")
+    stat_line = f"- **VERIFIED** diff stat summary: `{summary}`\n"
+    if variant in ("released-empty-but-patch-not", "released-empty-agree"):
+        stat_line = "- **VERIFIED** diff stat: empty (no file changed)\n"
+    report_base = base
+    if variant == "released-wrong-base":                      # same tree, but unrelated history
+        report_base = git("commit-tree", f"{base}^{{tree}}", "-m", "unrelated", cwd=repo).strip()
+        assert report_base != base
+    report = tmp_path / "report.md"
+    report.write_text("**VERIFIED** AUDIT CHAIN: INTACT | FINAL MISSION STATE: DONE\n\n"
+                      f"- **VERIFIED** diff captured at mission end: branch `{branch}`, base commit `{report_base}`, "
+                      f"head `{head}`\n" + stat_line, encoding="utf-8", newline="\n")
+    fn = tmp_path / "fn.sh"
+    fn.write_text(_report_diff_check_fn(), encoding="utf-8", newline="\n")
+    drv = tmp_path / "drv.sh"
+    drv.write_text(_DIFF_DRIVER, encoding="utf-8", newline="\n")
+    env = dict(os.environ, LIB=LIB.as_posix(), FN=fn.as_posix(), REPORT_FILE=report.as_posix(),
+               REPO=repo.as_posix(), JARVIS_DATA=data.as_posix())
+    res = subprocess.run([_bash(), drv.as_posix()], capture_output=True, text=True, timeout=120, env=env,
+                         stdin=subprocess.DEVNULL)
+    out = res.stdout + res.stderr
+    assert res.returncode == 0, out
+    if variant in ("agree", "halt-kept", "agree-driver-blanked"):
+        assert "RC=0" in res.stdout and "git diff --stat of" in res.stdout and "agrees with the report" in res.stdout, out
+    elif variant in ("released-agree", "released-driver-blanked"):
+        assert "RC=0" in res.stdout and "worktree released" in res.stdout, out
+        assert "7.patch applies to that base" in res.stdout, out
+        assert f"agrees with the report ('{summary}')" in res.stdout, out
+        assert "committed-only stat" in res.stdout and "1 file changed" in res.stdout, out
+        assert "not an independent recomputation" in res.stdout, out
+    elif variant == "released-empty-agree":
+        assert "RC=0" in res.stdout and "worktree released" in res.stdout, out
+        assert "agrees with the report ('empty')" in res.stdout, out
+        assert f"committed-only stat {base}..{head}: 'empty'" in res.stdout, out
+    else:
+        assert "RC=1" in res.stdout, out
+        want = {"stat-differs": "gives '2 files changed", "head-differs": "the report says",
+                "no-worktree": "branch tip is 'missing'",
+                "released-patch-differs": "git apply --stat of the saved patch",
+                "released-tip-differs": "(released) and the branch tip is",
+                "released-no-patch": "is missing, so the diff cannot be re-checked",
+                "released-empty-but-patch-not": "but the saved patch",
+                "released-wrong-base": "is not an ancestor of the branch tip",
+                "released-patch-not-applicable": "does not apply to base",
+                "released-patch-symlink": "is missing, so the diff cannot be re-checked",
+                "released-bad-branch": "unexpected branch name"}[variant]
+        assert want in res.stdout, out
+    assert not marker.exists(), "a configured filter driver ran during the AC7 cross-check"

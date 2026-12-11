@@ -256,6 +256,10 @@ def read_budget_record(key: str, path: Optional[str] = None, *,
 
 
 # ------------------------------------------------------------------ the guard
+class BudgetOwnerMismatch(ValueError):
+    """An existing budget row belongs to a different queue row (reset queue DB, reused id)."""
+
+
 class BudgetGuard:
     """Durable per-task budget. Thread-safe. `monotonic` / `wall` are injectable for tests."""
 
@@ -284,6 +288,10 @@ class BudgetGuard:
         """)
         if "mission_id" not in [r[1] for r in self._c.execute("PRAGMA table_info(budget_tasks)")]:
             self._c.execute("ALTER TABLE budget_tasks ADD COLUMN mission_id TEXT NOT NULL DEFAULT ''")
+        if "owner" not in [r[1] for r in self._c.execute("PRAGMA table_info(budget_tasks)")]:
+            # REVIEW-safety N3: which queue row owns the budget row (queue created_at); a reset
+            # queue DB reusing an id must not inherit an old row's limits or state
+            self._c.execute("ALTER TABLE budget_tasks ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
         self._c.commit()
 
     # ---- listeners (called once, when a task first becomes BUDGET_EXCEEDED)
@@ -328,23 +336,34 @@ class BudgetGuard:
         return cur.rowcount > 0
 
     # ---- contract
-    def start(self, task_id: str, budget: Budget) -> None:
+    def start(self, task_id: str, budget: Budget, owner: Optional[str] = None) -> None:
         """Register the task's budget. Idempotent: a task that already has a row KEEPS its limits,
         counters and elapsed time (a restart or a requeue cannot reset the budget). A FINISHED task
-        resumes with its clock paused while it was not running; a BUDGET_EXCEEDED task stays so."""
+        resumes with its clock paused while it was not running; a BUDGET_EXCEEDED task stays so.
+        `owner` (the queue row's created_at): an existing row recorded for a DIFFERENT owner is
+        refused (BudgetOwnerMismatch): the queue DB was reset and the id reused (review N3)."""
         if not isinstance(task_id, str) or not task_id:
             raise ValueError("task_id required")
         if not isinstance(budget, Budget):
             raise TypeError("budget must be a Budget")
+        owner = owner if isinstance(owner, str) else ""
         now = self._wall()
         with self._lock:
             row = self._row(task_id)
+            if row is not None and owner:
+                have = str(row.get("owner") or "")
+                if have and have != owner:
+                    raise BudgetOwnerMismatch(
+                        f"budget row {task_id} belongs to another task (owner {have}, this task "
+                        f"{owner}): the queue was reset and the id reused; refused")
+                if not have:
+                    self._c.execute("UPDATE budget_tasks SET owner=? WHERE task_id=?", (owner, task_id))
             if row is None:
                 self._c.execute(
                     "INSERT INTO budget_tasks (task_id,wall_clock_s,max_retries,max_steps,max_tokens,"
-                    "max_cost_usd,started_wall,last_wall,state) VALUES (?,?,?,?,?,?,?,?,?)",
+                    "max_cost_usd,started_wall,last_wall,state,owner) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (task_id, float(budget.wall_clock_s), int(budget.max_retries), int(budget.max_steps),
-                     int(budget.max_tokens), float(budget.max_cost_usd), now, now, RUNNING))
+                     int(budget.max_tokens), float(budget.max_cost_usd), now, now, RUNNING, owner))
                 self._anchor[task_id] = (self._mono(), 0.0)
             elif row["state"] == FINISHED:
                 self._c.execute("UPDATE budget_tasks SET state=?, last_wall=? WHERE task_id=?",

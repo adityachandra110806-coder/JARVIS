@@ -44,6 +44,20 @@
         "reason": {"type": "string"}, "steps": {"type": "array", "items": {"$ref": "Step"}}
       }
     },
+    "Task": {
+      "type": "object",
+      "required": ["id", "goal", "repo", "budget", "actor", "state", "priority", "mission_id", "reason", "budget_notes", "created_at", "started_at", "finished_at"],
+      "note": "intake.task_view: a queued task (WP-02). goal and reason are shown with secrets redacted (patterns + secret-looking environment values). budget_notes: submitted limits above the configured ceiling, which the budget guard clamps.",
+      "properties": {
+        "id": {"type": "integer"}, "goal": {"type": "string"}, "repo": {"type": ["string", "null"]},
+        "budget": {"type": ["object", "null"]}, "actor": {"type": ["string", "null"]},
+        "state": {"enum": ["QUEUED", "RUNNING", "DONE", "FAILED", "INTERRUPTED", "CANCELLED"]},
+        "priority": {"type": "integer"}, "mission_id": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"]}, "budget_notes": {"type": "array", "items": {"type": "string"}},
+        "created_at": {"type": "number"}, "started_at": {"type": ["number", "null"]},
+        "finished_at": {"type": ["number", "null"]}
+      }
+    },
     "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}},
     "SyncChange": {
       "type": "object", "required": ["key", "value", "ts", "device", "deleted", "sig"],
@@ -160,6 +174,28 @@
               "properties": {"results": {"type": "array", "items": {"enum": ["applied", "stale", "rejected", "denied"]}},
                              "applied": {"type": "integer"}, "last_seq": {"type": "integer"}}},
       "400": {"$ref": "Error"}, "503": {"$ref": "Error"}
+    },
+    "GET /api/tasks": {
+      "note": "WP-02 task intake (read). Query: state=<QState> (400 otherwise), limit 1-500 (default 100). 503 when the task queue is unavailable.",
+      "200": {"type": "object", "required": ["tasks"], "properties": {"tasks": {"type": "array", "items": {"$ref": "Task"}}}},
+      "400": {"$ref": "Error"}, "503": {"$ref": "Error"}
+    },
+    "GET /api/tasks/{id}": {
+      "200": {"$ref": "Task"}, "404": {"$ref": "Error"}, "503": {"$ref": "Error"}
+    },
+    "POST /api/tasks": {
+      "note": "body {goal, repo (absolute path), max_minutes?, max_cost?, max_steps?}; unknown fields 400. Audited (actor api) BEFORE the queue write; starts nothing. 403 = repo refused (always-deny list or not in the approved-repo registry; audited). 503 = halted, queue unavailable or audit log unavailable.",
+      "201": {"type": "object", "required": ["id", "task", "missions_blocked"],
+              "properties": {"id": {"type": "integer"}, "task": {"$ref": "Task"}, "missions_blocked": {"type": ["string", "null"]}}},
+      "400": {"$ref": "Error"}, "403": {"$ref": "Error"}, "503": {"$ref": "Error"}
+    },
+    "POST /api/tasks/{id}/cancel": {
+      "note": "Only a QUEUED task is cancelled (audited first). 409 = RUNNING (halt is the stop path) or not QUEUED.",
+      "200": {"type": "object", "required": ["id", "cancelled", "state"],
+              "properties": {"id": {"type": "integer"}, "cancelled": {"type": "boolean", "enum": [true]}, "state": {"enum": ["CANCELLED"]}}},
+      "404": {"type": "object", "required": ["error", "cancelled"], "properties": {"error": {"type": "string"}, "cancelled": {"type": "boolean", "enum": [false]}}},
+      "409": {"type": "object", "required": ["error", "cancelled"], "properties": {"error": {"type": "string"}, "cancelled": {"type": "boolean", "enum": [false]}}},
+      "503": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}, "cancelled": {"type": "boolean"}}}
     }
   },
   "sse": {

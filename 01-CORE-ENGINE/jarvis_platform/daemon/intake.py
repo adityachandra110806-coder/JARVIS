@@ -36,7 +36,7 @@ USAGE = ('usage: python -m jarvis_platform submit "<goal>" --repo <path> [--max-
          "[--max-cost X] [--max-steps N]\n"
          "       python -m jarvis_platform list\n"
          "       python -m jarvis_platform cancel <id>\n"
-         "       python -m jarvis_platform report <id>")
+         "       python -m jarvis_platform report <id> [--out FILE | --verify [--report FILE]]")
 VERBS = ("submit", "list", "cancel", "report")
 
 RUNNING_CANCEL_MESSAGE = (
@@ -127,11 +127,38 @@ def build_budget(max_minutes: Any = None, max_cost: Any = None, max_steps: Any =
     return out
 
 
+def budget_ceiling_notes(budget: Any, env: Optional[dict] = None) -> List[str]:
+    """REVIEW-features N2: a submitted limit above the configured ceiling is clamped by the budget
+    guard (budget.guard.clamp). Say so instead of storing it silently. [] = nothing clamped."""
+    if not isinstance(budget, dict) or not budget:
+        return []
+    try:
+        from jarvis_platform.budget.guard import max_budget
+        ceil = max_budget(env)
+    except Exception:
+        return ["the configured budget ceilings could not be read; the guard still clamps to them"]
+    out = []
+    for key, flag, cap, unit in (("wall_clock_s", "max-minutes", ceil.wall_clock_s / 60.0, "minutes"),
+                                 ("max_cost_usd", "max-cost", ceil.max_cost_usd, "USD"),
+                                 ("max_steps", "max-steps", ceil.max_steps, "steps")):
+        v = budget.get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            shown = v / 60.0 if key == "wall_clock_s" else v
+            if shown > cap:
+                out.append(f"--{flag} {shown:g} is above the configured ceiling {cap:g} {unit}; "
+                           f"the task runs with at most {cap:g} {unit}")
+    return out
+
+
 # ----------------------------------------------------------------- views
 def task_view(item: QueueItem) -> Dict[str, Any]:
-    return {"id": item.id, "goal": item.goal, "repo": item.repo, "budget": item.budget,
+    # REVIEW-features S5: goal and reason are shown redacted (the report redacts them the same way)
+    return {"id": item.id, "goal": redact_text(item.goal), "repo": item.repo, "budget": item.budget,
             "actor": item.actor, "state": item.state.value, "priority": item.priority,
-            "mission_id": item.mission_id, "reason": item.reason, "created_at": item.created_at,
+            "mission_id": item.mission_id,
+            "reason": redact_text(item.reason) if item.reason is not None else None,
+            "budget_notes": budget_ceiling_notes(item.budget),
+            "created_at": item.created_at,
             "started_at": item.started_at, "finished_at": item.finished_at}
 
 
@@ -140,7 +167,9 @@ def task_context(item: QueueItem) -> Optional[Dict[str, Any]]:
     enqueue() without repo/budget keeps the old no-context call)."""
     if not (item.repo or item.budget_json):
         return None
-    return {"id": str(item.id), "repo": item.repo, "budget": item.budget}
+    # created_at: owner check of the budget row (review N3); never shown to the planner
+    return {"id": str(item.id), "repo": item.repo, "budget": item.budget,
+            "created_at": item.created_at}
 
 
 # ----------------------------------------------------------------- audit + writes
@@ -300,7 +329,7 @@ def _parse_submit(args: List[str]) -> Tuple[Optional[dict], str]:
 
 
 def _line(item: QueueItem) -> str:
-    goal = " ".join(item.goal.split())
+    goal = " ".join(redact_text(item.goal).split())
     return (f"{item.id}\t{item.state.value}\t{item.actor or '-'}\t{item.repo or '-'}\t"
             f"{goal[:80]}{'...' if len(goal) > 80 else ''}")
 
@@ -323,10 +352,17 @@ def main(argv: List[str]) -> int:
     elif cmd == "list":
         if args:
             return _usage("list takes no arguments")
-    elif cmd in ("cancel", "report"):
+    elif cmd == "cancel":
         tid = _parse_id(args[0]) if len(args) == 1 else None
         if tid is None:
             return _usage(f"{cmd} needs one task id (a number)")
+    elif cmd == "report":
+        # `report <id> [--out FILE | --verify [--report FILE]]`: the flags go to the report
+        # module (jarvis_platform.report), with THIS command's data directory (REVIEW-features S3)
+        tid = _parse_id(args[0]) if args else None
+        if tid is None or "--data-dir" in args[1:]:
+            return _usage("report needs one task id (a number), then optionally --verify, "
+                          "--report FILE or --out FILE (the data directory is JARVIS_DATA)")
     else:
         return _usage()
 
@@ -352,7 +388,7 @@ def main(argv: List[str]) -> int:
                     print(f"(showing the first {LIST_LIMIT} tasks in queue order; there may be more)")
             return EXIT_OK
         if cmd == "report":
-            return _report(queue, tid)
+            return _report(queue, tid, args[1:], data)
         if cmd == "submit":
             halted, why = halt_state()
             if halted:
@@ -383,6 +419,8 @@ def main(argv: List[str]) -> int:
             note = "" if is_git_repo(repo) else " Note: the repo path is a directory, not a git repository."
             print(f"queued task {new_id} for {repo} (actor {actor}). It runs when a started, "
                   f"not-halted daemon reaches it; this command started nothing.{note}", file=sys.stderr)
+            for clamp_note in budget_ceiling_notes(budget):
+                print(f"note: {clamp_note}", file=sys.stderr)
             return EXIT_OK
         status, message = cancel_task(queue, audit, tid, actor)
         print(message if status != "audit" else f"failed: {message}")
@@ -391,7 +429,11 @@ def main(argv: List[str]) -> int:
         queue.close()
 
 
-def _report(queue: MissionQueue, tid: int) -> int:
+def _report(queue: MissionQueue, tid: int, flags: Optional[List[str]] = None,
+            data: Optional[str] = None) -> int:
+    """`report <id> [flags]`: delegates to jarvis_platform.report (morning.main) with the data dir
+    this command checked and core.bootstrap's audit DB for it. Exit codes are the report module's:
+    0 ok / verify matches, 1 MISMATCH, 2 no mission record yet (e.g. still QUEUED), 64 usage."""
     item = queue.get(tid)
     if item is None:
         print(f"unknown task {tid}")
@@ -401,12 +443,26 @@ def _report(queue: MissionQueue, tid: int) -> int:
     except Exception:      # absent, or broken at import time: either way there is no report
         print(f"report unavailable: the Morning Report module (jarvis_platform.report.morning) is not "
               f"in this build. Task {tid} is {item.state.value}"
-              f"{' (' + item.reason + ')' if item.reason else ''}"
+              f"{' (' + redact_text(item.reason) + ')' if item.reason else ''}"
               f"{'; mission ' + item.mission_id if item.mission_id else ''}.")
         return EXIT_FAILED
     try:
-        print(morning.render(str(tid)))
+        data = data or data_dir()
+        from core.bootstrap import _resolve_audit_db
+        src = morning.Sources(data_dir=data, audit_db=_resolve_audit_db(data))
+        return morning.main([str(tid)] + list(flags or []), sources=src)
     except Exception as exc:
-        print(f"failed: report for task {tid}: {type(exc).__name__}: {exc}")
+        print(f"failed: report for task {tid}: {type(exc).__name__}: {redact_text(str(exc))[:300]}")
         return EXIT_FAILED
-    return EXIT_OK
+
+
+def redact_text(text: Any) -> str:
+    """Secret-pattern redaction for queue text shown outside the report (REVIEW-features S5).
+    Fail closed: if redaction itself fails, the text is withheld."""
+    if text is None:
+        return ""
+    try:
+        from jarvis_platform.evidence.redact import redact
+        return redact(str(text))   # patterns + secret-looking environment values
+    except Exception:
+        return "[withheld: redaction unavailable]"

@@ -57,10 +57,15 @@ class FakeRunner:
         return 0
 
 
-def install_sandbox(monkeypatch, runner):
-    """TEST-ONLY: make `jarvis_platform.sandbox.get_runner()` return `runner` (None = no sandbox)."""
+def install_sandbox(monkeypatch, runner, engine_status="ROOTLESS"):
+    """TEST-ONLY: make `jarvis_platform.sandbox.get_runner()` return `runner` (None = no sandbox)
+    and `verify_runner_rootless()` answer `engine_status` (None = no checker at all)."""
     mod = types.ModuleType("jarvis_platform.sandbox")
     mod.get_runner = lambda: runner
+    if engine_status is not None:
+        mod.verify_runner_rootless = lambda r: {"status": engine_status,
+                                                "ok": engine_status == "ROOTLESS",
+                                                "cached": False, "detail": "test"}
     monkeypatch.setitem(sys.modules, "jarvis_platform.sandbox", mod)
     return runner
 
@@ -810,3 +815,162 @@ def test_e2e_pytest_runs_unattended_inside_the_real_container(kernel, tmp_path):
         assert out.status is StepStatus.FAILED and out.error.startswith("ToolFailed:"), out
     out = kernel.run("sandbox_test_run", ["python", "-m", "pytest", "-q"])   # unbound again
     assert out.status is StepStatus.FAILED and "no task worktree is bound" in out.error
+
+
+# --------------------------------------------------------------------------- Council S2 (a)
+# COUNCIL-m1-safety-r1 S2: a tier-1 sandbox_test_run needs a VERIFIED rootless engine for the
+# endpoint the selected runner will use. No container or host test is launched by any test here.
+@pytest.mark.parametrize("status", ["ADVISORY", "UNVERIFIED", "NO_ENGINE", "CHECK_FAILED"])
+def test_s2_unverified_engine_refuses_before_any_launch(monkeypatch, spawn_spy, wt, status):
+    runner = install_sandbox(monkeypatch, FakeRunner(), engine_status=status)
+    with pytest.raises(_common.ToolError, match=f"not verified rootless \\(status {status}"):
+        sandbox_test.run_sandboxed_test({"argv": PYTEST})
+    assert runner.calls == [] and spawn_spy == []
+
+
+def test_s2_missing_or_raising_checker_refuses(monkeypatch, spawn_spy, wt):
+    runner = install_sandbox(monkeypatch, FakeRunner(), engine_status=None)   # no checker at all
+    with pytest.raises(_common.ToolError, match="not verified rootless"):
+        sandbox_test.run_sandboxed_test({"argv": PYTEST})
+
+    def boom(r):
+        raise RuntimeError("engine check broke")
+    sys.modules["jarvis_platform.sandbox"].verify_runner_rootless = boom
+    with pytest.raises(_common.ToolError, match="status CHECK_FAILED"):
+        sandbox_test.run_sandboxed_test({"argv": PYTEST})
+    # a checker that says ROOTLESS without ok=True is not enough
+    sys.modules["jarvis_platform.sandbox"].verify_runner_rootless = (
+        lambda r: {"status": "ROOTLESS", "ok": False})
+    with pytest.raises(_common.ToolError, match="not verified rootless"):
+        sandbox_test.run_sandboxed_test({"argv": PYTEST})
+    assert runner.calls == [] and spawn_spy == []
+
+
+def test_s2_verified_rootless_runs_through_the_kernel(kernel, monkeypatch, spawn_spy, wt):
+    runner = install_sandbox(monkeypatch, FakeRunner(), engine_status="ROOTLESS")
+    out = kernel.run("sandbox_test_run", PYTEST)
+    assert out.status is StepStatus.DISPATCHED, out
+    assert out.result["sandboxed"] is True and out.result["network"] is False
+    assert len(runner.calls) == 1 and runner.calls[0]["network"] is False
+    assert os.path.samefile(runner.calls[0]["workdir"], wt) and runner.calls[0]["task_id"] == "task1"
+    assert spawn_spy == []
+
+
+def test_s2_rootful_engine_refused_through_the_kernel(kernel, monkeypatch, spawn_spy, wt):
+    runner = install_sandbox(monkeypatch, FakeRunner(), engine_status="ADVISORY")
+    out = kernel.run("sandbox_test_run", PYTEST)
+    assert out.status is StepStatus.FAILED and "not verified rootless" in out.error
+    assert runner.calls == [] and spawn_spy == []
+
+
+class _SecRunner(FakeRunner):
+    """TEST-ONLY: a runner whose engine answers a rootless query (counts the queries)."""
+
+    def __init__(self, rootless=True, raises=False, path="/usr/bin/podman"):
+        super().__init__()
+        self.rootless, self.raises, self.queries = rootless, raises, 0
+        self.engine_kind, self.engine_path = "podman", path
+
+    def engine_security(self):
+        self.queries += 1
+        if self.raises:
+            raise OSError("engine down")
+        return {"rootless": self.rootless, "detail": f"rootless={self.rootless}"}
+
+
+def _real_sandbox(monkeypatch):
+    import jarvis_platform.sandbox as real
+    monkeypatch.setattr(real, "_verified", {})
+    return real
+
+
+def test_s2_verify_runner_rootless_statuses(monkeypatch):
+    sb = _real_sandbox(monkeypatch)
+    no = lambda: False
+    assert sb.verify_runner_rootless(None, env={}, in_docker_group=no)["status"] == "NO_ENGINE"
+    assert sb.verify_runner_rootless(_SecRunner(True), env={}, in_docker_group=no)["status"] == "ROOTLESS"
+    assert sb.verify_runner_rootless(_SecRunner(False), env={}, in_docker_group=no)["status"] == "ADVISORY"
+    assert sb.verify_runner_rootless(_SecRunner(None), env={}, in_docker_group=no)["status"] == "UNVERIFIED"
+    assert sb.verify_runner_rootless(_SecRunner(raises=True), env={},
+                                     in_docker_group=no)["status"] == "CHECK_FAILED"
+    assert sb.verify_runner_rootless(FakeRunner(), env={}, in_docker_group=no)["status"] == "UNVERIFIED"
+    # docker-group membership reaches a rootful socket whatever the endpoint: ADVISORY
+    r = _SecRunner(True)
+    rep = sb.verify_runner_rootless(r, env={}, in_docker_group=lambda: True)
+    assert rep["status"] == "ADVISORY" and rep["ok"] is False and r.queries == 0
+
+
+def test_s2_cache_is_invalidated_on_engine_or_endpoint_change(monkeypatch):
+    sb = _real_sandbox(monkeypatch)
+    no = lambda: False
+    r = _SecRunner(True)
+    env = {"CONTAINER_HOST": "unix:///run/user/1000/podman/podman.sock"}
+    assert sb.verify_runner_rootless(r, env=env, in_docker_group=no, now=100.0)["cached"] is False
+    rep = sb.verify_runner_rootless(r, env=env, in_docker_group=no, now=101.0)
+    assert rep["status"] == "ROOTLESS" and rep["cached"] is True and r.queries == 1
+    # endpoint change -> re-verified (and a rootful answer now refuses)
+    env2 = dict(env, CONTAINER_HOST="unix:///run/podman/podman.sock")
+    r.rootless = False
+    assert sb.verify_runner_rootless(r, env=env2, in_docker_group=no, now=102.0)["status"] == "ADVISORY"
+    assert r.queries == 2
+    # engine change (other CLI path) -> re-verified
+    r.rootless, r.engine_path = True, "/usr/local/bin/podman"
+    assert sb.verify_runner_rootless(r, env=env, in_docker_group=no, now=103.0)["cached"] is False
+    assert r.queries == 3
+    # TTL expiry -> re-verified
+    rep = sb.verify_runner_rootless(r, env=env, in_docker_group=no, now=103.0 + sb.VERIFY_TTL_S + 1)
+    assert rep["cached"] is False and r.queries == 4
+    # a later rootful answer is never served from an older positive cache entry
+    r.rootless = False
+    rep = sb.verify_runner_rootless(r, env=env, in_docker_group=no, now=200.0 + 2 * sb.VERIFY_TTL_S)
+    assert rep["status"] == "ADVISORY"
+    sb.reset_runner_cache()
+    assert sb._verified == {}
+
+
+def test_s2_unknown_docker_group_membership_refuses_and_evicts(monkeypatch):
+    """REVIEW-M1-fixes NIT 5: 'cannot tell' (None) or a failing lookup is not 'not a member'."""
+    sb = _real_sandbox(monkeypatch)
+    r = _SecRunner(True)
+    assert sb.verify_runner_rootless(r, env={}, in_docker_group=lambda: False, now=10.0)["status"] == "ROOTLESS"
+    rep = sb.verify_runner_rootless(r, env={}, in_docker_group=lambda: None, now=11.0)
+    assert rep["status"] == "UNVERIFIED" and rep["ok"] is False and "cannot be determined" in rep["detail"]
+
+    def boom():
+        raise OSError("nss down")
+    assert sb.verify_runner_rootless(r, env={}, in_docker_group=boom, now=12.0)["status"] == "UNVERIFIED"
+    assert sb._verified == {}                                     # the earlier positive entry is gone
+    rep = sb.verify_runner_rootless(r, env={}, in_docker_group=lambda: False, now=13.0)
+    assert rep["status"] == "ROOTLESS" and rep["cached"] is False and r.queries == 2
+
+
+def test_s2_cache_is_invalidated_when_the_engine_socket_is_replaced(monkeypatch, tmp_path):
+    """REVIEW-M1-fixes NIT 6: another engine bound to the same socket path is a new inode."""
+    sb = _real_sandbox(monkeypatch)
+    no = lambda: False
+    sock = tmp_path / "engine.sock"
+    sock.write_bytes(b"")                       # stands in for the socket inode (os.stat only)
+    env = {"DOCKER_HOST": "unix://" + str(sock)}
+    r = _SecRunner(True)
+    assert sb.verify_runner_rootless(r, env=env, in_docker_group=no, now=100.0)["cached"] is False
+    assert sb.verify_runner_rootless(r, env=env, in_docker_group=no, now=101.0)["cached"] is True
+    old = sb._socket_identity(str(sock))
+    sock.rename(tmp_path / "keep.sock")         # keep the old inode alive so it cannot be reused
+    sock.write_bytes(b"")                       # same path, new inode
+    if sb._socket_identity(str(sock)) == old:
+        pytest.skip("this filesystem reports no inode identity")
+    rep = sb.verify_runner_rootless(r, env=env, in_docker_group=no, now=102.0)
+    assert rep["cached"] is False and r.queries == 2
+
+
+def test_s2_real_gate_with_a_rootful_runner_refuses(monkeypatch, spawn_spy, wt):
+    sb = _real_sandbox(monkeypatch)
+    r = _SecRunner(False)
+    monkeypatch.setattr(sb, "get_runner", lambda: r)
+    monkeypatch.setattr(sb, "_in_docker_group", lambda: False)
+    with pytest.raises(_common.ToolError, match="status ADVISORY"):
+        sandbox_test.run_sandboxed_test({"argv": PYTEST})
+    r.rootless = True
+    out = sandbox_test.run_sandboxed_test({"argv": PYTEST})
+    assert out["sandboxed"] is True and len(r.calls) == 1 and r.calls[0]["network"] is False
+    assert spawn_spy == []

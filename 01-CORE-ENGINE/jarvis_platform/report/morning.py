@@ -553,6 +553,11 @@ def _s_commands(rec, L):
                        "command or exit code is recorded"))
             continue
         L.append(v(f"{_label(s)} [{status.upper()}]: {_command_text(s)}; {_exit_text(s)}"))
+        if _evd(s).get("sandbox_attested") is False:
+            # REVIEW-safety N8: a tool `ok` without the runner's attestation is not a success
+            L.append(v(f"{_label(s)}: the sandbox runner did NOT attest a sandboxed run for this "
+                       "step (e.g. a server still starting); it is not counted as a successful "
+                       "sandboxed run"))
         if status != "failed" and status not in _REFUSED:
             continue
         if _evd(s).get("error"):
@@ -592,9 +597,12 @@ def _s_tests(rec, L):
     s, t = runs[-1]
     if t.get("parsed") is True:
         bad = int(t.get("failed", 0)) + int(t.get("errors", 0))
+        rc = s.get("returncode")
+        # REVIEW-features N3: a missing exit code is NOT RECORDED, never "tests passed"
         L.append(v(f"last recorded test run ({_label(s)}): " + (
-            f"TESTS FAILED ({bad} failed or errored)" if bad or s.get("returncode") not in (0, None)
-            else "tests passed")))
+            f"TESTS FAILED ({bad} failed or errored)" if bad or rc not in (0, None)
+            else "test result NOT RECORDED (no exit code was recorded; not counted as passed)"
+            if rc is None else "tests passed")))
 
 
 def _s_evidence(rec, L):
@@ -877,10 +885,12 @@ def verify(task_id: Any, *, sources: Optional[Sources] = None, report: Optional[
 
 
 # ------------------------------------------------------------------ CLI
-USAGE = ("usage: python -m jarvis_platform.report <task_id> [--out FILE] [--verify] [--report FILE] "
+USAGE = ("usage: python -m jarvis_platform.report <task_id> [--out FILE | --verify [--report FILE]] "
          "[--data-dir DIR]\n"
          "  reads the missions, queue and audit databases read-only; writes only the report copy "
-         "under <data>/reports (and --out)")
+         "under <data>/reports (and --out)\n"
+         "  exit: 0 ok / every line matches, 1 MISMATCH (--verify), 2 no mission record (render), "
+         "64 usage or an unreadable --report / unwritable --out; --out and --verify are exclusive")
 EXIT_OK, EXIT_MISMATCH, EXIT_NO_RECORD, EXIT_USAGE = 0, 1, 2, 64
 
 
@@ -891,7 +901,9 @@ def _emit(text: str) -> None:
         sys.stdout.write(text.encode("ascii", "replace").decode("ascii"))
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: Optional[List[str]] = None, sources: Optional[Sources] = None) -> int:
+    """CLI. `sources`: trusted in-process callers only (the `python -m jarvis_platform report`
+    verb passes the configured data dir and audit DB); `--data-dir` then is a usage error."""
     args = list(sys.argv[1:] if argv is None else argv)
     opts: Dict[str, Any] = {"verify": False}
     task_id = None
@@ -909,10 +921,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             task_id = a
         i += 1
-    if not task_id:
+    if not task_id or (sources is not None and opts.get("data-dir")) \
+            or (opts["verify"] and opts.get("out")) \
+            or (opts.get("report") and not opts["verify"]):
+        # --out with --verify would be silently ignored (REVIEW-features N5), and so would
+        # --report without --verify (REVIEW-M1-fixes NIT 10): both refused instead
         print(USAGE)
         return EXIT_USAGE
-    src = Sources(data_dir=opts.get("data-dir"))
+    src = sources if sources is not None else Sources(data_dir=opts.get("data-dir"))
     if opts["verify"]:
         text = None
         if opts.get("report"):
@@ -930,8 +946,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     if rec["ev"]["mission"]:
         _save(task_id, src, text)
     if opts.get("out"):
-        with open(opts["out"], "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
+        try:
+            with open(opts["out"], "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        except OSError as exc:   # REVIEW-features N5: reported, not a traceback
+            print(f"cannot write {opts['out']}: {type(exc).__name__}; report not written there")
+            return EXIT_USAGE
         print(f"report written to {opts['out']}")
     else:
         _emit(text)

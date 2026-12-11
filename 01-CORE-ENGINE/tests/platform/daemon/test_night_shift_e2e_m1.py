@@ -86,6 +86,9 @@ class FakeSandboxRunner:
         finally:
             self.running.discard(task_id)
 
+    def engine_security(self):   # [TEST-WAIVER] the tier-1 gate (Council S2) needs ROOTLESS
+        return {"rootless": True, "detail": "fake runner: rootless (test)"}
+
     def stop_task(self, task_id):
         self.stopped.append(task_id)
         if task_id in self.running:
@@ -142,6 +145,8 @@ def world(tmp_path, monkeypatch, b6_binding):
     runner = FakeSandboxRunner()                               # [TEST-WAIVER] fake SandboxRunner (DI)
     monkeypatch.setattr(sandbox, "get_runner", lambda: runner)
     monkeypatch.setattr(routing, "get_runner", lambda: runner)
+    monkeypatch.setattr(sandbox, "_in_docker_group", lambda: False)   # tier-1 gate: verified rootless
+    monkeypatch.setattr(sandbox, "_verified", {})
     kills = []
     real_kill_task = procs.kill_task
     monkeypatch.setattr(procs, "kill_task", lambda tid: (kills.append(tid), real_kill_task(tid))[1])
@@ -233,12 +238,13 @@ def assert_wiring_closed(key):
     assert iso.active_workspace() is None
 
 
-def assert_user_repo_untouched(w, before, key):
+def assert_user_repo_untouched(w, before, key, released=True):
     assert iso.original_fingerprint(str(w.repo))["digest"] == before["digest"]
     assert git(w.repo, "rev-parse", "--abbrev-ref", "HEAD") == "master"
     assert git(w.repo, "status", "--porcelain") == ""
     assert (w.repo / "calc" / "app.py").read_text() == OLD_APP
-    assert not os.path.isdir(worktree_of(w, key))              # the task worktree was released
+    # released, or (after a HALT, Council S3) kept for the operator
+    assert os.path.isdir(worktree_of(w, key)) is (not released)
 
 
 def assert_planner_never_saw_the_task(w):
@@ -367,16 +373,20 @@ def test_halt_tripped_while_the_sandbox_runs_stops_the_container_and_the_task(wo
     assert w.d.engine.budget.kills == {}                # the halt, not the budget, stopped it
 
     assert_wiring_closed(key)
-    assert_user_repo_untouched(w, before, key)
+    # Council S3: no host git after the HALT; the worktree is kept for operator cleanup
+    assert_user_repo_untouched(w, before, key, released=False)
     assert_planner_never_saw_the_task(w)                # first plan AND the revision after the kill
     assert any("revision" in ctx for _g, ctx in w.provider.calls)
+    diff = w.d.engine.store.mission_evidence(mid)["diff"]
+    assert diff["captured"] is False and diff["reason"] == "not captured: system halted"
+    assert diff["released"] is False
 
     text = report_of(w, key)
     assert text.splitlines()[0] == "**VERIFIED** AUDIT CHAIN: INTACT | FINAL MISSION STATE: FAILED"
     assert "**This task FAILED.**" in text and "halted by kill switch" in text
     assert "exit code `137`" in text                    # the killed test run is shown as it was
     assert "state `INTERRUPTED`" in text
-    assert "calc/app.py" in text                        # what the task had changed before the halt
+    assert "not captured: system halted" in text        # the diff was not taken after the HALT
 
 
 # ------------------------------------------------------------------ budget stop mid-run

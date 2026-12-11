@@ -89,6 +89,7 @@ bash /root/jarvis-stage/src/deploy/nightshift/install-docker-in-wsl.sh
 
 The last line must read `ENGINE ENFORCEMENT STATUS: ROOTLESS`. `ADVISORY` or `UNVERIFIED`
 (exit 5) means stop and review: with a rootful engine the kill switch is advisory.
+Anything other than `ROOTLESS` also makes every tier-1 sandboxed test run refuse (Council S2).
 Open points to watch: whether the Ubuntu `docker.io` package ships `dockerd-rootless.sh`;
 whether memory/cpu/pids limits work rootless under WSL2; whether the container user can write
 the task worktree (rootless Docker has no keep-id; see `deploy/sandbox/README.md`).
@@ -130,14 +131,57 @@ key in its environment.
 
 ### 7. The approved repository and task [UNVERIFIED-ON-HOST]
 
-Give JARVIS its own clone, never your only copy:
+Give JARVIS its own clone at `/srv/jarvis-repos/<name>`, never your only copy. The clone must be
+outside `/srv/jarvis`: the approved-repo deny list always refuses `JARVIS_HOME` and `JARVIS_DATA`.
+Do this before the platform unit is verified or started (the unit lists `/srv/jarvis-repos` in
+`ReadWritePaths`; `provision-jarvis-kernel.sh` already creates the directory). As root, with your
+chosen clone source (a URL or a bundle) in `REPO_SOURCE`:
 
 ```bash
-install -d -o jarvis -g jarvis -m 0750 /srv/jarvis/data/repos
-runuser -u jarvis -- git clone <url or bundle> /srv/jarvis/data/repos/<name>
+install -d -o jarvis -g jarvis -m 0750 /srv/jarvis-repos
+runuser -u jarvis -- git clone "$REPO_SOURCE" /srv/jarvis-repos/approved-repo
+chmod 0750 /srv/jarvis-repos/approved-repo
+```
+
+Register the exact clone path, as root:
+
+```bash
+nano /etc/jarvis/jarvis.env
+```
+
+Set this entry. Keep any other paths you have deliberately approved as colon-separated entries,
+and keep this setting in `jarvis.env` so later environment files do not override it:
+
+```ini
+JARVIS_APPROVED_REPOS=/srv/jarvis-repos/approved-repo
+```
+
+Then the Night Shift config, with the same clone path:
+
+```bash
 install -o root -g root -m 0644 /root/jarvis-stage/src/deploy/nightshift/nightshift.conf.example /etc/jarvis/nightshift.conf
 nano /etc/jarvis/nightshift.conf           # NIGHTSHIFT_REPO, NIGHTSHIFT_GOAL, budgets
 ```
+
+```ini
+NIGHTSHIFT_REPO=/srv/jarvis-repos/approved-repo
+```
+
+The directory itself must resolve to the intended clone outside the protected trees. After
+editing, run this check as root. It must exit `0` and print
+`approved: /srv/jarvis-repos/approved-repo`; anything else means stop and fix step 7:
+
+```bash
+bash -c '
+  source /root/jarvis-stage/src/deploy/nightshift/lib-nightshift.sh
+  ns_load_all_env
+  ns_jarvis_py -m jarvis_platform.workspace.approved_repos check /srv/jarvis-repos/approved-repo
+'
+```
+
+Do not use `approved_repos add` on the host: it refuses on POSIX. The only other approval source
+is a root-edited `/etc/jarvis/approved_repos.json` (root:root 0644, root-owned directories); a
+daemon-writable `<JARVIS_DATA>/approved_repos.json` is ignored.
 
 ### 8. Start the daemon (your decision; needs both blockers cleared) [UNVERIFIED-ON-HOST]
 
@@ -165,6 +209,14 @@ real HALT file and **leaves the host HALTED**. Clearing it afterwards is step 8 
 table is written to `/var/lib/jarvis-nightshift/acceptance/ACCEPTANCE-<time>.md`. Only "AC1-AC7
 ALL PASS" counts; NOT-RUN and FAIL both mean not passed.
 
+After AC6 (and after any night that ends in a HALT) the task worktree under
+`/srv/jarvis/data/task_worktrees/<id>` is kept for you. Once HALT is cleared, remove it as root:
+
+```bash
+runuser -u jarvis -- git -C /srv/jarvis-repos/approved-repo worktree remove --force <path>
+runuser -u jarvis -- git -C /srv/jarvis-repos/approved-repo worktree prune
+```
+
 ### 10. Enable the nightly timer [UNVERIFIED-ON-HOST]
 
 Only after step 9 shows all seven PASS:
@@ -186,13 +238,27 @@ Each morning: read the report named in the newest row of
 `/var/lib/jarvis-nightshift/NIGHTS-LOG.md`, check it against the records, then replace
 `PENDING` in the "Owner verdict" column with `USEFUL` or `NOT-USEFUL` and add a note.
 
+Before you write the verdict, re-check the root-owned report you read (the file named in the
+row) against the records yourself, as root. It must exit `0` and print no `MISMATCH:` line; that
+is what "Verify OK" rests on:
+
+```bash
+bash -c '
+  source /usr/local/lib/jarvis-nightshift/lib-nightshift.sh
+  ns_load_all_env
+  ns_jarvis_py -m jarvis_platform.report <task id> --verify --report /var/lib/jarvis-nightshift/reports/<date>-task-<task id>.md
+'
+```
+
 ```bash
 nano /var/lib/jarvis-nightshift/NIGHTS-LOG.md
 bash /usr/local/lib/jarvis-nightshift/nightshift-nightly.sh --streak
 ```
 
 AC8 is met at 7 consecutive nights with verdict USEFUL and Verify OK. A night that did not run,
-failed, or was not useful breaks the run. The verdict is yours; no script writes it.
+failed, or was not useful breaks the run. The verdict is yours; no script writes it. A night
+that ended in a HALT leaves its task worktree in place: remove it as in step 9 once HALT is
+cleared.
 
 ### Back to VirtualBox
 

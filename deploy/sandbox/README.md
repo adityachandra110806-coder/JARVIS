@@ -52,6 +52,10 @@ The container confines **model-written code**. It does not confine the **daemon*
   ```sh
   python -c "from jarvis_platform.sandbox import engine_enforcement_report as r; print(r())"
   ```
+
+  Separately, tier-1 `sandbox_test_run` refuses unless
+  `jarvis_platform.sandbox.verify_runner_rootless(runner)` returns `ROOTLESS` for the endpoint
+  that runner uses (Council S2).
 - If a rootful engine is used anyway, that is an owner decision to record in the host review,
   with the kill switch and ScopeGuard described as ADVISORY on that host.
 
@@ -109,7 +113,7 @@ There is no variable that opens the network or relaxes a flag.
 
 ```
 <engine> run --rm --pull never --name jarvis-sbx-<task>-<random>
-  --label jarvis.sandbox=1 --label jarvis.task=<task_id>
+  --label jarvis.sandbox=1 --label jarvis.task=<task_id> --label jarvis.controller=<daemon|proc-PID>
   --network none
   --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m
   --mount type=bind,source=<task workspace>,target=/work
@@ -133,8 +137,11 @@ There is no variable that opens the network or relaxes a flag.
 - Timeout: the container is killed by name. If that fails (the container was still being
   created, or the engine is slow), the engine client is killed and the container is looked up
   and force-removed by name for about 10 s. Task stop/halt: every container with
-  `jarvis.task=<task_id>` is killed. Daemon start: every container with `jarvis.sandbox=1` is
-  removed (reaper for a crashed controller; assumes one daemon per engine).
+  `jarvis.task=<task_id>` is killed. Daemon start (the queue-owning daemon only): every
+  container labelled `jarvis.sandbox=1` and `jarvis.controller=daemon` is removed (leftovers of
+  a crashed daemon). Containers started by a standalone `api` process carry
+  `jarvis.controller=proc-<pid>` and are never reaped by the daemon. One queue-owning daemon per
+  engine (Council COUNCIL-m1-safety-r1 S1).
 - Private run dirs (`.jarvis_runs/...`) are created inside the task workspace, so `code_run` and
   the generated pytest config are inside the mount.
 - **No engine, registered task workspace: REFUSED.** Once a task workspace is registered

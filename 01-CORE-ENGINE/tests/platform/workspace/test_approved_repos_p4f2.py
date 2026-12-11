@@ -68,13 +68,28 @@ def mkdir(p):
     return p
 
 
+def without_standin_trust_problem(env, problems):
+    """On POSIX the S4 trust check walks every directory above the /etc/jarvis stand-in, which
+    lives under the test temp dir (not root-owned / world-writable /tmp), so it reports the
+    stand-in registry file as unsafe even when the file is absent. That is the correct
+    fail-closed behaviour, not this test's subject: require at most that one exact line on POSIX
+    (none on Windows) and return the remaining problems."""
+    if not ar.POSIX:
+        return list(problems)
+    prefix = f"registry file {os.path.join(str(env.etc), ar.REGISTRY_FILE)} is unsafe ("
+    standin = [p for p in problems if p.startswith(prefix) and p.endswith("): ignored, it approves nothing")]
+    assert len(standin) <= 1, problems
+    return [p for p in problems if p not in standin]
+
+
 # ------------------------------------------------------------------ the registry (allow path)
 def test_no_registry_approves_nothing(env):
     with pytest.raises(ar.RepoRefused) as e:
         ar.check(str(env.repo))
     assert e.value.code == ar.NOT_APPROVED
     assert "not in the approved-repo registry" in str(e.value) and "Absence is not consent" in str(e.value)
-    assert ar.approved_entries() == ([], [])
+    entries, problems = ar.approved_entries()
+    assert entries == [] and without_standin_trust_problem(env, problems) == []
 
 
 def test_env_entry_approves_exactly_that_directory(env, monkeypatch):
@@ -88,14 +103,16 @@ def test_env_entry_approves_exactly_that_directory(env, monkeypatch):
         assert e.value.code == ar.NOT_APPROVED
 
 
-def test_data_file_entry_approves(env):
+def test_data_file_entry_approves(env, monkeypatch):
+    monkeypatch.setattr(ar, "POSIX", False)   # the Windows (ADVISORY) data-file behaviour
     (env.data / ar.REGISTRY_FILE).write_text(json.dumps({"repos": [str(env.repo)]}))
     assert ar.check(str(env.repo)) == os.path.realpath(str(env.repo))
     assert ar.approved_entries() == ([(os.path.realpath(str(env.repo)), "file")], [])
 
 
 @pytest.mark.parametrize("content", ["{not json", '["a"]', '{"repos": "x"}', '{"repos": [7]}', "null"])
-def test_a_malformed_data_file_approves_nothing_and_is_named(env, content):
+def test_a_malformed_data_file_approves_nothing_and_is_named(env, monkeypatch, content):
+    monkeypatch.setattr(ar, "POSIX", False)   # the Windows (ADVISORY) data-file behaviour
     (env.data / ar.REGISTRY_FILE).write_text(content)
     entries, problems = ar.approved_entries()
     assert entries == [] and len(problems) == 1
@@ -103,7 +120,8 @@ def test_a_malformed_data_file_approves_nothing_and_is_named(env, content):
         ar.check(str(env.repo))
 
 
-def test_a_data_file_that_is_a_link_is_ignored(env):
+def test_a_data_file_that_is_a_link_is_ignored(env, monkeypatch):
+    monkeypatch.setattr(ar, "POSIX", False)   # the Windows (ADVISORY) data-file behaviour
     real = env.tmp / "elsewhere.json"
     real.write_text(json.dumps({"repos": [str(env.repo)]}))
     try:
@@ -119,7 +137,8 @@ def test_relative_entries_are_ignored(env, monkeypatch):
     monkeypatch.chdir(env.repo.parent)
     monkeypatch.setenv("JARVIS_APPROVED_REPOS", "good")
     entries, problems = ar.approved_entries()
-    assert entries == [] and "not an absolute path" in problems[0]
+    rest = without_standin_trust_problem(env, problems)
+    assert entries == [] and len(rest) == 1 and "not an absolute path" in rest[0]
     assert ar.refusal(str(env.repo)) is not None
 
 
@@ -430,7 +449,8 @@ def run_cli(capsys, *args):
     return code, capsys.readouterr().out
 
 
-def test_operator_cli_add_list_check_remove_with_audit(env, capsys):
+def test_operator_cli_add_list_check_remove_with_audit(env, monkeypatch, capsys):
+    monkeypatch.setattr(ar, "POSIX", False)   # the Windows (ADVISORY) data-file behaviour
     assert run_cli(capsys, "check", str(env.repo))[0] == ar.EXIT_REFUSED
     code, out = run_cli(capsys, "add", str(env.repo))
     assert code == ar.EXIT_OK and "approved" in out

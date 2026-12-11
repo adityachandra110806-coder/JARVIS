@@ -149,7 +149,8 @@ def test_run_argv_has_every_hardening_flag(wd):
     assert opt(a, "--memory") == ["512m"] and opt(a, "--memory-swap") == ["512m"]
     assert opt(a, "--cpus") == ["0.5"]
     assert opt(a, "--workdir") == ["/work"]
-    assert opt(a, "--label") == ["jarvis.sandbox=1", "jarvis.task=task-1"]
+    assert opt(a, "--label") == ["jarvis.sandbox=1", "jarvis.task=task-1",
+                                 f"jarvis.controller={sandbox.controller_id()}"]   # Council S1
     # F7: the engine-side log is bounded (a print loop must not fill the host disk)
     assert opt(a, "--log-driver") == ["json-file"]
     assert opt(a, "--log-opt") == ["max-size=1m", "max-file=1"]

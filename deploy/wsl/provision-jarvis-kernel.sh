@@ -10,7 +10,8 @@
 #   1. Installs missing base packages with apt-get (network; runbook Stage 1).
 #   2. Creates the locked system account 'jarvis' (the daemon user) and checks it (Stage 2).
 #   3. Lays out /etc/jarvis (root:root 755), /srv/jarvis, data/backups (jarvis 0750), the B6
-#      store /srv/jarvis/safety (root:jarvis 1770), /var/lib/jarvis-interlock (root 0700).
+#      store /srv/jarvis/safety (root:jarvis 1770), /var/lib/jarvis-interlock (root 0700), and
+#      the Night Shift clone root /srv/jarvis-repos (jarvis 0750).
 #   4. Creates the root-owned HALT file (root:root 0644, single link). The host is ALWAYS left
 #      HALTED by this script. It never removes HALT.
 #   5. Installs the env files from the templates (kept if they already exist).
@@ -230,6 +231,10 @@ run install -d -o root -g root -m 0755 /etc/jarvis /srv /srv/jarvis
 run install -d -o jarvis -g jarvis -m 0750 /srv/jarvis/data /srv/jarvis/backups
 run install -d -o root -g jarvis -m 1770 /srv/jarvis/safety
 run install -d -o root -g root -m 0700 /var/lib/jarvis-interlock
+# Night Shift clone root (COUNCIL-m1-hostfix-r1 B1): outside /srv/jarvis, because the approved-repo
+# deny list refuses JARVIS_HOME and JARVIS_DATA. The unit of record lists it in ReadWritePaths, so
+# it must exist before the unit is verified (step 8). The clone itself is OWNER-CHECKLIST step 7.
+run install -d -o jarvis -g jarvis -m 0750 /srv/jarvis-repos
 
 # ---------------------------------------------------------------- 4. HALT (always left in place)
 # A real, single-link root:root 0644 file: touch + chown + chmod, never a symlink (Decision 13).

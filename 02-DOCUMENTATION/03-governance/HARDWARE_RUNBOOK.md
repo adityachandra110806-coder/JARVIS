@@ -937,7 +937,12 @@ ProtectHome=true
 # (cp0708 record dir) are needed too (owner Decisions 24 and 34/W8): without the store,
 # ProtectSystem=strict would make a trip impossible to record. Both must exist
 # (deploy/wsl/bootstrap-in-wsl.sh creates them on WSL).
-ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /srv/jarvis/safety /var/lib/jarvis-interlock
+# /srv/jarvis-repos holds the Night Shift approved clones (/srv/jarvis-repos/<name>, jarvis:jarvis
+# 0750; Decision 44 change, COUNCIL-m1-hostfix-r1 B1): the daemon writes objects and the
+# jarvis/night/<id> branch into the clone's .git. It lies outside /srv/jarvis because the
+# approved-repo deny list refuses JARVIS_HOME and JARVIS_DATA. It must exist before this unit
+# is verified or started (deploy/nightshift/OWNER-CHECKLIST.md step 7).
+ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /srv/jarvis/safety /var/lib/jarvis-interlock /srv/jarvis-repos
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
@@ -958,6 +963,29 @@ TasksMax=256
 WantedBy=multi-user.target
 ```
 <!-- UNIT-OF-RECORD-END deploy/systemd/jarvis-platform.service -->
+
+**Night Shift clone root (Decision 44 unit change, 2026-12-11, COUNCIL-m1-hostfix-r1
+B1; second-person check pending).** `ReadWritePaths` now ends with
+`/srv/jarvis-repos`: the approved Night Shift clones live at
+`/srv/jarvis-repos/<name>`, outside `/srv/jarvis`, because the approved-repo
+deny list refuses `JARVIS_HOME` and `JARVIS_DATA`, and the daemon writes Git
+objects and the `jarvis/night/<id>` branch into the clone's `.git`. Provision
+the directory and the dedicated clone (both `jarvis:jarvis`, mode `0750`)
+before the unit is verified or started; with the owner's chosen clone source
+in `REPO_SOURCE`:
+
+```bash
+sudo install -d -o jarvis -g jarvis -m 0750 /srv/jarvis-repos
+sudo runuser -u jarvis -- git clone "$REPO_SOURCE" /srv/jarvis-repos/approved-repo
+sudo chmod 0750 /srv/jarvis-repos/approved-repo
+```
+
+Then register the exact clone path as
+`JARVIS_APPROVED_REPOS=/srv/jarvis-repos/approved-repo` in root-owned
+`/etc/jarvis/jarvis.env` and run the approval check in
+`deploy/nightshift/OWNER-CHECKLIST.md` step 7. Keep the clone root out of the
+nightly and state-writer units' writable paths. The sandbox keeps its single
+writable worktree mount and its read-only `.git` overlay.
 
 ```bash
 sudo systemctl daemon-reload
@@ -1026,7 +1054,7 @@ sudo systemd-analyze verify /etc/systemd/system/jarvis-platform.service
 >   `jarvis`. Check with
 >   `python -c "from jarvis_platform.sandbox import engine_enforcement_report as r; print(r())"`:
 >   only `ROOTLESS` is acceptable; `ADVISORY` and `UNVERIFIED` both mean stop.
->   This is a report, not a control.
+>   This is a report, not a control, except that tier-1 `sandbox_test_run` refuses unless the runner's engine is verified rootless (Council COUNCIL-m1-safety-r1 S2).
 > - **UNVERIFIED (needs a Gate-B VM test): the unit above may block a rootless
 >   engine.** `NoNewPrivileges=true`, `RestrictNamespaces=true`,
 >   `ProtectHome=true` and `PrivateDevices=true` are likely to stop a rootless

@@ -123,14 +123,18 @@ ns_task_state() {
 ns_is_terminal() { case "$1" in DONE|FAILED|CANCELLED|INTERRUPTED) return 0 ;; *) return 1 ;; esac; }
 # ns_wait_task ID TIMEOUT_S [POLL_S]: waits until the task is terminal. Sets NS_LAST_STATE to the
 # last state seen (call it directly, not in a subshell). Returns 0 when terminal, 1 on timeout. NS_SEEN_SANDBOX counts polls that saw at least
-# one running sandbox container (label jarvis.sandbox=1), as evidence that work ran in it.
+# one running sandbox container of THIS task (labels jarvis.sandbox=1 AND jarvis.task=<id>), as
+# evidence that this task's work ran in it; another task's container does not count (review S7).
 NS_SEEN_SANDBOX=0
+ns_task_containers() {  # ns_task_containers ID: ids of running sandbox containers labelled for task ID
+  ns_engine_cmd ps -q --filter label=jarvis.sandbox=1 --filter "label=jarvis.task=$1" 2>/dev/null || true
+}
 ns_wait_task() {
   local id="$1" timeout="$2" poll="${3:-5}" start now st=UNKNOWN
   start=$(date +%s)
   while :; do
     st=$(ns_task_state "$id")
-    if [ -n "$(ns_engine_cmd ps -q --filter label=jarvis.sandbox=1 2>/dev/null || true)" ]; then
+    if [ -n "$(ns_task_containers "$id")" ]; then
       NS_SEEN_SANDBOX=$((NS_SEEN_SANDBOX + 1))
     fi
     if ns_is_terminal "$st"; then NS_LAST_STATE="$st"; return 0; fi
@@ -143,13 +147,23 @@ NS_LAST_STATE=UNKNOWN
 
 # ns_submit GOAL REPO [extra submit flags...]: sets NS_TASK_ID (digits) or returns 1. Call it
 # directly, not in a subshell.
-# The full output of the submit command is kept in NS_SUBMIT_OUT (a refusal names its reason).
+# The task id is read from the LAST line of STDOUT ONLY. `submit` prints the id on stdout and a
+# notice on stderr; with PYTHONUNBUFFERED=1 (jarvis.env) the notice comes after the id, so a
+# merged stdout+stderr stream would misread a queued task as refused (review B2).
+# For the log, NS_SUBMIT_OUT keeps stdout followed by stderr (a refusal names its reason).
 NS_SUBMIT_OUT=""
 ns_submit() {
-  local goal="$1" repo="$2" id
+  local goal="$1" repo="$2" id out err errf rc=0
   shift 2
-  NS_SUBMIT_OUT=$(ns_jarvis_py -m jarvis_platform submit "$goal" --repo "$repo" "$@" 2>&1) || return 1
-  id=$(printf '%s\n' "$NS_SUBMIT_OUT" | tail -n 1 | tr -d ' \r')
+  NS_TASK_ID=""
+  errf=$(mktemp) || return 1
+  out=$(ns_jarvis_py -m jarvis_platform submit "$goal" --repo "$repo" "$@" 2>"$errf") || rc=$?
+  err=$(cat "$errf" 2>/dev/null || true)
+  rm -f "$errf"
+  NS_SUBMIT_OUT="$out"
+  if [ -n "$err" ]; then NS_SUBMIT_OUT="${NS_SUBMIT_OUT:+$NS_SUBMIT_OUT$'\n'}$err"; fi
+  [ "$rc" -eq 0 ] || return 1
+  id=$(printf '%s\n' "$out" | tail -n 1 | tr -d ' \r')
   printf '%s' "$id" | grep -Eq '^[0-9]{1,12}$' || return 1
   NS_TASK_ID="$id"
 }

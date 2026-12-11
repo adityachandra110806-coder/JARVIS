@@ -12,6 +12,9 @@ What this tool does, and the only thing it can do:
      bound by trusted wiring (`bound_task`). With no bound worktree it REFUSES: there is no
      fallback to JARVIS_WORKSPACE or to a step-chosen directory;
   5. requires the result to attest `sandboxed is True`.
+  Before 4, the engine endpoint the runner will use must be VERIFIED rootless
+  (`jarvis_platform.sandbox.verify_runner_rootless`; Council COUNCIL-m1-safety-r1 S2 (a)).
+  ADVISORY / UNVERIFIED / NO_ENGINE / a failed check refuses; nothing is started.
 
 Because of 3-5 the action is registered at tier 1 (unattended at APPROVE_TO_ACT and above; blocked
 at OBSERVE / PROPOSE by the kernel). `terminal_admin` (`python -m pytest` on the host) is not
@@ -122,6 +125,28 @@ def _resolve_runner() -> Any:
     return runner if callable(getattr(runner, "run", None)) else None
 
 
+def _require_rootless(runner: Any) -> None:
+    """Council COUNCIL-m1-safety-r1 S2 (a): a tier-1 test run needs a VERIFIED rootless engine
+    for the endpoint THIS runner will use (`jarvis_platform.sandbox.verify_runner_rootless`).
+    ADVISORY (rootful / docker group), UNVERIFIED, NO_ENGINE, a failed check, a missing checker
+    or any exception all REFUSE before anything is started. Platform gate only: the kernel's own
+    ENFORCED labels are not downgraded by it."""
+    try:
+        mod = importlib.import_module(SANDBOX_MODULE)
+        check = getattr(mod, "verify_runner_rootless", None)
+        rep = check(runner) if callable(check) else None
+    except Exception as exc:
+        rep = {"status": "CHECK_FAILED", "detail": type(exc).__name__}
+    if not isinstance(rep, dict):
+        rep = {"status": "CHECK_FAILED", "detail": "no engine verification is available"}
+    status = rep.get("status")
+    if status != "ROOTLESS" or rep.get("ok") is not True:
+        raise ToolError("sandbox_test_run refused: the container engine is not verified rootless "
+                        f"(status {status if isinstance(status, str) else 'CHECK_FAILED'}: "
+                        f"{str(rep.get('detail', ''))[:300]}); tier-1 test runs need a verified "
+                        "rootless engine. Nothing was started")
+
+
 def _task_workdir(binding: _Binding) -> str:
     """The bound task worktree: the ONLY directory ever handed to the runner as the mount."""
     from security import path_containment as pc
@@ -192,6 +217,7 @@ def run_sandboxed_test(params: dict) -> dict:
                         "(jarvis_platform.sandbox.get_runner() returned None or is not installed); "
                         "test commands never fall back to a host process. On the host this command "
                         "is terminal_admin (tier 3, human approval)")
+    _require_rootless(runner)
     workdir = _task_workdir(binding)
     cwd = _cwd(params, workdir)
     extra_kw = {}
