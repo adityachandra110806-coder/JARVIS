@@ -21,6 +21,7 @@ import sys
 import textwrap
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -927,8 +928,7 @@ CAP_CASES = [
     ("LEDGER_FAIL", {"key": "k", "lease_token": None}, "key", "k" * 2100),
     ("LEDGER_FAIL", {"key": "k", "lease_token": None}, "lease_token", "l" * 128),
     ("AUTONOMY_LOWER", {"level": "OBSERVE", "by": "b"}, "by", "b" * 100),
-    ("TRIP", {"reason": "r", "by": "b"}, "by", "b" * 100),
-    ("TRIP", {"reason": "r", "by": "b"}, "reason", "r" * 500),
+    # TRIP reason/by are normalized, never refused (COUNCIL-b6r1-trip-sweeprole-r1 Q1).
     ("AUDIT_RECORD_OUTCOME_OVERSIZE", {"correlation_id": "c", "bytes": 131073,
                                        "sha256": "a" * 64, "error": None, "actor": "a"},
      "actor", "a" * 256),
@@ -1079,3 +1079,267 @@ def test_b_t26_supervisor_channel_is_two_pipes_no_socketpair():
     tree = ast.parse(inspect.getsource(sw))
     assert not [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "socketpair"]
     assert source.count("os.pipe()") >= 3      # two supervisor pairs + one per status child
+
+# ------------------------------------------------- review F3: startup order
+def _fake_main_env(monkeypatch, order, *, startup_error=None, supervisor_error=None):
+    class Sup:
+        def close(self):
+            order.append("supervisor.close")
+
+    def listeners(environ):
+        order.append("listeners")
+        return {sp.CONTROL: object(), sp.STATE: object()}
+
+    def startup(environ):
+        order.append("startup_checks")
+        if startup_error:
+            raise startup_error
+        return types.SimpleNamespace(reader_uid=READER_UID), sw.StatePaths("/srv/jarvis/state")
+
+    def supervisor(**kwargs):
+        order.append("supervisor.start")
+        if supervisor_error:
+            raise supervisor_error
+        return Sup()
+
+    def store(name):
+        def build(*args, **kwargs):
+            order.append(name)
+            return types.SimpleNamespace(conn=None, _broken=False)
+        return build
+
+    def control(writer, listener, stop):
+        order.append("serve_control")
+        stop.wait(5)
+
+    def state(writer, listener, stop):
+        order.append("serve_state")
+
+    monkeypatch.setattr(sw, "listeners_from_env", listeners)
+    monkeypatch.setattr(sw, "startup_checks", startup)
+    monkeypatch.setattr(sw.StatusSupervisor, "start", staticmethod(supervisor))
+    monkeypatch.setattr(sw, "AuditLog", store("AuditLog"))
+    monkeypatch.setattr(sw, "AutonomyDial", store("AutonomyDial"))
+    monkeypatch.setattr(sw, "IdempotencyLedger", store("IdempotencyLedger"))
+    monkeypatch.setattr(sw, "bound_store_timeouts", lambda a, l: order.append("timeouts"))
+    monkeypatch.setattr(sw, "serve_control", control)
+    monkeypatch.setattr(sw, "serve_state", state)
+    monkeypatch.setattr(sw.signal, "signal", lambda *a: None)
+
+
+def test_f3_main_forks_supervisor_before_any_store_or_thread(monkeypatch):
+    order = []
+    _fake_main_env(monkeypatch, order)
+    assert sw.main(environ={}) == 0
+    sup = order.index("supervisor.start")
+    assert order[:3] == ["listeners", "startup_checks", "supervisor.start"]
+    for later in ("AuditLog", "AutonomyDial", "IdempotencyLedger", "timeouts", "serve_control",
+                  "serve_state"):
+        assert order.index(later) > sup, order
+    assert order.index("timeouts") > order.index("IdempotencyLedger")
+    assert order[-1] == "supervisor.close"
+
+
+def test_f3_main_refusals_build_nothing(monkeypatch):
+    order = []
+    _fake_main_env(monkeypatch, order, startup_error=sw.StartupRefused("protocol 1"))
+    assert sw.main(environ={}) == 78
+    assert order == ["listeners", "startup_checks"]
+    order = []
+    _fake_main_env(monkeypatch, order, supervisor_error=OSError("fork failed"))
+    assert sw.main(environ={}) == 1
+    assert order == ["listeners", "startup_checks", "supervisor.start"]
+
+
+def test_f3_supervisor_refuses_with_open_sqlite_descriptor(monkeypatch):
+    monkeypatch.setattr(sw, "open_sqlite_descriptors", lambda: ["/srv/jarvis/state/jarvis_audit.db"])
+    monkeypatch.setattr(sw.os, "fork", lambda: pytest.fail("must not fork"), raising=False)
+    with pytest.raises(RuntimeError, match="SQLite"):
+        sw.StatusSupervisor.start()
+
+
+def test_f3_open_sqlite_descriptor_scan(tmp_path, monkeypatch):
+    fd_dir = tmp_path / "fd"
+    fd_dir.mkdir()
+    links = {"3": "/srv/jarvis/state/jarvis_audit.db-wal", "4": "pipe:[1]", "5": "/x/y.db"}
+    monkeypatch.setattr(sw.os, "listdir", lambda d: list(links))
+    monkeypatch.setattr(sw.os, "readlink", lambda p: links[os.path.basename(p)])
+    assert sorted(sw.open_sqlite_descriptors(str(fd_dir))) == ["/srv/jarvis/state/jarvis_audit.db-wal",
+                                                              "/x/y.db"]
+    monkeypatch.setattr(sw.os, "listdir", lambda d: (_ for _ in ()).throw(OSError("no proc")))
+    assert sw.open_sqlite_descriptors(str(fd_dir)) != []          # unreadable refuses
+
+
+# --------------------------------------------- review F4: lost heartbeat CAS
+def test_f4_lost_heartbeat_write_is_not_credited(env, monkeypatch):
+    monkeypatch.setattr(sw, "write_heartbeat", lambda cs, now: None)     # lost race / no row
+    ok, result, _ = _sweep(env, (1, 1))
+    assert result["swept"] is False and result["refused"] == "HALTED_DURING_PASS"
+    assert result["heartbeat_at"] is None
+
+
+def test_f4_heartbeat_overwritten_by_other_time_is_not_credited(env, monkeypatch):
+    from infrastructure import persistent_guards as pg
+    monkeypatch.setattr(sw, "write_heartbeat", lambda cs, now: pg.write_heartbeat(cs, now - 1.0))
+    ok, result, _ = _sweep(env, (1, 1))
+    assert result["swept"] is False and result["refused"] == "HALTED_DURING_PASS"
+
+
+# ------------------------------------------ review F5: READ_RECENT budget
+def test_f5_read_recent_reason_budget_and_row_dropping(env, monkeypatch):
+    long_reason = "\u0905" * 16000
+    for i in range(12):
+        env.audit.record_authorization(f"c{i}", "allow", long_reason, risk_tier=1, actor="a")
+    env.audit.record_authorization("short", "allow", "fine", risk_tier=1, actor="a")
+    stored = audit_rows(env)
+    ok, result, _ = call(env, "AUDIT_READ_RECENT", {"limit": 200})
+    assert ok and result["rows_truncated"] is False and len(result["rows"]) == 13
+    assert result["rows"][0]["reason"] == "fine"
+    encoded = long_reason.encode("utf-8")
+    assert result["rows"][1]["reason"] == {"reason_truncated": True, "bytes": len(encoded),
+                                           "sha256": hashlib.sha256(encoded).hexdigest()}
+    assert audit_rows(env) == stored
+    monkeypatch.setattr(sp, "READ_REASON_BUDGET", 10 ** 9)          # force the size budget
+    ok, result, _ = call(env, "AUDIT_READ_RECENT", {"limit": 200})
+    assert ok and result["rows_truncated"] is True and 0 < len(result["rows"]) < 13
+    assert result["rows"][0]["reason"] == "fine"                     # newest kept, oldest dropped
+
+
+# --------------------------------------------- review F7: request deadline
+def test_f7_state_request_over_deadline_gets_no_reply(env, monkeypatch):
+    def slow_verify():
+        env.mono.now += sp.STATE_DEADLINE + 0.5
+        return {"intact": True}
+    monkeypatch.setattr(env.audit, "verify_chain", slow_verify)
+    raw = sp.encode_request("AUDIT_VERIFY", {})
+    assert env.writer.serve_request(sp.STATE, raw, peer()) is None
+    fast = sp.encode_request("AUDIT_READ_RECENT", {"limit": 1})
+    assert env.writer.serve_request(sp.STATE, fast, peer()) is not None
+
+
+def test_f7_sweep_deadline_is_300_seconds(env, monkeypatch):
+    def slow_check():
+        env.mono.now += 200
+        return False
+    env.writer.supervisor = types.SimpleNamespace(check=slow_check)
+    raw = sp.encode_request("SWEEP_PASS", sweep_args())
+    assert env.writer.serve_request(sp.STATE, raw, peer(sweep=FakeAdmission())) is not None
+    env.mono.now += 200
+    env.writer.supervisor = types.SimpleNamespace(check=lambda: (setattr(env.mono, "now",
+                                                  env.mono.now + 301), False)[1])
+    raw = sp.encode_request("SWEEP_PASS", sweep_args())
+    assert env.writer.serve_request(sp.STATE, raw, peer(sweep=FakeAdmission((5, 5)))) is None
+
+
+def test_f7_control_socket_replies_are_never_dropped(env, monkeypatch):
+    raw = sp.encode_request("PING", {})
+    monkeypatch.setattr(env.writer, "monotonic", iter([0.0, 999.0]).__next__)
+    assert env.writer.serve_request(sp.CONTROL, raw, peer()) is not None
+
+
+def test_f7_store_busy_timeouts_bounded(env):
+    sw.bound_store_timeouts(env.audit, env.ledger)
+    assert env.audit.conn.execute("PRAGMA busy_timeout").fetchone()[0] == 8000
+    assert env.ledger.conn.execute("PRAGMA busy_timeout").fetchone()[0] == 8000
+    assert sw.STORE_BUSY_TIMEOUT_MS < sp.STATE_DEADLINE * 1000
+
+# ------------------- B-T11 (COUNCIL-b6r1-trip-sweeprole-r1 Q1): TRIP normalization
+SUFFIX = sp.TRUNCATION_SUFFIX
+
+
+def _raw_trip(reason_json, by_json, rid=None):
+    """A canonical, in-cap TRIP frame built by hand (bypasses client
+    normalization; the JSON string literals may carry escaped surrogates/NUL)."""
+    rid = rid or sp.new_request_id()
+    raw = ('{"v":1,"id":"%s","verb":"TRIP","args":{"reason":%s,"by":%s}}\n'
+           % (rid, reason_json, by_json)).encode("ascii")
+    assert sp.canonical(json.loads(raw)) == raw          # canonical frame
+    return rid, raw
+
+
+def _persisted(env):
+    with sqlite3.connect(env.db) as conn:
+        value, updated_by = conn.execute("SELECT value, updated_by FROM safety_state").fetchone()
+        epoch = conn.execute("SELECT epoch FROM safety_enrollment").fetchone()[0]
+    conn.close()
+    witness = json.loads(Path(f"{env.db}.witness").read_bytes())
+    return value, updated_by, epoch, witness
+
+
+@pytest.mark.parametrize("reason_json,by_json,reason,by", [
+    (json.dumps("r" * 600), json.dumps("b" * 150),
+     "r" * (500 - len(SUFFIX)) + SUFFIX, "b" * (100 - len(SUFFIX)) + SUFFIX),
+    ('"bad \\ud800 reason \\udfff"', '"by \\udc00"', "bad \ufffd reason \ufffd", "by \ufffd"),
+    ('"pair \\ud83d\\ude00 ok"', '"op\\u0000x"', "pair \U0001F600 ok", "op\ufffdx"),
+    ('"nul \\u0000 kept"', '"b"', "nul \x00 kept", "b"),
+    (json.dumps("e" * 500), json.dumps("f" * 100), "e" * 500, "f" * 100),       # exact limits
+    (json.dumps("e" * 501), json.dumps("f" * 101),
+     "e" * (500 - len(SUFFIX)) + SUFFIX, "f" * (100 - len(SUFFIX)) + SUFFIX),
+    ('"' + "\\ud800" * 600 + '"', '"x"', "\ufffd" * (500 - len(SUFFIX)) + SUFFIX, "x"),
+], ids=["overlength", "lone_surrogates", "pair_and_nul_by", "nul_reason", "exact_limit",
+        "one_over", "surrogates_then_truncate"])
+def test_b_t11_trip_normalizes_and_always_trips(env, reason_json, by_json, reason, by):
+    rid, raw = _raw_trip(reason_json, by_json)
+    reply = sp.decode_reply(env.writer.handle(sp.CONTROL, raw, peer()), rid)
+    assert reply[0] is True and reply[1]["code"] == "TRIPPED"
+    assert len(reason) <= 500 and len(by) <= 100
+    assert safety.process_latch_reason() == (reason or "trip requested")
+    value, updated_by, epoch, witness = _persisted(env)
+    assert value == "TRIPPED" and updated_by == "jarvis-peer:" + by
+    assert witness["state"] == "TRIPPED" and witness["epoch"] == epoch
+    assert reply[1]["database"]["epoch"] == reply[1]["witness"]["epoch"] == epoch
+
+
+def test_b_t11_normalize_trip_text_unit():
+    assert sp.normalize_trip_text("a\ud83d\ude00b", 500, keep_nul=True) == "a\U0001F600b"
+    assert sp.normalize_trip_text("\ude00\ud83d", 500, keep_nul=True) == "\ufffd\ufffd"
+    assert sp.normalize_trip_text("a\x00", 100, keep_nul=False) == "a\ufffd"
+    assert sp.normalize_trip_text("a\x00", 500, keep_nul=True) == "a\x00"
+    cut = sp.normalize_trip_text("\U0001F600" * 200, 100, keep_nul=False)
+    assert len(cut) == 100 and cut.endswith(SUFFIX)
+    assert sp.normalize_trip_args({"reason": "r", "by": "b"}) == {"reason": "r", "by": "b"}
+
+
+def _no_trip(monkeypatch):
+    calls = []
+    sink = safety.SinkResult("CONFIRMED", "read_back", 1)
+    ok = safety.TripResult("TRIPPED", "0" * 32, None, sink, sink)
+    monkeypatch.setattr(safety.KillSwitch, "trip",
+                        lambda self, reason, by="operator": calls.append((reason, by)) or ok)
+    return calls
+
+
+def test_b_t11_trip_still_refuses_invalid_requests_without_a_trip(env, monkeypatch):
+    calls = _no_trip(monkeypatch)
+    rid = sp.new_request_id()
+    cases = [
+        (sp.canonical({"v": 1, "id": rid, "verb": "TRIP", "args": {"reason": 5, "by": "b"}}),
+         sp.CONTROL, peer(), sp.ERR_MALFORMED),                                   # wrong type
+        (sp.canonical({"v": 1, "id": rid, "verb": "TRIP", "args": {"reason": "r", "by": None}}),
+         sp.CONTROL, peer(), sp.ERR_MALFORMED),
+        (sp.canonical({"v": 1, "id": rid, "verb": "TRIP", "args": {"by": "b", "reason": "r"}}),
+         sp.CONTROL, peer(), sp.ERR_MALFORMED),                                   # key order
+        (sp.canonical({"v": 1, "id": rid, "verb": "TRIP",
+                       "args": {"reason": "r", "by": "b", "x": 1}}),
+         sp.CONTROL, peer(), sp.ERR_MALFORMED),                                   # extra key
+        (b'{"v":1, "id":"%s","verb":"TRIP","args":{"reason":"r","by":"b"}}\n' % rid.encode(),
+         sp.CONTROL, peer(), sp.ERR_MALFORMED),                                   # non-canonical
+        (sp.canonical({"v": 1, "id": rid, "verb": "TRIP",
+                       "args": {"reason": "r" * sp.REQUEST_CAP, "by": "b"}}),
+         sp.CONTROL, peer(), sp.ERR_TOO_LARGE),                                   # over-cap frame
+        (sp.canonical({"v": 1, "id": rid, "verb": "TRIP", "args": {"reason": "r", "by": "b"}}),
+         sp.STATE, peer(), sp.ERR_WRONG_SOCKET),
+        (sp.canonical({"v": 1, "id": rid, "verb": "TRIP", "args": {"reason": "r", "by": "b"}}),
+         sp.CONTROL, peer(uid=1002), sp.ERR_PEER),                                # unauthenticated
+        (sp.canonical({"v": 1, "id": rid, "verb": "TRIP", "args": {"reason": "r", "by": "b"}}),
+         sp.CONTROL, peer(creds=None), sp.ERR_PEER),
+    ]
+    for raw, socket_name, who, code in cases:
+        value = json.loads(env.writer.handle(socket_name, raw, who))
+        assert (value["ok"], value["error"]) == (False, code), code
+    assert calls == []
+    # replay: the first admission trips (stubbed), the repeat is refused without a trip
+    rid2, raw = _raw_trip('"r"', '"b"')
+    assert json.loads(env.writer.handle(sp.CONTROL, raw, peer()))["ok"] is True
+    assert json.loads(env.writer.handle(sp.CONTROL, raw, peer()))["error"] == sp.ERR_REPLAY
+    assert calls == [("r", "jarvis-peer:b")]

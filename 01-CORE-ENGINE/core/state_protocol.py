@@ -279,9 +279,54 @@ def _preflight_go(value):
 
 
 SPECIAL_CHECKS = MappingProxyType({"ids": _ids, "role": _role, "preflight_go": _preflight_go})
+# TRIP text (Council COUNCIL-b6r1-trip-sweeprole-r1 Q1 AMEND, 3.4a): after the
+# frame, peer, socket, request id, replay, exact ordered keys and string types
+# are validated, TRIP's reason/by are NORMALIZED, never refused: an admitted
+# TRIP always reaches KillSwitch.trip. Every other verb keeps refuse-on-invalid.
+TRIP_REASON_LIMIT = 500
+TRIP_BY_LIMIT = 100
+
+
+def _trip_string(value, field):
+    if type(value) is not str:
+        raise ProtocolError(ERR_MALFORMED, f"{field} must be a string")
+
+
+def normalize_trip_text(value: str, limit: int, *, keep_nul: bool) -> str:
+    """Valid surrogate pairs -> their scalar; each unpaired surrogate -> U+FFFD;
+    NUL -> U+FFFD unless keep_nul (reason keeps NUL, by replaces it); then, if
+    longer than ``limit``, keep the first ``limit - len(suffix)`` characters
+    and append the suffix (the limit includes the suffix). Applied only to the
+    two TRIP field values, never to repair a wire frame."""
+    out, i, n = [], 0, len(value)
+    while i < n:
+        ch = value[i]
+        code = ord(ch)
+        if 0xD800 <= code <= 0xDBFF and i + 1 < n and 0xDC00 <= ord(value[i + 1]) <= 0xDFFF:
+            out.append(chr(0x10000 + ((code - 0xD800) << 10) + (ord(value[i + 1]) - 0xDC00)))
+            i += 2
+            continue
+        if 0xD800 <= code <= 0xDFFF or (ch == "\x00" and not keep_nul):
+            out.append("�")
+        else:
+            out.append(ch)
+        i += 1
+    text = "".join(out)
+    if len(text) > limit:
+        text = text[:limit - len(TRUNCATION_SUFFIX)] + TRUNCATION_SUFFIX
+    return text
+
+
+def normalize_trip_args(args: dict) -> dict:
+    """The exact normalized TRIP values (client before encoding, writer after
+    admission)."""
+    return {"reason": normalize_trip_text(args["reason"], TRIP_REASON_LIMIT, keep_nul=True),
+            "by": normalize_trip_text(args["by"], TRIP_BY_LIMIT, keep_nul=False)}
+
+
 VERB_OVERRIDES = MappingProxyType({
-    ("TRIP", "reason"): lambda v: _str(v, "reason", 500, nul=True),
-    ("TRIP", "by"): lambda v: _str(v, "by", 100),
+    ("TRIP", "reason"): lambda v: _trip_string(v, "reason"),
+    ("TRIP", "by"): lambda v: _trip_string(v, "by"),
     ("AUTONOMY_LOWER", "by"): lambda v: _str(v, "by", 100),
 })
 
