@@ -134,10 +134,38 @@ def test_unreadable_attr_with_apparmor_on_fails(tree, capsys):
     assert tree["halt"].exists()
 
 
-def test_vanished_process_is_skipped(tree):
-    (tree["proc"] / "780").mkdir()           # status missing and the pid dir has no files: treat as vanished
-    os.rmdir(tree["proc"] / "780")
+def test_vanished_process_is_skipped(tree, monkeypatch):
+    # pid 780 is listed, then exits before its status is read: the read fails and the
+    # directory is gone by the re-check. It must be skipped, not counted as unverifiable.
+    _proc(tree["proc"], 780)
+    victim = str(tree["proc"] / "780" / "status")
+    real_open = open
+
+    def racing_open(path, *a, **k):
+        if str(path) == victim:
+            import shutil
+            shutil.rmtree(tree["proc"] / "780")
+            raise FileNotFoundError(path)
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", racing_open)
     assert _run(tree) == 0
+    assert not tree["halt"].exists()
+
+
+def test_status_unreadable_while_process_lives_is_unverifiable(tree, monkeypatch):
+    _proc(tree["proc"], 781)
+    victim = str(tree["proc"] / "781" / "status")
+    real_open = open
+
+    def denied_open(path, *a, **k):
+        if str(path) == victim:
+            raise PermissionError(path)
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", denied_open)
+    assert _run(tree) == 1
+    assert tree["halt"].exists()
 
 
 @pytest.mark.parametrize("bad_cg", ["system.slice/jarvis-state-writer.service", "/system.slice/../x/" + UNIT,

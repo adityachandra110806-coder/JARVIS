@@ -794,7 +794,7 @@ def test_e_t10_stateread_missing_accepts_only_gid():
     assert _group_check("1001 1001", stateread_gid="1001") is False   # stateread may not be the primary gid
 
 
-def test_e_t10_the_three_callers_still_call_it_and_pins_are_intact():
+def test_e_t10_the_three_callers_still_call_it():
     for script, label in ((ACCEPT, "the jarvis account is in no extra group except jarvis-stateread (not docker, not sudo)"),
                           (BUILD, "the jarvis account exists and is in no extra group except jarvis-stateread (not docker)"),
                           (DOCKER, "the jarvis account is in no extra group except jarvis-stateread (not docker, not sudo)")):
