@@ -331,7 +331,6 @@ def test_c_t31_l_runtime_refuses_r1_state_missing_before_any_resource(protocol2_
 
 
 @linux_only
-@pytest.mark.xfail(strict=True, reason=PENDING)
 def test_c_t31_l_intake_refuses_and_never_creates_data_audit_db(protocol2_manifest):
     from jarvis_platform.daemon import intake
 
