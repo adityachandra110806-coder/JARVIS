@@ -60,6 +60,7 @@ from infrastructure.guards import RecoveryReservationStore
 from infrastructure.persistent_guards import (
     RECOVERY_CLAIM_STATE_FILENAME,
     RECONCILIATION_GRACE_SECONDS,
+    _HEARTBEAT_RESOURCE_KEY,
     _open_campaign_state_with_retry,
     _scan_all_pending_claim_services,
     reconcile_service,
@@ -432,6 +433,25 @@ def run_status_child(child_fn=_status_child_verdict, timeout=STATUS_CHILD_TIMEOU
     return b"1"
 
 
+def open_sqlite_descriptors(fd_dir="/proc/self/fd"):
+    """Descriptor targets of this process that look like SQLite files
+    (``*.db``, ``*-wal``, ``*-shm``, ``*-journal``). Review F3: the supervisor
+    refuses to fork while any is open. An unreadable fd directory refuses."""
+    try:
+        names = os.listdir(fd_dir)
+    except OSError as exc:
+        return [f"unreadable {fd_dir}: {exc}"]
+    found = []
+    for name in names:
+        try:
+            target = os.readlink(os.path.join(fd_dir, name))
+        except OSError:
+            continue
+        if target.endswith((".db", "-wal", "-shm", "-journal")):
+            found.append(target)
+    return found
+
+
 class StatusSupervisor:
     """Single-threaded status supervisor (3.10, S-1, F-2): forked before any
     thread or SQLite connection exists; talks to the writer over two
@@ -450,6 +470,8 @@ class StatusSupervisor:
               require_single_thread=True):
         if require_single_thread and threading.active_count() != 1:
             raise RuntimeError("status supervisor must be forked while single-threaded")
+        if require_single_thread and open_sqlite_descriptors():
+            raise RuntimeError("status supervisor must be forked before any SQLite connection")
         req_r, req_w = os.pipe()
         rep_r, rep_w = os.pipe()
         pid = os.fork()
@@ -573,6 +595,27 @@ class StateWriter:
                 return False
             return True
 
+    def serve_request(self, socket_name, raw, peer):
+        """handle() plus the state-socket per-request deadline (3.1; review F7):
+        10 s, SWEEP_PASS 300 s. A request that overran gets no reply (the
+        client has already given up: reads -> unavailable, writes ->
+        uncertain) and the socket layer closes the connection; returns None."""
+        start = self.monotonic()
+        reply = self.handle(socket_name, raw, peer)
+        if socket_name != sp.STATE:
+            return reply
+        verb = _peek_verb(raw)
+        limit = sp.SWEEP_DEADLINE if verb == "SWEEP_PASS" else sp.STATE_DEADLINE
+        elapsed = self.monotonic() - start
+        if elapsed > limit:
+            try:
+                print(f"STATE-WRITER-DEADLINE verb={verb} elapsed={elapsed:.1f}s limit={limit:.0f}s",
+                      file=sys.stderr, flush=True)
+            except Exception:  # noqa: BLE001
+                pass
+            return None
+        return reply
+
     def handle(self, socket_name, raw, peer):
         """One request -> one reply (bytes). Never raises."""
         request_id, verb = sp.peek_request_id(raw) if type(raw) is bytes else None, "-"
@@ -656,10 +699,13 @@ class StateWriter:
         }
 
     def _v_trip(self, args, peer):
-        """3.7: KillSwitch.trip in-process (latches the writer for life)."""
+        """3.7: KillSwitch.trip in-process (latches the writer for life). The
+        reason/by values are normalized under 3.4a (Council
+        COUNCIL-b6r1-trip-sweeprole-r1 Q1), never refused, once admitted."""
+        text = sp.normalize_trip_args(args)
         switch = safety.KillSwitch(_defer_status=True)
         try:
-            result = switch.trip(args["reason"], by=sp.ACTOR_PREFIX + args["by"])
+            result = switch.trip(text["reason"], by=sp.ACTOR_PREFIX + text["by"])
         except safety.TripPersistenceError as exc:
             result = exc.result
         return asdict(result)
@@ -699,7 +745,20 @@ class StateWriter:
         rows = self.audit.conn.execute(
             "SELECT seq, correlation_id, phase, actor, tool, decision, reason, risk_tier, "
             "recorded_at FROM audit_log ORDER BY seq DESC LIMIT ?", (args["limit"],)).fetchall()
-        return {"rows": [dict(zip(keys, row)) for row in rows]}
+        # Review F5: the same read-side budget as AUDIT_READ_BY_CORRELATION
+        # (reply only; stored rows are never modified).
+        out = []
+        for row in rows:
+            item = dict(zip(keys, row))
+            item["reason"] = _budget_reason(item["reason"])
+            out.append(item)
+        truncated = False
+        while True:
+            result = {"rows": out, "rows_truncated": truncated}
+            if not out or not _reply_overflowed(result):
+                return result
+            out = out[:-1]
+            truncated = True
 
     def _v_audit_read_by_correlation(self, args, peer):
         """One id per call (F-4); read-side truncation in the reply only."""
@@ -718,11 +777,7 @@ class StateWriter:
                 if len(encoded) > sp.READ_PAYLOAD_BUDGET:
                     item["payload_json"] = {"payload_truncated": True, "bytes": len(encoded),
                                             "sha256": hashlib.sha256(encoded).hexdigest()}
-            reason = item["reason"]
-            if type(reason) is str and len(reason) > sp.READ_REASON_BUDGET:
-                encoded = reason.encode("utf-8", "surrogatepass")
-                item["reason"] = {"reason_truncated": True, "bytes": len(encoded),
-                                  "sha256": hashlib.sha256(encoded).hexdigest()}
+            item["reason"] = _budget_reason(item["reason"])
             out.append(item)
         truncated = False
         while True:
@@ -873,11 +928,48 @@ class StateWriter:
             self._hook("before_heartbeat_commit")
             try:
                 write_heartbeat(cs_pub, now)
+                # Review F4: write_heartbeat ignores a lost CAS; credit the pass
+                # only if the committed row now carries exactly this pass's time.
+                row = cs_pub.read(_HEARTBEAT_RESOURCE_KEY)
             except Exception:  # noqa: BLE001 - nothing committed (autocommit statement)
+                return refused
+            if (row is None or type(row.payload) is not dict
+                    or row.payload.get("last_swept_at") != now):
                 return refused
             return self._sweep_result(True, results, failures, now, None)
         finally:
             safety._LATCH_LOCK.release()
+
+
+def _peek_verb(raw):
+    try:
+        value = json.loads(raw.decode("ascii"))
+        verb = value.get("verb") if type(value) is dict else None
+    except Exception:  # noqa: BLE001
+        return "-"
+    return verb if type(verb) is str and verb in sp.VERBS else "-"
+
+
+STORE_BUSY_TIMEOUT_MS = 8000
+
+
+def bound_store_timeouts(audit, ledger):
+    """Review F7: cap SQLite busy waits on the writer's own state-thread
+    connections below the 10 s request deadline (the modules default to
+    30 s). AutonomyDial opens a fresh connection per call and the audit
+    checkpoint flock waits up to 30 s; both contend only with operator
+    maintenance under HALT (disclosed residual)."""
+    for conn in (audit.conn, ledger.conn):
+        conn.execute(f"PRAGMA busy_timeout={STORE_BUSY_TIMEOUT_MS}")
+
+
+def _budget_reason(reason):
+    """Reply-only substitution for a stored reason over 4096 characters."""
+    if type(reason) is str and len(reason) > sp.READ_REASON_BUDGET:
+        encoded = reason.encode("utf-8", "surrogatepass")
+        return {"reason_truncated": True, "bytes": len(encoded),
+                "sha256": hashlib.sha256(encoded).hexdigest()}
+    return reason
 
 
 def _reply_overflowed(result):
@@ -1010,7 +1102,9 @@ def serve_state(writer, listener, stop, admission_factory=PidfdAdmission):
                         break
                     except (EOFError, socket.timeout, OSError):
                         break
-                    reply = writer.handle(sp.STATE, data, Peer(uid, pid, creds, admission))
+                    reply = writer.serve_request(sp.STATE, data, Peer(uid, pid, creds, admission))
+                    if reply is None:          # per-request deadline overran: close, no reply
+                        break
                     try:
                         _send_reply(conn, reply, sp.STATE_DEADLINE)
                     except OSError:
@@ -1142,6 +1236,7 @@ def main(argv=None, environ=None) -> int:
         audit = AuditLog(paths.audit)
         autonomy = AutonomyDial(paths.autonomy)
         ledger = IdempotencyLedger(paths.ledger)
+        bound_store_timeouts(audit, ledger)
         writer = StateWriter(current, paths, audit, autonomy, ledger, supervisor,
                              boot_id=_read_boot_id())
         stop = threading.Event()
