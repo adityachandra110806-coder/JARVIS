@@ -1,0 +1,53 @@
+# JARVIS platform daemon (P3 build, NOT AUTHORIZED for deployment: F-093/F-094).
+# Do not install, enable or start until the verify stage clears the kernel remedy.
+[Unit]
+Description=JARVIS platform daemon (ambient autonomous assistant)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jarvis
+Group=jarvis
+EnvironmentFile=/etc/jarvis/jarvis.env
+# Platform overrides, loaded AFTER jarvis.env so they win (see deploy/env/jarvis-platform.env.example).
+# The runbook's Stage 5 jarvis.env now sets JARVIS_PLANNER_PROVIDER=fake (owner decision 1, 2026-12-10);
+# older copies set 'deterministic', which the platform does not know (exit 78, config error, no restart).
+# This optional file overrides such a stale value; it is not needed with the current runbook.
+EnvironmentFile=-/etc/jarvis/jarvis-platform.env
+WorkingDirectory=/srv/jarvis/app
+
+# OS-level redundancy to the in-code KillSwitch: refuse to start while halted.
+ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present" >&2; exit 3; fi'
+# --api: the local API (127.0.0.1 only, token in /srv/jarvis/data/api_token) runs inside the daemon
+# process so the desktop app sees the daemon's own state and events. Remove --api for a headless host.
+ExecStart=/srv/jarvis/venv/bin/python -m jarvis_platform daemon --api
+Restart=on-failure
+RestartSec=5
+# A restart cannot fix these, so do not loop: 2 = strict preflight refused, 3 = halted,
+# 64 = bad command line, 78 = configuration error (for example an unknown planner provider).
+RestartPreventExitStatus=2 3 64 78
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# Same writable set as the runbook's jarvis.service (Stage 9). The kernel preflight requires the
+# workspace to be writable; with only the data dir writable the daemon refuses to start.
+# /srv/jarvis/safety (B6 safety store) and /var/lib/jarvis-interlock (cp0708 record dir) as in the
+# runbook unit (owner Decisions 24 and 34/W8): without the store, ProtectSystem=strict would make
+# a trip impossible to record. Both must exist (deploy/wsl/bootstrap-in-wsl.sh creates them).
+ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /srv/jarvis/safety /var/lib/jarvis-interlock
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+PrivateDevices=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
