@@ -28,7 +28,33 @@ def _identity(st):
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
+class DisabledExecutable:
+    """Owner Decision 49: an explicitly disabled executable (Codex only).
+
+    Selected by core/bootstrap.py, never by a caller. verify() succeeds so the
+    preflight does not report a missing binding, but nothing can ever be
+    opened or run through it: open_bound() and run() always refuse."""
+
+    disabled = True
+
+    def __init__(self):
+        self.path = None
+        self.identity = None
+        self.reason = "EXECUTABLE_DISABLED"
+
+    def open_bound(self):
+        raise ExecutableRefusal("EXECUTABLE_DISABLED")
+
+    def verify(self):
+        return None
+
+    def run(self, tail, **kwargs):
+        raise ExecutableRefusal("EXECUTABLE_DISABLED")
+
+
 class ExecutableBinding:
+    disabled = False
+
     def __init__(self, value):
         self.path = value
         self.identity = None
