@@ -117,6 +117,9 @@ def protected_locations(env: Optional[Mapping[str, str]] = None) -> List[Tuple[s
         v = _val(e, var)
         if v:
             out.append((f"the directory of {var}", os.path.dirname(os.path.abspath(v))))
+    state = _val(e, "JARVIS_STATE")     # F-093 R1: the protected runtime state directory
+    if state:
+        out.append(("JARVIS_STATE", os.path.abspath(state)))
     return [(label, _real(p)) for label, p in out]
 
 
