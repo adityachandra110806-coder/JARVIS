@@ -21,7 +21,7 @@ FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0
 # pytest is the only extra package: it is what the approved `python -m pytest` step runs.
 # Pinned (pytest==8.3.4) and hash-locked with its dependencies so a rebuild gives the same toolchain.
 COPY requirements-sandbox.txt /tmp/requirements-sandbox.txt
-RUN pip install --no-cache-dir --disable-pip-version-check --require-hashes -r /tmp/requirements-sandbox.txt \
+RUN pip install --no-cache-dir --disable-pip-version-check --require-hashes --only-binary=:all: -r /tmp/requirements-sandbox.txt \
     && rm /tmp/requirements-sandbox.txt \
     && groupadd --gid 10001 sandbox \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin sandbox \

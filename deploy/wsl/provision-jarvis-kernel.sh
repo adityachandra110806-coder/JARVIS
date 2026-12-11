@@ -301,7 +301,7 @@ else
   say "keep: venv $VENV exists"
 fi
 for r in "${REQS[@]}"; do
-  run "$VENV/bin/python" -I -m pip install --disable-pip-version-check --no-input -r "$r"
+  run "$VENV/bin/python" -I -m pip install --disable-pip-version-check --no-input --require-hashes --only-binary=:all: -r "$r"
 done
 write_freeze() {
   local t

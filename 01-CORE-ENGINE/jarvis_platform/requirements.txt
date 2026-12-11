@@ -11,7 +11,7 @@ minio                # PIN PENDING (not installed on the build host)
 prometheus_client    # PIN PENDING (not installed on the build host)
 keyring              # PIN PENDING (not installed on the build host)
 pgvector             # PIN PENDING (not installed on the build host)
-anthropic            # PIN PENDING (not installed on the build host)
+anthropic            # PIN PENDING here; the Night Shift host pins anthropic==2.19.0 in deploy/wsl/requirements-jarvis-kernel.txt
 reportlab            # PIN PENDING (not installed on the build host)
 python-pptx          # PIN PENDING (not installed on the build host)
 openpyxl             # PIN PENDING (not installed on the build host)
