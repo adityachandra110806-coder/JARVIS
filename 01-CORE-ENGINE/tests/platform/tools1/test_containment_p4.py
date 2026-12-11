@@ -173,7 +173,19 @@ def test_posix_rlimits_applied(ws):
     assert r["ok"], r
     got = json.loads(r["stdout"])
     assert got[0] <= _common.ADDRESS_SPACE and got[1] <= _common.CPU_SECONDS
-    assert got[2] <= _common.MAX_PROCS and got[3] <= _common.FILE_SIZE
+    assert got[3] <= _common.FILE_SIZE
+    import resource
+    assert got[2] != resource.RLIM_INFINITY                 # always bounded
+    if sys.platform.startswith("linux"):
+        # Linux: real-uid ceiling = pre-fork estimate of the uid's tasks + MAX_PROCS
+        # (containment.posix_nproc_limit; COUNCIL-nproc-linux-r1). Compare with a fresh count,
+        # allowing for same-uid tasks that started or ended between the two snapshots.
+        from jarvis_platform.tools import containment as _cm
+        now = _cm._uid_task_count(os.getuid())
+        assert now is not None
+        assert _common.MAX_PROCS < got[2] and abs((got[2] - _common.MAX_PROCS) - now) <= 64, (got[2], now)
+    else:
+        assert got[2] <= _common.MAX_PROCS
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file-size rlimit does not exist on Windows")

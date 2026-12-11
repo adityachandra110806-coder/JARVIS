@@ -9,7 +9,7 @@ Nothing below enforces safety on its own; the tier-3 human approval gate is the 
 Used by code_run / code_fix_loop / app_test / app_test_bound / app_run and the approved
 (terminal_admin, tier 3) `python -m pytest`. Two layers, both best-effort:
 
-1. OS resource limits on the child process TREE (fail closed):
+1. OS resource limits on the child process (tree where the OS supports it; fail closed):
    * Windows: the child is created suspended, put in a Job Object (kernel32 CreateJobObjectW +
      SetInformationJobObject JOBOBJECT_EXTENDED_LIMIT_INFORMATION: per-process memory limit,
      active-process limit, per-process user-mode CPU time limit, KILL_ON_JOB_CLOSE), then resumed.
@@ -18,6 +18,9 @@ Used by code_run / code_fix_loop / app_test / app_test_bound / app_run and the a
    * POSIX: resource.setrlimit in preexec_fn (RLIMIT_AS, RLIMIT_CPU, RLIMIT_NPROC, RLIMIT_FSIZE,
      RLIMIT_NOFILE) plus setsid; on timeout the process group is killed. A grandchild that calls
      setsid itself escapes the group kill (but spawning is refused by layer 2 for Python children).
+     RLIMIT_NPROC is NOT a per-tree limit: the kernel counts every task of the real uid. On Linux
+     it is set as a real-uid ceiling (pre-fork estimate of the uid's tasks + max_processes, see
+     posix_nproc_limit); macOS/BSD also count per user and keep the bare value (not addressed).
    If the limits cannot be applied the run is REFUSED (ToolError) -- unless trusted wiring code
    passed containment=False (never read from a step).
 2. Python-level policy in the child (`_containment_boot.py`, see its docstring): a deny-by-default
@@ -64,6 +67,8 @@ class Limits:
     memory_bytes: int = 512 * 1024 * 1024     # per process (Windows job / POSIX RLIMIT_AS)
     cpu_seconds: Optional[int] = 20           # per process user CPU (None = no CPU limit)
     max_processes: int = 8                    # Windows: active processes in the job; POSIX: RLIMIT_NPROC
+    #   (Linux: a real-uid ceiling = pre-fork estimate of the uid's tasks + this value; see
+    #   posix_nproc_limit. Reported values are this configured allowance.)
     #   (dataclass default only; production tools use _common.default_limits(), MAX_PROCS = 32,
     #   and every result dict reports the value actually applied)
     file_size: int = 8 * 1024 * 1024          # POSIX RLIMIT_FSIZE only
@@ -255,16 +260,70 @@ class Job:
 
 
 # ------------------------------------------------------------------ POSIX rlimits (layer 1)
+def _uid_task_count(uid: int, proc_root: str = "/proc") -> Optional[int]:
+    """Linux: number of tasks (threads) whose REAL uid is `uid`, read from /proc/<pid>/status.
+
+    RLIMIT_NPROC on Linux is checked against ALL tasks of the real uid, not the child's own
+    tree. With a bare `max_processes` ceiling a contained child cannot start even one thread
+    once its user already runs that many tasks (the daemon, pytest workers).
+    Returns None only if listing /proc fails; the caller then keeps the bare value. An
+    individual status file that is missing, unreadable or malformed (a process that exited, or
+    restricted /proc visibility) is SKIPPED, so the result is a partial sum, i.e. an estimate
+    that can be low."""
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return None
+    total = 0
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc_root, name, "status"), encoding="ascii",
+                      errors="replace") as fh:
+                real_uid = threads = None
+                for line in fh:
+                    if line.startswith("Uid:"):
+                        real_uid = int(line.split()[1])
+                    elif line.startswith("Threads:"):
+                        threads = int(line.split()[1])
+                if real_uid == uid and threads:
+                    total += threads
+        except (OSError, ValueError, IndexError):
+            continue        # process exited while we read, or unreadable: skip it
+    return total
+
+
+def posix_nproc_limit(max_processes: int, proc_root: str = "/proc") -> int:
+    """The RLIMIT_NPROC value to apply. On Linux this is a ceiling on the REAL UID's total task
+    count, set to a pre-fork estimate of that count plus `max_processes`; elsewhere, or if
+    /proc cannot be listed, the bare `max_processes` (the previous behaviour).
+    It is NOT a per-child allowance: the headroom is shared with every other process of the
+    same uid (overlapping runs, the daemon's own threads) and the estimate is a snapshot, so a
+    child can get less headroom (new same-uid tasks, skipped status files, a lower inherited
+    hard limit) or more (tasks that exit after the snapshot). Real uid 0 and processes with
+    CAP_SYS_ADMIN/CAP_SYS_RESOURCE are exempt from RLIMIT_NPROC. `max_processes` as reported in
+    results is the configured allowance, not a measured value. The per-tree process cap on a
+    Night Shift host is the container's --pids-limit (WP-04), not this rlimit."""
+    if not sys.platform.startswith("linux"):
+        return max_processes
+    current = _uid_task_count(os.getuid(), proc_root)
+    if current is None:
+        return max_processes
+    return current + max_processes
+
+
 def posix_preexec(limits: Limits):
     """preexec_fn applying rlimits; it RAISES on failure, which makes Popen fail (fail closed)."""
     if limits is None:      # WP-05: the tree-handle-only path must not run Python in the child
         raise ValueError("no limits: use _posix_popen (start_new_session), not a preexec_fn")
     import resource
+    nproc = posix_nproc_limit(limits.max_processes)   # computed in the parent, before fork
 
     def apply() -> None:
         pairs = [(resource.RLIMIT_AS, limits.memory_bytes), (resource.RLIMIT_FSIZE, limits.file_size),
                  (resource.RLIMIT_NOFILE, limits.open_files),
-                 (getattr(resource, "RLIMIT_NPROC", None), limits.max_processes)]
+                 (getattr(resource, "RLIMIT_NPROC", None), nproc)]
         if limits.cpu_seconds:
             pairs.append((resource.RLIMIT_CPU, int(limits.cpu_seconds)))
         for res, val in pairs:
