@@ -12,6 +12,124 @@ def _real(p):
     return os.path.realpath(str(p))
 
 
+def test_safety_paths_deny_parent_replacement_and_report_missing_parent(tmp_path):
+    parent = tmp_path / "anchor"
+    halt = parent / "HALT"
+    guard = ScopeGuard(str(tmp_path), safety_paths=(str(halt),))
+    with pytest.raises(ScopeViolation, match="protected runtime state"):
+        guard.check_path(str(parent), operation="rename")
+    report = guard.enforcement_report()
+    assert not report["os_enforced"]
+    assert any(str(parent) in entry and "unverified safety parent" in entry
+               for entry in report["writable_governance_targets"])
+
+
+def test_missing_anchor_parent_latches_after_original_is_restored(tmp_path, monkeypatch):
+    from core.safety import HaltSource, KillSwitch
+    from tests._cp0708_service_worker import setup_enrollment
+
+    db, halt = setup_enrollment(tmp_path / "data/s.db", tmp_path / "anchor/HALT", monkeypatch)
+    switch = KillSwitch(db, halt)
+    assert switch.status().running
+    relocated = tmp_path / "relocated"
+    halt.parent.rename(relocated)
+    assert HaltSource.FAIL_CLOSED in switch.status().sources
+    relocated.rename(halt.parent)
+    assert HaltSource.PROCESS_LATCH in switch.status().sources
+    # Prior expectation: "assert KillSwitch(db, halt).status().running".
+    assert KillSwitch(db, halt).status().sources == [HaltSource.PROCESS_LATCH]
+
+
+def test_hardlinked_halt_refuses_instead_of_reading_absent(tmp_path, monkeypatch):
+    from core.safety import HaltSource, KillSwitch
+    from tests._cp0708_service_worker import setup_enrollment
+
+    db, halt = setup_enrollment(tmp_path / "data/s.db", tmp_path / "anchor/HALT", monkeypatch)
+    other = tmp_path / "other"
+    other.touch()
+    try:
+        os.link(other, halt)
+    except OSError as exc:
+        pytest.skip(f"hardlinks unavailable: {exc}")
+    assert HaltSource.FAIL_CLOSED in KillSwitch(db, halt).status().sources
+
+
+def test_sqlite_open_rejects_replacement_after_path_inventory(tmp_path, monkeypatch):
+    import shutil
+    import sqlite3
+
+    from core.safety import HaltSource, KillSwitch
+    from tests._cp0708_service_worker import setup_enrollment
+
+    db, halt = setup_enrollment(tmp_path / "data/s.db", tmp_path / "anchor/HALT", monkeypatch)
+    switch = KillSwitch(db, halt)
+    replacement = db.with_name("replacement")
+    shutil.copyfile(db, replacement)
+    connect = sqlite3.connect
+
+    def replace_at_open(database, **kwargs):
+        if replacement.exists():
+            os.replace(replacement, db)
+        return connect(database, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", replace_at_open)
+    status = switch.status()
+    assert status.sources == [HaltSource.FAIL_CLOSED]
+    assert "safety DB replaced at SQLite open boundary" in status.detail
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc SQLite descriptor evidence")
+def test_sqlite_open_rejects_replacement_even_if_path_is_restored(tmp_path, monkeypatch):
+    import shutil
+    import sqlite3
+    from contextlib import contextmanager
+
+    from core import safety, safety_binding as binding
+    from tests._cp0708_service_worker import setup_enrollment, test_pin
+
+    descriptor_identities = safety._sqlite_descriptor_identities
+    verify_descriptor = safety.verify_sqlite_descriptor
+    db, halt = setup_enrollment(tmp_path / "data/s.db", tmp_path / "anchor/HALT", monkeypatch)
+
+    @contextmanager
+    def pin_with_mount(path, **policy):
+        with test_pin(path, **policy) as directory:
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                directory.mount = binding.mount_id(fd)
+                yield directory
+            finally:
+                os.close(fd)
+
+    monkeypatch.setattr(binding, "pin_directory", pin_with_mount)
+    monkeypatch.setattr(safety, "_sqlite_descriptor_identities", descriptor_identities)
+    monkeypatch.setattr(safety, "verify_sqlite_descriptor", verify_descriptor)
+    switch = safety.KillSwitch(db, halt)
+    assert switch.status().running
+    replacement = db.with_name("replacement")
+    original = db.with_name("original")
+    shutil.copyfile(db, replacement)
+    connect = sqlite3.connect
+    initial = db.stat()
+
+    def swap_and_restore(database, **kwargs):
+        db.rename(original)
+        replacement.rename(db)
+        try:
+            return connect(database, **kwargs)
+        finally:
+            db.rename(replacement)
+            original.rename(db)
+
+    monkeypatch.setattr(sqlite3, "connect", swap_and_restore)
+    # A pre-existing matching descriptor must not vouch for SQLite's open.
+    with db.open("rb"):
+        status = switch.status()
+    assert db.stat().st_ino == initial.st_ino
+    assert status.sources == [safety.HaltSource.FAIL_CLOSED]
+    assert "no newly observed matching SQLite file descriptor" in status.detail
+
+
 # ------------------------------------------------------------- primitive
 
 
@@ -48,8 +166,13 @@ def test_is_within_ignores_extended_length_prefix_on_either_side(tmp_path):
 
 
 def test_is_within_filesystem_root(tmp_path):
-    fs_root = os.path.abspath(os.sep)
-    assert pc.is_within(_real(tmp_path), fs_root) is True
+    # Use the root of tmp_path's own drive (or "/" on POSIX). os.path.abspath(os.sep)
+    # is the root of the *current working directory's* drive on Windows, so this test
+    # used to fail whenever --basetemp was on a different drive than the cwd; the
+    # cross-drive case itself is pinned by test_is_within_different_drives_is_never_within.
+    real = _real(tmp_path)
+    fs_root = os.path.splitdrive(real)[0] + os.sep
+    assert pc.is_within(real, fs_root) is True
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows drive semantics")

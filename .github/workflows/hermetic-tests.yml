@@ -1,0 +1,60 @@
+# Hermetic test suite on every pull request and on pushes to master.
+#
+# Runs exactly the documented default command (`pytest -q` from the repository
+# root; the root pytest.ini sets pythonpath and `-m "not live"`), so live tests
+# that need network, a real browser or other external services are excluded.
+# Informational only: this workflow is NOT a required status check. Whether to
+# require it in master's branch protection is a separate owner decision.
+#
+# No secrets are used, the token is read-only, and actions are pinned by commit SHA.
+name: hermetic-tests
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hermetic-tests-${{ github.ref }}
+  # Superseded PR runs are cancelled; pushes to master always run to completion.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pytest:
+    name: pytest (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Ubuntu 24.04 is the deployment target (CLAUDE.md); Windows is the development host.
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        # pytest pinned to the release the Stage 8 baseline was proven on (same pin as
+        # HARDWARE_RUNBOOK Stage 4, and 01-CORE-ENGINE/requirements-dev.txt).
+        # capabilities/requirements.txt is OPTIONAL for collection (AUD-1211-023: the
+        # suite collects without Pillow, OpenCV, numpy and Playwright, and the tests
+        # that need them skip with a reason). It is installed here so that those
+        # tests run instead of skipping. No browser is installed, since
+        # browser-driven tests are marked live and deselected.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest==9.2.0 -r 01-CORE-ENGINE/capabilities/requirements.txt
+
+      - name: Run hermetic suite
+        run: python -m pytest -q -p no:cacheprovider

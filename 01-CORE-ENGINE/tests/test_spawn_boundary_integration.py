@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core import f108_clock
 from core import f108_launcher as launcher
 from core import f108_supervision as supervision
 from core import route_entrypoint as route
@@ -26,6 +27,33 @@ from core.persistent_recovery_authorizer import (
     RecordRecoveryRetryExhausted, RecoveryAuthorizerUnavailable,
 )
 from test_continuous_cycle import env, rt
+
+
+# AUD-1211-038 (TEST-ONLY determinism). These tests run the F-108 parent, the
+# launcher and the worker as THREADS of one process. The F-115 high-water latch
+# is per process (per FakeClock under the seam): a thread that samples tick t1,
+# is preempted, and observes it after another thread observed t2 > t1 closes
+# the latch for good ("tick decreased"), and every later reader then reports
+# uncertainty. On a slow host that happened often. Production runs the three
+# roles as separate processes, so nothing here changes production timing.
+#   * FROZEN_TICK: a test-controlled constant tick, so samples from different
+#     threads can never arrive out of order and the boot deadline never elapses.
+#   * WIDE_*: generous civil deadlines. Every wait in these tests ends on a
+#     state change, so a wide deadline costs no run time on a healthy host.
+FROZEN_TICK = 10**12
+WIDE_OVERHEAD_SECONDS = 60.0
+WIDE_GRACE_SECONDS = 5.0
+WIDE_WAIT_SECONDS = 60.0
+
+
+def frozen_clock():
+    return f108_clock.FakeClock(tick=FROZEN_TICK)
+
+
+@pytest.fixture(autouse=True)
+def fresh_process_latch(monkeypatch):
+    """The process latch is process-global state: isolate it per test."""
+    monkeypatch.setattr(f108_clock, "_PROCESS_LATCH", f108_clock._Latch())
 
 
 class FakeRuntime:
@@ -72,6 +100,9 @@ def test_cli_real_supervision_handoff_codes(tmp_path, monkeypatch, capsys,
                         real_reconcile(conn, data, attempt, proc, lambda _: True))
     monkeypatch.setattr(launcher, "_group_empty", lambda pid: True)
     monkeypatch.setattr(launcher, "os", SimpleNamespace(name="posix", killpg=lambda *a: None))
+    # TEST-ONLY F-115 fake clock shared by parent, launcher and worker threads.
+    clock = frozen_clock()
+    monkeypatch.setattr(launcher, "CLOCK", clock)
 
     class FakeProcess:
         pid = 123456
@@ -86,7 +117,7 @@ def test_cli_real_supervision_handoff_codes(tmp_path, monkeypatch, capsys,
                                            args=(argv[-2], argv[-1]), daemon=True)
             self.thread.start()
         def _run(self, data, attempt):
-            self.returncode = work(data, attempt)
+            self.returncode = work(data, attempt, clock=clock)
         def poll(self):
             return self.returncode
         def wait(self, timeout=None):
@@ -96,13 +127,13 @@ def test_cli_real_supervision_handoff_codes(tmp_path, monkeypatch, capsys,
             raise AssertionError("fake tool already exited")
 
     monkeypatch.setattr(launcher.subprocess, "Popen", FakeProcess)
-    monkeypatch.setattr(supervision, "ROUTE_OVERHEAD_SECONDS", 0.5)
-    monkeypatch.setattr(supervision, "CLEANUP_GRACE_SECONDS", 0.5)
+    monkeypatch.setattr(supervision, "ROUTE_OVERHEAD_SECONDS", WIDE_OVERHEAD_SECONDS)
+    monkeypatch.setattr(supervision, "CLEANUP_GRACE_SECONDS", WIDE_GRACE_SECONDS)
     errors = []
     def launch_requested():
         try:
             with supervision._connect(rt.data) as conn:
-                end = time.monotonic() + 1
+                end = time.monotonic() + WIDE_WAIT_SECONDS
                 while time.monotonic() < end:
                     row = conn.execute("SELECT attempt_id FROM attempts WHERE state='requested'").fetchone()
                     if row:
@@ -114,8 +145,9 @@ def test_cli_real_supervision_handoff_codes(tmp_path, monkeypatch, capsys,
             errors.append(repr(error))
     thread = threading.Thread(target=launch_requested, daemon=True)
     thread.start()
-    assert route.main() == code
-    thread.join(2)
+    with f108_clock.seam(clock):
+        assert route.main() == code
+    thread.join(WIDE_WAIT_SECONDS)
     assert not errors
     output = json.loads(capsys.readouterr().out)
     if code == 9:
@@ -130,7 +162,8 @@ def test_cli_real_supervision_handoff_codes(tmp_path, monkeypatch, capsys,
             assert state == "uncertain"
         else:
             assert (state, containment) == ("terminal", "verified")
-    retry = supervision.supervise(request(), rt)
+    with f108_clock.seam(clock):
+        retry = supervision.supervise(request(), rt)
     assert retry["status"] == "escalated"
 
 
@@ -160,10 +193,13 @@ def test_cycle_uncertainty_fences_retry_and_next_step(tmp_path, env, rt, monkeyp
     ]}
     assert cs.transition(key, generation, AVAILABLE, ACTIVE, handoff) is not None
     supervision.initialize_store(rt.data)
-    monkeypatch.setattr(supervision, "ROUTE_OVERHEAD_SECONDS", 0.5)
-    monkeypatch.setattr(supervision, "CLEANUP_GRACE_SECONDS", 0.5)
+    monkeypatch.setattr(supervision, "ROUTE_OVERHEAD_SECONDS", WIDE_OVERHEAD_SECONDS)
+    monkeypatch.setattr(supervision, "CLEANUP_GRACE_SECONDS", WIDE_GRACE_SECONDS)
     monkeypatch.setattr(launcher, "_group_empty", lambda pid: True)
     monkeypatch.setattr(launcher, "os", SimpleNamespace(name="posix", killpg=lambda *a: None))
+    # TEST-ONLY F-115 fake clock shared by parent, launcher and worker threads.
+    clock = frozen_clock()
+    monkeypatch.setattr(launcher, "CLOCK", clock)
     def capped_fake_tool(_):
         binding = SimpleNamespace(open_bound=lambda: os.open(os.devnull, os.O_RDONLY))
         output_spool.managed_run(binding, ["fake"], str(tmp_path), 0.5)
@@ -181,7 +217,7 @@ def test_cycle_uncertainty_fences_retry_and_next_step(tmp_path, env, rt, monkeyp
                                                args=(argv[-2], argv[-1]), daemon=True)
                 self.thread.start()
         def _work(self, data, attempt):
-            self.returncode = work(data, attempt)
+            self.returncode = work(data, attempt, clock=clock)
         def poll(self): return self.returncode
         def wait(self, timeout=None):
             self.thread.join(timeout)
@@ -192,7 +228,7 @@ def test_cycle_uncertainty_fences_retry_and_next_step(tmp_path, env, rt, monkeyp
     def launch_requested():
         try:
             with supervision._connect(rt.data) as conn:
-                end = time.monotonic() + 1
+                end = time.monotonic() + WIDE_WAIT_SECONDS
                 while time.monotonic() < end:
                     row = conn.execute("SELECT attempt_id FROM attempts WHERE state='requested'").fetchone()
                     if row:
@@ -205,15 +241,22 @@ def test_cycle_uncertainty_fences_retry_and_next_step(tmp_path, env, rt, monkeyp
     thread = threading.Thread(target=launch_requested, daemon=True)
     thread.start()
     def one():
-        return run_one_continuous_cycle(
-            rt, ledger, cs, "O1", objectives, _envelope("O1"), {"hostA": True},
-            dispatcher_config={"timeout_seconds": 0.01}, high_risk_actions=())
+        with f108_clock.seam(clock):
+            return run_one_continuous_cycle(
+                rt, ledger, cs, "O1", objectives, _envelope("O1"), {"hostA": True},
+                dispatcher_config={"timeout_seconds": 0.01}, high_risk_actions=())
     first = one()
-    thread.join(2)
+    thread.join(WIDE_WAIT_SECONDS)
     assert not errors
     assert first.outcome is CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK
     assert len(first.step_results) == 1
     assert first.step_results[0]["status"] == "uncertain"
+    with supervision._connect(rt.data) as conn:
+        # The seam reached the parent: the admitted row carries the fake clock,
+        # and the worker (not an elapsed deadline) reported the uncertainty.
+        assert conn.execute("SELECT clock_id,state FROM attempts").fetchall() == [
+            (f108_clock.FAKE_ID, "uncertain")]
+    assert first.step_results[0]["reason"] == "worker or launcher reported uncertainty"
     second = one()
     assert second.outcome is CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK
     assert len(second.step_results) == 1

@@ -79,8 +79,13 @@ def _check_path_args(args: List[str], cwd: str) -> None:
         val = a.split("=", 1)[1] if a.startswith("--") and "=" in a else a
         if not val or (val.startswith("-") and val is a):
             continue
-        if not pc.is_within(pc.resolve(os.path.expanduser(val), cwd), root):
+        full = pc.resolve(os.path.expanduser(val), cwd)
+        if not pc.is_within(full, root):
             raise ToolError(f"argument resolves outside the workspace root: {a!r} refused")
+        try:    # task repo in force: nothing inside a `.git` entry of the task worktree (WP-03)
+            _isolation().refuse_git_internal(full)
+        except _isolation().IsolationError as exc:
+            raise ToolError(f"argument {a!r}: {exc}") from None
 
 
 def _make(table):
@@ -110,22 +115,65 @@ def _make(table):
         if prog == "python" and first == "-m":
             # runs workspace code (conftest.py / tests): tier 3 only, isolated mode, no cache writes,
             # contained (best-effort, NOT a security sandbox) in a private run dir
-            private = run_dir("jarvis_pytest_")
+            private = run_dir("jarvis_pytest_", near=cwd)   # WP-04 F2: inside the task worktree
             try:
                 env = terminal_env()
                 env.update({"HOME": private, "USERPROFILE": private, "TEMP": private, "TMP": private,
                             "TMPDIR": private})
                 # --rootdir/-c: pytest never reads a config file above the working directory
                 # (REVIEW-FIX-P4-38f7479 #7)
-                argv = contained_python(["-m", "pytest", "-p", "no:cacheprovider"] +
-                                        pytest_config_args(cwd, private) + argv[3:], private,
-                                        extra_write=[cwd], containment=_containment)
+                target = (["-m", "pytest", "-p", "no:cacheprovider"] +
+                          pytest_config_args(cwd, private) + argv[3:])
+                argv = contained_python(target, private, extra_write=[cwd],
+                                        containment=_containment)
                 return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=env, isolate=True,
-                               containment=_containment)
+                               containment=_containment,
+                               sandbox_argv=["python", "-I"] + target)   # WP-04 container form
             finally:
                 shutil.rmtree(private, ignore_errors=True)
-        return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=terminal_env())
+        env = terminal_env()
+        if prog == "git":
+            argv, extra = _harden_git(argv, cwd)
+            env.update(extra)
+        return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=env)
     return run
+
+
+def _isolation():
+    from jarvis_platform.workspace import isolation
+    return isolation
+
+
+_DIFF_VERBS = ("diff", "log", "show")
+
+
+def _harden_git(argv: List[str], cwd: str) -> Tuple[List[str], Dict[str, str]]:
+    """Every git invocation (AUD-1211-029; REVIEW-wp03 finding 9): no repository-configured hooks /
+    fsmonitor / pager / editor / clean-smudge filter / diff or merge driver / credential helper /
+    askpass / gpg program / ssh command (isolation.hardened_git_args; app-level, best-effort),
+    no system config, no external diff / textconv program for diff-producing verbs, and
+    repository discovery capped at the workspace root (the task worktree when a task repo is in
+    force). FAIL CLOSED: if the hardening cannot be built (e.g. the empty hooks directory is not
+    empty) the command is refused.
+
+    While a task repo is in force (`isolation.check_task_git`), additionally: `git push` and every
+    verb outside `isolation.TASK_GIT_VERBS` are refused at every tier (a linked worktree shares its
+    refs with the user's repository, so a push could move the user's own branches; an approver
+    would see only "git push"); the command must resolve to the task worktree and its expected
+    git dir from `cwd`; `git commit` only while HEAD is the task's own `jarvis/night/<id>` branch."""
+    isolation = _isolation()
+    try:
+        isolation.check_task_git(argv[1] if len(argv) > 1 else "", cwd)
+        rest = argv[1:]
+        if rest and rest[0] in _DIFF_VERBS:
+            rest = [rest[0], "--no-ext-diff", "--no-textconv"] + rest[1:]
+        # the working directory is named, so the filters / drivers configured for it are
+        # switched off too; only a `git push` (tier 3, refused inside a task above) keeps https/ssh
+        hard = isolation.hardened_git_args(cwd, network=bool(rest) and rest[0] == "push")
+        return (["git"] + hard + rest,
+                isolation.hardened_git_env(workspace_root()))
+    except isolation.IsolationError as exc:
+        raise ToolError(f"git refused ({exc})") from None
 
 
 TOOLS = [

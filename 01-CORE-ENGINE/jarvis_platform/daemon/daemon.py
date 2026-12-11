@@ -13,6 +13,7 @@ from core.safety import SystemHalted
 from jarvis_platform.bus.envelope import Envelope
 from .identity import Identity
 from .initiative import InitiativeEngine
+from .intake import task_context
 from .queue import MissionQueue, QState
 from .state import DaemonState
 
@@ -39,8 +40,18 @@ class JarvisDaemon:
                  initiative_interval: float = 60.0, reflect_interval: float = 3600.0, scheduler: Any = None,
                  max_missions_per_tick: int = 1, preflight: Optional[Callable[[], Dict[str, Any]]] = None,
                  snapshot_path: Optional[str] = None, source: str = "daemon",
-                 world: Any = None, presence: Any = None) -> None:
+                 world: Any = None, presence: Any = None, halt_watcher: Any = None,
+                 engine_report: Optional[Callable[[], Dict[str, Any]]] = None) -> None:
         self.rt, self.engine, self.queue, self.bus = rt, engine, queue, bus
+        # Phase 4 wiring: `engine_report` replaces sandbox.engine_enforcement_report (the read-only
+        # container-engine check) for in-process tests only; see _sandbox_engine().
+        self._engine_probe = engine_report
+        self._engine_summary: Optional[Dict[str, Any]] = None
+        # WP-05: a daemon.procs.HaltWatcher (or None). Started when missions may run, stopped by stop().
+        self.halt_watcher = halt_watcher
+        self._watch_on = False                      # True while the watcher is supposed to run
+        self._watch_owns_queue = True
+        self._watch_error: Optional[str] = None     # set when it could not be started: missions refused
         # world: a WorldFeed (jarvis_platform.world.feed) stepped once per tick, bounded.
         # presence: an AmbientPresence; every initiative notice is delivered through it and the
         # per-backend outcome ("delivered" / "UNAVAILABLE: ..." / ...) is kept with the notice.
@@ -119,11 +130,19 @@ class JarvisDaemon:
             if self._latched:
                 return
             self._latched = True
+        try:   # WP-05 backstop: also without the watcher thread, a halt kills every registered tree
+            from . import procs
+            kill_note = f"; killed={procs.kill_all()}"
+            errs = procs.drain_errors()
+            if errs:
+                kill_note += f"; kill_errors={len(errs)}: " + " | ".join(e[:100] for e in errs[-3:])
+        except Exception as exc:   # never hidden: the row says the backstop kill itself failed
+            kill_note = f"; kill_all FAILED: {type(exc).__name__}"
         self.state.halted = True
         self.state.set_phase("halted")
         self.state.set_current(None)
         self._publish("daemon.halted", {"reason": "kill switch"})
-        self._audit("halted", "deny", f"kill switch; ticks={self.state.ticks}")
+        self._audit("halted", "deny", f"kill switch; ticks={self.state.ticks}{kill_note}")
         if self.presence is not None:
             try:
                 self.state.ambient_last = {"halted": self.presence.set_state("halted")}
@@ -145,20 +164,48 @@ class JarvisDaemon:
                 pass
 
     # ---- lifecycle
+    def _collect_blockers(self) -> None:
+        """Run the preflight once and keep its blockers in the visible state. Fail closed: a
+        preflight that raises, or a report that is not a mapping with a list of blockers, is
+        itself a blocker."""
+        try:
+            report = (self._preflight or self.rt.preflight)()
+            self.state.preflight_blockers = [str(b) for b in list(report.get("blockers", []))]
+        except Exception as exc:
+            self.state.preflight_blockers = [f"preflight failed: {type(exc).__name__}"]
+
+    def _preflight_note(self) -> str:
+        """Wording for the lifecycle audit row (AUD-1211-022). The kernel preflight is the only
+        production path; when an in-process test/sim caller replaced it (constructor `preflight=`
+        or `_preflight`), the row must not claim "strict preflight passed": it names the
+        replacement instead. Records only: this grants nothing and adds no way to replace it.
+        Known limit (disclosed, review wp00c NIT 7): only `_preflight` is looked at. A test that
+        patches `rt.preflight` or `core.bootstrap.Runtime.preflight` directly still gets "strict
+        preflight passed" in its own (test-only) audit log; the daemon cannot see that patch."""
+        fn = self._preflight
+        if fn is None:
+            return "strict preflight passed"
+        name = getattr(fn, "waiver_name", None)
+        if not isinstance(name, str) or not name.strip():
+            name = getattr(fn, "__qualname__", None) or type(fn).__name__
+        name = "".join(ch if ch.isprintable() else "?" for ch in str(name))[:120]
+        return (f"PREFLIGHT WAIVER (test/sim only): kernel preflight replaced in-process by "
+                f"'{name}'; the replacement reported no blockers; strict kernel preflight NOT "
+                "confirmed by this row")
+
     def _check_start(self, owns_queue: bool = True) -> None:
         """Halt check + strict preflight. Raises DaemonRefused; every refusal is audited.
         owns_queue=False (standalone API): never touch queue rows, another process may own them."""
         if self._halted():
             self._latch(interrupt_queue=owns_queue)
             self._audit("refused", "deny", "kill switch is halted")
+            # AUD-1211-017: the refusal is the halt, but `status` and /api/state must still show
+            # what else blocks a start (e.g. a host that halts at build because nothing is
+            # provisioned). Report only: the read-only preflight changes no decision here.
+            self._collect_blockers()
             self._snapshot_out()
             raise DaemonHaltedAtStart("kill switch is halted; operator action required")
-        try:
-            report = (self._preflight or self.rt.preflight)()
-            self.state.preflight_blockers = list(report.get("blockers", []))
-        except Exception as exc:
-            report = None
-            self.state.preflight_blockers = [f"preflight failed: {type(exc).__name__}"]
+        self._collect_blockers()
         if self.state.preflight_blockers:
             self.state.set_phase("refused")
             why = "preflight blockers: " + "; ".join(self.state.preflight_blockers)
@@ -166,18 +213,123 @@ class JarvisDaemon:
             self._snapshot_out()
             raise DaemonRefused(why)
 
+    def _preflight_label(self) -> str:
+        """What the lifecycle audit row may claim about preflight (AUD-1211-022). The kernel
+        Runtime.preflight is the strict check; when an injected callable replaced it (in-process
+        test/sim callers only), the row names that waiver instead of saying "strict"."""
+        # Integration (WP-00c + WP-07/08): ONE wording. Both branches fixed AUD-1211-022; the
+        # WP-00c text (_preflight_note: names the replacement, honours `waiver_name`, strips
+        # unprintable characters) is the one written to the audit log. This name is kept as an
+        # alias so WP-07 callers keep working.
+        return self._preflight_note()
+
+    def _sandbox_engine(self) -> Dict[str, Any]:
+        """Phase 4 wiring (REVIEW-wp04 F4; Decisions 40/45): run the read-only container-engine
+        check once per daemon object and keep its summary in the visible state (`status`
+        snapshot, /api/state). A ROOTFUL engine reachable by the daemon user (or one that cannot
+        be verified rootless) makes this host ADVISORY: root-owned HALT / governance files are
+        not protected from the daemon process.
+
+        Platform-level REPORT only: it does not change the kernel preflight, its blockers or its
+        ENFORCED/ADVISORY labels (core/bootstrap.py is not touched) and it blocks nothing. A
+        status that is not advisory proves nothing by itself either: it only means this check
+        found no reason to downgrade. FAIL CLOSED in what it says: a check that raises or returns
+        something unusable is reported as UNVERIFIED (advisory). Never raises; starts no
+        container."""
+        if self._engine_summary is not None:
+            return self._engine_summary
+        try:
+            probe = self._engine_probe
+            if probe is None:
+                from jarvis_platform.sandbox import engine_enforcement_report as probe
+            rep = probe()
+            if not isinstance(rep, dict) or not isinstance(rep.get("status"), str) \
+                    or not isinstance(rep.get("advisory"), bool):
+                raise TypeError("engine report has no status/advisory")
+        except Exception as exc:
+            rep = {"status": "UNVERIFIED", "advisory": True, "engine": None, "rootless": None,
+                   "docker_group": None, "label": "container engine check failed",
+                   "downgrades": ["kill_switch_os_enforced", "scope_guard_os_enforced"],
+                   "verdict": f"ADVISORY - the container engine check failed "
+                              f"({type(exc).__name__}); treated as a rootful engine"}
+        out = {k: rep.get(k) for k in ("status", "advisory", "engine", "rootless", "docker_group",
+                                       "label", "downgrades", "verdict")}
+        out["os_enforcement"] = ("ADVISORY on this host (kill switch and ScopeGuard file ownership "
+                                 "do not bind the daemon user)" if out["advisory"]
+                                 else "not downgraded by the engine check (this check alone does "
+                                      "not prove ENFORCED)")
+        self._engine_summary = out
+        self.state.sandbox_engine = dict(out)
+        return out
+
+    def _started_note(self) -> str:
+        """The "started" audit row's detail: the preflight wording plus the engine check, both
+        bounded so neither can push the other out of the 500-character row."""
+        e = self._sandbox_engine()
+        note = f"sandbox engine {str(e['status'])[:20]}"
+        if e["advisory"]:
+            label = "".join(ch if ch.isprintable() else "?" for ch in str(e.get("label") or ""))[:60]
+            note += f": OS enforcement ADVISORY on this host ({label})"
+        return f"{self._preflight_note()[:330]}; {note}"
+
     def authorize_missions(self) -> None:
         """Standalone API process (`python -m jarvis_platform api`): the SAME halt check and strict
         preflight as start(), without the loop, crash recovery or session bookkeeping (another
         process may be the daemon that owns the queue). Raises DaemonRefused."""
+        self._sandbox_engine()   # shown in /api/state also when the check below refuses
         self._check_start(owns_queue=False)
-        if not self._audit("api_authorized", "allow", "standalone api: strict preflight passed"):
+        if not self._audit("api_authorized", "allow", "standalone api: " + self._preflight_note()):
             self.state.preflight_blockers = ["audit log not writable"]
             self.state.set_phase("refused")
             raise DaemonRefused("audit log not writable: lifecycle event could not be recorded")
         self._audit_objection_log_off()
         self._authorized = True
         self.state.set_phase("api-only")
+
+    def _halt_watch(self, on: bool, owns_queue: bool = True) -> None:
+        """WP-05: start/stop the halt watcher (kills running children within about 1 s of a halt).
+        It only reads the kill switch. It runs for the lifetime of run() / run_once() (both always
+        end in stop()) and of the standalone API; a caller that drives start()/tick() itself gets
+        the _latch() backstop instead (trees are killed at the first halted tick).
+
+        Starting is FAIL CLOSED: if the watcher cannot be started, one audit row
+        (daemon.halt_watcher_unavailable, deny) is written, missions are refused
+        (mission_refusal) and DaemonRefused is raised. Stopping never raises."""
+        hw = self.halt_watcher
+        if hw is None:
+            return
+        if not on:
+            self._watch_on = False
+            try:
+                hw.stop()
+            except Exception:
+                pass
+            return
+        self._watch_owns_queue = owns_queue
+        try:
+            hw.interrupt_queue = owns_queue
+            hw.start()
+            if getattr(hw, "running", True) is not True:
+                raise RuntimeError("the watcher thread is not running after start()")
+        except Exception as exc:
+            self._watch_on = False
+            self._watch_error = f"halt watcher unavailable: {type(exc).__name__}: {exc}"[:300]
+            self.state.preflight_blockers = [self._watch_error]
+            self.state.set_phase("refused")
+            self._audit("halt_watcher_unavailable", "deny",
+                        f"{self._watch_error}; missions refused in this process")
+            self._snapshot_out()
+            raise DaemonRefused(self._watch_error) from None
+        self._watch_on = True
+        self._watch_error = None
+
+    def _check_halt_watch(self) -> None:
+        """WP-05 liveness (called by tick): a watcher that should be running but is not is audited
+        once per death and restarted; if it cannot be restarted _halt_watch raises DaemonRefused."""
+        hw = self.halt_watcher
+        if self._watch_on and hw is not None and getattr(hw, "running", True) is not True:
+            self._audit("halt_watcher_died", "deny", "the watcher thread was not running; restarting it")
+            self._halt_watch(True, self._watch_owns_queue)
 
     def _audit_objection_log_off(self) -> bool:
         """Owner decision 6 (2026-12-10): an objection log that is off must be visible, never silent.
@@ -195,6 +347,8 @@ class JarvisDaemon:
             return "halted by kill switch; operator action required"
         if self._stopped:
             return "daemon stopped"
+        if self._watch_error:       # WP-05: no missions without the halt watcher (fail closed)
+            return self._watch_error
         if not (self._started or self._authorized):
             if self.state.preflight_blockers:
                 return "preflight refused: " + "; ".join(self.state.preflight_blockers)
@@ -203,8 +357,11 @@ class JarvisDaemon:
 
     def start(self) -> None:
         """Preflight (read-only), halt check, crash recovery, identity recall."""
+        self._reap_leftovers()   # WP-05: before the halt check, so a refused start reaps too
+        self._sandbox_engine()   # Phase 4: in the state / snapshot also when the start is refused
         self._check_start()
-        if not self._audit("started", "allow", "strict preflight passed"):
+        # the row records the engine check too (rootful engine = ADVISORY host)
+        if not self._audit("started", "allow", self._started_note()):
             self.state.preflight_blockers = ["audit log not writable"]
             self.state.set_phase("refused")
             self._snapshot_out()
@@ -229,6 +386,23 @@ class JarvisDaemon:
         self._publish("daemon.started", {"interrupted": n, "greeting": self.state.greeting})
         self._snapshot_out()
 
+    def _reap_leftovers(self) -> None:
+        """WP-05 controller-death recovery: a daemon that was killed hard could not stop what it
+        had started. Kill those leftover process groups now (procs.reap_leftovers: POSIX ledger;
+        on Windows the old daemon's task jobs already died with it). Audited when anything was
+        found; never raises (start() goes on to its own fail-closed checks). Only start() calls
+        this: the standalone API does not own the processes of a running daemon."""
+        try:
+            from . import procs
+            n = procs.reap_leftovers()
+            errs = procs.drain_errors() if n else []
+        except Exception as exc:
+            self._audit("reap_failed", "deny", f"leftover process check failed: {type(exc).__name__}")
+            return
+        if n:
+            self._audit("reaped", "info", f"{n} leftover process tree(s) of a previous daemon killed"
+                        + (f"; errors={len(errs)}: " + " | ".join(e[:100] for e in errs[-3:]) if errs else ""))
+
     def resume(self, operator: bool = False) -> None:
         """Only an operator may clear a halt latch, and only if the kill switch is clear."""
         if operator is not True:
@@ -248,6 +422,7 @@ class JarvisDaemon:
 
     def stop(self) -> None:
         self._stopped = True
+        self._halt_watch(False)
         # A halt stays visible: `status` and the API must say "halted", not "stopped".
         self.state.set_phase("halted" if self._latched else "stopped")
         self.state.set_current(None)
@@ -273,6 +448,7 @@ class JarvisDaemon:
             raise RuntimeError("start() first")
         if self._stop.is_set():
             return res
+        self._check_halt_watch()
         if self._latched or self._halted():
             self._latch()
             res["halted"] = True
@@ -364,13 +540,22 @@ class JarvisDaemon:
             mid = self.engine.create(item.goal)
             self.queue.set_mission(item.id, mid)
             self.state.set_current({"queue_id": item.id, "goal": item.goal, "mission_id": mid})
-            rec = self.engine.run(mid)
+            # WP-02 task intake: a task submitted with a repo/budget carries them to the mission as
+            # context["task"] = {"id", "repo", "budget"} (read by the workspace, budget and report
+            # packages). An internal enqueue() without them keeps the old call.
+            task = task_context(item)
+            rec = self.engine.run(mid, {"task": task}) if task else self.engine.run(mid)
             ok = str(getattr(rec.state, "value", rec.state)).upper() == "DONE"
             reason = getattr(rec, "reason", "")
         except SystemHalted:
             ok, reason = False, "halted by kill switch"
         except Exception as exc:
             ok, reason = False, f"{type(exc).__name__}: {exc}"
+        try:   # WP-05: the mission is over; later processes are not attributed to it
+            from . import procs
+            procs.set_current_task(None)
+        except Exception:
+            pass
         if not ok and self._halted():
             self._latch()
             self.queue.finish(item.id, QState.INTERRUPTED, reason or "halted")
@@ -410,10 +595,22 @@ class JarvisDaemon:
                         pass
         self.start()
         try:
+            self._halt_watch(True)
             while not self._stop.is_set():
                 self.tick()
                 if self._latched and not hold_on_halt:
                     break  # a halt ends the loop; an operator must restart/resume
                 self.sleep(self.poll_interval)
+        finally:
+            self.stop()
+
+    def run_once(self) -> Dict[str, Any]:
+        """The `once` verb: start(), ONE tick with the halt watcher running, stop(). A halt tripped
+        during that tick's long step is acted on within about 1 s, as in run(); the watcher thread
+        cannot outlive the call (stop() is in the finally)."""
+        self.start()
+        try:
+            self._halt_watch(True)
+            return self.tick()
         finally:
             self.stop()

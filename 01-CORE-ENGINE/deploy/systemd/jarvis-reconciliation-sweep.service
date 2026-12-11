@@ -5,8 +5,8 @@
 # if the text after this header differs from that block by one byte.
 # Deployment is blocked by F-093/F-094 (FINDINGS.md): do not install,
 # enable or start any JARVIS unit, including registration for future boots.
-# jarvis.service's ExecStart (python -m main) is a placeholder (G5 hold):
-# no daemon entry point exists. No installer exists, by design.
+# The daemon unit of record is deploy/systemd/jarvis-platform.service at the
+# repository root (Owner Decision 44). Nothing here installs a unit.
 # --- END OF EXTRACTION HEADER; runbook text follows verbatim ---
 [Unit]
 Description=JARVIS reconciliation sweep (RecoveryGuard leg heartbeat)
@@ -19,14 +19,14 @@ Group=jarvis
 EnvironmentFile=/etc/jarvis/jarvis.env
 WorkingDirectory=/srv/jarvis/app
 
-# Same belt-to-the-code's-braces pattern as jarvis.service (Stage 9):
+# Same belt-to-the-code's-braces pattern as jarvis-platform.service (Stage 9):
 # run_one_sweep() already self-refuses on a halted/advisory-only preflight
 # (exit 2, no heartbeat written) — this is OS-level redundancy, not the
 # primary control.
 ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present" >&2; exit 3; fi'
 ExecStart=/srv/jarvis/venv/bin/python -m core.reconciliation_sweep
 
-# --- OS-level confinement, matching jarvis.service (Stage 9). Only
+# --- OS-level confinement, matching jarvis-platform.service (Stage 9). Only
 # State writes fit JARVIS_DATA, but shared preflight also requires writable
 # workspace: unresolved F-094. Preserve these restrictions. ---
 NoNewPrivileges=true

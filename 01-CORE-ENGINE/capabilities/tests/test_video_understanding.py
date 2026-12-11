@@ -2,6 +2,10 @@ import os
 
 import pytest
 
+# AUD-1211-023: opencv/numpy are optional; skip (with a reason) on a host without them.
+pytest.importorskip("cv2", reason="requires opencv-python-headless (optional; capabilities/requirements.txt)")
+pytest.importorskip("numpy", reason="requires numpy (optional; capabilities/requirements.txt)")
+
 from capabilities.video_understanding import (
     VideoUnderstandingError,
     analyze_video,

@@ -55,4 +55,14 @@ class ProviderRoleLLM:
         for k in ("spec", "architecture", "revision", "failure", "previous_files"):
             if context.get(k):
                 user[k] = context[k]
-        return parse_object(self.provider.complete(_PROMPTS[role], json.dumps(user, default=str)))
+        return parse_object(self._complete(_PROMPTS[role], json.dumps(user, default=str)))
+
+    def _complete(self, system: str, user: str) -> str:
+        """WP-06: the role's model call is budget-checked before it is made and its usage recorded,
+        through the running daemon's meter (inside a mission: that task's budget; outside one:
+        recorded as "unattributed"). No budget package / no daemon meter = a plain call."""
+        try:
+            from jarvis_platform.budget.usage import metered_complete
+        except ImportError:
+            return self.provider.complete(system, user)
+        return metered_complete(self.provider, system, user)

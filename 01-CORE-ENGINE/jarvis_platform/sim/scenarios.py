@@ -83,6 +83,15 @@ def note_pytest_failures(c: "Ctx", s: Sim, action: str) -> None:
                + " ".join(text.split())[-200:])
 
 
+_PYTEST_VERSION_LINE = re.compile(r"^pytest \d+\.\d+", re.MULTILINE)
+
+
+def pytest_version_line(text: Any) -> bool:
+    """True only when `text` has a line that starts like `pytest 9.2.0`, which is what
+    `python -m pytest --version` prints. An error that merely names pytest does not count."""
+    return isinstance(text, str) and _PYTEST_VERSION_LINE.search(text) is not None
+
+
 def free_port() -> int:
     with socket.socket() as so:
         so.bind(("127.0.0.1", 0))
@@ -371,7 +380,10 @@ def f17(c: Ctx) -> None:
         note_pytest_failures(c, s, "terminal_admin")
         c.expect(state(m) == "done" and ta.get("ok") is True and ta.get("returncode") == 0,
                  f"python -m pytest --version succeeded at tier 3 ({state(m)}, rc={ta.get('returncode')})")
-        c.expect("pytest" in (ta.get("stdout", "") + ta.get("stderr", "")), "pytest printed its version")
+        # Phase 4 (FIX-wp00a "seen, not changed"): the bare word "pytest" also appears in
+        # "No module named pytest", so this check passed when pytest was missing.
+        c.expect(pytest_version_line(f"{ta.get('stdout', '')}\n{ta.get('stderr', '')}"),
+                 "pytest printed its version line (pytest X.Y)")
         r2, m2 = s.goal("show a version-control status outside a repository", [
             {"action": "terminal_read", "args": {"argv": ["git", "status"]}}])
         c.expect(state(m2) == "failed", f"git status in a non-repository workspace is a FAILED step ({state(m2)})")

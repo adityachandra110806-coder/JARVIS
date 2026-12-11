@@ -254,7 +254,7 @@ and `shell=False` — which is the architecture the document asks for. It also
 does not flag `yaml.load` with `SafeLoader` or parameterized SQL. Exit 1 on any
 CRITICAL, so it drops straight into CI.
 
-Run: `python -m tools.interpreter_trace /path/to/jarvis-repo`
+Run: `python -m tools.interpreter_trace /path/to/jarvis-repo` (any non-zero exit is a stop; exit codes in `HARDWARE_RUNBOOK.md` Stage 7)
 
 The output states its own limits rather than implying a clean run is proof: it
 cannot follow dynamic dispatch, taint through `self` attributes, or values

@@ -16,11 +16,37 @@ from types import SimpleNamespace
 
 import pytest
 
+from core import f108_clock
 from core import f108_launcher as launcher
 from core import f108_output as output
 from core import f108_supervision as f108
 from core.f108_errors import UncertainDispatch
 from core.route_entrypoint import main
+
+
+# AUD-1211-038 (TEST-ONLY determinism).
+#   * The F-115 high-water latch is process-global. A test elsewhere that let
+#     two threads read the real clock could close it for good, after which every
+#     real-clock supervise() here reported "route deadline elapsed" at once
+#     (seen as test_terminal_requires_ledger_audit_and_managed_process and
+#     test_legacy_codes_pass_real_reconciliation failing only in a full run).
+#     Each test now gets a fresh process latch.
+#   * Fake-clock deadlines use a frozen tick and a frozen civil time, so a slow
+#     host cannot run out a 5 s deadline between admission and the worker.
+#   * BOUNDED_SECONDS is the "supervise returned at its own short deadline"
+#     bound. It only has to be far below the 35 s default deadline.
+FROZEN_TICK = 10**12
+FROZEN_WALL = 1_000_000.0
+BOUNDED_SECONDS = 10.0
+
+
+def frozen_clock():
+    return f108_clock.FakeClock(tick=FROZEN_TICK, wall=FROZEN_WALL)
+
+
+@pytest.fixture(autouse=True)
+def fresh_process_latch(monkeypatch):
+    monkeypatch.setattr(f108_clock, "_PROCESS_LATCH", f108_clock._Latch())
 
 
 def fake_executable_binding():
@@ -54,7 +80,8 @@ def test_parent_deadline_and_preclaim_admission_blocks_retry(tmp_path, monkeypat
     start = time.monotonic()
     first = f108.supervise(payload(), rt)
     assert first["status"] == "uncertain"
-    assert time.monotonic() - start < 0.5
+    assert first["reason"] == "route deadline elapsed"
+    assert time.monotonic() - start < BOUNDED_SECONDS
     assert first["attempt_id"] != "unallocated"
     with f108._connect(rt.data) as connection:
         assert connection.execute("SELECT count(*) FROM attempts").fetchone() == (1,)
@@ -109,17 +136,17 @@ def test_parent_deadline_with_independent_blocked_process(tmp_path, monkeypatch)
     short_deadline(monkeypatch)
     rt = FakeRuntime(tmp_path)
     f108.initialize_store(rt.data)
-    blocker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1)"],
+    blocker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
                                cwd=Path(__file__).resolve().parents[1])
     request = payload()
     request["dispatcher"]["timeout_seconds"] = 0.2
     start = time.monotonic()
     result = f108.supervise(request, rt)
-    assert time.monotonic() - start < 0.5
+    assert time.monotonic() - start < BOUNDED_SECONDS
     assert result["status"] == "uncertain"
     assert blocker.poll() is None
     blocker.terminate()
-    blocker.wait(timeout=2)
+    blocker.wait(timeout=30)
 
 
 def test_cli_exit_nine_for_uncertain(monkeypatch, capsys):
@@ -157,13 +184,15 @@ def test_legacy_code_survives_worker_result_and_cli(code, flag, monkeypatch, cap
               "mac":f108.result_mac(key,"a","terminal",result)}
     assert f108.verify_result(key,f108.canonical(record),"a","d")["result"]["route"] == route
     f108.initialize_store(str(tmp_path))
-    with f108._connect(str(tmp_path)) as connection:
-        attempt, digest, _ = f108.admit(connection,str(tmp_path),payload(),time.time()+5)
+    clock = frozen_clock()
+    with f108._connect(str(tmp_path)) as connection, f108_clock.seam(clock):
+        attempt, digest, _ = f108.admit(connection,str(tmp_path),payload(),
+                                        f108_clock.make_deadline(clock.sample(),5.0,FROZEN_WALL+5))
         connection.execute("UPDATE attempts SET state='go' WHERE attempt_id=?",(attempt,))
     def fail(_):
         raise exc
     monkeypatch.setattr(route_module,"run_one_step",fail)
-    assert work(str(tmp_path),attempt) == 0
+    assert work(str(tmp_path),attempt,clock=clock) == 0
     with f108._connect(str(tmp_path)) as connection:
         (raw,) = connection.execute("SELECT result_json FROM attempts").fetchone()
     secret = f108._key_path(str(tmp_path),attempt).read_bytes()
@@ -207,14 +236,21 @@ def test_pipe_holding_descendant_has_bounded_reader_wait(tmp_path):
     # Child exits while a grandchild inherits stdout; no EOF should be needed.
     # sys.executable in the descriptor-launched child is /proc/self/fd/N.
     # That descriptor closes in the nested Popen, so pass the real path in argv.
+    from security.exec_verify import ExecutableBinding
     interpreter = str(Path(sys.executable).resolve())
+    binding = ExecutableBinding(interpreter)
+    if binding.reason is not None:
+        # Precondition, not the behaviour under test: exec_verify only binds executables whose
+        # every path component is root-owned and not group/world-writable. That holds for the
+        # system Python on the Gate B VM and target host, but not for a user-owned toolcache
+        # Python (e.g. GitHub's /opt/hostedtoolcache), which is correctly refused fail-closed.
+        pytest.skip(f"interpreter cannot be bound by exec_verify here ({binding.reason}): "
+                    f"needs a root-owned interpreter path such as the system python3")
     script = ("import subprocess,sys; subprocess.Popen([sys.argv[1],'-c',"
               "'import time; time.sleep(2)'], stdout=sys.stdout, stderr=sys.stderr)")
     start = time.monotonic()
     with pytest.raises(UncertainDispatch, match="reader survived"):
-        from security.exec_verify import ExecutableBinding
-        output.managed_run(ExecutableBinding(interpreter),
-                           ["-c", script, interpreter], str(tmp_path), 0.5)
+        output.managed_run(binding, ["-c", script, interpreter], str(tmp_path), 0.5)
     assert time.monotonic() - start < 1.5
 
 
@@ -241,12 +277,19 @@ def test_launcher_kills_process_group_on_cleanup(case, tmp_path, monkeypatch):
     """F108-F6: each launcher cleanup route must kill the worker group."""
     f108.initialize_store(str(tmp_path))
     with f108._connect(str(tmp_path)) as connection:
+        # One shared fake clock (wall seconds and boot ticks move together).
         clock = [1000.0]
+        fake = f108_clock.FakeClock(wall=lambda: clock[0],
+                                    tick=lambda: int(clock[0] * 10**9))
         test_time = SimpleNamespace(time=lambda: clock[0],
                                     monotonic=time.monotonic, sleep=lambda _: None)
         monkeypatch.setattr(f108, "time", test_time)
         monkeypatch.setattr(launcher, "time", test_time)
-        attempt, _, _ = f108.admit(connection, str(tmp_path), payload(), clock[0] + 5)
+        monkeypatch.setattr(launcher, "CLOCK", fake)
+        with f108_clock.seam(fake):
+            attempt, _, _ = f108.admit(connection, str(tmp_path), payload(),
+                                       f108_clock.make_deadline(fake.sample(), 5.0,
+                                                                clock[0] + 5))
         killed = []
         monkeypatch.setattr(launcher, "os", SimpleNamespace(
             name="posix", killpg=lambda pid, signal: killed.append((pid, signal))))
@@ -285,7 +328,11 @@ def test_terminal_requires_ledger_audit_and_managed_process(tmp_path, monkeypatc
     rt = FakeRuntime(tmp_path)
     f108.initialize_store(rt.data)
     with f108._connect(rt.data) as connection:
-        attempt, digest, _ = f108.admit(connection, rt.data, payload(), time.time()+5)
+        clock = frozen_clock()
+        with f108_clock.seam(clock):
+            attempt, digest, _ = f108.admit(
+                connection, rt.data, payload(),
+                f108_clock.make_deadline(clock.sample(), 5.0, FROZEN_WALL+5))
         request = payload()
         step_id = step_id_for(request["step"], 0)
         route = {"status":"dispatched", "dispatched":True,
@@ -351,14 +398,16 @@ def test_legacy_codes_pass_real_reconciliation(code, tmp_path, monkeypatch):
 
     monkeypatch.setattr(route_entrypoint, "run_one_step", raise_legacy)
     f108.initialize_store(str(tmp_path))
-    with f108._connect(str(tmp_path)) as connection:
+    clock = frozen_clock()
+    with f108._connect(str(tmp_path)) as connection, f108_clock.seam(clock):
         attempt, digest, _ = f108.admit(
-            connection, str(tmp_path), payload(), time.time() + 5)
+            connection, str(tmp_path), payload(),
+            f108_clock.make_deadline(clock.sample(), 5.0, FROZEN_WALL + 5))
         connection.execute("UPDATE attempts SET state='go' WHERE attempt_id=?", (attempt,))
     before = {name: os.environ.get(name) for name in (
         "JARVIS_F108_WORKER", "JARVIS_F108_ATTEMPT",
         "JARVIS_F108_DATA", "JARVIS_F108_DIGEST")}
-    assert work(str(tmp_path), attempt) == 0
+    assert work(str(tmp_path), attempt, clock=clock) == 0
     assert {name: os.environ.get(name) for name in before} == before
 
     class ExitedProcess:

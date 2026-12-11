@@ -1,0 +1,21 @@
+# Pinned requirements for the root-owned venv /srv/jarvis/venv in the jarvis-kernel distro.
+# Installed by deploy/wsl/provision-jarvis-kernel.sh, which REFUSES any line that is not an
+# exact pin (name==version, optionally followed by --hash=sha256:<64 hex> entries).
+#
+# STATUS: UNVERIFIED-ON-HOST. The builder host had no network, so only pins that an earlier
+# record proves are listed as active lines.
+#
+# pytest 9.2.0 is the release the runbook Stage 4 pins (Stage 8 baseline, Gate B VM run 2026-12-04).
+# It is needed on the host for the requires_docker sandbox validation tests (acceptance AC2).
+pytest==9.2.0
+
+# PIN-PENDING (owner, before the first real task; one reviewed change):
+# The Claude planner provider needs the 'anthropic' package (jarvis_platform/planner/providers.py).
+# No version could be checked from the builder host. Choose the version, add it here as an exact
+# pin (with hashes if you can), and run the provisioning script again:
+#   anthropic==<version>
+# Until then JARVIS_PLANNER_PROVIDER=claude reports "anthropic SDK not installed" and plans nothing.
+#
+# Not installed here on purpose: 01-CORE-ENGINE/capabilities/requirements.txt and the rest of
+# jarvis_platform/requirements.txt are unpinned in the repository and belong to frozen features
+# (owner Decision 42). The full hermetic baseline of runbook Stage 8 needs them; Night Shift does not.

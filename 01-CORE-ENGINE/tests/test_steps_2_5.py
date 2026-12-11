@@ -1,16 +1,20 @@
 """Tests for sequence steps 2-5 as specified by the ordering document."""
 
+import io
 import os
 import tempfile
 import textwrap
+from pathlib import Path
 
 import pytest
 
+from tools import interpreter_trace
 from core.autonomy import AutonomyDial, AutonomyLevel, AutonomyViolation
 from core.recovery_authorization import (
     BlastRadius, RecoveryAuthorizer, RecoveryVerdict,
 )
-from core.safety import KillSwitch, SystemHalted
+from core.safety import HaltSource, KillSwitch, SystemHalted
+from tests._cp0708_service_worker import setup_enrollment
 from tools.interpreter_trace import Severity, scan_file, scan_repo
 
 T0 = 1_700_000_000.0
@@ -34,17 +38,15 @@ def _write(root, rel, code):
 # the switch must work without LLM, network, UI, database, or JARVIS's
 # cooperation, and a woken daemon must perform ZERO autonomous actions.
 
-def test_works_with_no_database_at_all(tmp):
+def test_works_with_no_database_at_all(tmp, monkeypatch):
     """'without database' is only satisfiable by fail-closed semantics."""
-    db = os.path.join(tmp, "s.db")
-    ks = KillSwitch(db, os.path.join(tmp, "HALT"))
-    ks.trip("halted")
-    os.remove(db)                      # database destroyed
-    fresh = KillSwitch(db, os.path.join(tmp, "HALT"))
-    fresh._latched = False             # simulate a clean process start
-    fresh._latch_reason = ""
-    open(os.path.join(tmp, "HALT"), "w").close()
-    assert fresh.status().halted, "halt file must work with no usable database"
+    db, halt = setup_enrollment(Path(tmp) / "data/s.db", Path(tmp) / "halt/HALT", monkeypatch)
+    ks = KillSwitch(db, halt)
+    assert ks.trip("halted").code == "TRIPPED"
+    db.unlink()
+    halt.touch()
+    status = KillSwitch(db, halt).status()
+    assert status.halted and HaltSource.HALT_FILE in status.sources
 
 
 def test_works_with_no_network_or_llm(tmp):
@@ -55,11 +57,12 @@ def test_works_with_no_network_or_llm(tmp):
         assert forbidden not in src, f"kill switch must not depend on {forbidden}"
 
 
-def test_daemon_loop_performs_zero_actions_when_halted(tmp):
+def test_daemon_loop_performs_zero_actions_when_halted(tmp, monkeypatch):
     """The document's acceptance test, executed."""
-    halt = os.path.join(tmp, "HALT")
-    ks = KillSwitch(os.path.join(tmp, "s.db"), halt)
-    open(halt, "w").close()
+    db, halt = setup_enrollment(Path(tmp) / "data/s.db", Path(tmp) / "halt/HALT", monkeypatch)
+    ks = KillSwitch(db, halt)
+    assert ks.permits_new_work()
+    halt.touch()
 
     actions = []
 
@@ -74,11 +77,12 @@ def test_daemon_loop_performs_zero_actions_when_halted(tmp):
     assert actions == [], "a halted daemon performed autonomous actions"
 
 
-def test_dispatch_gate_raises_not_returns(tmp):
+def test_dispatch_gate_raises_not_returns(tmp, monkeypatch):
     """A gate that returns False can be ignored by a caller that forgets to check."""
-    halt = os.path.join(tmp, "HALT")
-    ks = KillSwitch(os.path.join(tmp, "s.db"), halt)
-    open(halt, "w").close()
+    db, halt = setup_enrollment(Path(tmp) / "data/s.db", Path(tmp) / "halt/HALT", monkeypatch)
+    ks = KillSwitch(db, halt)
+    ks.assert_running()
+    halt.touch()
     with pytest.raises(SystemHalted):
         ks.assert_running("task dispatch")
 
@@ -263,6 +267,65 @@ def test_repo_scan_skips_tests_and_sorts_by_severity(tmp):
     assert findings[0].severity == Severity.CRITICAL.value
 
 
+def test_repo_scan_prunes_stale_copies_but_honors_explicit_root(tmp_path):
+    source = 'def read(path):\n    open(path)\n'
+    # .claude/hooks hold active guard scripts and stay in scope (review R-f127-fix-r1).
+    production = {"app/attest_signing.py", "app/archive_20260911/module.py",
+                  ".claude/hooks/guard_commands.py",
+                  # ordinary source that only resembles a temp name (review r5)
+                  "users_appdata_local_templates/module.py",
+                  "UsersAppDataLocalTemplates/module.py",
+                  # a nested 'workspace' package is ordinary source
+                  "app/workspace/module.py"}
+    tests = {"app/test_read.py", "app/read_test.py", "app/tests/helpers.py"}
+    copies = {".worktrees/branch", ".claude/worktrees/branch", ".review_20260911_baseline",
+              "03-WORKSPACE-AND-SCRATCH/copy", "05-BACKUP-ARCHIVES/copy",
+              # undated root-level hidden scratch copies (review R-f127-fix-r2)
+              ".f041_after_tmp", ".review_fix_full_01",
+              # flattened pytest temp trees at the root (review R-f127-fix-r4)
+              "UsersDELLAppDataLocalTempjarvis_f040_after_78935e9105fe4e51b0e2ce5a4759e6fe",
+              # runtime scratch named by the layout (review R-f127-fix-r5)
+              "workspace/check_20260912_094953", "01-CORE-ENGINE/workspace/tmp"}
+    for rel in production | tests | {f"{copy}/stale.py" for copy in copies}:
+        _write(tmp_path, rel, source)
+
+    def paths(findings):
+        return {Path(f.file).relative_to(tmp_path).as_posix() for f in findings}
+
+    assert paths(scan_repo(tmp_path)) == production
+    assert paths(scan_repo(str(tmp_path), skip_tests=False)) == production | tests
+    for copy in copies:
+        assert paths(scan_repo(str(tmp_path / copy))) == {f"{copy}/stale.py"}
+    # A trailing separator on the root must not change pruning (review R-f127-fix-r2).
+    assert paths(scan_repo(str(tmp_path) + os.sep)) == production
+    assert paths(scan_repo(str(tmp_path / ".claude") + os.sep)) == {".claude/hooks/guard_commands.py"}
+    # Scanning "." from inside .claude must still prune its worktrees (review R-f127-fix-r3).
+    old_cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path / ".claude")
+        found = {Path(f.file).as_posix() for f in scan_repo(".")}
+    finally:
+        os.chdir(old_cwd)
+    assert found == {"hooks/guard_commands.py"}
+
+
+@pytest.mark.parametrize("read_fails", [False, True])
+def test_scan_file_closes_source(monkeypatch, read_fails):
+    class Source(io.StringIO):
+        def read(self):
+            if read_fails:
+                raise OSError("read failed")
+            return super().read()
+
+    source = Source("def read(path):\n    open(path)\n")
+    monkeypatch.setattr(interpreter_trace, "open", lambda *args, **kwargs: source, raising=False)
+    findings, _ = scan_file("source.py")
+    assert source.closed
+    assert [f.severity for f in findings] == [
+        Severity.INFO.value if read_fails else Severity.MEDIUM.value,
+    ]
+
+
 def test_unparsable_file_is_reported_not_skipped_silently(tmp):
     p = _write(tmp, "broken.py", "def f(:\n")
     findings, _ = scan_file(p)
@@ -365,3 +428,20 @@ def test_tier_3_denial_is_unattended_nowhere(tmp):
     dial.set_level(AutonomyLevel.ACT_AND_REPORT, "operator", operator=True)
     with pytest.raises(AutonomyViolation):
         dial.check_execution(decision.risk_tier, "recover nginx")
+
+def test_repo_scan_keeps_nested_indirect_finding(tmp_path):
+    # Review R-f127-fix-r6: forward(path) -> outer(path) -> inner() must still
+    # yield the indirect HIGH for the caller, as on the base revision.
+    _write(tmp_path, "app/mod.py",
+           "import subprocess\n\ndef outer(path):\n    def inner():\n"
+           "        subprocess.run(path)\n    inner()\n\ndef forward(path):\n    outer(path)\n")
+    found = scan_repo(str(tmp_path))
+    assert any(f.indirect and f.line == 9 and "outer" in f.sink for f in found)
+    assert any(not f.indirect and f.function == "outer" for f in found)
+
+
+def test_workspace_prune_follows_repo_layout_not_scan_root(tmp_path):
+    # Review R-f127-fix-r6: a scan rooted at app/ keeps app/workspace.
+    _write(tmp_path, "app/workspace/module.py", 'def read(path):\n    open(path)\n')
+    found = {Path(f.file).relative_to(tmp_path).as_posix() for f in scan_repo(str(tmp_path / "app"))}
+    assert found == {"app/workspace/module.py"}

@@ -117,6 +117,7 @@ def test_probe_rejects_empty_screenshot_path():
 
 
 def test_probe_wraps_playwright_error_as_messagingerror(tmp_path, monkeypatch):
+    pytest.importorskip("playwright", reason="requires playwright (optional; capabilities/requirements.txt)")
     import capabilities.messaging_whatsapp as mod
 
     class _FakeContext:
@@ -131,6 +132,35 @@ def test_probe_wraps_playwright_error_as_messagingerror(tmp_path, monkeypatch):
         probe_whatsapp_web_login_boundary(str(tmp_path / "shot.png"))
 
 
+def test_probe_honours_a_module_level_playwright_error(tmp_path, monkeypatch):
+    # REVIEW-wp00b finding 6: after the lazy import, a module-level
+    # `PlaywrightError` (set by a test) must still be the class the probe
+    # catches, as it was when the name was a top-level import. Hermetic and
+    # independent of playwright being installed: the loader is replaced.
+    import capabilities.messaging_whatsapp as mod
+
+    class _LoaderError(Exception):
+        pass
+
+    class _PatchedError(Exception):
+        pass
+
+    class _FakeContext:
+        def __enter__(self):
+            raise _PatchedError("patched error class was raised")
+
+        def __exit__(self, *exc_info):
+            return False
+
+    monkeypatch.setattr(mod, "_load_playwright", lambda: (_LoaderError, lambda: _FakeContext()))
+    # Set explicitly: a real `sync_playwright` left in the module globals by
+    # an earlier test must never be used here (it would launch a browser).
+    monkeypatch.setattr(mod, "sync_playwright", lambda: _FakeContext(), raising=False)
+    monkeypatch.setattr(mod, "PlaywrightError", _PatchedError, raising=False)
+    with pytest.raises(MessagingError, match="WhatsApp probe failed: patched error class"):
+        probe_whatsapp_web_login_boundary(str(tmp_path / "shot.png"))
+
+
 # ---------------------------------------------------------------------------
 # Live: real browser + real network to web.whatsapp.com. Excluded from the
 # default hermetic `pytest` run by pytest.ini's `addopts = -m "not live"`.
@@ -138,6 +168,7 @@ def test_probe_wraps_playwright_error_as_messagingerror(tmp_path, monkeypatch):
 
 @pytest.mark.live
 def test_real_browser_reaches_whatsapp_qr_login_surface(tmp_path):
+    pytest.importorskip("playwright", reason="requires playwright (optional; capabilities/requirements.txt)")
     shot = str(tmp_path / "whatsapp_probe.png")
     result = probe_whatsapp_web_login_boundary(shot)
     assert result.reached_login_surface is True

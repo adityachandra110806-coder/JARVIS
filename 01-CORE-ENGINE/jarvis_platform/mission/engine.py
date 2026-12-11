@@ -21,7 +21,9 @@ from core.plan_safety import PlanRejected, validate_plan_graph
 from core.safety import SystemHalted
 from core.objection import ObjectionCategory
 
+from jarvis_platform import task_wiring as _wiring        # Phase 4: the one task key + task scope
 from jarvis_platform.bus import Envelope, new_correlation_id
+from jarvis_platform.evidence import store as _evidence   # WP-07: step + mission evidence
 from . import gates as _gates
 from .objection_hook import ObjectionHook
 
@@ -85,6 +87,7 @@ class MissionRecord:
 class MissionStore:
     def __init__(self, path: str = ":memory:") -> None:
         self._lock = threading.RLock()
+        self.path = path
         self._c = sqlite3.connect(path, check_same_thread=False)
         self._c.executescript("""
         CREATE TABLE IF NOT EXISTS missions (
@@ -99,6 +102,8 @@ class MissionStore:
         if "gates_json" not in cols:  # databases created before per-gate recording
             self._c.execute("ALTER TABLE mission_steps ADD COLUMN gates_json TEXT")
         self._c.commit()
+        # WP-07: correlation_id, returncode, stdout_tail, stderr_tail, evidence_json + mission_evidence
+        _evidence.ensure_schema(self._c)
 
     def create(self, mission_id: str, goal: str, correlation_id: str) -> None:
         now = time.time()
@@ -136,13 +141,34 @@ class MissionStore:
             self._c.commit()
 
     def log_step(self, mission_id: str, idx: int, step_id: str, status: str, reason: str,
-                 gates: Optional[Dict[str, Any]] = None) -> None:
+                 gates: Optional[Dict[str, Any]] = None, *, correlation_id: Optional[str] = None,
+                 returncode: Optional[int] = None, stdout_tail: Optional[str] = None,
+                 stderr_tail: Optional[str] = None, evidence: Optional[Dict[str, Any]] = None) -> None:
+        """One step row. The keyword fields are the WP-07 evidence columns (see evidence/store.py)."""
         with self._lock:
-            self._c.execute("INSERT INTO mission_steps (mission_id,idx,step_id,status,reason,at,gates_json)"
-                            " VALUES (?,?,?,?,?,?,?)",
-                            (mission_id, idx, step_id, status, reason, time.time(),
-                             json.dumps(gates, sort_keys=True) if gates is not None else None))
-            self._c.commit()
+            _evidence.insert_step(self._c, mission_id, idx, step_id, status, reason, gates,
+                                  correlation_id=correlation_id, returncode=returncode,
+                                  stdout_tail=stdout_tail, stderr_tail=stderr_tail, evidence=evidence)
+
+    def step_records(self, mission_id: str) -> List[Dict[str, Any]]:
+        """Full step rows (dicts) including the evidence columns, oldest first."""
+        with self._lock:
+            return _evidence.read_steps(self._c, mission_id)
+
+    def set_mission_evidence(self, mission_id: str, *, task_id: Optional[str] = None,
+                             diff: Optional[Dict[str, Any]] = None) -> None:
+        """Link a mission to its task id and/or store the final workspace diff (WP-07)."""
+        with self._lock:
+            _evidence.upsert_mission_evidence(self._c, mission_id, task_id=task_id, diff=diff)
+
+    def mission_evidence(self, mission_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            return _evidence.read_mission_evidence(self._c, mission_id)
+
+    def read(self, fn: Callable[[sqlite3.Connection], Any]) -> Any:
+        """Run a read-only function against this store's connection, under its lock."""
+        with self._lock:
+            return fn(self._c)
 
     def steps(self, mission_id: str) -> List[tuple]:
         with self._lock:
@@ -178,6 +204,8 @@ class MissionEngine:
         self.reflection = reflection
         self.source = source
         self._cancel: set = set()
+        self._tasks: Dict[str, Any] = {}   # WP-07: mission id -> context["task"] while it runs
+        self._keys: Dict[str, str] = {}    # mission id -> task key (task_wiring.task_key) while it runs
 
     # ------------------------------------------------------------ helpers
     def _emit(self, rec_corr: str, etype: str, payload: Dict[str, Any]) -> None:
@@ -206,6 +234,9 @@ class MissionEngine:
             raise MissionError(f"unknown mission {mid}")
         if new not in _ALLOWED[rec.state]:
             raise MissionError(f"illegal transition {rec.state.value} -> {new.value}")
+        if isinstance(extra.get("reason"), str):
+            # WP-07: a reason can quote a tool's own error text; it is stored (and emitted) redacted
+            extra["reason"] = _evidence.redact_text(extra["reason"])
         self.store.update(mid, state=new, **extra)
         self._emit(rec.correlation_id, f"mission.{new.value}",
                    {"mission_id": mid, "from": rec.state.value, **{k: v for k, v in extra.items()
@@ -232,7 +263,8 @@ class MissionEngine:
     def plan(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
         rec = self.store.get(mid)
         try:
-            plan = self.planner.plan(rec.goal, dict(context or {}))
+            # context["task"] (task id, repo path, budget) is never shown to the planner
+            plan = self.planner.plan(rec.goal, _wiring.planner_context(context))
             validate_plan_graph(self._steps_of(plan))
         except Exception as exc:
             why = f"planning failed: {type(exc).__name__}"
@@ -248,8 +280,58 @@ class MissionEngine:
         if rec and rec.state not in TERMINAL and rec.state is not MissionState.RUNNING:
             self._move(mid, MissionState.CANCELLED, reason="cancelled by operator")
 
+    # --- WP-06 budget hook (jarvis_platform.budget.hook.MissionBudgetHook, set by build_daemon; None =
+    # no budget supervision, e.g. unit tests). The hook owns every budget decision; the engine only calls it.
+    budget: Any = None
+
+    def _budget_check(self, mid: str, kind: str) -> None:
+        if self.budget is not None:
+            self.budget.check(mid, kind)   # raises BudgetExceeded -> the hook ends the mission
+
     def run(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
-        """Plan if needed, then execute to a terminal state. Gate refusals are final."""
+        """Plan if needed, then execute to a terminal state. Gate refusals are final.
+
+        Integration wrapper chain (one chain for WP-06 + WP-03):
+        run() -> budget hook (outermost, WP-06) -> task scope / repo isolation (WP-03) -> _run() loop.
+        A budget stop raised inside the loop leaves the task scope first (diff captured, worktree
+        released by task_scope's finally), then the budget hook ends the mission."""
+        if self.budget is None:
+            return self._run_scoped(mid, context)
+        return self.budget.run(self, mid, context, self._run_scoped)
+
+    def _run_scoped(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
+        # --- WP-03 hook (repo isolation, AUD-1211-005): with context["task"]["repo"] set, every
+        # tool of this mission is confined to a per-task worktree for the whole run (diff captured
+        # and worktree released at the end). No task repo: no-op. A setup failure FAILS the
+        # mission (fail closed): it never falls back to the global workspace or the original repo.
+        #
+        # --- Phase 4 wiring (task_wiring.py): ONE task key (queue task id, else mission id) for
+        # isolation, procs, budget and sandbox. With a task worktree, task_runtime binds sandbox
+        # routing, sandboxed test runs and the process registry to that key IN THIS THREAD (the one
+        # that dispatches the steps) and removes them at mission end. After the scope has closed,
+        # the WP-07 mission-end diff is taken from the record the scope wrote
+        # (isolation.last_result): also when a budget stop or a failure ends the mission.
+        from jarvis_platform.workspace.isolation import IsolationError, task_scope
+        rec = self.store.get(mid)
+        if rec is None or rec.state not in (MissionState.CREATED, MissionState.PLANNED):
+            return self._run(mid, context)   # nothing will execute: no worktree, no branch
+        ws = None
+        try:
+            key = self._keys[mid] = _wiring.task_key(mid, context)
+            with task_scope(context, mid) as ws:
+                with _wiring.task_runtime(ws, key):
+                    return self._run(mid, context)
+        except (IsolationError, _wiring.TaskWiringError) as exc:
+            rec = self.store.get(mid)
+            if rec is None or rec.state in TERMINAL:
+                raise
+            what = "repo isolation" if isinstance(exc, IsolationError) else "task wiring"
+            return self._finish(mid, MissionState.FAILED, f"{what} failed: {exc}"[:500])
+        finally:
+            self._keys.pop(mid, None)
+            self._record_task_diff(mid, ws)
+
+    def _run(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
         rec = self.store.get(mid)
         if rec is None:
             raise MissionError(f"unknown mission {mid}")
@@ -261,25 +343,56 @@ class MissionEngine:
         runner = self.runner_factory(mid)
         steps = list(self._steps_of(rec.plan))
         base_context = dict(context or {})   # the original goal context is kept for every revision
+        self._note_task(mid, base_context.get("task"))   # WP-07: task link; diff captured in _finish
         retries, revision = rec.retries, 0
         index = 0
         while True:
             if mid in self._cancel:
                 return self._finish(mid, MissionState.CANCELLED, "cancelled by operator")
             if index is None or index >= len(steps):
+                self._budget_check(mid, "final")   # WP-06: no DONE over an exceeded budget record
                 return self._finish(mid, MissionState.DONE, "all steps completed")
             step = steps[index]
+            # WP-05 hook: this step's child processes belong to the task key (the queue task id
+            # when there is one, else `mid`; task_wiring.task_key). Lazy import: daemon -> mission
+            from jarvis_platform.daemon import procs as _procs
+            _procs.set_current_task(self._keys.get(mid, mid))
+            # Integration order at the step boundary: 1. halt check, 2. budget check (WP-06),
+            # 3. dispatch. A budget stop is carried out of the try block and re-raised unchanged,
+            # so the budget hook (not the generic "runner error" handler) ends the mission; on a
+            # halt no budget step is counted.
+            budget_stop: Optional[BaseException] = None
+            _evidence.begin_capture()   # WP-07: the dispatch boundary notes the raw tool result
             try:  # kill switch before EVERY step (run_step re-checks it too)
                 self.rt.kill_switch.assert_running(f"mission {mid} step {index}")
-                outcome = runner.run_step(step, index)
+                try:
+                    self._budget_check(mid, "step")   # WP-06: step boundary
+                except Exception as exc:
+                    budget_stop = exc
+                else:
+                    outcome = runner.run_step(step, index)
             except SystemHalted:
-                self.store.log_step(mid, index, str(step.get("step_id", f"step-{index}")), "blocked",
-                                    "halted by kill switch", _gates.halted_gates())
+                _evidence.record_step_evidence(
+                    self.store, mid, index, str(step.get("step_id", f"step-{index}")), "blocked",
+                    "halted by kill switch", _gates.halted_gates(), step=step,
+                    correlation_id=_evidence.correlation_for(mid, step, index),
+                    result=_evidence.take_capture())
                 return self._finish(mid, MissionState.FAILED, "halted by kill switch")
             except Exception as exc:
                 return self._finish(mid, MissionState.FAILED, f"runner error: {type(exc).__name__}")
+            if budget_stop is not None:
+                _evidence.take_capture()   # nothing was dispatched: drop the empty capture
+                raise budget_stop   # BudgetExceeded / BudgetGuardError: handled by budget.run()
             gates = _gates.gates_for(outcome.status.value, outcome.reason)
-            self.store.log_step(mid, index, outcome.step_id, outcome.status.value, outcome.reason, gates)
+            # WP-07: the step row carries the kernel correlation id, exit code, output tails and
+            # parsed test counts, for success AND failure (a failed step's raw result was noted by
+            # CheckedDispatcher before it raised; outcome.result is None then).
+            noted = _evidence.take_capture()
+            _evidence.record_step_evidence(
+                self.store, mid, index, outcome.step_id, outcome.status.value, outcome.reason, gates,
+                step=step, correlation_id=getattr(outcome, "correlation_id", None),
+                result=noted if noted is not None else getattr(outcome, "result", None),
+                error=getattr(outcome, "error", None), risk_tier=getattr(outcome, "risk_tier", None))
             self._emit_gates(rec.correlation_id, mid, outcome.step_id, gates)
             self._reflect(mid, step, outcome)
             self._emit(rec.correlation_id, "mission.step",
@@ -310,12 +423,15 @@ class MissionEngine:
                 return self._finish(mid, MissionState.FAILED,
                                     f"step {index} refused (not retried): {refusal}"[:500])
             if outcome.status is StepStatus.FAILED and retries < self.max_retries:
+                self._budget_check(mid, "retry")   # WP-06: re-plan boundary
                 retries += 1
                 revision += 1
                 self._move(mid, MissionState.REVISING, retries=retries, reason=outcome.reason)
                 try:
+                    # context["task"] is kept out of the revision context too (same rule as the
+                    # first plan: task_wiring.planner_context).
                     new_plan = self.planner.plan(rec.goal, {
-                        **base_context,
+                        **_wiring.planner_context(base_context),
                         "revision": retries, "failed_step": step, "failed_index": index,
                         "failure_reason": self._failure_text(outcome)})
                     new_steps = self._steps_of(new_plan)
@@ -386,7 +502,66 @@ class MissionEngine:
         except Exception:
             pass
 
+    def _note_task(self, mid: str, task: Any) -> None:
+        """WP-07: remember context["task"] for the mission-end diff and store the task link.
+        Evidence bookkeeping never changes a mission outcome."""
+        if task is None:
+            return
+        self._tasks[mid] = task
+        try:
+            tid = _evidence.task_id_of(task)
+            if tid:
+                self.store.set_mission_evidence(mid, task_id=tid)
+        except Exception:
+            pass
+
+    def _record_task_diff(self, mid: str, ws: Any) -> None:
+        """WP-07 mission-end diff of a task that ran in a WP-03 task scope (`ws`: its
+        TaskWorkspace; None = no scope was opened, nothing to record). Called AFTER the scope
+        closed, so it reads the record the scope wrote (isolation.last_result) and starts no
+        process; it works the same for DONE, a failure, a halt and a budget stop (which finishes
+        after the worktree was released). Evidence bookkeeping never changes a mission outcome."""
+        if ws is None:
+            return
+        try:
+            self.store.set_mission_evidence(mid, diff=_evidence.isolation_diff(ws))
+        except Exception:
+            pass
+
+    def _capture_diff(self, mid: str) -> None:
+        """WP-07, explicit-workspace callers only: when context["task"] itself carries a
+        workspace (no WP-03 task scope ran), store that workspace's final diff at mission end.
+        The daemon path does not use this: its diff comes from _record_task_diff."""
+        task = self._tasks.pop(mid, None)
+        if task is None:
+            return
+        try:
+            if _evidence.task_workspace(task) is None:
+                return
+            if self._halted():
+                # After a HALT nothing new is started, not even a read-only `git diff` (it would
+                # also race the halt watcher killing the task's processes). Recorded, not captured.
+                diff = {"captured": False, "reason": "not captured: system halted"}
+            else:
+                diff = _evidence.capture_task_diff(task)
+            if diff is not None:
+                self.store.set_mission_evidence(mid, task_id=_evidence.task_id_of(task), diff=diff)
+        except Exception:
+            pass
+
+    def _halted(self) -> bool:
+        """Kill-switch state for evidence bookkeeping. Fail closed: unreadable counts as halted."""
+        try:
+            return bool(self.rt.kill_switch.status().halted)
+        except Exception:
+            return True
+
     def _finish(self, mid: str, state: MissionState, reason: str) -> MissionRecord:
+        # WP-05 hook (other half): the mission is over; later processes are not attributed to it
+        from jarvis_platform.daemon import procs as _procs
+        _procs.set_current_task(None)
+        reason = _evidence.redact_text(reason)   # WP-07: also what the ledger's final record holds
+        self._capture_diff(mid)
         rec = self._move(mid, state, reason=reason)
         self._ledger(f"{mid}:final", {"mission_id": mid, "state": state.value, "reason": reason})
         return rec

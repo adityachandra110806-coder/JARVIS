@@ -1,4 +1,5 @@
-"""python -m jarvis_platform daemon|status|once"""
+"""python -m jarvis_platform daemon|status|once|api, plus the task intake verbs
+submit|list|cancel|report (jarvis_platform.daemon.intake)."""
 from __future__ import annotations
 
 import json
@@ -137,6 +138,12 @@ def build_daemon(dispatcher: Optional[Callable] = None):
                            runner_factory=lambda mid: MissionRunner(rt, mid, disp, ledger=IdempotencyLedger(ledger_path(rt))),
                            store=MissionStore(os.path.join(data, "platform_missions.db")), bus=bus,
                            reflection=reflection, objections=objections)
+    # --- WP-06 wiring block: durable BudgetGuard (data/platform_budget.db), engine budget hook,
+    # metered planner provider (usage + estimated cost per model call), wall-clock watchdog thread.
+    # App-level control: "best-effort, not a boundary".
+    from jarvis_platform.budget.hook import attach_budget
+    attach_budget(engine, rt, data)
+    # --- end WP-06
     from jarvis_platform.tools.batch2 import scheduling
     scheduler = scheduling.Scheduler(os.path.join(data, "platform_schedule.db"), bus=bus)
     scheduling.configure(scheduler)
@@ -148,9 +155,23 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     # halt held only in the runtime's in-memory latch is seen too (not just the halt file / safety DB)
     from jarvis_platform.tools import computer
     computer.configure(kill_switch=rt.kill_switch)
+    # WP-04 sandbox wiring (one block): a starting controller removes sandbox containers left by a
+    # crashed one (reaper). No engine or no sandbox image = nothing to do; never raises.
+    from jarvis_platform.sandbox import startup_reap
+    startup_reap()
     state = DaemonState()
     state.objection_log = objection_status(objections)   # shown in status / the app (decision 6)
+    # --- WP-05 halt watcher (AUD-1211-006): a thread that reads the kill switch every <= 1 s; on a
+    # halt it kills every registered process tree / container, marks RUNNING queue items
+    # INTERRUPTED and writes an audit row. Started by JarvisDaemon.run() / run_once() and by the
+    # standalone api (api/server.run_from_env), stopped by stop(). The ledger file lets the NEXT
+    # start kill what a hard-killed daemon left running (POSIX; JarvisDaemon.start()).
+    from jarvis_platform.daemon import procs as _procs
+    from jarvis_platform.daemon.procs import HaltWatcher
+    _procs.configure_ledger(os.path.join(data, "tracked_procs.jsonl"))
+    halt_watcher = HaltWatcher(rt, interval_s=1.0, queue=queue)
     return JarvisDaemon(
+        halt_watcher=halt_watcher,
         rt=rt, engine=engine, queue=queue, bus=bus, memory=memory, reflection=reflection,
         initiative=InitiativeEngine(bus=bus, memory=memory, queue=queue, world=world_feed.world),
         state=state, identity=Identity(memory), scheduler=scheduler,
@@ -196,12 +217,20 @@ def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = argv[0] if argv else "status"
     flags = argv[1:]
+    # --- WP-02 task intake verbs (submit | list | cancel | report): they work on the queue DB in
+    # JARVIS_DATA, need no running daemon and no planner, and start nothing. Their own strict
+    # parser refuses unknown flags with the same exit code 64.
+    from jarvis_platform.daemon import intake
+    if cmd in intake.VERBS:
+        return intake.main(argv)
+    # --- end WP-02
     # Fail closed: the old `--no-strict` preflight bypass was removed; any unknown flag is refused.
     allowed = {"daemon": {"--api"}, "status": set(), "once": set(), "api": set()}
     if cmd not in allowed or any(f not in allowed[cmd] for f in flags):
         if "--no-strict" in flags:
             print("refused: --no-strict was removed; preflight is always strict")
         print(USAGE)
+        print(intake.USAGE)
         return 64
     if cmd == "status":
         p = snapshot_path()
@@ -233,9 +262,7 @@ def main(argv=None) -> int:
             # OFFLINE instead of HALTED): keep idling, run nothing, until SIGTERM/SIGINT.
             d.run(hold_on_halt=srv is not None)
         else:
-            d.start()
-            res = d.tick()
-            d.stop()
+            res = d.run_once()   # WP-05: start, one tick with the halt watcher running, stop
             print(json.dumps(res, default=str))
     except DaemonHaltedAtStart as exc:
         print(f"refused: {exc}")

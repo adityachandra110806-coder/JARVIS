@@ -615,8 +615,26 @@ def test_f039_redirect_to_cgnat_refused_before_target_connection(monkeypatch, fa
         thread.join(timeout=5)
 
 
+def _existing_ipv6_zone() -> str:
+    """Name a network interface that exists on this host.
+
+    A hard-coded ``eth0`` is absent on hosts with predictable interface names
+    (Ubuntu 24.04 on the Gate B VM names its NIC ``enp0s3``), so glibc rejected
+    ``fe80::1%eth0`` and the case skipped for a reason unrelated to SSRF
+    filtering. Loopback is preferred because it always exists.
+    """
+    try:
+        names = [name for _index, name in socket.if_nameindex()]
+    except (AttributeError, OSError):
+        return "1"
+    for preferred in ("lo", "lo0"):
+        if preferred in names:
+            return preferred
+    return names[0] if names else "1"
+
+
 @pytest.mark.parametrize("host", [
-    "fe80::1%eth0", "2130706433", "0177.0.0.1", "0x7f000001",
+    f"fe80::1%{_existing_ipv6_zone()}", "2130706433", "0177.0.0.1", "0x7f000001",
 ], ids=["ipv6-zone", "decimal-ipv4", "octal-ipv4", "hex-ipv4"])
 def test_ssrf_matrix_ipv6_zone_and_encoded_ipv4_host_support(host, monkeypatch):
     # Windows on this development host rejects these at resolution. That

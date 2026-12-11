@@ -1,5 +1,24 @@
 # JARVIS — "NOT DONE YET" AUDIT REPORT
 
+> **Reconciliation 2026-12-08 (record only; the verdicts below are NOT edited).** This report is dated 2026-08-13 and was written without repository access. Nine items were reconciled against code on 2026-09-08; the other 21 were reconciled against `aec1c87` on 2026-12-08. Across the 30 items, against current code:
+> - 5 resolved and 4 revised per the 2026-09-08 pass (re-confirmed 2026-12-08; C-5 is now "largely resolved"; caveats on C-1, C-3, B-3, B-1, B-2)
+> - 3 resolved (D-1, D-2, E-3)
+> - 2 superseded (D-3, D-4)
+> - 8 partially resolved (A-1, A-5, B-4, C-4, D-5, E-1, E-2, G-1)
+> - 8 still open: A-2, A-3, A-4, B-5 and G-2 are formally deferred by Council ruling G4 of 2026-11-28 (Aditya may overrule); B-6, F-1 and F-2 are open with no deferral
+>
+> See CLAUDE.md "Status and Known Gaps". No decision is made by this note.
+>
+> **Addendum 2026-12-11 (record only; no verdict or count above is changed).** The 2026-12-08 pass was made against `aec1c87`, before the platform layer (`01-CORE-ENGINE/jarvis_platform/`) was in the tree. Read against the tree that contains it (audit item D11), six items look different. In every case the code exists; none of it is validated on real services or a provisioned host, so no item moves to "resolved":
+> - **B-1 Event Bus:** the platform daemon uses an in-process `InMemoryBus`; `jarvis_platform/bus/redis_bus.py` exists and is not wired. The kernel still has no bus.
+> - **B-2 Tool/Agent Registry:** the platform tool registry declares scopes and `jarvis_platform/agents/` exists; the scopes are not an enforced boundary.
+> - **B-6 World Model:** `jarvis_platform/world/` exists and the daemon steps it, fed only by missions, the scheduler and daemon health. Still absent from the kernel.
+> - **C-4 "disagree loudly":** the platform daemon builds a real `core.objection.ObjectionLog`, ON by default (Owner Decision 6). The kernel `Runtime` still builds none (F-002).
+> - **F-2 local inference:** `JARVIS_PLANNER_PROVIDER` is read and an `OllamaProvider` exists (`jarvis_platform/planner/providers.py`); it has never run against a live local model.
+> - **H-1 memory types:** `jarvis_platform/memory/` labels six types over one SQLite store with lexical search; not validated as six distinct memory systems.
+>
+> F-1 (infrastructure): the runtime host is decided (a dedicated WSL2 distro on the owner's laptop, Owner Decisions 33/34/40) and host scripts exist in `deploy/wsl/` and `deploy/nightshift/`; none has been run, and no host is provisioned.
+
 **Audit date:** 13 August 2026
 **Auditor stance:** strict. Nothing is marked PASS on assertion alone.
 **Sources of truth used:**

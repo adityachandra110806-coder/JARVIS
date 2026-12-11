@@ -68,6 +68,8 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def env(tmp_path, monkeypatch):
     """A throwaway JARVIS environment, mirroring tests/test_mission_runner.py's
     fixture of the same name. Never touches the real runtime."""
+    from tests._cp0708_service_worker import enroll_runtime
+
     app = tmp_path / "app"
     (app / "core").mkdir(parents=True)
     (app / "core" / "safety.py").write_text("# governance stand-in\n")
@@ -77,7 +79,9 @@ def env(tmp_path, monkeypatch):
     data.mkdir()
     halt_dir = tmp_path / "halt"
     halt_dir.mkdir()
-    halt_file = halt_dir / "HALT"  # deliberately absent = armed
+    halt_file = halt_dir / "HALT"
+
+    enroll_runtime(data / "jarvis_safety.db", halt_file, monkeypatch)
 
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     monkeypatch.setenv("JARVIS_APP", str(app))
@@ -85,7 +89,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_DATA", str(data))
     monkeypatch.setenv("JARVIS_HALT_FILE", str(halt_file))
     monkeypatch.setenv("JARVIS_SAFETY_DB", str(data / "jarvis_safety.db"))
-    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_safety.db"))
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_autonomy.db"))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(data / "jarvis_audit.db"))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
     suffix = ".cmd" if os.name == "nt" else ".sh"

@@ -46,6 +46,62 @@ def test_service_units_cannot_escape_permanent_denial(service):
     assert auth.state()["recoveries_in_window"] == 0
 
 
+# Owner Decision 46 (2026-12-11): every `jarvis` / `jarvis-*` unit is permanently denied for
+# auto-recovery, whatever JARVIS_AUTORECOVER_SERVICES or from_config() lists.
+_SELF_UNITS = [
+    "jarvis-platform.service", "jarvis-interlock.service", "jarvis-platform@x", "jarvis",
+    "JARVIS-x", "jarvis-platform", "jarvis-platform-compose.service",
+    "jarvis-reconciliation-sweep.service", "jarvis-halt-alert@HALT.service", "jarvis-daemon",
+    "jarvis-audit", "jarvis@x.service", "jarvis:replica", "jarvis-platform:replica",
+    "Jarvis-Platform.SERVICE", "  jarvis-platform.service  ", "jarvis-platform.service.service",
+    "jarvis-platform.service@x", "jarvis.service@x", "jarvis.timer", "jarvis-nightshift.timer",
+    "jarvis-",
+]
+
+
+@pytest.mark.parametrize("service", _SELF_UNITS)
+@pytest.mark.parametrize("require_auto", [True, False])
+def test_decision_46_jarvis_units_are_denied_even_when_pre_authorized(service, require_auto):
+    auth = RecoveryAuthorizer(pre_authorized={service, "nginx"})
+    verdict = auth.authorize(service)
+    assert verdict.verdict is RecoveryVerdict.FORBIDDEN and verdict.risk_tier == 3
+    assert not verdict.may_act_unattended
+    assert "permanent deny list" in verdict.reason
+    assert auth.reserve_recovery(service, require_auto=require_auto).verdict is RecoveryVerdict.FORBIDDEN
+    assert auth.state()["recoveries_in_window"] == 0
+
+
+@pytest.mark.parametrize("service", _SELF_UNITS)
+def test_decision_46_jarvis_units_are_denied_through_from_config(service):
+    auth = RecoveryAuthorizer.from_config([{"service": service, "auto_recover": True}])
+    assert auth.authorize(service).verdict is RecoveryVerdict.FORBIDDEN
+
+
+@pytest.mark.parametrize("service", _SELF_UNITS)
+def test_decision_46_jarvis_units_are_denied_by_the_persistent_authorizer(tmp_path, service):
+    store = CampaignStateStore(str(tmp_path / "state.db"))
+    try:
+        auth = PersistentRecoveryAuthorizer(store, "global", pre_authorized={service})
+        assert auth.authorize(service).verdict is RecoveryVerdict.FORBIDDEN
+        assert auth.reserve_recovery(service, require_auto=False).verdict is RecoveryVerdict.FORBIDDEN
+        assert auth.state()["recoveries_in_window"] == 0
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("service", [
+    "nginx", "nginx.service", "demo-web@1.service", "NGINX",
+    # not JARVIS units: the rule is `jarvis` or `jarvis-*`, not any name containing the word
+    "jarvisx", "jarvis_tools", "myjarvis", "my-jarvis-proxy", "notjarvis-platform",
+])
+def test_decision_46_other_services_are_still_auto_approved_when_pre_authorized(service):
+    auth = RecoveryAuthorizer(pre_authorized={service})
+    verdict = auth.authorize(service)
+    assert verdict.verdict is RecoveryVerdict.AUTO_APPROVED and verdict.risk_tier == 2
+    # and still need pre-authorization: absence is not consent
+    assert RecoveryAuthorizer().authorize(service).verdict is RecoveryVerdict.REQUIRES_APPROVAL
+
+
 @pytest.mark.parametrize("service", ["vault.service.service", "postgresql.service.service.service"])
 @pytest.mark.parametrize("require_auto", [True, False])
 def test_repeated_service_suffixes_cannot_escape_permanent_denial(service, require_auto):
@@ -327,6 +383,8 @@ def test_sync_requires_authentication_for_reads_and_writes():
 
 
 def test_video_exact_frame_limit_is_accepted(tmp_path):
+    pytest.importorskip("cv2", reason="requires opencv-python-headless (optional; capabilities/requirements.txt)")
+    pytest.importorskip("numpy", reason="requires numpy (optional; capabilities/requirements.txt)")
     from capabilities.video_understanding import synthesize_test_video, analyze_video, VideoUnderstandingError
     path = str(tmp_path / "motion.mp4")
     synthesize_test_video(path, n_frames=3)
