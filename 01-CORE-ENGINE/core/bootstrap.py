@@ -216,10 +216,87 @@ def _resolve_state_path(name: str, value: Any, prefix: str) -> str:
     return value
 
 
+# F-093 R1 (CONTRACT-B6-R1 WP-C): mode selection, layout guard and the two
+# R1-only preflight blockers (strengthening checks; legacy mode has none).
+R1_STATE_MISSING = "R1_STATE_MISSING"
+R1_UNDETERMINED = "R1_UNDETERMINED"
+STATE_OVERLAPS_DATA = "STATE_OVERLAPS_DATA"
+STATE_OVERLAPS_WORKSPACE = "STATE_OVERLAPS_WORKSPACE"
+STATE_OVERLAPS_APP = "STATE_OVERLAPS_APP"
+STATE_STORE_OUTSIDE = "STATE_STORE_OUTSIDE"
+PTRACE_SCOPE_PATH = "/proc/sys/kernel/yama/ptrace_scope"
+PTRACE_BLOCKER = "ptrace restriction missing: kernel.yama.ptrace_scope={value}"
+LEGACY_SAFETY_ARTIFACT_BLOCKER = "legacy safety artifact present: {path}"
+
+
+def _r1_selected() -> bool:
+    """S-6: True in R1 mode. A protocol-2 host without JARVIS_STATE, or an
+    undeterminable mode, is a typed refusal before any resource (F-109
+    pattern)."""
+    from core.state_client import R1Undetermined, r1_required
+    try:
+        required = r1_required()
+    except R1Undetermined as exc:
+        raise StateConfigurationError(R1_UNDETERMINED,
+                                      f"cannot determine the R1 mode: {exc}") from None
+    if required and "JARVIS_STATE" not in os.environ:
+        raise StateConfigurationError(
+            R1_STATE_MISSING,
+            "the safety manifest is protocol 2 (R1 mode) but JARVIS_STATE is not set")
+    return required
+
+
+def _real(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _within(child: str, parent: str) -> bool:
+    """child equals parent or lies inside it (resolved, case-normalized)."""
+    child, parent = _real(child), _real(parent)
+    try:
+        return os.path.commonpath((child, parent)) == parent
+    except ValueError:
+        return False
+
+
+def _check_state_layout(state, data, workspace, app, audit_db, autonomy_db) -> None:
+    """C-T5: JARVIS_STATE must not equal, contain or lie inside data,
+    workspace or app; the effective audit and autonomy DBs must be inside it."""
+    for other, code in ((data, STATE_OVERLAPS_DATA), (workspace, STATE_OVERLAPS_WORKSPACE),
+                        (app, STATE_OVERLAPS_APP)):
+        if _within(state, other) or _within(other, state):
+            raise StateConfigurationError(
+                code, f"JARVIS_STATE overlaps {code.rsplit('_', 1)[1].lower()}: {state}")
+    for store in (audit_db, autonomy_db):
+        if _real(os.path.dirname(store)) != _real(state):
+            raise StateConfigurationError(
+                STATE_STORE_OUTSIDE, f"R1 store outside JARVIS_STATE: {store}")
+
+
+def _read_ptrace_scope() -> str:
+    """The YAMA ptrace_scope text ("missing"/"unreadable" when absent)."""
+    try:
+        with open(PTRACE_SCOPE_PATH, "rb") as handle:
+            raw = handle.read(64)
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "unreadable"
+    text = raw.decode("ascii", "replace").strip()
+    return text if text else "empty"
+
+
 class Runtime:
     """Everything the daemon needs, built from the environment."""
 
     def __init__(self) -> None:
+        # F-093 R1 (CONTRACT-B6-R1 WP-C, S-6): R1 mode iff JARVIS_STATE is set
+        # or the safety manifest is protocol 2. A protocol-2 host without
+        # JARVIS_STATE is refused here (R1_STATE_MISSING) before any resource,
+        # so no unregistered data/jarvis_audit.db is ever created.
+        if _r1_selected():
+            self._init_r1()
+            return
         # F-109: refuse a blank audit path before either executable binding
         # or any Runtime resource constructor runs.
         home = env("JARVIS_HOME", "/srv/jarvis")
@@ -316,6 +393,146 @@ class Runtime:
                 max_total_recoveries_per_window=int(env("JARVIS_BLAST_TOTAL", "4")),
             ),
         )
+        # Legacy mode (no R1): no state directory, no state client; the ledger
+        # is opened exactly where every caller opened it before.
+        self.state = None
+        self.state_client = None
+        self.ledger_factory = self._legacy_ledger
+
+    def _legacy_ledger(self):
+        from core import mission_runner
+        return mission_runner.IdempotencyLedger(mission_runner.ledger_path(self))
+
+    # ------------------------------------------------------------------ R1
+
+    def _init_r1(self) -> None:
+        """F-093 R1 runtime: every protected store is reached through the
+        state writer (core.state_client); the safety status is the K-2
+        SafetyReader. Nothing here opens a protected SQLite store."""
+        from core.mission_runner import ledger_path
+        from core.safety_reader import SafetyReader
+        from core.state_client import (
+            RemoteAuditLog, RemoteAutonomyDial, RemoteIdempotencyLedger, StateClient,
+        )
+        from core.state_protocol import StateWriterError
+
+        home = env("JARVIS_HOME", "/srv/jarvis")
+        data = _resolve_state_path("JARVIS_DATA", env("JARVIS_DATA", os.path.join(home, "data")),
+                                   "DATA")
+        state = _resolve_state_path("JARVIS_STATE", os.environ.get("JARVIS_STATE"), "STATE")
+        audit_db = _resolve_audit_db(state)
+        autonomy_db = _resolve_state_path(
+            "JARVIS_AUTONOMY_DB",
+            env("JARVIS_AUTONOMY_DB", os.path.join(state, "jarvis_autonomy.db")), "AUTONOMY_DB")
+        safety_db = _resolve_state_path(
+            "JARVIS_SAFETY_DB",
+            env("JARVIS_SAFETY_DB", os.path.join(state, "jarvis_safety.db")), "SAFETY_DB")
+        halt_file = _resolve_state_path(
+            "JARVIS_HALT_FILE", env("JARVIS_HALT_FILE", "/etc/jarvis/HALT"), "HALT_FILE")
+        app = env("JARVIS_APP", os.path.join(home, "app"))
+        workspace = env("JARVIS_WORKSPACE", os.path.join(home, "workspace"))
+        _check_state_layout(state, data, workspace, app, audit_db, autonomy_db)
+        self.codex_executable = _codex_executable(os.environ.get("JARVIS_CODEX_BIN"))
+        self.systemctl_executable = ExecutableBinding(os.environ.get("JARVIS_SYSTEMCTL_BIN"))
+        self.home, self.app, self.workspace, self.data, self.state = home, app, workspace, data, state
+        safety_db = safety_db if "JARVIS_SAFETY_DB" in os.environ else None
+        halt_override = halt_file if "JARVIS_HALT_FILE" in os.environ else None
+
+        self.state_client = StateClient.from_environment()
+        self.kill_switch = SafetyReader(self.state_client, db_path=safety_db,
+                                        halt_file=halt_override, _defer_status=True)
+        self.halt_file = self.kill_switch.halt_file
+        protected_safety = safety_protected_paths(self.kill_switch.bound_paths)
+        # R-12 / O-2a: the registered default safety name is relocated to the
+        # state directory in R1 (relocation, not exemption).
+        default_safety_db = os.path.join(state, "jarvis_safety.db")
+        for db in dict.fromkeys((default_safety_db, safety_db)):
+            if db:
+                protected_safety.extend(db + suffix for suffix in ("", ".witness", *SIDECARS))
+        if halt_override:
+            protected_safety.append(halt_override)
+        store_paths = [path + suffix for path in (autonomy_db, audit_db)
+                       for suffix in ("", *SIDECARS)]
+        self._store_blocker = None
+        bound = self.kill_switch.bound_paths
+        if bound is None:
+            self._store_blocker = (
+                f"safety binding unavailable at startup: {self.kill_switch._binding_error}")
+        elif type(bound.protocol) is not int or bound.protocol != 2:
+            self._store_blocker = "R1 mode requires safety manifest protocol 2"
+        else:
+            try:
+                self.state_client.ping()
+            except StateWriterError as exc:
+                self._store_blocker = f"state writer unavailable: {exc.code}"
+        if self._store_blocker is None:
+            try:
+                for path in (*store_paths, *audit_checkpoint_paths(audit_db)):
+                    for target in protected_safety:
+                        if _same_path(path, target):
+                            reason = f"runtime store overlaps safety state: {path}"
+                            self.kill_switch._latch(reason)
+                            raise ValueError(reason)
+            except OSError as exc:
+                self._store_blocker = f"cannot verify runtime store separation: {exc}"
+        forbidden_absolute = (
+            audit_db,
+            autonomy_db,
+            *audit_checkpoint_paths(audit_db),
+            *resolve_runtime_protected_paths(state),
+        )
+        self.scope_guard = ScopeGuard(
+            repo_root=self.app,
+            forbidden_absolute=forbidden_absolute,
+            safety_paths=protected_safety,
+        )
+        self.autonomy = None
+        self.audit = None
+        if self._store_blocker is None:
+            self.kill_switch.status()
+            report = self.kill_switch.binding_report()
+            if not report["verified"]:
+                self._store_blocker = f"safety binding unavailable at startup: {report['detail']}"
+        if self._store_blocker:
+            self.kill_switch._latch(self._store_blocker)
+        else:
+            self.autonomy = RemoteAutonomyDial(self.state_client, autonomy_db)
+            self.audit = RemoteAuditLog(self.state_client, audit_db)
+        client = self.state_client
+        self.ledger_factory = lambda: RemoteIdempotencyLedger(client, ledger_path(self))
+        self.recovery = RecoveryAuthorizer(
+            pre_authorized=set(
+                s.strip() for s in env("JARVIS_AUTORECOVER_SERVICES", "").split(",") if s.strip()
+            ),
+            radius=BlastRadius(
+                max_distinct_services_per_window=int(env("JARVIS_BLAST_WIDTH", "2")),
+                max_total_recoveries_per_window=int(env("JARVIS_BLAST_TOTAL", "4")),
+            ),
+        )
+
+    def _r1_blockers(self) -> list:
+        """R1-only preflight blockers (strengthening checks; legacy: none)."""
+        if getattr(self, "state", None) is None:
+            return []
+        blockers = []
+        value = _read_ptrace_scope()
+        try:
+            ok = int(value) >= 1
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            blockers.append(PTRACE_BLOCKER.format(value=value))
+        for suffix in ("", ".witness", *SIDECARS):
+            path = os.path.join(self.data, "jarvis_safety.db" + suffix)
+            try:
+                os.lstat(path)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                blockers.append(f"legacy safety artifact unverifiable: {path}: {exc}")
+                continue
+            blockers.append(LEGACY_SAFETY_ARTIFACT_BLOCKER.format(path=path))
+        return blockers
 
     # ------------------------------------------------------------- preflight
 
@@ -442,6 +659,7 @@ class Runtime:
             blockers.append(f"workspace not writable: {self.workspace}")
         if not checks["data_writable"]:
             blockers.append(f"data not writable: {self.data}")
+        blockers.extend(self._r1_blockers())
         if valid_role is None:
             blockers.append(UNKNOWN_PREFLIGHT_ROLE_BLOCKER)
 

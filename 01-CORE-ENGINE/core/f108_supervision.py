@@ -283,6 +283,15 @@ def supervise(payload: dict, rt: Any = None) -> dict:
     except PayloadExecutableConfigError as exc:
         return {"status": "refused", "dispatched": False, "cli_exit": 3,
                 "error": {"code": exc.code, "fields": exc.fields}}
+    # F-093 R1 (CONTRACT-B6-R1 5.2, WP-C): F-108 stores are not reachable
+    # through the state writer, so R1 refuses before any F-108 store opens
+    # (Decision 42 freeze). Order: R1 first, then Codex-disabled.
+    from core.route_entrypoint import r1_mode
+    if r1_mode(rt):
+        return {"status": "refused", "dispatched": False,
+                "code": "F108_NOT_AVAILABLE_IN_R1", "refused": "F108_NOT_AVAILABLE_IN_R1",
+                "reason": "F-108 supervision is not available in R1 mode",
+                "preflight": preflight}
     # Owner Decision 49: Codex-disabled mode refuses a non-service step here,
     # after the F-105 check and before any F-108 store is opened.
     if codex_disabled(rt) and not _is_service_step(payload.get("step")):
