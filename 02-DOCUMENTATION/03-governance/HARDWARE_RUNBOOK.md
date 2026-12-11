@@ -142,13 +142,10 @@ fi
 IFS=: read -r account _ uid gid _ account_home account_shell < <(getent passwd jarvis)
 sys_uid_max=$(awk '$1 == "SYS_UID_MAX" {print $2}' /etc/login.defs)
 sys_uid_max=${sys_uid_max:-999}
-# jarvis holds its own primary group plus at most one supplementary group, jarvis-stateread (F-093 R1).
-jarvis_groups=$(id -G jarvis)
-stateread_gid=$(getent group jarvis-stateread | cut -d: -f3 || true)
 if [[ "$account" != jarvis || "$uid" -eq 0 || "$uid" -gt "$sys_uid_max" ||
       "$account_home" != /home/jarvis || "$account_shell" != /usr/sbin/nologin ||
       "$(id -gn jarvis)" != jarvis ||
-      ( "$jarvis_groups" != "$gid" && "$jarvis_groups" != "$gid $stateread_gid" ) ||
+      ( "$(id -G jarvis)" != "$gid" && "$(id -G jarvis)" != "$gid $(getent group jarvis-stateread | cut -d: -f3)" ) ||
       "$(sudo passwd -S jarvis | awk '{print $2}')" != L ]]; then
   echo 'STOP: incompatible jarvis account; review it, do not silently alter it' >&2
   exit 1
@@ -747,9 +744,20 @@ unless `JARVIS_STATE` is the canonical absolute path of a `jarvis-state:jarvis-s
 `<state>/jarvis_autonomy.db`, and the group `jarvis-stateread` resolves. Other journal lines: `STATE-WRITER-FATAL
 <reason>` (exit 1), `STATE-WRITER-REFUSAL ...` (one refused request; rate-limited) and `STATE-WRITER-INTERNAL verb=<V>
 ...`. The writer accepts requests only from uid `jarvis` (the manifest `reader_uid`); root tools that talk to it use
-`runuser -u jarvis`. An accepted `TRIP` and an accepted `SWEEP_PASS` (with the peer uid and, for `SWEEP_PASS`, the
-peer cgroup) are also logged to the writer's journal; Stage 13 R1-7 and Stage 15 step 6 read those lines.
-<!-- WP-B-CONFIRM: exact accepted-TRIP / accepted-SWEEP_PASS journal line format is being added by WP-B -->
+`runuser -u jarvis`.
+
+Exact journal formats (WP-B `33f5bf2`; CONTRACT-B6-R1 3.6 r2.5), one line per accepted request, never
+rate-limited, never changing an outcome:
+
+    STATE-WRITER-TRIP peer_uid=<int> peer_pid=<int> code=<TRIPPED|HALT_PERSIST_DEGRADED|NO_DURABLE_HALT_CONFIRMED|INTERNAL> epoch=<int|-> correlation_id=<32 lowercase hex|-> reason_len=<int> reason_sha256=<64 lowercase hex>
+    STATE-WRITER-SWEEP peer_uid=<int> peer_pid=<int> cgroup=0::/system.slice/jarvis-reconciliation-sweep.service swept=<true|false> refused=<HALTED|HALTED_DURING_PASS|AUDIT|AUTONOMY|INTERNAL|-> heartbeat_at=<python repr of the float|->
+
+The TRIP line carries no reason text and no `by` value (`reason_len`/`reason_sha256` are over the normalized reason).
+Refused requests (including `ERR_SWEEP_PEER`/`ERR_SWEEP_RATE` and any refused `TRIP`) produce only the rate-limited
+`STATE-WRITER-REFUSAL code=<C> verb=<V> peer_uid=<u> peer_pid=<p>[ suppressed=<n>]` line. Stage 13 R1-7 expects a
+`STATE-WRITER-TRIP` line with `peer_uid=` the uid of `jarvis` and `code=TRIPPED`; Stage 15 step 6 ("writer journal
+`SWEEP_PASS` from the sweep cgroup") means a `STATE-WRITER-SWEEP` line with `swept=true refused=-` and a numeric
+`heartbeat_at`.
 
 Also install, as root, the stop verifier and the tripwire (Stage 12 and Stage 15 use them); the tripwire units are
 installed but **not enabled** here (Stage 15 step 7 enables the timer):
@@ -761,13 +769,16 @@ installed but **not enabled** here (Stage 15 step 7 enables the timer):
     sudo systemd-analyze verify /usr/local/lib/systemd/system/jarvis-state-tripwire.service /usr/local/lib/systemd/system/jarvis-state-tripwire.timer
     sudo /usr/bin/python3 -I -B /srv/jarvis/app/deploy/state/jarvis-state-tripwire --dry-run --assume-halt-absent
     # Expect "tripwire: NOT APPLICABLE (AppArmor absent)" without AppArmor, otherwise a dry-run line; nothing is written.
+    # Exit 1 = a denial (or an unreadable journal) was found: STOP and investigate.
     )
 `/srv/jarvis/app/deploy/state/jarvis-verify-stopped <unit> <cgroup>` (run as `sudo /usr/bin/python3 -I -B ...`) proves
 a stopped writer left nothing behind: pass the unit's `ControlGroup` captured **before** the stop. After the stop it
 requires the cgroup gone or `cgroup.events` `populated 0`, no process with any uid of jarvis-state, and (AppArmor
 enabled) no process labelled `jarvis-state`; anything else, or anything it cannot read, creates HALT if absent (never
 modifies an existing HALT), prints `JARVIS-VERIFY-STOPPED-FAIL` and exits 1. It never trusts systemd's `Result=`.
-`jarvis-state-tripwire` reads the kernel journal after its cursor (`/var/lib/jarvis-tripwire/cursor`); an AppArmor
+`jarvis-state-tripwire` reads the journal's kernel and audit transports (`_TRANSPORT=kernel` and `_TRANSPORT=audit`;
+coverage of any other route is UNVERIFIED until A23) after its cursor (`/var/lib/jarvis-tripwire/cursor`; the proof's
+dry run after a real run needs `--since-boot`, because the real run advanced the cursor); an AppArmor
 security denial of the `jarvis-state` profile or a kernel audit-loss notice creates HALT if absent and prints
 `JARVIS-TRIPWIRE-ALERT`. Both are one-way: neither ever removes HALT. Neither has run on a real host or VM yet
 (**UNVERIFIED** until the clone A proof, steps A22 and A23).
@@ -1253,7 +1264,7 @@ touch `core/reconciliation_sweep.py`'s own code, `core/route_entrypoint.py`,
 or any of the five originally-frozen files — only OS-level scheduling
 configuration, exactly as Stage 9 is only OS-level service configuration.
 
-> **STOP — [F-094](../04-reports-and-reviews/FINDINGS.md) remains OPEN.
+> **STOP — [F-094](../04-reports-and-reviews/FINDINGS.md) remains OPEN.**
 > The remedy is built on branches: role-scoped preflight (`reconciliation_sweep` role observes but does not require
 > workspace writability; Owner Decision 48) and, in R1 mode, the heartbeat is written by the state writer only for a
 > `SWEEP_PASS` from this unit's own cgroup after this unit's preflight passed. Until reviewed, merged and verified (VM
@@ -1913,6 +1924,7 @@ PY
 ```
 
 The copies are root-owned 0600 inside the 0700 set; the recorded owner and mode are what a restore must re-apply.
+`SHA256SUMS` is written last: a set without `SHA256SUMS` is incomplete; never use it.
 
 **Restore (Council COUNCIL-b6r1-verify-a27-r1 N-2, exact text):**
 

@@ -4,7 +4,8 @@
 F-093 R1 (CONTRACT-B6-R1 section 6 WP-E). Root oneshot, run every 60 s by
 jarvis-state-tripwire.timer. Only meaningful with AppArmor enforced.
 
-It reads the kernel journal (``journalctl -k -o json``) after the cursor stored
+It reads the journal's kernel and audit transports (``journalctl -o json
+_TRANSPORT=kernel + _TRANSPORT=audit``) after the cursor stored
 in ``/var/lib/jarvis-tripwire/cursor`` (root 0600 in a root 0700 directory; the
 whole current boot when there is no cursor yet). It alerts on:
 
@@ -116,11 +117,15 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def apparmor_enabled(path: str) -> bool:
+    """True/False from the kernel flag; absent file = AppArmor absent. Any other read
+    failure raises OSError (the caller alerts: unreadable is not "absent")."""
     try:
         with open(path, encoding="ascii") as fh:
             return fh.read().strip() == "Y"
-    except (OSError, UnicodeDecodeError):
+    except FileNotFoundError:
         return False
+    except UnicodeDecodeError as exc:
+        raise OSError(f"{path}: {exc}") from exc
 
 
 def read_cursor(path: str) -> str | None:
@@ -148,12 +153,19 @@ def write_cursor(path: str, cursor: str) -> None:
     os.replace(tmp, path)
 
 
+def journal_command(cursor: str | None) -> list[str]:
+    """Kernel and audit transports (auditd, when running, takes audit records away from
+    printk). No -k: it implies -b and would skip records after the cursor in an earlier boot."""
+    cmd = [JOURNALCTL, "-o", "json", "--no-pager", "-q", "_TRANSPORT=kernel", "+", "_TRANSPORT=audit"]
+    cmd += ["--after-cursor", cursor] if cursor else ["-b"]
+    return cmd
+
+
 def journal_lines(args: argparse.Namespace, cursor: str | None) -> list[str]:
     if args.journal_input is not None:
         with open(args.journal_input, encoding="utf-8") as fh:
             return fh.read().splitlines()
-    cmd = [JOURNALCTL, "-k", "-o", "json", "--no-pager", "-q"]
-    cmd += ["--after-cursor", cursor] if cursor else ["-b"]
+    cmd = journal_command(cursor)
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           timeout=50, check=False)
     if proc.returncode != 0:
@@ -195,11 +207,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.assume_halt_absent and not args.dry_run:
         print("tripwire: --assume-halt-absent is accepted only with --dry-run", file=sys.stderr)
         return 2
-    if not apparmor_enabled(args.apparmor_enabled_file):
+    alerts: list[str] = []
+    try:
+        enabled = apparmor_enabled(args.apparmor_enabled_file)
+    except OSError as exc:
+        enabled = True                      # unreadable is not "absent": alert below
+        alerts.append(f"apparmor state unreadable: {exc}")
+    if not enabled:
         print("tripwire: NOT APPLICABLE (AppArmor absent)")
         return 0
 
-    alerts: list[str] = []
     notes: list[str] = []
     last_cursor: str | None = None
     try:
@@ -245,7 +262,8 @@ def main(argv: list[str] | None = None) -> int:
             halt = f"COULD NOT CREATE ({exc}); assert HALT by hand now"
         for reason in alerts:
             print(f"{TAG_ALERT} {reason}; HALT {halt}")
-        if last_cursor is not None and not args.since_boot:
+        # Advance only once HALT is known to be in place: a failed creation must alert again.
+        if halt in ("created", "present (untouched)") and last_cursor is not None and not args.since_boot:
             write_cursor(args.cursor, last_cursor)
         return 1
     if args.dry_run:
