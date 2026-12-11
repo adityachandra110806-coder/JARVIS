@@ -353,7 +353,11 @@ _SCM_CLIENT = textwrap.dedent("""
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     sock.settimeout(10)
     sock.connect(path)
-    sock.sendmsg([sp.encode_request("PING", {})],
+    # 1) plain PING, no ancillary fd: must be admitted and served
+    sock.sendmsg([sp.encode_request("PING", {}, "a" * 32)])
+    print(sock.recv(sp.REPLY_CAP).hex())
+    # 2) same connection, same identity: PING carrying an SCM_RIGHTS fd
+    sock.sendmsg([sp.encode_request("PING", {}, "b" * 32)],
                  [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))])
     print(sock.recv(sp.REPLY_CAP).hex())
 """)
@@ -363,8 +367,10 @@ _SCM_CLIENT = textwrap.dedent("""
 def test_scm_rights_fd_refused_by_serving_loop_and_fd_table_unchanged():
     """Writer receive path end to end: serve_state on a real listener; a
     client (setresuid to a non-root reader when run as root, as in VM step
-    A7) sends PING with an SCM_RIGHTS fd. The request is refused ERR_PEER
-    without reaching serve_request, and the writer's fd table is unchanged."""
+    A7) first sends a plain PING (served, ok=true: the peer passes the
+    connection-level identity check), then on the same connection a PING
+    with an SCM_RIGHTS fd. That request is refused ERR_PEER without reaching
+    serve_request, and the writer's fd table is unchanged."""
     base = tempfile.mkdtemp(prefix="jarvis-scm-", dir="/tmp")
     os.chmod(base, 0o755)
     path = os.path.join(base, "state.sock")
@@ -377,7 +383,13 @@ def test_scm_rights_fd_refused_by_serving_loop_and_fd_table_unchanged():
     os.chmod(path, 0o777)
     served = []
     writer = _stub_writer(reader_uid)
-    writer.serve_request = lambda *args: served.append(args) or b""
+
+    def serve_request(socket_name, raw, peer):
+        rid, verb, _ = sp.decode_request(raw)
+        served.append((socket_name, verb, rid))
+        return sp.encode_reply(rid, True, {})
+
+    writer.serve_request = serve_request
     stop = threading.Event()
     thread = threading.Thread(
         target=sw.serve_state, args=(writer, listener, stop),
@@ -391,9 +403,16 @@ def test_scm_rights_fd_refused_by_serving_loop_and_fd_table_unchanged():
                               str(reader_uid), str(ROOT)],
                              capture_output=True, text=True, timeout=30)
         assert out.returncode == 0, out.stderr
-        reply = json.loads(bytes.fromhex(out.stdout.strip()))
-        assert (reply["ok"], reply["error"], reply["result"]) == (False, sp.ERR_PEER, None)
-        assert served == []                                   # never reached the handler
+        lines = out.stdout.split()
+        assert len(lines) == 2, out.stdout
+        first, second = (json.loads(bytes.fromhex(line)) for line in lines)
+        # The plain PING from the same client passed the connection-level
+        # identity check and reached the handler exactly once ...
+        assert (first["ok"], first["id"], first["error"]) == (True, "a" * 32, None)
+        assert served == [(sp.STATE, "PING", "a" * 32)]
+        # ... so the refusal below is the SCM_RIGHTS truncation, not identity.
+        assert (second["ok"], second["error"], second["result"]) == (False, sp.ERR_PEER, None)
+        assert served == [(sp.STATE, "PING", "a" * 32)]       # fd request never reached it
         deadline = time.monotonic() + 3.0
         while _fd_targets() != before and time.monotonic() < deadline:
             time.sleep(0.05)                                  # loop closes its conn
