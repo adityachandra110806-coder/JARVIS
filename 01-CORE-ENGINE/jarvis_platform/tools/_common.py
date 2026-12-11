@@ -97,8 +97,9 @@ def confine(root: str, path: str) -> str:
 # code_run / code_fix_loop / app_test(_bound) / app_run / the approved pytest: see tools/containment.py.
 # "best-effort, NOT a security sandbox": a private per-run dir inside the workspace, a scrubbed env,
 # OS resource limits on the whole child tree (Windows Job Object / POSIX rlimits, FAIL CLOSED), and
-# a Python audit-hook policy in the child (no network, no reads outside the workspace, no writes
-# outside the private dir, no process start, no ctypes) that determined native code can bypass.
+# a Python audit-hook policy in the child (network refused at the Python level only, no reads
+# outside the workspace or of other runs' dirs, no writes outside the private dir, no process
+# start, no ctypes; os.stat-style probing is NOT blocked) that determined code can bypass.
 # Real isolation (WSL2/Docker/namespaces/seccomp) is NOT built (named resource gap). The tier-3
 # approval gate remains the real control.
 CPU_SECONDS = 20
@@ -112,7 +113,9 @@ RUNS_DIR = ".jarvis_runs"
 
 def isolated_env(home: str) -> Dict[str, str]:
     """Minimal environment: no inherited secrets/tokens, HOME/TMP pinned to the scratch dir,
-    proxy vars pointed at a dead local port (best-effort 'no network env'; sockets are NOT blocked)."""
+    proxy vars pointed at a dead local port. This env does NOT block sockets by itself; the
+    Python-level network refusal is the child-side audit hook (tools/_containment_boot.py), which
+    is defence-in-depth and bypassable, not a boundary."""
     env = {"PATH": os.path.dirname(os.path.abspath(sys.executable)), "HOME": home, "USERPROFILE": home,
            "TMPDIR": home, "TEMP": home, "TMP": home, "PYTHONDONTWRITEBYTECODE": "1",
            "PYTHONNOUSERSITE": "1", "LANG": "C.UTF-8",
@@ -154,7 +157,69 @@ def contained_python(target: List[str], private: str, extra_write: Optional[List
     root = workspace_root()
     writes = [contained(root, private, "run dir")]
     writes += [contained(root, w, "write root") for w in (extra_write or [])]
-    return python_argv(list(target), [root], writes, net=net, syspath0=syspath0)
+    # other runs' private dirs (<root>/.jarvis_runs/*) are refused even though they lie inside
+    # the read root (REVIEW-FIX-P4-38f7479 #5); this run's own private dir stays usable
+    return python_argv(list(target), [root], writes, net=net, syspath0=syspath0,
+                       read_exclude=[os.path.join(root, RUNS_DIR)])
+
+
+_PYTEST_CONFIGS = (("pytest.ini", None), (".pytest.ini", None),
+                   ("pyproject.toml", "[tool.pytest.ini_options]"), ("tox.ini", "[pytest]"),
+                   ("setup.cfg", "[tool:pytest]"))
+_PYTEST_CONFIG_MAX = 1024 * 1024   # bytes; a larger config candidate is refused
+
+
+def pytest_config_args(cwd: str, private: str) -> List[str]:
+    """`--rootdir <cwd> -c <config> --confcutdir <cwd>` for an approved pytest run
+    (REVIEW-FIX-P4-38f7479 #7), so
+    pytest never searches ABOVE the step's working directory for a pytest.ini / tox.ini /
+    setup.cfg / pyproject.toml (outside the workspace those reads are refused and pytest would
+    crash; inside it, a parent's config is not this step's). The config is the first file in
+    `cwd` that pytest itself would use; if there is none, an empty one written into the private
+    run dir (removed with it).
+
+    This runs in the DAEMON, outside containment (REVIEW-FIX-P4-24f7048 F2): a UNC or \\\\?\\ working
+    directory is refused, a candidate that is a symlink/junction/other reparse point is refused
+    (lstat, never followed: a link could point at an SMB share or anywhere on the host), and a
+    candidate larger than _PYTEST_CONFIG_MAX bytes is refused; the read itself is capped too."""
+    import stat as _stat
+    if cwd.replace("/", "\\").startswith("\\\\"):
+        raise ToolError(f"pytest working directory must be a local drive path: {cwd!r} refused")
+    cfg = None
+    for name, section in _PYTEST_CONFIGS:
+        p = os.path.join(cwd, name)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        if _stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
+            raise ToolError(f"pytest config {name!r} is a symlink/junction: refused")
+        if not _stat.S_ISREG(st.st_mode):
+            continue
+        if st.st_size > _PYTEST_CONFIG_MAX:
+            raise ToolError(f"pytest config {name!r} is larger than {_PYTEST_CONFIG_MAX} bytes: "
+                            "refused")
+        if section is None:
+            cfg = p
+            break
+        try:
+            with open(p, "rb") as f:
+                data = f.read(_PYTEST_CONFIG_MAX + 1)
+        except OSError:
+            continue
+        if len(data) > _PYTEST_CONFIG_MAX:
+            raise ToolError(f"pytest config {name!r} is larger than {_PYTEST_CONFIG_MAX} bytes: "
+                            "refused")
+        if section in data.decode("utf-8", "replace"):
+            cfg = p
+            break
+    if cfg is None:
+        cfg = os.path.join(private, "pytest.ini")
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write("[pytest]\n")
+    # --confcutdir: conftest.py files are looked up down from cwd (pytest's default would be the
+    # config file's folder, which hides a workspace conftest.py when the config is the private one)
+    return ["--rootdir", cwd, "-c", cfg, "--confcutdir", cwd]
 
 
 def scratch_dir(prefix: str = "jarvis_iso_") -> str:

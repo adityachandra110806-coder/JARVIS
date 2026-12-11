@@ -6,13 +6,16 @@ variables (API keys, tokens, JARVIS_* paths) are never inherited by a spawned co
 `python -m pytest` is TIER 3 (terminal_admin) only. pytest imports conftest.py and test modules from
 the workspace, i.e. it runs arbitrary workspace code; without a real sandbox (not built) that cannot
 be made safe at tier 2, so it is raised to the human-approved tier (fail closed). It is run as
-`<this python> -I <containment bootstrap> <policy> -m pytest -p no:cacheprovider ...` with the
-scrubbed env (HOME/TMP pointed at a private per-run dir inside the workspace) under
-tools/containment.py -- best-effort, NOT a security sandbox: OS resource limits on the whole child
-tree (fail closed), no network, no reads outside the workspace, writes only in the private run dir
-and the step's working directory, no process start, no ctypes (audit-hook policy, bypassable by
-determined native code). `python -m pip` is not allowed through `python -m` at any tier:
-installing is `pip install` (tier 3).
+`<this python> -I <containment bootstrap> <policy> -m pytest -p no:cacheprovider --rootdir <cwd>
+-c <config in cwd, or an empty one in the private dir> ...` (so no pytest.ini/tox.ini/setup.cfg/
+pyproject.toml above the working directory is ever read) with the scrubbed env (HOME/TMP pointed at
+a private per-run dir inside the workspace) under tools/containment.py -- best-effort,
+NOT a security sandbox: OS resource limits on the whole child tree (fail closed), network refused at the
+Python level, no reads outside the workspace (or of other runs' private dirs), writes only in the
+private run dir and the step's working directory, no process start, no ctypes (audit-hook policy:
+defence-in-depth, bypassable by determined code; os.stat-style probing is not blocked).
+`python -m pip` is not allowed through `python -m` at any tier: installing is `pip install`
+(tier 3).
 """
 from __future__ import annotations
 
@@ -22,7 +25,8 @@ from typing import Dict, List, Tuple
 
 from security import path_containment as pc
 
-from ._common import ToolError, contained_python, need, run_cmd, run_dir, workspace, workspace_root
+from ._common import (ToolError, contained_python, need, pytest_config_args, run_cmd, run_dir,
+                      workspace, workspace_root)
 
 _runner = None
 _containment = True  # trusted wiring only (configure); never read from a step
@@ -111,7 +115,10 @@ def _make(table):
                 env = terminal_env()
                 env.update({"HOME": private, "USERPROFILE": private, "TEMP": private, "TMP": private,
                             "TMPDIR": private})
-                argv = contained_python(["-m", "pytest", "-p", "no:cacheprovider"] + argv[3:], private,
+                # --rootdir/-c: pytest never reads a config file above the working directory
+                # (REVIEW-FIX-P4-38f7479 #7)
+                argv = contained_python(["-m", "pytest", "-p", "no:cacheprovider"] +
+                                        pytest_config_args(cwd, private) + argv[3:], private,
                                         extra_write=[cwd], containment=_containment)
                 return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=env, isolate=True,
                                containment=_containment)

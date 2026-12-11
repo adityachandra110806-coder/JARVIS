@@ -186,7 +186,8 @@ def _turn(p: dict) -> dict:
     i.e. a planner-generated step: owner Decision 15 (REVIEW-P4-1210 #3, option c) is that such a
     step must never start a conversation turn (a turn's responder can create and run a new
     mission). So the tool ALWAYS refuses, before touching the loop or the responder (fail closed:
-    no ExecutiveAgent mission is created). The real microphone loop calls mic_turn() instead."""
+    no ExecutiveAgent mission is created). A microphone loop calls mic_turn() instead (no such
+    loop exists in production yet: mic_turn has no production caller, only tests and the sim)."""
     return fail(VOICE_TURN_REFUSED)
 
 

@@ -183,6 +183,9 @@ def hook(tmp_path):
     ("urllib.Request", ("http://x", None, {}, "GET")),
     ("msvcrt.kbhit", ()),
     ("object.__setattr__", (lambda: 0, "__code__", None)),
+    ("marshal.loads", (b"",)),        # REVIEW-FIX-P4-38f7479 #1: only the import system unmarshals
+    ("marshal.load", (None,)),
+    ("socket.__new__", (None, 2, 1, 0)),   # #2: net="none" creates no socket at all
 ])
 def test_f5_unlisted_or_dangerous_events_refused(hook, event, args):
     with pytest.raises((PermissionError, ImportError)):
@@ -194,7 +197,6 @@ def test_f5_unlisted_or_dangerous_events_refused(hook, event, args):
     ("import", ("json", None, [], [], [])),
     ("exec", (None,)),
     ("compile", (b"x", "<s>")),
-    ("marshal.loads", (b"",)),
     ("_thread.start_new_thread", (None, (), None)),
     ("object.__getattr__", (None, "tb_frame")),
     ("object.__setattr__", (type("K", (), {}), "__module__", "m")),   # namedtuple does this

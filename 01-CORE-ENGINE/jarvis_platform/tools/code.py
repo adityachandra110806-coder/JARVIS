@@ -5,9 +5,12 @@ directory inside the workspace root (<root>/.jarvis_runs/jarvis_code_*; also HOM
 environment (no inherited secrets), `python -I`, a timeout, an output cap, OS resource limits on
 the whole child tree (Windows Job Object: memory, active processes, CPU time, kill-on-close;
 POSIX rlimits: AS, CPU, NPROC, FSIZE, NOFILE) applied FAIL CLOSED, and a child-side audit-hook
-policy (tools/_containment_boot.py): no network, no reads outside the workspace, no writes outside
-the private dir, no process start, no ctypes. Determined native code can bypass the audit hook;
-real isolation (WSL2/Docker) is a named resource gap. The tier-3 approval gate is the real control.
+policy (tools/_containment_boot.py): network refused at the Python level (no socket objects), no
+reads outside the workspace or of other runs' private dirs, no writes outside the private dir, no
+process start, no ctypes, no unmarshalling of hand-made bytecode. NOT blocked: os.stat-style
+probing of any path (no audit event). The audit hook is defence-in-depth, NOT a boundary: code in
+the same process can bypass it (CPython bugs, memory corruption, native code); real isolation
+(OS level) is a named resource gap. The tier-3 approval gate is the real control.
 """
 from __future__ import annotations
 
@@ -86,8 +89,10 @@ TOOLS = [
     {"action": "code_write", "tier": 1, "scopes": ["code.check"], "run": write,
      "description": "Syntax-check source without running it."},
     {"action": "code_run", "tier": 3, "scopes": ["proc.spawn"], "run": run,
-     "description": "Run Python source in a private run dir with resource limits, no network, no "
-                    "reads outside the workspace (containment: best-effort, NOT a security sandbox)."},
+     "description": "Run Python source in a private run dir with resource limits; network and "
+                    "reads outside the workspace refused at the Python level only (bypassable: "
+                    "native extensions do I/O without audit events, so only allowlisted stdlib "
+                    "extensions load; containment: best-effort, NOT a security sandbox)."},
     {"action": "code_fix_loop", "tier": 3, "scopes": ["proc.spawn"], "run": loop,
      "description": "Run, read the error, fix, retry (bounded); same containment as code_run "
                     "(best-effort, NOT a security sandbox)."},

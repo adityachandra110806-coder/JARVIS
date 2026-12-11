@@ -21,10 +21,20 @@ Used by code_run / code_fix_loop / app_test / app_test_bound / app_run and the a
    If the limits cannot be applied the run is REFUSED (ToolError) -- unless trusted wiring code
    passed containment=False (never read from a step).
 2. Python-level policy in the child (`_containment_boot.py`, see its docstring): a deny-by-default
-   audit hook; network refused (app_run: loopback listen only), reads outside the workspace
-   refused, writes outside the private per-run directory refused, process start, ctypes, native
-   extension modules from writable locations and mmap refused. Audit hooks are BYPASSABLE by code
-   in the same process (hand-crafted bytecode, CPython bugs, native code): defence-in-depth only.
+   audit hook; network refused AT THE PYTHON LEVEL (no socket objects at all; app_run: loopback
+   bind/listen only; _overlapped never loaded), reads outside the workspace and of other runs'
+   private dirs refused, writes outside the private per-run directory refused, process start,
+   ctypes, every native extension module not on an explicit allowlist of stdlib extensions
+   (no venv/site-packages extensions such as Pillow, numpy, cv2; no _tkinter, winsound, _msi,
+   _ssl, _sqlite3), unmarshalling of anything but the installation's own .pyc files, and mmap
+   refused. NOT blocked: native extensions perform I/O without audit events (file, screen and
+   network calls made inside C code are invisible to the hook; that is why only allowlisted
+   stdlib extensions may load, and those are still C code whose unaudited calls are not
+   checked), os.stat/
+   os.path.exists probing of any path (no audit event), UNC paths probed that way (Windows
+   contacts the host over SMB).
+   Audit hooks are BYPASSABLE by code in the same process (CPython bugs, memory corruption,
+   native code): defence-in-depth only.
 
 Every result carries "containment": LABEL. Real isolation (OS level: restricted token/AppContainer,
 WSL2/Docker or a VM) is a named resource gap, compared in OS-SANDBOX-DESIGN-1210.md.
@@ -62,13 +72,19 @@ class Limits:
 
 # ------------------------------------------------------------------ child argv (layer 2)
 def python_argv(target: List[str], read_roots: List[str], write_roots: List[str],
-                net: str = "none", syspath0: Optional[str] = None) -> List[str]:
-    """argv running `target` (["-m", "pytest", ...] or [script, args...]) under the bootstrap."""
+                net: str = "none", syspath0: Optional[str] = None,
+                read_exclude: Optional[List[str]] = None) -> List[str]:
+    """argv running `target` (["-m", "pytest", ...] or [script, args...]) under the bootstrap.
+
+    `read_exclude`: folders refused for reads and writes except inside a write root that lies in
+    them (the workspace's .jarvis_runs: a run cannot read other runs' private dirs)."""
     if net not in ("none", "loopback-listen"):
         raise ValueError("net must be 'none' or 'loopback-listen'")
     cfg: Dict[str, Any] = {"read": list(read_roots), "write": list(write_roots), "net": net}
     if syspath0:
         cfg["syspath0"] = syspath0
+    if read_exclude:
+        cfg["read_exclude"] = list(read_exclude)
     return [sys.executable, "-I", BOOT, json.dumps(cfg, separators=(",", ":"))] + list(target)
 
 
