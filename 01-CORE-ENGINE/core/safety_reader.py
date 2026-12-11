@@ -53,7 +53,12 @@ from core.state_client import (
     normalize_trip_text,
     r1_required,
 )
-from core.state_protocol import StateWriterError, StateWriterRefused, StateWriterUnauthenticated
+from core.state_protocol import (
+    StateWriterError,
+    StateWriterRefused,
+    StateWriterUnauthenticated,
+    StateWriterUnavailable,
+)
 
 #: 3.6 codes for "state writer unavailable: <CODE>"
 UNAVAILABLE_CODES = frozenset({"CONNECT", "TIMEOUT", "EOF", "PEER", "NONCE", "STALE", "DIGEST",
@@ -99,6 +104,12 @@ def _parse_status(result, nonce, current):
             raise _Unavailable(MALFORMED)
         if value["ok"]:
             if list(value) != ["ok", *fields] or type(value["epoch"]) is not int:
+                raise _Unavailable(MALFORMED)
+            # REVIEW-C1 F-6: closed value sets, not only "== TRIPPED"
+            flag = value["switch"] if key == "db" else value["state"]
+            if flag not in (safety.ARMED, TRIPPED):
+                raise _Unavailable(MALFORMED)
+            if key == "db" and type(value["phase"]) is not str:
                 raise _Unavailable(MALFORMED)
         elif list(value) != ["ok", "error"] or type(value["error"]) is not str:
             raise _Unavailable(MALFORMED)
@@ -282,8 +293,9 @@ class SafetyReader:
         try:
             reply = self.client.call("TRIP", {"reason": out_reason, "by": out_by})
             result = self._trip_from_wire(reply)
-        except StateWriterRefused as exc:
-            # refused with no effect: the writer reported a failure
+        except (StateWriterRefused, StateWriterUnavailable) as exc:
+            # refused with no effect, or never delivered (CONNECT/SOCKET_PATH):
+            # FAILED, not uncertain (REVIEW-C1 F-8)
             failed = SinkResult("FAILED", "writer", None, exc.code)
             raise TripPersistenceError(TripResult("NO_DURABLE_HALT_CONFIRMED", uuid4().hex,
                                                   current.installation_id, failed, failed)) from None

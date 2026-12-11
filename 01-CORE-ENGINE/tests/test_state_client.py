@@ -329,8 +329,15 @@ class FakeSock:
         self.reply_fn, self.ancdata, self.flags = reply_fn, ancdata, flags
         self.options, self.sent = {}, []
 
+    buffer_size = None   # None: echo what was set; an int: report that size
+
     def setsockopt(self, level, opt, value):
         self.options[(level, opt)] = value
+
+    def getsockopt(self, level, opt, *size):
+        if self.buffer_size is not None:
+            return self.buffer_size
+        return self.options.get((level, opt), 0)
 
     def settimeout(self, value):
         pass
@@ -352,12 +359,18 @@ class FakeSock:
 
 class FakeOps:
     def __init__(self, sock, parent=_st(stat.S_IFDIR | 0o755), run=DIR_OK, entries=None,
-                 run_after=None):
+                 run_after=None, paths=None):
         self.sock, self.parent, self.run = sock, parent, run
         self.entries = list(entries or [SOCK_OK, SOCK_OK])
         self.run_after = run_after
+        self.paths = list(paths or [])   # lstat(run_dir) results; default: the pinned dir
         self.fstats = 0
         self.closed = []
+
+    def lstat(self, path):
+        if self.paths:
+            return self.paths.pop(0) if len(self.paths) > 1 else self.paths[0]
+        return self.run
 
     def open_dir(self, path):
         if isinstance(self.run, Exception) and path.endswith("jarvis-state"):
@@ -430,6 +443,8 @@ def test_c_t9_reply_credentials_refused(ancdata, flags):
     {"entries": [_st(stat.S_IFSOCK | 0o660, uid=DAEMON_UID, gid=78)]},  # wrong group
     {"entries": [SOCK_OK, _st(stat.S_IFSOCK | 0o660, uid=DAEMON_UID, gid=77, ino=21)]},  # replaced
     {"run_after": _st(stat.S_IFDIR | 0o755, ino=11)},             # dir replaced across connect
+    {"paths": [DIR_OK, _st(stat.S_IFDIR | 0o755, ino=12)]},     # path renamed (REVIEW-C1 F-5)
+    {"paths": [_st(stat.S_IFLNK | 0o777, ino=10)]},             # path is now a symlink
 ])
 def test_c_t9_socket_path_refusals(ops_kwargs):
     sock = FakeSock(echo_ping)
@@ -485,10 +500,70 @@ def test_c_t31_open_audit_refuses_without_state(monkeypatch, tmp_path):
 
 
 def test_trip_text_normalization_council_q1():
-    reason, by = sc.normalize_trip_text("r\x00" + "x" * 600, "b\x00" + "\ud800" + "y" * 200)
-    assert len(reason) == 500 and reason.endswith(SUFFIX) and reason.startswith("r\x00")
-    assert len(by) == 100 and by.endswith(SUFFIX) and by.startswith("b��")
-    pair = "🚀"   # a valid surrogate pair as two code points
-    assert sc.normalize_trip_text(pair, "ok") == ("🚀", "ok")
+    lone, fffd = chr(0xD800), chr(0xFFFD)
+    reason, by = sc.normalize_trip_text("r" + chr(0) + "x" * 600, "b" + chr(0) + lone + "y" * 200)
+    assert len(reason) == 500 and reason.endswith(SUFFIX) and reason.startswith("r" + chr(0))
+    assert len(by) == 100 and by.endswith(SUFFIX) and by.startswith("b" + fffd + fffd)
+    pair = chr(0xD83D) + chr(0xDE80)   # a valid surrogate pair as two code points (F-7)
+    assert len(pair) == 2
+    assert sc.normalize_trip_text(pair, "ok") == (chr(0x1F680), "ok")
+    assert sc.normalize_trip_text(chr(0xDE80) + chr(0xD83D), "ok")[0] == fffd + fffd
+
+
+def test_review_c1_f1_empty_reply_is_eof_and_write_peer_uncertain():
+    empty = FakeOps(FakeSock(lambda raw: b"", ancdata=[]))
+    with pytest.raises(StateWriterUnavailable) as err:
+        client_with(empty).ping()
+    assert err.value.code == "EOF"
+    lost = FakeOps(FakeSock(lambda raw: b"", ancdata=[]))
+    with pytest.raises(StateWriterUncertain) as err:
+        client_with(lost).call("LEDGER_FAIL", {"key": "k", "lease_token": None})
+    assert err.value.code == "EOF"
+    impostor = [(socket.SOL_SOCKET, sp.SCM_CREDENTIALS, sp.pack_ucred(5, 4242, STORE_GID))]
+    write = FakeOps(FakeSock(lambda raw: echo_ping(raw), ancdata=impostor))
+    with pytest.raises(StateWriterUncertain) as err:
+        client_with(write).call("LEDGER_FAIL", {"key": "k", "lease_token": None})
+    assert err.value.code == "PEER"
+    read = FakeOps(FakeSock(echo_ping, ancdata=impostor))
+    with pytest.raises(StateWriterUnauthenticated):
+        client_with(read).ping()
+
+
+def test_review_c1_f2_client_sets_and_verifies_buffers():
+    sock = FakeSock(echo_ping)
+    client_with(FakeOps(sock)).ping()
+    assert sock.options[(socket.SOL_SOCKET, socket.SO_SNDBUF)] >= 2 * sp.REQUEST_CAP
+    assert sock.options[(socket.SOL_SOCKET, socket.SO_RCVBUF)] >= 2 * sp.REQUEST_CAP
+    small = FakeSock(echo_ping)
+    small.buffer_size = 4096
+    with pytest.raises(StateWriterUnavailable) as err:
+        client_with(FakeOps(small)).ping()
+    assert err.value.code == "CONNECT" and small.sent == []
+
+
+def test_review_c1_f3_non_finite_numbers_refused(w):
+    audit = sc.RemoteAuditLog(w.client)
+    ledger = sc.RemoteIdempotencyLedger(w.client)
+    for bad in (float("nan"), float("inf"), {"x": -float("inf")}):
+        with pytest.raises(StateWriterRefused) as err:
+            audit.record_outcome("C30", result=bad)
+        assert err.value.code == "UNNORMALIZABLE"
+        with pytest.raises(StateWriterRefused):
+            ledger.complete("k", bad, None)
+    assert rows(w, "C30") == []
+
+
+def test_review_c1_f4_rows_truncated_surfaced():
+    row = {"seq": 1, "phase": "intent", "actor": "a", "tool": "t", "decision": None,
+           "reason": "", "risk_tier": None, "payload_json": "{}"}
+    replies = [{"rows": {"C": [row]}, "rows_truncated": True},
+               {"rows": {"C": [row]}, "rows_truncated": "no"}]
+    client = sc.StateClient(DAEMON_UID, STORE_GID,
+                            transport=ScriptedTransport(lambda verb, args: replies.pop(0)))
+    audit = sc.RemoteAuditLog(client)
+    got = audit.read_by_correlation("C")
+    assert got == [row] and got.rows_truncated is True
+    with pytest.raises(StateWriterUnavailable):
+        audit.read_by_correlation("C")
     exact = "z" * 500
     assert sc.normalize_trip_text(exact, "w" * 100) == (exact, "w" * 100)

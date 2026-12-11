@@ -201,6 +201,9 @@ class _OsOps:
     def lstat_at(self, name, fd):
         return os.stat(name, dir_fd=fd, follow_symlinks=False)
 
+    def lstat(self, path):
+        return os.lstat(path)
+
     def close(self, fd):
         os.close(fd)
 
@@ -253,10 +256,21 @@ class SocketTransport:
             except OSError as exc:
                 raise TransportError(SOCKET_PATH, f"socket entry: {exc}") from None
             check_socket_entry(entry, self.daemon_uid, self._gid())
+            self._check_path_identity(_identity(dir_info))
         except BaseException:
             ops.close(fd)
             raise
         return fd, _identity(dir_info), _identity(entry)
+
+    def _check_path_identity(self, dir_id):
+        """REVIEW-C1 F-5: the absolute run-directory path (no follow) must still
+        name the pinned directory, so a rename between pin and connect is seen."""
+        try:
+            info = self.ops.lstat(self.run_dir)
+        except OSError as exc:
+            raise TransportError(SOCKET_PATH, f"run directory path: {exc}") from None
+        if not stat.S_ISDIR(info.st_mode) or _identity(info) != dir_id:
+            raise TransportError(SOCKET_PATH, "run directory path no longer names the pinned directory")
 
     def exchange(self, socket_name: str, raw: bytes, timeout: float) -> bytes:
         name = sp.SOCKET_FILES[socket_name]
@@ -266,6 +280,7 @@ class SocketTransport:
         try:
             try:
                 sock = self.ops.socket()
+                sp.ensure_buffers(sock)          # 3.1: both sides >= 2 x cap, verified
                 sock.setsockopt(socket.SOL_SOCKET, sp.SO_PASSCRED, 1)
                 sock.settimeout(max(0.001, deadline - self.clock()))
                 sock.connect(os.path.join(self.run_dir, name))
@@ -276,6 +291,7 @@ class SocketTransport:
             # root-only replacement window: identical identities before/after
             if _identity(self.ops.fstat(fd)) != dir_id:
                 raise TransportError(SOCKET_PATH, "run directory replaced during connect")
+            self._check_path_identity(dir_id)   # the absolute path connect() resolved
             try:
                 after = self.ops.lstat_at(name, fd)
             except OSError as exc:
@@ -293,6 +309,9 @@ class SocketTransport:
                 raise TransportError(TIMEOUT, "reply") from None
             except OSError as exc:
                 raise TransportError(EOF, str(exc)) from None
+            if not data and not ancdata and not (flags & (sp.MSG_TRUNC | sp.MSG_CTRUNC)):
+                # the writer closed without a reply (e.g. died after committing)
+                raise TransportError(EOF, "writer closed without a reply")
             authenticate_reply(ancdata, flags, self.daemon_uid, self.store_gid)
             if (flags & sp.MSG_TRUNC) or len(data) > sp.REPLY_CAP:
                 raise TransportError(MALFORMED, "reply truncated or over the cap")
@@ -314,7 +333,9 @@ def normalize(value):
     before any local key computation and before sending. A failure is a
     pre-dispatch refusal ``UNNORMALIZABLE`` (r2.1)."""
     try:
-        return json.loads(json.dumps(value, sort_keys=True, default=str))
+        # allow_nan=False (REVIEW-C1 F-3): NaN/Infinity are not JSON and the
+        # wire refuses them, so they are refused here, typed.
+        return json.loads(json.dumps(value, sort_keys=True, default=str, allow_nan=False))
     except (TypeError, ValueError, RecursionError) as exc:
         raise StateWriterRefused("UNNORMALIZABLE", type(exc).__name__) from None
 
@@ -415,6 +436,10 @@ class StateClient:
                                             _deadline_for(verb) if timeout is None else timeout)
         except TransportError as exc:
             if exc.code == PEER:
+                # 3.9: an unauthenticated reply to a write is uncertain (the
+                # request was delivered somewhere); to a read, unauthenticated.
+                if write:
+                    raise StateWriterUncertain(PEER, verb) from None
                 raise StateWriterUnauthenticated(PEER, verb) from None
             if exc.code in (SOCKET_PATH, CONNECT):
                 # Refused before the request left this process: nothing was
@@ -514,6 +539,15 @@ def _row_hash(result, verb):
 
 
 # ------------------------------------------------------------------- audit
+class AuditRows(list):
+    """Rows of an AUDIT_READ_* reply; ``rows_truncated`` is True when the
+    writer dropped rows to fit the reply cap (the list is then partial)."""
+
+    def __init__(self, rows, rows_truncated: bool):
+        super().__init__(rows)
+        self.rows_truncated = rows_truncated
+
+
 class RemoteAuditLog:
     """AuditLog over the state writer. Same ``record_*`` signatures and
     defaults as core.audit_log.AuditLog; ``actor`` is always sent explicitly
@@ -602,7 +636,7 @@ class RemoteAuditLog:
         if (type(result) is not dict or list(result) != ["rows", "rows_truncated"]
                 or type(result["rows"]) is not list or type(result["rows_truncated"]) is not bool):
             raise StateWriterUnavailable(MALFORMED, "AUDIT_READ_RECENT")
-        return result["rows"]
+        return AuditRows(result["rows"], result["rows_truncated"])
 
     def read_by_correlation(self, correlation_id: str) -> List[Dict[str, Any]]:
         """One id per call (F-4). Rows may carry read-side truncation objects
@@ -610,9 +644,10 @@ class RemoteAuditLog:
         result = self.client.call("AUDIT_READ_BY_CORRELATION", {"ids": [correlation_id]})
         if (type(result) is not dict or list(result) != ["rows", "rows_truncated"]
                 or type(result["rows"]) is not dict
-                or type(result["rows"].get(correlation_id)) is not list):
+                or type(result["rows"].get(correlation_id)) is not list
+                or type(result["rows_truncated"]) is not bool):
             raise StateWriterUnavailable(MALFORMED, "AUDIT_READ_BY_CORRELATION")
-        return result["rows"][correlation_id]
+        return AuditRows(result["rows"][correlation_id], result["rows_truncated"])
 
     def close(self) -> None:
         pass
