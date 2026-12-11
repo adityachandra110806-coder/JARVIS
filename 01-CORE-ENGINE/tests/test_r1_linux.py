@@ -3,7 +3,7 @@ or Linux root (LR). Every test skips elsewhere with its reason. None of them
 reads or writes /etc/jarvis or /run/jarvis-state: the store, run directory and
 manifest are scratch trees (root-owned where the check needs it), reached
 through the existing seams (``SocketTransport(run_dir=...)``, the
-tests/conftest.py ``MANIFEST_PROBE`` seam, the emulated anchor of
+conftest.py (engine root) ``MANIFEST_PROBE`` seam, the emulated anchor of
 tests/_cp0708_service_worker.py).
 
 L  (any Linux user):

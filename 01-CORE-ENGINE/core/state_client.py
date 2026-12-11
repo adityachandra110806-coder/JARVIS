@@ -19,7 +19,7 @@ Contents:
 - ``RemoteAuditLog``, ``RemoteAutonomyDial``, ``RemoteIdempotencyLedger``,
   ``StateClient``, ``open_audit()``;
 - ``r1_required()`` (S-6, F-5 order) with the test-only ``MANIFEST_PROBE``
-  seam (tests/conftest.py).
+  seam (01-CORE-ENGINE/conftest.py).
 
 No write is ever retried automatically. Every failure fails closed: reads
 raise ``StateWriterUnavailable`` (callers: halted / OBSERVE / chain not
@@ -61,7 +61,7 @@ from core.state_protocol import (
 
 # --------------------------------------------------------------- mode selection
 #: The manifest location probed by r1_required(). Production code has no
-#: override; tests/conftest.py patches it (F-5 test-only seam).
+#: override; the 01-CORE-ENGINE/conftest.py test seam patches it (F-5).
 MANIFEST_PROBE = "/etc/jarvis/safety-manifest.json"
 
 R1_STATE_MISSING = "R1_STATE_MISSING"
@@ -474,6 +474,14 @@ class StateClient:
         if (type(result) is not dict or list(result) != keys or type(result["swept"]) is not bool
                 or type(result["results"]) is not dict
                 or type(result["persistent_failures"]) is not list):
+            raise StateWriterUncertain(MALFORMED, "SWEEP_PASS")
+        # REVIEW-C2 L-6: heartbeat_at is a float or None, refused a str or None,
+        # and they agree with swept (3.8: a credited pass carries its heartbeat
+        # and no refusal; an uncredited pass carries no heartbeat).
+        heartbeat, refused = result["heartbeat_at"], result["refused"]
+        if (type(heartbeat) not in (float, type(None)) or type(refused) not in (str, type(None))
+                or (result["swept"] is True and (refused is not None or type(heartbeat) is not float))
+                or (result["swept"] is False and heartbeat is not None)):
             raise StateWriterUncertain(MALFORMED, "SWEEP_PASS")
         return result
 

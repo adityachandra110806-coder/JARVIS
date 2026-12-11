@@ -703,7 +703,22 @@ class MissionRunner:
                 factory = rt.ledger_factory
             except AttributeError:
                 factory = None
-            ledger = factory() if callable(factory) else IdempotencyLedger(ledger_path(rt))
+            if callable(factory):
+                ledger = factory()
+            else:
+                # REVIEW-C2 L-2: an R1 runtime (state directory set) never
+                # opens a local ledger; same refusal as
+                # jarvis_platform.__main__.runner_ledger.
+                try:
+                    state = rt.state
+                except AttributeError:
+                    state = None
+                if isinstance(state, str) and state:
+                    from core.state_protocol import StateWriterRefused
+                    raise StateWriterRefused(
+                        "R1_LEDGER_FACTORY_MISSING",
+                        "R1 runtime without a ledger_factory: refusing to open a local ledger")
+                ledger = IdempotencyLedger(ledger_path(rt))
         self.ledger = ledger
         self.approver = approver
         self.health_check = health_check

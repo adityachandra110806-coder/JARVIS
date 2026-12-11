@@ -9,7 +9,7 @@ platform part (R1 required without JARVIS_STATE, or an undetermined mode: refusa
 `<data>/jarvis_audit.db`), W9/W10 (sim and capability harnesses legacy-only; R1 ledger factory).
 
 Hermetic (Windows and Linux): a real in-process StateWriter over an emulated protocol-2
-enrollment (tests/_r1_support.py); the manifest probe seam of tests/conftest.py is redirected
+enrollment (tests/_r1_support.py); the manifest probe seam of conftest.py (engine root) is redirected
 explicitly where a test simulates a protocol-2 host.
 """
 import hashlib
@@ -333,6 +333,41 @@ def test_morning_report_chain_unavailable_when_the_writer_is_down():
     assert M._chain(audit) == {"status": "UNAVAILABLE",
                                "reason": "state writer unavailable: TIMEOUT"}
     assert M._audit_rows(audit, ["c"], []) == {}
+
+
+def test_morning_report_in_r1_failed_read_is_not_recorded_never_no_row():
+    """REVIEW-C2 L-4: an AUDIT_READ_BY_CORRELATION that raises (writer outage) is shown as NOT
+    RECORDED plus an Unresolved line, never as the verified "the audit log has no row for it",
+    and is excluded from cross_checks."""
+    from jarvis_platform.report import morning as M
+
+    def handler(verb, args):
+        if verb == "AUDIT_VERIFY":
+            return {"intact": True, "rows": 2}
+        cid = args["ids"][0]
+        if cid == "cor_down":
+            raise TransportError("TIMEOUT", "test")
+        return {"rows": {cid: []}, "rows_truncated": False}
+    audit = RemoteAuditLog(StateClient(DAEMON_UID, STORE_GID,
+                                       transport=ScriptedTransport(handler)), "a.db")
+    cut, unreadable = [], []
+    rows = M._audit_rows(audit, ["cor_down", "cor_none"], cut, unreadable)
+    assert cut == [] and unreadable == ["cor_down"]
+    assert "cor_down" not in rows and rows["cor_none"] == []
+    rec = _rec(["cor_down", "cor_none"], rows, M._chain(audit))
+    rec["audit_rows_unreadable"] = unreadable
+    checks = M.cross_checks(rec)
+    assert not any("cor_down" in c for c in checks)            # excluded
+    assert any("cor_none" in c for c in checks)                # a real empty read still is checked
+    text = M.render_records(rec)
+    lines = text.splitlines()
+    down = [ln for ln in lines if "cor_down" in ln]
+    assert not any("has no row for it" in ln for ln in down)
+    assert any(ln.startswith(f"- {M.NOT_RECORDED}") and "could not be read from the state writer"
+               in ln for ln in down)
+    assert any("could not be read from the state writer; they were not cross-checked" in ln
+               for ln in down)
+    assert any("cor_none" in ln and "has no row for it" in ln for ln in lines)
 
 
 def test_morning_open_audit_in_r1_is_remote_and_creates_no_file(r1):

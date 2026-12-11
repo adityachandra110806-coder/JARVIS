@@ -597,7 +597,17 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
 
     recovery_config = payload.get("recovery")
     factory = getattr(rt, "ledger_factory", None)
-    ledger = factory() if callable(factory) else IdempotencyLedger(ledger_path(rt))
+    if callable(factory):
+        ledger = factory()
+    else:
+        # REVIEW-C2 L-2: an R1 runtime (state directory set) never opens a
+        # local ledger; same refusal as jarvis_platform.__main__.runner_ledger.
+        if r1_mode(rt):
+            from core.state_protocol import StateWriterRefused
+            raise StateWriterRefused(
+                "R1_LEDGER_FACTORY_MISSING",
+                "R1 runtime without a ledger_factory: refusing to open a local ledger")
+        ledger = IdempotencyLedger(ledger_path(rt))
     runner = None
     try:
         # Disabled mode reaches here only for a service-bearing step, which
