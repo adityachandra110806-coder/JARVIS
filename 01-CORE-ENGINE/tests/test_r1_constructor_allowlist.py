@@ -180,20 +180,17 @@ ALLOWLIST = (
     Entry("capabilities/memory_documents_integration_harness.py",
           "run_development_integration_harness", AUDIT_CONN,
           "capability integration harness; refuses in R1", "no"),
+    # W10 after the WP-C platform wiring: build_daemon uses runner_ledger(rt), which returns
+    # rt.ledger_factory() and opens a local ledger only for a runtime without one and without
+    # any R1 marker (it refuses an R1 runtime).
+    Entry("jarvis_platform/__main__.py", "runner_ledger", "IdempotencyLedger",
+          "W10: legacy-only fallback when the Runtime has no ledger_factory; refuses R1", "no"),
 )
 
-# Present at the WP-C client tip 0986fd1; the contract's WP-C wiring removes
-# each (W16 intake/computer -> switch_for_environment; W10 __main__ ->
-# rt.ledger_factory()). Tolerated by the main gate until then; the strict
-# xfail below flips when they are gone.
-PENDING_WIRING_REMOVALS = (
-    Entry("jarvis_platform/daemon/intake.py", "halt_state", "KillSwitch",
-          "W16: becomes core.safety_reader.switch_for_environment()", "no"),
-    Entry("jarvis_platform/tools/computer.py", "_kill_switch", "KillSwitch",
-          "W16: becomes switch_for_environment() with only explicit env overrides", "no"),
-    Entry("jarvis_platform/__main__.py", "build_daemon", "IdempotencyLedger",
-          "W10: becomes rt.ledger_factory()", "no"),
-)
+# Empty since the WP-C core + platform wiring were stacked on b6r1/c-client:
+# intake.halt_state and computer._kill_switch use switch_for_environment()
+# (W16) and build_daemon uses runner_ledger() -> rt.ledger_factory() (W10).
+PENDING_WIRING_REMOVALS = ()
 
 
 # --------------------------------------------------------------------- scanner
@@ -329,11 +326,21 @@ def test_c_t24_stable_allowlist_entries_still_match():
     assert not stale, f"stale C-T24 allowlist entries (remove them): {stale}"
 
 
-@pytest.mark.xfail(strict=True, reason=PENDING)
+FORMER_PENDING_WIRING = (
+    Entry("jarvis_platform/daemon/intake.py", "halt_state", "KillSwitch",
+          "W16: replaced by core.safety_reader.switch_for_environment()", "no"),
+    Entry("jarvis_platform/tools/computer.py", "_kill_switch", "KillSwitch",
+          "W16: replaced by switch_for_environment() with only explicit env overrides", "no"),
+    Entry("jarvis_platform/__main__.py", "build_daemon", "IdempotencyLedger",
+          "W10: replaced by runner_ledger() -> rt.ledger_factory()", "no"),
+)
+
+
 def test_c_t24_pending_wiring_constructors_are_gone():
     hits = census()["store"]
-    remaining = [h for h in hits if any(e.covers(h) for e in PENDING_WIRING_REMOVALS)]
-    assert not remaining, "WP-C wiring not done yet:\n" + _fmt(remaining)
+    assert PENDING_WIRING_REMOVALS == ()
+    remaining = [h for h in hits if any(e.covers(h) for e in FORMER_PENDING_WIRING)]
+    assert not remaining, "WP-C wiring regressed:\n" + _fmt(remaining)
 
 
 def test_c_t24_remote_objects_constructed_only_in_allowed_modules():
