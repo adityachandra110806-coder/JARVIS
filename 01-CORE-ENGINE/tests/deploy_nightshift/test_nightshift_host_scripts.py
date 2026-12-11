@@ -158,8 +158,13 @@ def test_nightshift_units_and_dropin():
 def test_requirements_are_exact_pins_and_conf_example_parses():
     pins = [ln.strip() for ln in _lf_text(WSL / "requirements-jarvis-kernel.txt").splitlines()
             if ln.strip() and not ln.lstrip().startswith("#")]
-    assert pins and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9.]+", p) for p in pins)
-    assert "pytest==9.2.0" in pins                                           # the runbook Stage 4 pin
+    # Same grammar as provision-jarvis-kernel.sh check_pinned: name==version, optional sha256 hashes.
+    assert pins and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9.]+( --hash=sha256:[0-9a-f]{64})*", p)
+                        for p in pins)
+    names = [p.split(" ", 1)[0] for p in pins]
+    assert "pytest==9.2.0" in names                                          # the runbook Stage 4 pin
+    hashed = [" --hash=sha256:" in p for p in pins]
+    assert all(hashed) or not any(hashed), "pip --require-hashes needs a hash on every line, or none"
     conf = dict(ln.split("=", 1) for ln in _lf_text(NS / "nightshift.conf.example").splitlines()
                 if ln and not ln.startswith("#"))
     assert conf["NIGHTSHIFT_REPO"].startswith("/srv/jarvis/data/") and conf["NIGHTSHIFT_GOAL"]

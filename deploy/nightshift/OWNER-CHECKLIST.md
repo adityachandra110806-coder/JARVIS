@@ -75,9 +75,8 @@ wsl.exe -d jarvis-kernel -u root -- bash /root/jarvis-stage/src/deploy/wsl/provi
 
 Network: `apt-get` and `pip` (pinned files only). Result: account `jarvis`, `/etc/jarvis` and
 `/srv/jarvis` laid out per the runbook, root-owned app and venv, the unit of record installed
-(not enabled, not started), and **the host HALTED**. Before the first real task, add the
-`anthropic` pin to `deploy/wsl/requirements-jarvis-kernel.txt` (it is PIN-PENDING) in a reviewed
-change and run the script again.
+(not enabled, not started), and **the host HALTED**. The venv file is hash-locked (2026-12-11:
+`anthropic==2.19.0`, `pytest==9.2.0` and dependencies) and pip runs with `--require-hashes`.
 
 ### 4. Container engine: `install-docker-in-wsl.sh` [UNVERIFIED-ON-HOST]
 
@@ -96,8 +95,8 @@ the task worktree (rootless Docker has no keep-id; see `deploy/sandbox/README.md
 
 ### 5. Sandbox image: `build-sandbox-image.sh` [UNVERIFIED-ON-HOST]
 
-First pin the base image in `deploy/sandbox/Dockerfile` as its PIN-PENDING block says (a
-reviewed change; the script refuses an unpinned base). Then:
+The base image is digest-pinned and pytest is hash-locked (2026-12-11, review pending); the
+script still refuses an unpinned base. Then:
 
 ```bash
 bash /root/jarvis-stage/src/deploy/nightshift/build-sandbox-image.sh --dry-run
