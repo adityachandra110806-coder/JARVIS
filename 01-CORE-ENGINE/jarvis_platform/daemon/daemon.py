@@ -41,8 +41,14 @@ class JarvisDaemon:
                  max_missions_per_tick: int = 1, preflight: Optional[Callable[[], Dict[str, Any]]] = None,
                  snapshot_path: Optional[str] = None, source: str = "daemon",
                  world: Any = None, presence: Any = None, halt_watcher: Any = None,
-                 engine_report: Optional[Callable[[], Dict[str, Any]]] = None) -> None:
+                 engine_report: Optional[Callable[[], Dict[str, Any]]] = None,
+                 proc_ledger: Optional[str] = None, reap_containers: bool = False) -> None:
         self.rt, self.engine, self.queue, self.bus = rt, engine, queue, bus
+        # Council COUNCIL-m1-safety-r1 S1: the process ledger and the container reaper belong to
+        # the queue-owning daemon. Both are applied in start() only; constructing or authorizing a
+        # daemon object (the standalone `api`) touches neither.
+        self.proc_ledger = proc_ledger
+        self.reap_containers = reap_containers is True
         # Phase 4 wiring: `engine_report` replaces sandbox.engine_enforcement_report (the read-only
         # container-engine check) for in-process tests only; see _sandbox_engine().
         self._engine_probe = engine_report
@@ -357,6 +363,7 @@ class JarvisDaemon:
 
     def start(self) -> None:
         """Preflight (read-only), halt check, crash recovery, identity recall."""
+        self._take_controller_role()   # Council S1: ledger + this daemon's own containers only
         self._reap_leftovers()   # WP-05: before the halt check, so a refused start reaps too
         self._sandbox_engine()   # Phase 4: in the state / snapshot also when the start is refused
         self._check_start()
@@ -385,6 +392,29 @@ class JarvisDaemon:
         self._refresh_queue_view()
         self._publish("daemon.started", {"interrupted": n, "greeting": self.state.greeting})
         self._snapshot_out()
+
+    def _take_controller_role(self) -> None:
+        """Queue-owning daemon start only (Council COUNCIL-m1-safety-r1 S1): write tracked
+        process groups to this daemon's ledger, label the containers this process starts
+        jarvis.controller=daemon, and remove leftover containers carrying THAT label (a previous
+        daemon's), never a standalone API's or another controller's. Never raises."""
+        if self.proc_ledger:
+            try:
+                from . import procs
+                procs.configure_ledger(self.proc_ledger)
+            except Exception as exc:
+                self._audit("reap_failed", "deny", f"process ledger not configured: {type(exc).__name__}")
+        if not self.reap_containers:
+            return
+        try:
+            from jarvis_platform import sandbox
+            sandbox.set_controller(sandbox.DAEMON_CONTROLLER)
+            n = sandbox.startup_reap(controller=sandbox.DAEMON_CONTROLLER)
+        except Exception as exc:
+            self._audit("reap_failed", "deny", f"container reaper failed: {type(exc).__name__}")
+            return
+        if n:
+            self._audit("reaped", "info", f"{n} leftover sandbox container(s) of a previous daemon removed")
 
     def _reap_leftovers(self) -> None:
         """WP-05 controller-death recovery: a daemon that was killed hard could not stop what it
@@ -551,6 +581,10 @@ class JarvisDaemon:
             ok, reason = False, "halted by kill switch"
         except Exception as exc:
             ok, reason = False, f"{type(exc).__name__}: {exc}"
+        # REVIEW-features S5: the stored queue reason is redacted before it is written (exception
+        # text and WP-06 _stop reasons can carry secrets); the API task view redacts again
+        from .intake import redact_text
+        reason = redact_text(reason)
         try:   # WP-05: the mission is over; later processes are not attributed to it
             from . import procs
             procs.set_current_task(None)

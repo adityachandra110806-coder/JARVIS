@@ -318,7 +318,9 @@ class MissionEngine:
         ws = None
         try:
             key = self._keys[mid] = _wiring.task_key(mid, context)
-            with task_scope(context, mid) as ws:
+            # Council S3: the scope close reads this fail-closed HALT check before capture, before
+            # release and at every git launch; after a HALT the worktree is kept for the operator
+            with task_scope(context, mid, halted=self._halted) as ws:
                 with _wiring.task_runtime(ws, key):
                     return self._run(mid, context)
         except (IsolationError, _wiring.TaskWiringError) as exc:

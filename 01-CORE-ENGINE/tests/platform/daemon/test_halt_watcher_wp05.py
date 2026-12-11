@@ -455,7 +455,8 @@ def test_build_daemon_wires_a_watcher_on_the_daemons_queue(tmp_path, monkeypatch
     w = d.halt_watcher
     assert isinstance(w, HaltWatcher) and w.interval_s <= 1.0
     assert w.queue is d.queue and w.rt is d.rt and not w.running
-    assert procs._ledger_path == str(data / "tracked_procs.jsonl")   # leftover ledger wired
+    # leftover ledger handed to the daemon; configured only by JarvisDaemon.start() (Council S1)
+    assert d.proc_ledger == str(data / "tracked_procs.jsonl") and d.reap_containers is True
 
 
 def test_engine_marks_each_step_with_the_mission_as_current_task():

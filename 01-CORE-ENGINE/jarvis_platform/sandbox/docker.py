@@ -59,6 +59,7 @@ ENGINES = ("docker", "podman")
 CONTAINER_WORKDIR = "/work"
 SANDBOX_MARK_LABEL = "jarvis.sandbox=1"
 TASK_LABEL_KEY = "jarvis.task"
+CONTROLLER_LABEL_KEY = "jarvis.controller"   # which controller process started it (Council S1)
 NO_TASK = "_none"                       # label value for runs without a task id (not a valid id)
 TMPFS_SPEC = "/tmp:rw,noexec,nosuid,nodev,size=64m"
 DEFAULT_UID_GID = "10001:10001"
@@ -288,9 +289,11 @@ class DockerRunner:
         task = self._task(task_id)
         real = self._workdir(workdir)
         name = name or self._new_name(task)
+        from . import controller_id
         return [self.engine_path, "run", "--rm", "--pull", "never",
                 "--name", name,
                 "--label", SANDBOX_MARK_LABEL, "--label", f"{TASK_LABEL_KEY}={task}",
+                "--label", f"{CONTROLLER_LABEL_KEY}={controller_id()}",
                 "--network", "bridge" if network else "none",
                 "--read-only", "--tmpfs", TMPFS_SPEC,
                 "--mount", f"type=bind,source={real},target={CONTAINER_WORKDIR}",
@@ -481,11 +484,19 @@ class DockerRunner:
         done = set(out.split())
         return sum(1 for i in ids if i in done)
 
-    def reap_orphans(self) -> int:
-        """Force-remove EVERY sandbox container of this engine (any state). For controller start:
-        whatever carries the jarvis.sandbox=1 label then was left by a controller that died.
-        Assumes one controller per engine. Returns the number removed."""
-        ids = self._ids([SANDBOX_MARK_LABEL], all_states=True)
+    def reap_orphans(self, controller: Optional[str] = None) -> int:
+        """Force-remove sandbox containers of this engine (any state) at controller start.
+        `controller` (Council COUNCIL-m1-safety-r1 S1): only containers labelled
+        jarvis.controller=<controller>, i.e. those the RESTARTING controller itself started; a
+        standalone API or another controller on the same engine is left alone. None = every
+        jarvis.sandbox=1 container (only valid on an engine dedicated to one controller).
+        Returns the number removed."""
+        filters = [SANDBOX_MARK_LABEL]
+        if controller is not None:
+            if not isinstance(controller, str) or not _TASK_RE.match(controller):
+                raise ValueError(f"controller id refused: {controller!r}")
+            filters.append(f"{CONTROLLER_LABEL_KEY}={controller}")
+        ids = self._ids(filters, all_states=True)
         if not ids:
             return 0
         _, out, _ = self._engine(["rm", "-f"] + ids)
