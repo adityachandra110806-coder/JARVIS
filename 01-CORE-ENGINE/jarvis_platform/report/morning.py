@@ -885,7 +885,7 @@ def verify(task_id: Any, *, sources: Optional[Sources] = None, report: Optional[
 
 
 # ------------------------------------------------------------------ CLI
-USAGE = ("usage: python -m jarvis_platform.report <task_id> [--out FILE] [--verify] [--report FILE] "
+USAGE = ("usage: python -m jarvis_platform.report <task_id> [--out FILE | --verify [--report FILE]] "
          "[--data-dir DIR]\n"
          "  reads the missions, queue and audit databases read-only; writes only the report copy "
          "under <data>/reports (and --out)\n"

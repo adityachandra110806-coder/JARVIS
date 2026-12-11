@@ -36,7 +36,7 @@ USAGE = ('usage: python -m jarvis_platform submit "<goal>" --repo <path> [--max-
          "[--max-cost X] [--max-steps N]\n"
          "       python -m jarvis_platform list\n"
          "       python -m jarvis_platform cancel <id>\n"
-         "       python -m jarvis_platform report <id> [--verify] [--report FILE] [--out FILE]")
+         "       python -m jarvis_platform report <id> [--out FILE | --verify [--report FILE]]")
 VERBS = ("submit", "list", "cancel", "report")
 
 RUNNING_CANCEL_MESSAGE = (
@@ -357,7 +357,7 @@ def main(argv: List[str]) -> int:
         if tid is None:
             return _usage(f"{cmd} needs one task id (a number)")
     elif cmd == "report":
-        # `report <id> [--verify] [--report FILE] [--out FILE]`: the flags go to the report
+        # `report <id> [--out FILE | --verify [--report FILE]]`: the flags go to the report
         # module (jarvis_platform.report), with THIS command's data directory (REVIEW-features S3)
         tid = _parse_id(args[0]) if args else None
         if tid is None or "--data-dir" in args[1:]:

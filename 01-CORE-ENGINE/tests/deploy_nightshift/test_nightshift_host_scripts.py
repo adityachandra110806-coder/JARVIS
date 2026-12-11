@@ -636,7 +636,11 @@ printf 'MSG=%s\n' "$DIFF_MSG"
     # though the saved patch exists too
     "halt-kept",
     # REVIEW-M1-fixes NIT 8: AC7's host git is hardened; a configured filter driver never runs
-    "agree-driver-blanked", "released-driver-blanked"])
+    "agree-driver-blanked", "released-driver-blanked",
+    # REVIEW-M1-fixes-delta A: the released path checks the report's base commit and that the
+    # saved patch applies to it; D: positive empty diff, symlinked patch; E: branch-name check
+    "released-wrong-base", "released-patch-not-applicable", "released-empty-agree",
+    "released-patch-symlink", "released-bad-branch"])
 def test_ac7_git_cross_check(tmp_path, variant):
     def git(*a, cwd, env=None):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false",
@@ -650,10 +654,13 @@ def test_ac7_git_cross_check(tmp_path, variant):
     base = git("rev-parse", "HEAD", cwd=repo).strip()
     wt = tmp_path / "wt"
     git("worktree", "add", "-q", "-b", "jarvis/night/7", str(wt), base, cwd=repo)
-    (wt / "a.txt").write_bytes(b"2\n")
-    git("commit", "-q", "-am", "task", cwd=wt)
+    empty = variant == "released-empty-agree"                    # the task changed nothing
+    if not empty:
+        (wt / "a.txt").write_bytes(b"2\n")
+        git("commit", "-q", "-am", "task", cwd=wt)
     head = git("rev-parse", "HEAD", cwd=wt).strip()
-    (wt / "b.txt").write_bytes(b"x\ny\n")                       # untracked: still part of the diff
+    if not empty:
+        (wt / "b.txt").write_bytes(b"x\ny\n")                   # untracked: still part of the diff
     (wt / ".jarvis_runs").mkdir()
     (wt / ".jarvis_runs" / "junk.txt").write_bytes(b"never counted\n")
     # the saved patch, written the way isolation.capture_diff writes it
@@ -667,7 +674,18 @@ def test_ac7_git_cross_check(tmp_path, variant):
     if variant == "released-patch-differs":                   # committed change only: 1 file
         patch = subprocess.run(["git", "diff", "--binary", base, head], cwd=str(wt), check=True,
                                capture_output=True, timeout=60).stdout
-    if variant != "released-no-patch":
+    if empty:
+        assert patch == b"", patch
+    if variant == "released-patch-not-applicable":            # same stat, but context not in base
+        assert b"\n-1\n" in patch, patch
+        patch = patch.replace(b"\n-1\n", b"\n-9\n", 1)
+    if variant == "released-patch-symlink":                   # a valid patch, reached via a symlink
+        (tmp_path / "real.patch").write_bytes(patch)
+        try:
+            os.symlink(tmp_path / "real.patch", patches / "7.patch")
+        except (OSError, NotImplementedError) as e:
+            pytest.skip(f"cannot create a symlink on this host: {e}")
+    elif variant != "released-no-patch":
         (patches / "7.patch").write_bytes(patch)
     released = variant.startswith("released") or variant == "no-worktree"
     if released:
@@ -687,13 +705,18 @@ def test_ac7_git_cross_check(tmp_path, variant):
         summary = "1 file changed, 1 insertion(+)"
     if variant in ("head-differs", "released-tip-differs"):
         head = base
-    branch = "jarvis/night/7" if variant != "no-worktree" else "jarvis/night/8"
+    branch = {"no-worktree": "jarvis/night/8", "released-bad-branch": "jarvis/night/../7"}.get(
+        variant, "jarvis/night/7")
     stat_line = f"- **VERIFIED** diff stat summary: `{summary}`\n"
-    if variant == "released-empty-but-patch-not":
+    if variant in ("released-empty-but-patch-not", "released-empty-agree"):
         stat_line = "- **VERIFIED** diff stat: empty (no file changed)\n"
+    report_base = base
+    if variant == "released-wrong-base":                      # same tree, but unrelated history
+        report_base = git("commit-tree", f"{base}^{{tree}}", "-m", "unrelated", cwd=repo).strip()
+        assert report_base != base
     report = tmp_path / "report.md"
     report.write_text("**VERIFIED** AUDIT CHAIN: INTACT | FINAL MISSION STATE: DONE\n\n"
-                      f"- **VERIFIED** diff captured at mission end: branch `{branch}`, base commit `{base}`, "
+                      f"- **VERIFIED** diff captured at mission end: branch `{branch}`, base commit `{report_base}`, "
                       f"head `{head}`\n" + stat_line, encoding="utf-8", newline="\n")
     fn = tmp_path / "fn.sh"
     fn.write_text(_report_diff_check_fn(), encoding="utf-8", newline="\n")
@@ -709,7 +732,14 @@ def test_ac7_git_cross_check(tmp_path, variant):
         assert "RC=0" in res.stdout and "git diff --stat of" in res.stdout and "agrees with the report" in res.stdout, out
     elif variant in ("released-agree", "released-driver-blanked"):
         assert "RC=0" in res.stdout and "worktree released" in res.stdout, out
-        assert "7.patch agrees with the report" in res.stdout and "weaker independence" in res.stdout, out
+        assert "7.patch applies to that base" in res.stdout, out
+        assert f"agrees with the report ('{summary}')" in res.stdout, out
+        assert "committed-only stat" in res.stdout and "1 file changed" in res.stdout, out
+        assert "not an independent recomputation" in res.stdout, out
+    elif variant == "released-empty-agree":
+        assert "RC=0" in res.stdout and "worktree released" in res.stdout, out
+        assert "agrees with the report ('empty')" in res.stdout, out
+        assert f"committed-only stat {base}..{head}: 'empty'" in res.stdout, out
     else:
         assert "RC=1" in res.stdout, out
         want = {"stat-differs": "gives '2 files changed", "head-differs": "the report says",
@@ -717,6 +747,10 @@ def test_ac7_git_cross_check(tmp_path, variant):
                 "released-patch-differs": "git apply --stat of the saved patch",
                 "released-tip-differs": "(released) and the branch tip is",
                 "released-no-patch": "is missing, so the diff cannot be re-checked",
-                "released-empty-but-patch-not": "but the saved patch"}[variant]
+                "released-empty-but-patch-not": "but the saved patch",
+                "released-wrong-base": "is not an ancestor of the branch tip",
+                "released-patch-not-applicable": "does not apply to base",
+                "released-patch-symlink": "is missing, so the diff cannot be re-checked",
+                "released-bad-branch": "unexpected branch name"}[variant]
         assert want in res.stdout, out
     assert not marker.exists(), "a configured filter driver ran during the AC7 cross-check"
