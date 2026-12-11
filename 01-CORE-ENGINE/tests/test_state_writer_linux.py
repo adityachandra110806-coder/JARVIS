@@ -29,6 +29,7 @@ import pytest
 
 from core import state_protocol as sp
 from core import state_writer as sw
+from tests.test_state_writer import FakeAdmission, call, env, peer  # noqa: F401 (env is a fixture)
 
 ROOT = Path(__file__).resolve().parents[1]
 IS_LINUX = sys.platform == "linux"
@@ -157,7 +158,13 @@ def test_b_t16_trip_lands_within_two_seconds_under_idle_flooding(tmp_path):
 
 # ------------------------------------------------------------------ B-T18
 @linux_nonroot
-def test_b_t18_sigkill_mid_audit_append_then_restart(tmp_path):
+@pytest.mark.parametrize("kill_point,rows_after_kill", [
+    ("checkpoint_fsynced_before_db_commit", 0),   # AuditLog._append writes the checkpoint
+                                                  # BEFORE BEGIN/INSERT/COMMIT: true mid-append
+    ("after_db_commit_before_reply", 1),
+])
+def test_b_t18_sigkill_mid_audit_append_then_restart(tmp_path, kill_point, rows_after_kill):
+    import sqlite3
     from core.audit_log import AuditLog
     path = str(tmp_path / "state.sock")
     db = str(tmp_path / "jarvis_audit.db")
@@ -166,12 +173,20 @@ def test_b_t18_sigkill_mid_audit_append_then_restart(tmp_path):
     if pid == 0:  # pragma: no cover - child writer process
         try:
             audit = AuditLog(db)
-            original = AuditLog._append_checkpoint
+            if kill_point == "checkpoint_fsynced_before_db_commit":
+                original = AuditLog._append_checkpoint
 
-            def append_then_die(self, *args):
-                original(self, *args)
-                os.kill(os.getpid(), signal.SIGKILL)
-            AuditLog._append_checkpoint = append_then_die
+                def append_then_die(self, *args):
+                    original(self, *args)
+                    os.kill(os.getpid(), signal.SIGKILL)
+                AuditLog._append_checkpoint = append_then_die
+            else:
+                original_intent = AuditLog.record_intent
+
+                def intent_then_die(self, *args, **kwargs):
+                    original_intent(self, *args, **kwargs)
+                    os.kill(os.getpid(), signal.SIGKILL)
+                AuditLog.record_intent = intent_then_die
             writer = _stub_writer(os.getuid())
             writer.audit = audit
             sw.serve_state(writer, listener, threading.Event(),
@@ -195,7 +210,12 @@ def test_b_t18_sigkill_mid_audit_append_then_restart(tmp_path):
     assert isinstance(sp.exception_for(sp.ERR_INTERNAL, "AUDIT_RECORD"), sp.StateWriterUncertain)
     _, status = os.waitpid(pid, 0)
     assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == rows_after_kill
+    conn.close()
+    assert len(Path(db + ".checkpoint").read_text().splitlines()) == 1
     restarted = AuditLog(db)
+    assert restarted.verify_chain()["intact"] is True
     restarted.record_intent("c2", actor="jarvis-peer:a", tool="t", payload={})
     assert restarted.verify_chain()["intact"] is True
 
@@ -239,6 +259,7 @@ def test_b_t26_supervisor_forked_single_threaded_without_sqlite_fds():
         import os, sys, threading
         sys.path.insert(0, {str(ROOT)!r})
         from core import state_writer as sw
+from tests.test_state_writer import FakeAdmission, call, env, peer  # noqa: F401 (env is a fixture)
         assert threading.active_count() == 1
         links = [os.readlink(f"/proc/self/fd/{{n}}") for n in os.listdir("/proc/self/fd")
                  if os.path.islink(f"/proc/self/fd/{{n}}")]
@@ -292,25 +313,35 @@ def test_b_t26_verdict_rule_f8(kwargs, expected):
     assert sw.run_status_child(timeout=5.0, **kwargs) == expected
 
 
+def _my_children():
+    """Live children of this process (every thread), from /proc (review F6:
+    no waitpid(-1), which would reap other tests' children)."""
+    found = set()
+    for tid in os.listdir("/proc/self/task"):
+        found |= set(Path(f"/proc/self/task/{tid}/children").read_text().split())
+    return found
+
+
 @linux_only
 def test_b_t26_child_timeout_sigkilled_at_ten_seconds_and_reaped():
+    before = _my_children()
     start = time.monotonic()
     assert sw.run_status_child(child_fn=lambda: time.sleep(30)) == b"1"
     elapsed = time.monotonic() - start
     assert 9.5 <= elapsed < 15.0
-    with pytest.raises(ChildProcessError):
-        os.waitpid(-1, os.WNOHANG)
+    assert _my_children() <= before          # the timed-out child was killed and reaped
 
 
 @linux_only
-def test_b_t26_two_hundred_checks_under_load_then_kill_and_eof(tmp_path, monkeypatch):
-    from tests.test_state_writer import FakeAdmission, peer  # hermetic helpers
+def test_b_t26_two_hundred_checks_under_load_then_kill_and_eof(env):
     sup = sw.StatusSupervisor.start(child_fn=lambda: False, require_single_thread=False)
     stop = threading.Event()
+    statuses = []
 
-    def hammer():
+    def hammer():   # review F6: real SAFETY_STATUS on the emulated protocol-2 store
         while not stop.is_set():
-            sp.encode_reply(sp.new_request_id(), True, {"nonce": "a" * 32})
+            ok, result, _ = call(env, "SAFETY_STATUS", {"nonce": "ab" * 16})
+            statuses.append(ok and result["db"]["ok"] and result["witness"]["ok"])
     thread = threading.Thread(target=hammer)
     thread.start()
     try:
@@ -318,6 +349,7 @@ def test_b_t26_two_hundred_checks_under_load_then_kill_and_eof(tmp_path, monkeyp
     finally:
         stop.set()
         thread.join()
+    assert statuses and all(statuses)
     assert os.listdir(f"/proc/{sup.pid}/task") == [str(sup.pid)]
     children = Path(f"/proc/{sup.pid}/task/{sup.pid}/children").read_text().split()
     assert children == []
@@ -466,31 +498,43 @@ def test_b_t28_same_uid_cannot_enter_or_control_the_sweep_unit():
         main_pid = subprocess.run(
             ["systemctl", "show", "-p", "MainPID", "--value", "jarvis-reconciliation-sweep.service"],
             capture_output=True, text=True, check=True).stdout.strip()
+        assert main_pid.isdigit() and int(main_pid) > 0, main_pid     # the unit really runs
         probe = textwrap.dedent(f"""
-            import ctypes, errno, os
-            out = {{}}
+            import ctypes, errno, json, os
+            out = {{"uid": os.getuid()}}
+            def name(err):
+                return errno.errorcode.get(err, str(err))
             try:
                 with open("/sys/fs/cgroup/system.slice/jarvis-reconciliation-sweep.service/cgroup.procs", "w") as f:
                     f.write(str(os.getpid()))
                 out["cgroup"] = "WROTE"
             except OSError as e:
-                out["cgroup"] = errno.errorcode.get(e.errno, str(e.errno))
+                out["cgroup"] = name(e.errno)
             libc = ctypes.CDLL(None, use_errno=True)
-            rc = libc.ptrace(16, {main_pid}, None, None)
-            out["ptrace"] = "ATTACHED" if rc == 0 else errno.errorcode.get(ctypes.get_errno())
+            libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+            rc = libc.ptrace(16, {main_pid}, None, None)          # PTRACE_ATTACH
+            out["ptrace"] = "ATTACHED" if rc == 0 else name(ctypes.get_errno())
             try:
-                open("/proc/{main_pid}/mem", "r+b").close(); out["mem"] = "OPENED"
-            except PermissionError:
-                out["mem"] = "EACCES"
-            print(out)
+                open("/proc/{main_pid}/mem", "r+b").close()
+                out["mem"] = "OPENED"
+            except OSError as e:
+                out["mem"] = name(e.errno)
+            print(json.dumps(out))
         """)
-        out = subprocess.run(["sudo", "-u", "jarvis", "/usr/bin/python3", "-I", "-c", probe],
-                             capture_output=True, text=True, timeout=60).stdout
-        assert "WROTE" not in out and "ATTACHED" not in out and "OPENED" not in out
-        start = subprocess.run(["sudo", "-u", "jarvis", "systemctl", "start",
+        probe_run = subprocess.run(["sudo", "-u", "jarvis", "/usr/bin/python3", "-I", "-c", probe],
+                                   capture_output=True, text=True, timeout=60)
+        assert probe_run.returncode == 0, probe_run.stderr        # review F2: no vacuous pass
+        result = json.loads(probe_run.stdout.strip().splitlines()[-1])
+        assert result["uid"] != 0
+        assert result["cgroup"] in ("EACCES", "EROFS", "EPERM"), result
+        assert result["ptrace"] == "EPERM", result
+        assert result["mem"] == "EACCES", result
+        start = subprocess.run(["sudo", "-u", "jarvis", "systemctl", "--no-ask-password", "start",
                                 "jarvis-reconciliation-sweep.service"],
                                capture_output=True, text=True, timeout=60)
         assert start.returncode != 0
+        assert ("Access denied" in start.stderr
+                or "Interactive authentication required" in start.stderr), start.stderr
     finally:
         subprocess.run(["systemctl", "stop", "jarvis-reconciliation-sweep.service"])
         subprocess.run(["systemctl", "reset-failed", "jarvis-reconciliation-sweep.service"])
