@@ -5,7 +5,8 @@ selects `security.exec_verify.DisabledExecutable` for Codex. Preflight then does
 not report a Codex binding blocker but labels Codex `DISABLED`; every Codex
 dispatch path refuses; `JARVIS_SYSTEMCTL_BIN` keeps the full binding checks;
 F-105 payload overrides are still rejected; unset or any other value keeps
-today's checks. Test ids X-T1..X-T15 follow CONTRACT-B6-R1 WP-X.
+today's checks. Test ids X-T1..X-T18 follow CONTRACT-B6-R1 r2.1 WP-X
+(X-T16 lives in tests/test_cp13_proposal.py).
 
 Every test runs against a throwaway environment (tmp_path).
 """
@@ -34,6 +35,13 @@ from tests.cp13_test_support import TestExecutableBinding
 MISSION_ID = new_id(EntityType.MISSION)
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXEC_BLOCKER = "executable configuration: "
+#: The exact `checks` key set of Runtime.preflight() at base 45430f1 (review F-2).
+BASE_CHECK_KEYS = {
+    "kill_switch_os_enforced", "scope_guard_os_enforced", "audit_chain_intact",
+    "autonomy_is_observe", "workspace_nested_under_app", "workspace_writable",
+    "data_writable", "running_as_root", "executable_identity_bound",
+    "state_paths_absolute",
+}
 
 
 # ------------------------------------------------------------------ fixtures
@@ -163,6 +171,7 @@ def test_x_t1_hermetic_disabled_codex_lets_preflight_go(env, test_binding, monke
     assert report["checks"]["executable_identity_bound"] is True
     assert report["executable_security"]["codex"] == "DISABLED"
     assert report["executable_security"]["mode"] == "FD_BOUND"
+    assert set(report["checks"]) == BASE_CHECK_KEYS
 
     monkeypatch.setenv("JARVIS_CODEX_BIN", str(env.tmp / "fake_codex"))
     bound = nominal(Runtime(), monkeypatch).preflight()
@@ -464,6 +473,100 @@ def test_x_t18_service_step_ordinary_dispatcher_never_invoked(env, test_binding,
     assert "EXECUTABLE_DISABLED" in str(info.value)
 
 
+_FAKE_SYSTEMCTL_SRC = (
+    "import sys\n"
+    "argv = sys.argv[1:]\n"
+    "if not argv:\n"
+    "    sys.exit(1)\n"
+    "if argv[0] == 'is-active':\n"
+    "    sys.stdout.write('active\\n')\n"
+    "    sys.exit(0)\n"
+    "sys.stdout.write(argv[0] + ' ' + argv[-1] + ': done\\n')\n"
+    "sys.exit(0)\n"
+)
+
+
+def test_x_t11_end_to_end_service_step_real_runner_and_recovery_executor(env, test_binding,
+                                                                        monkeypatch):
+    """Review F-3: a disabled-mode service step through run_one_step with the
+    real MissionRunner and the real RecoveryExecutor (stub systemctl binding);
+    CodexCliDispatcher.__call__ is never entered."""
+    import sys
+    import time
+    from core.campaign_state import CampaignStateStore
+    from core.recovery_executor import RecoveryExecutor
+    from infrastructure.guards import ProbeOutcome
+    from infrastructure.persistent_guards import RECOVERY_CLAIM_STATE_FILENAME, write_heartbeat
+
+    script = env.tmp / "fake_systemctl.py"
+    script.write_text(_FAKE_SYSTEMCTL_SRC, encoding="utf-8")
+    if os.name == "nt":
+        shim = env.tmp / "fake_systemctl.cmd"
+        shim.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    else:
+        shim = env.tmp / "fake_systemctl.sh"
+        shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n',
+                        encoding="utf-8")
+        os.chmod(shim, 0o755)
+    monkeypatch.setenv("JARVIS_SYSTEMCTL_BIN", str(shim))
+    monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "widget-svc")
+    rt = Runtime()
+    assert type(rt.codex_executable) is DisabledExecutable
+    assert rt.recovery.authorize("widget-svc").risk_tier == 2
+    fake_go(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    write_heartbeat(CampaignStateStore(os.path.join(rt.data, RECOVERY_CLAIM_STATE_FILENAME)),
+                    time.time())
+
+    # Same debounce priming as tests/test_continuous_cycle.py's permitted-dispatch test.
+    real_provider = route.build_guard_provider
+
+    def primed(rt_arg):
+        provider = real_provider(rt_arg)
+
+        def _primed(service):
+            guard = provider(service)
+            for _ in range(3):
+                guard.observe(ProbeOutcome.UNHEALTHY)
+            return guard
+        return _primed
+    monkeypatch.setattr(route, "build_guard_provider", primed)
+
+    codex_calls, recovery_calls, launched = [], [], []
+
+    def codex_spy(self, step):
+        codex_calls.append(step)
+        raise AssertionError("CodexCliDispatcher.__call__ must never be entered")
+    monkeypatch.setattr(CodexCliDispatcher, "__call__", codex_spy)
+    real_recovery_call = RecoveryExecutor.__call__
+
+    def recovery_spy(self, action, service):
+        recovery_calls.append((action, service))
+        return real_recovery_call(self, action, service)
+    monkeypatch.setattr(RecoveryExecutor, "__call__", recovery_spy)
+    real_run = subprocess.run
+
+    def guarded_run(argv, *args, **kwargs):
+        assert argv[0] == str(shim), f"unexpected process: {argv!r}"
+        launched.append(list(argv))
+        return real_run(argv, *args, **kwargs)
+    monkeypatch.setattr(subprocess, "run", guarded_run)
+
+    step = {"step_id": "s1", "action": "restart", "service": "widget-svc", "risk_tier": 2,
+            "dependencies_healthy": True, "side_effect_free": False}
+    result = route.run_one_step(
+        payload(step=step, recovery={"timeout_seconds": 10.0,
+                                     "health_check_timeout_seconds": 10.0}),
+        rt=rt)
+    assert result["dispatched"] is True and "refused" not in result
+    assert result["status"] == "dispatched", (result["reason"], result["error"])
+    assert result["result"]["action"] == "restart"
+    assert result["result"]["service"] == "widget-svc"
+    assert recovery_calls == [("restart", "widget-svc")]
+    assert codex_calls == []
+    assert launched and all(argv[0] == str(shim) for argv in launched)
+
+
 def test_x_t12_continuous_cycle_step_is_not_dispatched(env, test_binding, monkeypatch, tmp_path):
     from core.campaign_state import CampaignStateStore
     from core.continuous_cycle import CycleOutcome, run_one_continuous_cycle
@@ -548,39 +651,106 @@ def test_x_t15_f108_supervision_lets_service_step_through(env, test_binding, mon
 
 # ---------------------------------------------------------- allowlist, CLI
 
-def _production_files():
+def _production_files(repo_root):
     for folder in ("core", "security", "infrastructure", "capabilities", "jarvis_platform",
                    "tools"):
-        root = REPO_ROOT / folder
+        root = repo_root / folder
         if not root.is_dir():
             continue
         for path in root.rglob("*.py"):
-            if "tests" in path.relative_to(REPO_ROOT).parts:
+            if "tests" in path.relative_to(repo_root).parts:
                 continue
             yield path
 
 
-def test_x_t13_construction_allowlist():
-    dispatcher_sites, binding_users = set(), set()
-    for path in _production_files():
+_EXEC_FUNCS = {"run", "Popen", "call", "check_call", "check_output", "getoutput",
+               "getstatusoutput", "system", "popen"}
+
+
+def _mentions_codex(node):
+    return any(isinstance(n, ast.Constant) and isinstance(n.value, str)
+               and "codex" in n.value.lower() for n in ast.walk(node))
+
+
+def _scan(repo_root):
+    """AST scan of production code (review F-6). Returns construction sites of
+    CodexCliDispatcher (direct, attribute-style `module.CodexCliDispatcher(...)`,
+    import alias `... import CodexCliDispatcher as X; X(...)`), the modules
+    importing it or its module, ExecutableBinding users, and process launches
+    with a literal argument naming `codex`."""
+    dispatcher_sites, binding_users, importers, codex_launches = set(), set(), set(), set()
+    for path in _production_files(repo_root):
         source = path.read_text(encoding="utf-8")
-        rel = path.relative_to(REPO_ROOT).as_posix()
+        rel = path.relative_to(repo_root).as_posix()
         tree = ast.parse(source)
         func_of = {}
         for fn in ast.walk(tree):
             if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for node in ast.walk(fn):
                     func_of.setdefault(id(node), fn.name)
+        names = {"CodexCliDispatcher"}
+        module_aliases = set()
         for node in ast.walk(tree):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id == "CodexCliDispatcher"):
-                dispatcher_sites.add((rel, func_of.get(id(node))))
-            if isinstance(node, ast.Name) and node.id == "ExecutableBinding":
+            if isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if alias.name == "CodexCliDispatcher":
+                        names.add(alias.asname or alias.name)
+                        importers.add(rel)
+                    if alias.name == "codex_cli_dispatcher":
+                        module_aliases.add(alias.asname or alias.name)
+                        importers.add(rel)
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.endswith("codex_cli_dispatcher"):
+                        importers.add(rel)
+                        module_aliases.add(alias.asname or alias.name.split(".")[0])
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                func = node.func
+                if ((isinstance(func, ast.Name) and func.id in names)
+                        or (isinstance(func, ast.Attribute)
+                            and func.attr == "CodexCliDispatcher")):
+                    dispatcher_sites.add((rel, func_of.get(id(node))))
+                launcher = func.attr if isinstance(func, ast.Attribute) else (
+                    func.id if isinstance(func, ast.Name) else "")
+                if ((launcher in _EXEC_FUNCS or launcher.startswith(("exec", "spawn")))
+                        and any(_mentions_codex(arg) for arg in
+                                [*node.args, *[k.value for k in node.keywords]])):
+                    codex_launches.add((rel, node.lineno))
+            if isinstance(node, (ast.Name, ast.Attribute)) and (
+                    getattr(node, "id", None) == "ExecutableBinding"
+                    or getattr(node, "attr", None) == "ExecutableBinding"):
                 binding_users.add(rel)
-    assert dispatcher_sites == {("core/route_entrypoint.py", "build_dispatcher")}
-    assert binding_users - {"security/exec_verify.py"} == {
+    return {"dispatcher_sites": dispatcher_sites, "importers": importers,
+            "codex_launches": codex_launches, "binding_users": binding_users}
+
+
+def test_x_t13_construction_allowlist():
+    found = _scan(REPO_ROOT)
+    assert found["dispatcher_sites"] == {("core/route_entrypoint.py", "build_dispatcher")}
+    assert found["importers"] == {"core/route_entrypoint.py"}
+    assert found["codex_launches"] == set()
+    assert found["binding_users"] - {"security/exec_verify.py"} == {
         "core/bootstrap.py", "core/codex_cli_dispatcher.py", "core/f108_output.py",
         "core/recovery_executor.py"}
+
+
+def test_x_t13_allowlist_scanner_catches_attribute_and_alias_forms(tmp_path):
+    """Negative control for the F-6 scanner: each evasive form is detected."""
+    samples = {
+        "attr.py": "import core.codex_cli_dispatcher as m\ndef f():\n    return m.CodexCliDispatcher()\n",
+        "alias.py": ("from core.codex_cli_dispatcher import CodexCliDispatcher as D\n"
+                     "def g():\n    return D()\n"),
+        "launch.py": "import subprocess\ndef h():\n    subprocess.run(['codex', 'exec'])\n",
+    }
+    root = tmp_path / "core"
+    root.mkdir()
+    for name, text in samples.items():
+        (root / name).write_text(text, encoding="utf-8")
+    found = _scan(tmp_path)
+    assert found["dispatcher_sites"] == {("core/attr.py", "f"), ("core/alias.py", "g")}
+    assert found["importers"] == {"core/attr.py", "core/alias.py"}
+    assert found["codex_launches"] == {("core/launch.py", 3)}
 
 
 def test_x_t14_main_prints_codex_line(env, test_binding, monkeypatch, capsys):
@@ -594,6 +764,10 @@ def test_x_t14_main_prints_codex_line(env, test_binding, monkeypatch, capsys):
     lines = out.splitlines()
     i = next(n for n, line in enumerate(lines) if line.startswith("restart block:"))
     assert lines[i + 1] == "codex dispatch: DISABLED (every Codex dispatch path refuses)"
+    import re
+    printed = {m.group(1) for line in lines
+               if (m := re.match(r"^  \[(?:ok  |FAIL)\] (\w+) = ", line))}
+    assert printed == BASE_CHECK_KEYS  # review F-2: exact base-45430f1 check set
 
 
 def test_x_t14_main_codex_line_bound_and_refused(env, test_binding, monkeypatch, capsys):
