@@ -385,10 +385,9 @@ def _production_python_files():
 def test_t11_only_the_sweep_passes_a_preflight_role():
     found = []
     for rel, path in _production_python_files():
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (SyntaxError, UnicodeDecodeError):
-            continue
+        # A production file that cannot be parsed must fail the census, not be skipped
+        # (REVIEW-P1 finding 2).
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "preflight" and (node.args or node.keywords)):
@@ -399,6 +398,27 @@ def test_t11_only_the_sweep_passes_a_preflight_role():
     assert len(node.keywords) == 1 and node.keywords[0].arg == "role"
     value = node.keywords[0].value
     assert isinstance(value, ast.Constant) and value.value == PREFLIGHT_ROLE_RECONCILIATION_SWEEP
+
+
+def test_t11_sweep_role_literal_and_constant_appear_only_where_expected():
+    """REVIEW-P1 finding 1: indirect routes (functools.partial, getattr, an imported constant)
+    would escape the call census above. The literal role string may appear only in
+    core/bootstrap.py (definition) and core/reconciliation_sweep.py (the one call); the
+    role constant names may be used only in core/bootstrap.py."""
+    literal_files, constant_files = set(), set()
+    for rel, path in _production_python_files():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and node.value == PREFLIGHT_ROLE_RECONCILIATION_SWEEP:
+                literal_files.add(rel.as_posix())
+            name = (node.id if isinstance(node, ast.Name)
+                    else node.attr if isinstance(node, ast.Attribute)
+                    else node.name if isinstance(node, ast.alias) else None)
+            if isinstance(name, str) and name.startswith("PREFLIGHT_ROLE"):
+                constant_files.add(rel.as_posix())
+    assert literal_files <= {"core/bootstrap.py", "core/reconciliation_sweep.py"}, literal_files
+    assert "core/reconciliation_sweep.py" in literal_files
+    assert constant_files <= {"core/bootstrap.py"}, constant_files
 
 
 def test_t11_run_one_sweep_takes_no_role_parameter():
