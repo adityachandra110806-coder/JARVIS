@@ -64,6 +64,30 @@ def sim_preflight(rt: Any, waived_out: Optional[List[str]] = None) -> Dict[str, 
     return report
 
 
+SIM_LEGACY_ONLY = "SIM_LEGACY_ONLY"
+
+
+class SimRefusedInR1(RuntimeError):
+    """The sim runs in legacy mode only (CONTRACT-B6-R1 W9/W10): it raises autonomy as a
+    simulated operator and opens its own ledger, which R1 mode never allows."""
+
+    code = SIM_LEGACY_ONLY
+
+
+def refuse_in_r1() -> None:
+    """SIM/TEST ONLY: refuse unless this process is in legacy mode (F-093 R1). R1 is required when
+    JARVIS_STATE is set or the safety manifest is protocol 2; an undetermined mode also refuses."""
+    from core import state_client
+    try:
+        r1 = state_client.r1_required()
+    except state_client.R1Undetermined as exc:
+        raise SimRefusedInR1(f"{SIM_LEGACY_ONLY}: R1 mode could not be determined ({exc}); "
+                             "the sim runs in legacy mode only") from None
+    if r1:
+        raise SimRefusedInR1(f"{SIM_LEGACY_ONLY}: R1 mode is required on this host (JARVIS_STATE "
+                             "set or a protocol-2 safety manifest); the sim runs in legacy mode only")
+
+
 class SimOperator:
     """Stands in for the human approver. mode: 'approve' | 'deny' (asked) -- 'none' = no approver wired."""
 
@@ -138,6 +162,7 @@ class Sim:
         self.close()
 
     def _boot(self) -> None:
+        refuse_in_r1()          # before any environment change, file or store
         t = self.base
         app = os.path.join(t, "app")
         os.makedirs(os.path.join(app, "core"))

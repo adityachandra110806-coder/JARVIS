@@ -20,7 +20,9 @@ chain is intact.
 Read-only: the report opens the missions, queue, audit and budget databases read-only (SQLite URI
 mode=ro; the budget record through WP-06's `read_budget_record`). One honest exception: verifying
 the audit chain takes the writer's checkpoint lock file. Every untrusted value printed is
-pattern-redacted first (best-effort, not a guarantee).
+pattern-redacted first (best-effort, not a guarantee). In F-093 R1 mode (CONTRACT-B6-R1) the audit
+log is read only through the state writer (AUDIT_VERIFY, AUDIT_READ_BY_CORRELATION with read-side
+truncation); the report opens no audit file and takes no lock itself.
 
 Honest limits: the report can only be as true as the records. The audit log is tamper-EVIDENT (hash
 chain + checkpoint), not tamper-proof; the missions DB has no hash chain of its own, so verify()
@@ -157,16 +159,51 @@ def _chain(audit: Any) -> Dict[str, str]:
     if isinstance(res, dict) and res.get("intact") is True:
         return {"status": "INTACT", "reason": ""}
     reason = str(res.get("reason", "")) if isinstance(res, dict) else "unreadable result"
-    if reason.startswith("audit verification unavailable"):
+    if reason.startswith(("audit verification unavailable", "state writer unavailable")):
         return {"status": "UNAVAILABLE", "reason": reason}
     return {"status": "BROKEN", "reason": reason or "verify_chain reported not intact"}
 
 
-def _audit_rows(audit: Any, correlation_ids: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+def _r1_row(row: Dict[str, Any], keys: Tuple[str, ...]) -> Dict[str, Any]:
+    """One AUDIT_READ_BY_CORRELATION row in the shape the SQL path gives. The writer may replace
+    an oversize `payload_json` or `reason` IN THE REPLY ONLY by a truncation object (F-4); it is
+    kept as the `payload_truncated` / `reason_truncated` keys and the field becomes text that
+    names it (the stored row is never modified)."""
+    out = {k: row.get(k) for k in keys}
+    p = out.get("payload_json")
+    if isinstance(p, dict):
+        out["payload_truncated"] = p
+        out["payload_json"] = json.dumps(p, sort_keys=True)
+    r = out.get("reason")
+    if isinstance(r, dict):
+        out["reason_truncated"] = r
+        out["reason"] = (f"[reason truncated in the state writer's reply: {r.get('bytes')} bytes, "
+                         f"sha256 {r.get('sha256')}]")
+    return out
+
+
+def _audit_rows(audit: Any, correlation_ids: List[str],
+                truncated: Optional[List[str]] = None) -> Dict[str, List[Dict[str, Any]]]:
+    """Rows per correlation id. `truncated` (when given) collects the ids whose R1 reply dropped
+    rows from the end (`rows_truncated`)."""
     out: Dict[str, List[Dict[str, Any]]] = {}
     if audit is None:
         return out
     keys = ("seq", "phase", "actor", "tool", "decision", "reason", "risk_tier", "payload_json")
+    from jarvis_platform.r1_audit import is_r1_audit
+    if is_r1_audit(audit):
+        # F-093 R1 (CONTRACT-B6-R1 W6, F-4): AUDIT_READ_BY_CORRELATION, one id per call; a failed
+        # id is skipped as before. Never `.conn` on the R1 audit object.
+        from jarvis_platform import r1_audit
+        for cid in correlation_ids:
+            try:
+                rows, cut = r1_audit.read_by_correlation(audit, cid)
+            except Exception:
+                continue
+            out[cid] = [_r1_row(r, keys) for r in rows if isinstance(r, dict)]
+            if cut and truncated is not None:
+                truncated.append(cid)
+        return out
     for cid in correlation_ids:
         try:
             rows = audit.conn.execute(
@@ -209,9 +246,20 @@ def _readonly_audit(db_path: str) -> Any:
 
 
 def _open_audit(src: Sources, paths: Dict[str, str]) -> Tuple[Any, bool]:
-    """(AuditLog or None, opened_here). Opened here = read-only; never falls back to read-write."""
+    """(AuditLog or None, opened_here). Opened here = read-only; never falls back to read-write.
+
+    F-093 R1 (CONTRACT-B6-R1 W5/W6/W22): in R1 mode the report reads through the state writer
+    (`core.state_client.open_audit()`: AUDIT_VERIFY, AUDIT_READ_BY_CORRELATION), never a local
+    view by path. R1 required without JARVIS_STATE (R1StateMissing) or an undetermined mode
+    (R1Undetermined) raises: the report refuses rather than read an unregistered store."""
     if src.audit is not None:
         return src.audit, False
+    from core import state_client
+    if state_client.r1_required():
+        audit = state_client.open_audit()
+        if src.audit_db is None:
+            paths["audit_db"] = audit.db_path
+        return audit, True
     if not os.path.isfile(paths["audit_db"]):
         return None, False
     try:
@@ -290,10 +338,11 @@ def collect(task_id: Any, sources: Optional[Sources] = None) -> Dict[str, Any]:
     else:
         ev = _ev.task_evidence(task_id, missions_db=paths["missions_db"], queue_db=paths["queue_db"])
     audit, opened = _open_audit(src, paths)
+    cut: List[str] = []
     try:
         chain = _chain(audit)
         cids = [s["correlation_id"] for s in ev["steps"] if isinstance(s.get("correlation_id"), str)]
-        rows = _audit_rows(audit, list(dict.fromkeys(cids)))
+        rows = _audit_rows(audit, list(dict.fromkeys(cids)), cut)
     finally:
         if opened:
             try:
@@ -305,7 +354,7 @@ def collect(task_id: Any, sources: Optional[Sources] = None) -> Dict[str, Any]:
     ids = list(dict.fromkeys(str(x) for x in (task_id, ev.get("linked_task_id"), q.get("id"),
                                                ev.get("mission_id")) if x not in (None, "")))
     return {"task_id": task_id, "ev": ev, "chain": chain, "audit": rows,
-            "audit_available": audit is not None,
+            "audit_available": audit is not None, "audit_rows_truncated": cut,
             "objections": _objections(src, paths, ev.get("mission_id")),
             "usage": _usage(src, paths, ids), "paths": paths}
 
@@ -417,7 +466,10 @@ def cross_checks(rec: Dict[str, Any]) -> List[str]:
     def where(s: Dict[str, Any]) -> str:
         return f"step {s.get('idx')} (row {s.get('seq')})"
 
+    cut = set(rec.get("audit_rows_truncated") or ())
     for cid, group in groups.items():
+        if cid in cut:      # R1 reply dropped rows (F-4): no pairing is guessed (see Unresolved)
+            continue
         rows = rec["audit"].get(cid, [])
         ran = [s for s in group if str(s.get("status") or "") in ("dispatched", "failed")]
         outs = [r for r in rows if r.get("phase") == "outcome"]
@@ -618,6 +670,17 @@ def _s_evidence(rec, L):
             seqs = ", ".join(f"{r['seq']} ({r['phase']}" + (f": {r['decision']}" if r.get("decision") else "") + ")"
                              for r in rows)
             L.append(v(f"{_label(s)}: correlation id {code(cid, 80)}; audit seqs {seqs}"))
+            for r in rows:
+                for field in ("payload", "reason"):
+                    t = r.get(f"{field}_truncated")
+                    if isinstance(t, dict):
+                        L.append(v(f"{_label(s)}: audit seq {code(r.get('seq'), 20)} {field} is shown "
+                                   f"truncated by the state writer's reply budget ({code(t.get('bytes'), 20)} "
+                                   f"bytes stored, sha256 {code(t.get('sha256'), 64)}); the stored row is "
+                                   "unchanged"))
+        if cid in (rec.get("audit_rows_truncated") or ()):
+            L.append(f"- {NOT_RECORDED} {_label(s)}: further audit rows for correlation id {code(cid, 80)} "
+                     "were cut from the state writer's reply (reply budget); they are not shown")
         else:
             L.append(v(f"{_label(s)}: correlation id {code(cid, 80)}; the audit log has no row for it"))
     if not rec["ev"]["steps"]:
@@ -724,6 +787,9 @@ def _s_unresolved(rec, L, checks):
         L.append(v(f"the final diff was not captured: {code(d.get('reason'), 300)}"))
     for c in checks:
         L.append(v(f"RECORD INCONSISTENCY: {code(c, 600)}"))
+    for cid in rec.get("audit_rows_truncated") or ():
+        L.append(v(f"the audit rows for correlation id {code(cid, 80)} could not all be read (the state "
+                   "writer's reply was cut short); they were not cross-checked against mission_steps"))
     if len(L) == start:
         L.append(v("nothing unresolved was found in the records"))
 
@@ -882,6 +948,7 @@ USAGE = ("usage: python -m jarvis_platform.report <task_id> [--out FILE] [--veri
          "  reads the missions, queue and audit databases read-only; writes only the report copy "
          "under <data>/reports (and --out)")
 EXIT_OK, EXIT_MISMATCH, EXIT_NO_RECORD, EXIT_USAGE = 0, 1, 2, 64
+EXIT_CONFIG = 78       # F-093 R1: R1 required without JARVIS_STATE, or an undetermined mode
 
 
 def _emit(text: str) -> None:
@@ -913,6 +980,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(USAGE)
         return EXIT_USAGE
     src = Sources(data_dir=opts.get("data-dir"))
+    try:
+        return _main_records(task_id, src, opts)
+    except Exception as exc:
+        from core import state_client
+        if isinstance(exc, (state_client.R1StateMissing, state_client.R1Undetermined)):
+            print(f"refused: {exc}")     # F-093 R1 (W22): no report from an unregistered store
+            return EXIT_CONFIG
+        raise
+
+
+def _main_records(task_id: str, src: Sources, opts: Dict[str, Any]) -> int:
     if opts["verify"]:
         text = None
         if opts.get("report"):

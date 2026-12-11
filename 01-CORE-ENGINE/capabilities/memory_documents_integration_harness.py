@@ -29,7 +29,7 @@ import shutil
 import tempfile
 from typing import Any, Dict, List
 
-from capabilities.demo_harness import build_throwaway_runtime
+from capabilities.demo_harness import build_throwaway_runtime, refuse_in_r1
 from capabilities.local_dispatcher import LocalDispatcher
 from core.autonomy import AutonomyLevel
 from core.idempotency import IdempotencyLedger, IntentState
@@ -77,7 +77,9 @@ def _fixed_plan() -> List[Dict[str, Any]]:
 
 def run_development_integration_harness(root: str) -> Dict[str, Any]:
     """Run the DEVELOPMENT / INTEGRATION HARNESS in a caller-owned temp root."""
+    refuse_in_r1("integration harness")      # F-093 R1: legacy mode only (W9/W10)
     rt = build_throwaway_runtime(root)
+    refuse_in_r1("integration harness", rt)
     preflight = rt.preflight()
     if rt.autonomy is None or rt.audit is None:
         # Startup left the runtime stores unopened (Runtime.__init__ found a
