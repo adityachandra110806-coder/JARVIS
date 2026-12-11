@@ -149,7 +149,7 @@ def test_hold_on_halt_keeps_looping_but_runs_nothing(tmp_path):
 
 # ------------------------------------------------------------ exit codes
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def env(tmp_path, monkeypatch, b6_binding):
     app = tmp_path / "app"
     (app / "workspace").mkdir(parents=True)
     data = tmp_path / "data"
@@ -162,6 +162,7 @@ def env(tmp_path, monkeypatch):
                  "JARVIS_AUDIT_DB": data / "jarvis_audit.db"}.items():
         monkeypatch.setenv(k, str(v))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
+    b6_binding(data / "jarvis_safety.db", tmp_path / "halt" / "HALT")  # TEST-ONLY; no-op without B6
     monkeypatch.setenv("JARVIS_PLANNER_PROVIDER", "fake")
     return SimpleNamespace(tmp=tmp_path, data=data)
 

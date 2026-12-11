@@ -91,9 +91,10 @@ class Planner:
 
 
 @pytest.fixture
-def env(tmp_path):
+def env(tmp_path, b6_binding):
+    b6_binding(tmp_path / "s.db", tmp_path / "halt" / "HALT")  # TEST-ONLY emulated B6 binding; no-op without B6
     rt = SimpleNamespace(
-        kill_switch=KillSwitch(str(tmp_path / "s.db"), str(tmp_path / "HALT")),
+        kill_switch=KillSwitch(str(tmp_path / "s.db"), str(tmp_path / "halt" / "HALT")),
         autonomy=AutonomyDial(str(tmp_path / "a.db")), audit=AuditLog(str(tmp_path / "au.db")))
     rt.autonomy.set_level(AutonomyLevel.APPROVE_TO_ACT, "t", operator=True)
     bus = InMemoryBus()
