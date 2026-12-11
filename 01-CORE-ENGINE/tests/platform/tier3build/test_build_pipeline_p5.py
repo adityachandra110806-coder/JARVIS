@@ -65,6 +65,7 @@ def no(step, reasons):
     return False, "not approved", "test-operator"
 
 
+@pytest.mark.usefixtures("needs_isolated_pytest")   # contained `python -m pytest`: see tests/platform/conftest.py
 def test_sentence_to_tested_app(rt, tmp_path):
     ws = str(tmp_path / "ws")
     seen = []
@@ -77,6 +78,7 @@ def test_sentence_to_tested_app(rt, tmp_path):
     assert res.app_dir.endswith("todo_app") and res.correlation_id and res.mission_id
 
 
+@pytest.mark.usefixtures("needs_isolated_pytest")   # contained `python -m pytest`: see tests/platform/conftest.py
 def test_revises_on_failing_test_bounded(rt, tmp_path):
     ws = str(tmp_path / "ws")
     llm = FakeLLM(first_app=BAD_APP)
@@ -89,6 +91,7 @@ def test_revises_on_failing_test_bounded(rt, tmp_path):
     assert not res2.ok and "still failing" in res2.reason and res2.attempts == 2
 
 
+@pytest.mark.usefixtures("needs_isolated_pytest")   # contained `python -m pytest`: see tests/platform/conftest.py
 def test_deploy_refused_without_approval(rt, tmp_path):
     ws, dest = str(tmp_path / "ws"), str(tmp_path / "out")
 
@@ -99,6 +102,7 @@ def test_deploy_refused_without_approval(rt, tmp_path):
     assert not res.ok and "deployment" in res.reason and not os.path.exists(dest)
 
 
+@pytest.mark.usefixtures("needs_isolated_pytest")   # contained `python -m pytest`: see tests/platform/conftest.py
 def test_deploy_with_approval(rt, tmp_path):
     ws, dest = str(tmp_path / "ws"), str(tmp_path / "out")
     res = make(rt, ws, yes).run("a todo app", workspace=ws, deploy_dest=dest)
@@ -125,6 +129,7 @@ def test_halt_stops_build(rt, env, tmp_path):
     assert not os.path.exists(os.path.join(ws, "todo_app", "app.py"))
 
 
+@pytest.mark.usefixtures("needs_isolated_pytest")   # contained `python -m pytest`: see tests/platform/conftest.py
 def test_registry_and_bus_events(rt, tmp_path):
     ws = str(tmp_path / "ws")
     reg, bus = Registry(), InMemoryBus()
@@ -160,6 +165,7 @@ class Recorder:
         return [s for s in self.asked if s["action"] == action]
 
 
+@pytest.mark.usefixtures("needs_isolated_pytest")   # contained `python -m pytest`: see tests/platform/conftest.py
 def test_approval_shows_and_binds_content_digest(rt, tmp_path):
     from jarvis_platform.tier3.build.tools import tree_digest
     ws, dest = str(tmp_path / "ws"), str(tmp_path / "out")
@@ -190,6 +196,7 @@ def test_code_changed_after_test_approval_is_not_executed(rt, tmp_path):
     assert res.attempts == 0 and len(rec.of("app_test_bound")) == 1   # refusal is final, no revision
 
 
+@pytest.mark.usefixtures("needs_isolated_pytest")   # contained `python -m pytest`: see tests/platform/conftest.py
 def test_code_changed_after_deploy_approval_is_not_deployed(rt, tmp_path):
     ws, dest = str(tmp_path / "ws"), str(tmp_path / "out")
 
@@ -246,6 +253,7 @@ def at_approve_to_act(rt):
     return rt
 
 
+@pytest.mark.usefixtures("needs_isolated_pytest")   # contained `python -m pytest`: see tests/platform/conftest.py
 def test_build_at_approve_to_act_asks_for_the_write(rt, tmp_path):
     ws = str(tmp_path / "ws")
     rec = Recorder()

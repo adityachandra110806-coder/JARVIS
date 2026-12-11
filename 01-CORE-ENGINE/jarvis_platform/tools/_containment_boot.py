@@ -69,7 +69,9 @@ sys.path, so this bootstrap uses the standard library only. Before any model-wri
       - import: ctypes/_ctypes (and the CPython test/subinterpreter extension modules) are refused
         by name and by file name, and a NATIVE extension module (.pyd/.so/.dll: the "import" event
         that carries a file name) loads only if its file stem is on the EXPLICIT allowlist
-        `_STDLIB_EXT_ALLOWED` AND it lies in the BASE interpreter's stdlib extension dir
+        `_STDLIB_EXT_ALLOWED` (on POSIX also `_STDLIB_EXT_ALLOWED_POSIX`: stdlib modules that
+        are built into the interpreter on Windows but are lib-dynload files on Linux) AND it
+        lies in the BASE interpreter's stdlib extension dir
         (Windows: <base_prefix>/DLLs; POSIX: lib/pythonX.Y/lib-dynload); deny-by-default for
         every other extension, never from a venv or any site-packages, a write root, the
         workspace or the temp directory (#1, #4; REVIEW-FIX-P4-24f7048 F1 and re-check R1:
@@ -95,7 +97,8 @@ sys.path, so this bootstrap uses the standard library only. Before any model-wri
         sys._current_frames/_current_exceptions, sys.monitoring callbacks, sys.addaudithook,
         object.__setattr__/__delattr__ that replaces any function's __code__ (except the
         types.coroutine flag change above) or the __defaults__/__kwdefaults__/__globals__ of the
-        hook's own functions, subinterpreter creation;
+        hook's own functions, subinterpreter creation (the interpreter-teardown notification
+        cpython.PyInterpreterState_Clear that CPython raises at normal exit is allowed);
   * then runs the target with runpy (`-m module` like `python -m`, or a script path).
 
 Each refusal raises PermissionError (ImportError for a refused import or native extension load)
@@ -135,7 +138,8 @@ WHAT THIS DOES NOT DO (honest limits; this is defence-in-depth, not a boundary):
     round-3 review captured the desktop with Pillow's ImageGrab and read a font file outside the
     read roots through FreeType; the re-check wrote outside every root with _tkinter's Tcl).
     That is why extension loads are limited to an explicit allowlist of stdlib extensions
-    (_STDLIB_EXT_ALLOWED) from the base interpreter's own extension dir. Those allowlisted
+    (_STDLIB_EXT_ALLOWED; on POSIX also _STDLIB_EXT_ALLOWED_POSIX) from the base interpreter's
+    own extension dir. Those allowlisted
     extensions, and the built-in C modules (nt, _io, _winapi, winreg, mmap, ...), are still C
     code: only their calls that raise audit events are checked (unaudited ones are listed below
     and refused where known). The allowlist was reviewed by hand, not proven complete.
@@ -158,7 +162,8 @@ WHAT THIS DOES NOT DO (honest limits; this is defence-in-depth, not a boundary):
     OpenFileMapping/WaitNamedPipe, registry READS (OpenKey with KEY_READ, QueryValue, EnumKey).
     _wmi.exec_query DOES raise an audit event on 3.12.10 and is refused (platform.platform() falls
     back). On Linux, whether a direct _posixsubprocess.fork_exec raises an audit event on 3.12 is
-    UNVERIFIED (no Linux run); the name is refused if it fires.
+    UNVERIFIED (the 2026-12-10 Linux runs exercised only the refusals in the test suite); the
+    name is refused if it fires, and RLIMIT_NPROC is the only other limit on it.
   * A read-only os.open of a relative path through dir_fd on POSIX is checked against the cwd,
     not the directory (its event does not carry dir_fd); ".." in such a path is refused.
   * Reads of the workspace root (except other runs' private dirs) and of the Python installation
@@ -208,6 +213,15 @@ _ALLOWED_EVENTS = frozenset({
     "sys._getframe", "sys._getframemodulename", "sys.excepthook", "sys.unraisablehook",
     "sys.set_asyncgen_hooks_firstiter", "sys.set_asyncgen_hooks_finalizer",
     "cpython._PySys_ClearAuditHooks", "cpython.run_command", "cpython.run_file",
+    # AUD-1211-036 (Decision 39/42): CPython itself raises this when it tears an interpreter
+    # down at normal exit (the refusal line was seen on Linux 3.12.3). OBSERVED, not read from
+    # the CPython source: an error a hook raises at this event changes nothing -- the process
+    # still exits 0 and no traceback is printed (test_containment_linux_p4.py::
+    # test_a_hook_error_at_interpreter_teardown_is_discarded_by_cpython, run on Windows 3.12.10;
+    # other versions are covered only when that test runs on them). So refusing it stopped
+    # nothing and only printed a false "denied" line for every run. Subinterpreter CREATION
+    # (cpython.PyInterpreterState_New) stays refused.
+    "cpython.PyInterpreterState_Clear",
     "cpython.run_module", "cpython.run_startup", "cpython.run_stdin",
     "cpython.run_interactivehook",
     "object.__getattr__",                  # tb_frame/f_code/gi_frame/__defaults__ reads: tracebacks
@@ -251,6 +265,29 @@ _BANNED_MODULES = frozenset({
 _STDLIB_EXT_ALLOWED = frozenset({
     "_asyncio", "_bz2", "_decimal", "_elementtree", "_hashlib", "_lzma", "_multiprocessing",
     "_queue", "_socket", "_uuid", "_zoneinfo", "pyexpat", "select", "unicodedata"})
+# POSIX only (AUD-1211-036, Decision 39/42): stdlib modules that are BUILT INTO the interpreter
+# on Windows but are separate files in lib-dynload on Linux builds (which ones differs per
+# distribution: Ubuntu 24.04 ships _contextvars, _json, mmap, resource, ... as files). Added to
+# the allowlist above only when os.name != "nt"; the location rule is unchanged (the BASE
+# interpreter's lib-dynload, resolved; never a venv, site-packages, a write root, the workspace
+# or temp). Reviewed by hand like the list above, not proven complete:
+#   * pure computation, no path/network/process calls: _bisect, _blake2, _codecs_*, _contextvars,
+#     _csv, _datetime, _heapq, _json, _md5, _multibytecodec, _opcode, _pickle (its find_class
+#     raises pickle.find_class and import events), _random, _sha1/_sha2/_sha3, _statistics,
+#     _struct, _typing, array, binascii, cmath, math, zlib;
+#   * fcntl: file-descriptor calls only; fcntl.ioctl raises an unlisted event (refused);
+#   * resource: getrlimit/getrusage read only; setrlimit/prlimit raise unlisted events (refused);
+#   * mmap: every mapping raises mmap.__new__, which is refused (the module loads, like the
+#     built-in one on Windows, but cannot map anything).
+# NOT added (stay refused where they are separate files): _posixsubprocess, _posixshmem, termios,
+# grp, readline, _curses*, _lsprof, _crypt, _dbm, _gdbm, syslog, ossaudiodev, audioop, nis, spwd,
+# xx*, and everything refused above.
+_STDLIB_EXT_ALLOWED_POSIX = frozenset({
+    "_bisect", "_blake2", "_codecs_cn", "_codecs_hk", "_codecs_iso2022", "_codecs_jp",
+    "_codecs_kr", "_codecs_tw", "_contextvars", "_csv", "_datetime", "_heapq", "_json", "_md5",
+    "_multibytecodec", "_opcode", "_pickle", "_random", "_sha1", "_sha2", "_sha3",
+    "_statistics", "_struct", "_typing", "array", "binascii", "cmath", "fcntl", "math", "mmap",
+    "resource", "zlib"})
 # Module-name prefixes refused at the "import" event.
 _BANNED_MODULE_PREFIXES = ("ctypes.", "PIL._imaging", "PIL._webp", "PIL._avif", "cv2.", "numpy.")
 # File-name prefixes refused for a native extension load under any module name.
@@ -910,6 +947,7 @@ def make_hook(cfg, err=None):
                                  "python%d.%d" % sys.version_info[:2], "lib-dynload")
                     for p in (sys.base_prefix, sys.base_exec_prefix)]
     ext_ok = roots(ext_dirs)
+    ext_names = _STDLIB_EXT_ALLOWED if nt else _STDLIB_EXT_ALLOWED | _STDLIB_EXT_ALLOWED_POSIX
 
     check_path = _seal(_t_check_path, G, (exact, resolve, is_devnull, within, fdpath, write_roots,
                                        read_roots, read_exclude, excl_ok, type, int, bool))
@@ -944,11 +982,10 @@ def make_hook(cfg, err=None):
     introspect = frozenset({"gc.get_objects", "gc.get_referrers", "gc.get_referents",
                             "sys.settrace", "sys.setprofile", "sys._current_frames",
                             "sys._current_exceptions", "sys.monitoring.register_callback",
-                            "sys.addaudithook", "cpython.PyInterpreterState_New",
-                            "cpython.PyInterpreterState_Clear"})
+                            "sys.addaudithook", "cpython.PyInterpreterState_New"})
     rd_events = frozenset({"os.listdir", "os.scandir", "os.getxattr", "os.listxattr"})
     check = _seal(_t_check, G, (check_path, exact, resolve, within, winapi, winreg_, loopback,
-                             frames, srepr, native_ok, native_bad, ext_ok, _STDLIB_EXT_ALLOWED,
+                             frames, srepr, native_ok, native_bad, ext_ok, ext_names,
                              _BANNED_EXT_PREFIXES,
                              _BANNED_MODULE_PREFIXES,
                              os.getpid(), net, not nt, read_ok, _ALLOWED_EVENTS, _BANNED_MODULES,

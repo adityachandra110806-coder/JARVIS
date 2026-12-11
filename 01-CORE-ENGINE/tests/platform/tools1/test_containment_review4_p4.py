@@ -8,6 +8,7 @@ through FreeType; n1_cv2.py drives numpy/cv2 file I/O) run through the productio
 the base interpreter's stdlib extension dir, and PIL._*, numpy, cv2 are refused by name.
 F2: _common.pytest_config_args (runs in the daemon) refuses links, UNC working dirs and huge files.
 """
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ from jarvis_platform.tools import _containment_boot as boot
 from jarvis_platform.tools._common import ToolError
 
 WIN = sys.platform == "win32"
+HAVE_PIL = importlib.util.find_spec("PIL") is not None      # Pillow is an optional dependency
 REPRO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "review4_repro")
 
 
@@ -100,8 +102,8 @@ def test_f1_stdlib_extensions_pure_python_and_asyncio_still_work(box):
     (box.ws / "ok.py").write_text(
         "import asyncio, json, decimal, lzma, bz2, hashlib, select, socket, unicodedata\n"
         "import zlib, struct, datetime, re, csv, zipfile\n"
-        "import PIL\n"                                     # the pure package itself imports
-        "print('ok', json.dumps({'a': decimal.Decimal('1.5').as_integer_ratio()}),\n"
+        + ("import PIL\n" if HAVE_PIL else "")      # the pure package itself imports (when installed)
+        + "print('ok', json.dumps({'a': decimal.Decimal('1.5').as_integer_ratio()}),\n"
         "      lzma.decompress(lzma.compress(b'x')), unicodedata.name('a'))\n")
     r = box.go("ok.py")
     assert r["ok"], r
