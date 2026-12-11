@@ -112,7 +112,7 @@ The H0 modules implement five cooperating subsystems. All are **fail-closed**: a
 
 - **PlanSafety** (`core/plan_safety.py`): Validates LLM-generated plans before execution. Proves DAG acyclicity, bounded depth (max 15), max 25 steps, max 3 high-risk steps. Lessons injected from an allowlisted strategy enum — never free text — to prevent prompt injection via learned observations.
 
-- **Bootstrap** (`core/bootstrap.py`): Initializes all five gates from environment variables. Reports enforcement status as `ENFORCED` (OS enforced) vs. `ADVISORY` (Python-only, bypassed by a sophisticated attacker).
+- **Bootstrap** (`core/bootstrap.py`): Initializes all five gates from environment variables. Reports enforcement status as `ENFORCED` (OS enforced) vs. `ADVISORY` (Python-only, bypassed by a sophisticated attacker). `Runtime.preflight(*, role="full")` is role-scoped (F-094/P1): only `core/reconciliation_sweep.py` passes the literal `"reconciliation_sweep"` role, which reports but does not require workspace writability; unknown roles are refused; every other check is identical.
 
 - **InterpreterTrace** (`tools/interpreter_trace.py`): AST-based taint tracing — detects if model-chosen values can reach `subprocess`, `eval`, `exec`, SQL, filesystem, or deserialization. Reports `CRITICAL` and `HIGH` findings.
 
@@ -187,16 +187,18 @@ JARVIS_HOME, JARVIS_APP, JARVIS_WORKSPACE, JARVIS_DATA
 JARVIS_HALT_FILE, JARVIS_SAFETY_DB, JARVIS_AUTONOMY_DB, JARVIS_AUDIT_DB
 JARVIS_AUTORECOVER_SERVICES, JARVIS_BLAST_WIDTH, JARVIS_BLAST_TOTAL
 JARVIS_PLANNER_PROVIDER
-JARVIS_CODEX_BIN, JARVIS_SYSTEMCTL_BIN
+JARVIS_STATE, JARVIS_CODEX_BIN, JARVIS_SYSTEMCTL_BIN
 ```
 
 - **`JARVIS_PLANNER_PROVIDER` is read** by the platform (`jarvis_platform/planner/factory.py`, `jarvis_platform/__main__.py`): `claude`, `ollama` or `fake`; unset or anything else is a configuration error (exit 78). The kernel itself does not read it. The runbook's Stage 5 sets `fake`.
-- **`JARVIS_CODEX_BIN` and `JARVIS_SYSTEMCTL_BIN` are required by preflight.** `core.bootstrap.Runtime` binds both through `security/exec_verify.py`: each must be an absolute path to a regular file that is root-owned and not group/world-writable, reached through root-owned, non-writable directories, on POSIX. If either is unset or fails, preflight reports the blocker `executable configuration: <code>` and the daemon refuses to start. **No runbook stage, env template or unit sets them today** (known gap, 2026-12-10 audit H19), so a host built from the runbook as written still fails preflight.
+- **`JARVIS_CODEX_BIN` and `JARVIS_SYSTEMCTL_BIN` configure preflight executable checks.** `JARVIS_SYSTEMCTL_BIN` requires an absolute path that passes `security/exec_verify.py` binding checks. `JARVIS_CODEX_BIN` accepts a path subject to the same checks or the exact literal `disabled` (Owner Decision 49). Path binding on supported POSIX hosts requires a root-owned regular executable reached through root-owned directories. The file and directories must have group and other write permissions clear. Unset or malformed paths fail binding with `INVALID_EXECUTABLE_CONFIG` where FD binding is supported. Preflight reports binding failures as `executable configuration: <code>`.
+- **Codex-disabled mode** sets `executable_security.codex` to `DISABLED` and removes the Codex binding blocker. All Codex execution paths refuse, and systemctl binding still applies. For non-service steps that reach the disabled-mode check, direct `run_one_step` returns `refused: CODEX_DISABLED` and F-108 supervision returns `code: F108_CODEX_DISABLED` with `refused: CODEX_DISABLED`.
+- **The R1 Stage 5 environment template** sets `JARVIS_STATE=/srv/jarvis/state`, `JARVIS_AUDIT_DB=/srv/jarvis/state/jarvis_audit.db`, `JARVIS_AUTONOMY_DB=/srv/jarvis/state/jarvis_autonomy.db`, `JARVIS_CODEX_BIN=disabled`, and `JARVIS_SYSTEMCTL_BIN=/usr/bin/systemctl`.
 - `JARVIS_WORKSPACE` is `/srv/jarvis/app/workspace` in the runbook and the units; `core.bootstrap`'s own default (`$JARVIS_HOME/workspace`) differs and applies only when the variable is unset.
 - Platform variables, read only by `jarvis_platform/`: `JARVIS_API_PORT`, `JARVIS_API_BIND_LAN` (refused), `JARVIS_APPROVAL_SOCKET`, `JARVIS_APPROVAL_OPERATOR_SOCKET`, `JARVIS_OBJECTION_LOG`, `JARVIS_CLAUDE_MODEL`, `JARVIS_OLLAMA_MODEL`, `JARVIS_OLLAMA_URL`, `ANTHROPIC_API_KEY`. The platform unit also loads the optional `/etc/jarvis/jarvis-platform.env` after `jarvis.env`.
 - Night Shift variables (platform only, set by root, never taken from a step or the model): `JARVIS_BUDGET_{MINUTES,RETRIES,STEPS,TOKENS,COST_USD}` and their ceilings `JARVIS_BUDGET_MAX_*`; `JARVIS_SANDBOX_ENGINE` (`auto`, `docker`, `podman`, `none`), `JARVIS_SANDBOX_IMAGE`, `JARVIS_SANDBOX_MEMORY`, `JARVIS_SANDBOX_CPUS`, `JARVIS_SANDBOX_PIDS`. The host scripts add `/etc/jarvis/jarvis-sandbox.env`, `/etc/jarvis/jarvis-sandbox-image.env` and a root-only `/etc/jarvis/jarvis-secrets.env` through the drop-in `deploy/nightshift/20-nightshift.conf` (optional `EnvironmentFile=` lines only), and the nightly script reads the root-owned `/etc/jarvis/nightshift.conf`.
 
-Databases are SQLite3. The audit and autonomy DBs are at `/srv/jarvis/data/jarvis_*.db`; under B6 the safety DB and its witness are in `/srv/jarvis/safety/` (the runbook's Stage 5 value; `core.bootstrap`'s default when the variable is unset is still the data directory). The platform keeps its own SQLite files (`platform_*.db`) in `JARVIS_DATA`.
+Databases are SQLite3. In the legacy layout, the audit and autonomy DBs are at `/srv/jarvis/data/jarvis_*.db`; under B6 the safety DB and its witness are in `/srv/jarvis/safety/` (the runbook's Stage 5 value; `core.bootstrap`'s default when the variable is unset is still the data directory). The platform keeps its own SQLite files (`platform_*.db`) in `JARVIS_DATA`.
 
 Target OS is Ubuntu 24.04 LTS; the daemon runs as an unprivileged systemd service. On the owner's laptop that Ubuntu is a WSL2 distro (Owner Decisions 33/34/40, see "Platform Layer").
 
@@ -248,9 +250,8 @@ The kernel modules are delivered; the platform layer that runs them is built but
 
 **What still stops a real start** (none of this is closed):
 
-- Deployment is blocked by findings F-093/F-094 (see the runbook banner and `FINDINGS.md`); no unit may be installed, enabled or started.
-- No host is provisioned. WSL2 is the decided runtime host and is not yet enabled; the B6 enrollment (Stage 5b) has never been done on a real host.
-- Preflight needs `JARVIS_CODEX_BIN` and `JARVIS_SYSTEMCTL_BIN`, which nothing sets (see Environment).
+- The R1 remedy is built on branches and awaits integration and verification. `HARDWARE_RUNBOOK.md` documents the R1 ownership layout in Stage 2, B6 enrollment with safety manifest protocol 2 in Stage 5b, and the state writer, AppArmor tripwire and stop verifier in Stage 5c. The R1 build has yet to run on Linux or a provisioned host. F-093 and F-094 remain OPEN. Deployment remains blocked, and installation, enablement and startup of JARVIS units remain unauthorized for deployment.
+- No host is provisioned. WSL2 is the decided runtime host and is not yet enabled. Stage 5b enrollment has never been done on a real host.
 - The runbook's Stage 4 does not install `jarvis_platform/requirements.txt`. That file pins only 2 of its 16 packages (the rest are `PIN PENDING`: not installed on the build host, no network), has no hashes, and does not list Pillow or NumPy, which `jarvis_platform/sim/services.py` and the voice tool import (audit item D13, open).
 - No unit has been run under systemd; `deploy/systemd/jarvis-platform-compose.service` points at a path the runbook never deploys.
 - No approver (F-102), no sandbox that has run on a real engine (the runner is built; see "Night Shift"), and no live model run: with `fake` the daemon can only exercise the gates.
@@ -259,7 +260,6 @@ The kernel modules are delivered; the platform layer that runs them is built but
 
 **Where the current record is.** `HANDOVER.md` stops at its 2026-10-04 entry (plus a 2026-11-28 continuity pointer); rulings and owner decisions since 2026-10-18 are kept outside this repository (the owner's governance records). `FINDINGS.md` is the register of record, and its statuses are changed only by an owner decision; it can lag the code. Known lag (audit item D8, 2026-12-11; no status was changed): F-109, F-144, F-145 and F-146 are still `OPEN` although `core/bootstrap.py` and `core/safety.py` now carry the fixes; F-098 is addressed by B6 enrollment and the witness; F-002 does not yet say that the platform daemon builds the objection log. The 2026-12-10 and 2026-12-11 audit candidates (AUD-1211 ids), the `core/f108_clock.py` two-step latch race (fail-closed availability issue, no production caller) and the `/usr` read root of the Linux tool containment are not registered. Each needs an owner decision.
 
-See `HARDWARE_RUNBOOK.md` for the deployment sequence (Stage 0 through Stage 15, plus the inserted
-Stage 5b — B6 Safety Enrollment and Stage 9b — Reconciliation Sweep Timer, 18 sections total) and `NOT_DONE_YET.md` for the original
+See `HARDWARE_RUNBOOK.md` for the deployment sequence (Stage 0 through Stage 15, plus Stage 5b — B6 Safety Enrollment, Stage 5c — State Writer, and Stage 9b — Reconciliation Sweep Timer, 19 sections total) and `NOT_DONE_YET.md` for the original
 30-item audit finding list (treat its individual verdicts as superseded wherever this section says
 otherwise).
