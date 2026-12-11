@@ -171,3 +171,40 @@ def test_script_is_one_way_and_paths_are_parameters():
     for opt in ("--halt-file", "--cursor", "--apparmor-enabled-file", "--journal-input"):
         assert opt in text
     assert b"\r" not in SCRIPT.read_bytes()
+
+
+# --- REVIEW-E M-1 / M-2 / L-2 -----------------------------------------------------------------
+def test_m1_journal_command_reads_kernel_and_audit_transports_without_k():
+    with_cursor = tw.journal_command("s=abc")
+    assert "-k" not in with_cursor and "-b" not in with_cursor
+    assert with_cursor[-2:] == ["--after-cursor", "s=abc"]
+    assert ["_TRANSPORT=kernel", "+", "_TRANSPORT=audit"] == with_cursor[5:8]
+    fresh = tw.journal_command(None)
+    assert "-k" not in fresh and fresh[-1] == "-b"
+
+
+def test_m1_audit_transport_record_alerts(env):
+    avc = ('AVC apparmor="DENIED" operation="exec" class="file" profile="jarvis-state" name="/bin/true" '
+           'pid=12 comm="python3" requested_mask="x" denied_mask="x" fsuid=999 ouid=0')
+    assert _run(env, _journal(env, [avc])) == 1
+    assert env["halt"].exists()
+
+
+def test_m2_cursor_not_advanced_when_halt_cannot_be_created(env, capsys):
+    env["halt"] = env["tmp"] / "missing-dir" / "HALT"          # parent absent: creation fails
+    env["cursor"].write_text("s=old\n", encoding="ascii")
+    journal = _journal(env, [SECURITY["exec"]])
+    assert _run(env, journal) == 1
+    assert "COULD NOT CREATE" in capsys.readouterr().out
+    assert env["cursor"].read_text(encoding="ascii").strip() == "s=old"
+    assert _run(env, journal) == 1                             # alerts again on the next run
+    assert "JARVIS-TRIPWIRE-ALERT" in capsys.readouterr().out
+
+
+def test_l2_unreadable_apparmor_flag_alerts_not_not_applicable(env, capsys):
+    env["aa"].unlink()
+    env["aa"].mkdir()                                          # reading a directory fails (not FileNotFound)
+    assert _run(env, _journal(env, [ALLOWED[0]])) == 1
+    out = capsys.readouterr().out
+    assert "NOT APPLICABLE" not in out and "apparmor state unreadable" in out
+    assert env["halt"].exists()

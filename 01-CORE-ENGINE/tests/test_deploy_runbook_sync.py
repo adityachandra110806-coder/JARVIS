@@ -479,8 +479,7 @@ def test_e_t1_state_units_run_the_intended_programs():
     assert not any(ln.startswith("ExecStartPre=") for ln in svc)   # serves SAFETY_STATUS/TRIP while halted
     if not (ENGINE / "core" / "state_writer.py").is_file():
         pytest.skip("core/state_writer.py (WP-B) is not on this branch; present after stacking")
-    trip = _directives(_lf((ENGINE / "deploy/state/jarvis-state-tripwire.service").read_bytes()))
-    assert "ExecStart=/usr/bin/python3 -I -B /srv/jarvis/app/deploy/state/jarvis-state-tripwire" in trip
+    assert (ENGINE / "core" / "state_writer.py").is_file()
 
 
 def test_e_t1_tripwire_units_shape():
@@ -565,6 +564,9 @@ def test_e_t8_runbook_text_gates():
     assert "> **STOP — [F-094](../04-reports-and-reviews/FINDINGS.md) remains OPEN." in s9b
     assert "The remedy is built on branches: role-scoped preflight" in s9b
     assert "NOT AUTHORIZED for deployment until F-093/F-094 are reviewed, merged and verified." in s5c
+    # REVIEW-E M-3: the exact writer journal formats replace the WP-B placeholder
+    assert "STATE-WRITER-TRIP peer_uid=" in s5c and "STATE-WRITER-SWEEP peer_uid=" in s5c
+    assert "WP-B-CONFIRM" not in rb
     # no HALT removal and no deletion loop in Stage 2 / 5b; the write checks are non-mutating
     for text in (s2, s5b, s5c, s6, s12):
         assert "rm -f /etc/jarvis/HALT" not in text

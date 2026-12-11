@@ -192,6 +192,7 @@ def journal(sock_path: str, message: str, priority: int) -> None:
     """Best effort: send one entry to journald's native socket (stdout always has it too)."""
     if not hasattr(socket, "AF_UNIX") or not os.path.exists(sock_path):
         return
+    message = message.replace("\n", " ")    # one journal field; no injected fields
     payload = (f"MESSAGE={message}\nPRIORITY={priority}\n"
                "SYSLOG_IDENTIFIER=jarvis-verify-stopped\n").encode("utf-8", "replace")
     try:

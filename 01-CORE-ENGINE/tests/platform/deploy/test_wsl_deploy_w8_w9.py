@@ -138,7 +138,7 @@ def test_bootstrap_read_only_checks_fail_loudly():
             "/var /var/lib /var/lib/jarvis-interlock; do") in text
     # account sanity: system UID range, not uid/gid 0, nologin, own group only, locked
     for frag in ("SYS_UID_MAX", '"$uid" -eq 0', '"$gid" -eq 0', '"$uid" -gt "$sys_uid_max"',
-                 "/usr/sbin/nologin", '"$jarvis_groups" != "$gid"', "passwd -S jarvis", "!= L ]]"):
+                 "/usr/sbin/nologin", '"$(id -G jarvis)" != "$gid"', "passwd -S jarvis", "!= L ]]"):
         assert frag in text, frag
     assert "sudo -l -U jarvis" in text
 

@@ -55,13 +55,10 @@ fi
 IFS=: read -r account _ uid gid _ account_home account_shell < <(getent passwd jarvis)
 sys_uid_max=$(awk '$1 == "SYS_UID_MAX" {print $2}' /etc/login.defs)
 sys_uid_max=${sys_uid_max:-999}
-# jarvis holds its own primary group plus at most one supplementary group, jarvis-stateread (F-093 R1).
-jarvis_groups=$(id -G jarvis)
-stateread_gid=$(getent group jarvis-stateread | cut -d: -f3 || true)
 if [[ "$account" != jarvis || "$uid" -eq 0 || "$uid" -gt "$sys_uid_max" ||
       "$gid" -eq 0 || "$account_home" != /home/jarvis || "$account_shell" != /usr/sbin/nologin ||
       "$(id -gn jarvis)" != jarvis ||
-      ( "$jarvis_groups" != "$gid" && "$jarvis_groups" != "$gid $stateread_gid" ) ||
+      ( "$(id -G jarvis)" != "$gid" && "$(id -G jarvis)" != "$gid $(getent group jarvis-stateread | cut -d: -f3)" ) ||
       "$(sudo passwd -S jarvis | awk '{print $2}')" != L ]]; then
   die "incompatible jarvis account (uid=$uid gid=$gid home=$account_home shell=$account_shell); review it, do not silently alter it"
 fi
