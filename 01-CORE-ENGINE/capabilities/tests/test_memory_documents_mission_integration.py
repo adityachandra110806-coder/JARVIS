@@ -36,8 +36,9 @@ def _step(step_id, action, args, *, side_effect_free):
 
 @pytest.fixture
 def integrated_runtime(tmp_path, monkeypatch):
-    # build_throwaway_runtime mutates JARVIS_* variables; monkeypatch restores
-    # them after the test. The fixture owns its pytest temp tree.
+    # build_throwaway_runtime no longer mutates JARVIS_* variables: it builds
+    # the Runtime from a private environment view (capabilities/demo_harness.py).
+    # The fixture owns its pytest temp tree.
     rt = build_throwaway_runtime(str(tmp_path))
     rt.autonomy.set_level(
         AutonomyLevel.ACT_AND_REPORT, by="integration-test-operator", operator=True
@@ -367,3 +368,54 @@ def test_real_mission_records_dispatch_validation_failures(integrated_runtime, s
     assert rows[-1][3] == "error"
     assert rt.audit.reconstruct(outcome.correlation_id).status is ActionStatus.FAILED
     assert rt.audit.verify_chain()["intact"] is True
+
+
+# B6 follow-up (COUNCIL-b6-harness-scope-1205-r1, ruling b): the development
+# integration harness refuses cleanly, reporting preflight blockers, when
+# startup leaves the runtime stores unopened -- before changing autonomy or
+# dispatching -- instead of crashing with AttributeError.
+
+
+def test_development_harness_refuses_cleanly_when_runtime_stores_unopened(
+    tmp_path, monkeypatch
+):
+    from capabilities import memory_documents_integration_harness as harness
+
+    def unopened_runtime(root):
+        # The state Runtime.__init__ leaves on a startup store blocker.
+        rt = build_throwaway_runtime(root)
+        rt.audit.close()
+        rt._store_blocker = "simulated startup store blocker"
+        rt.kill_switch._latch(rt._store_blocker)
+        rt.autonomy = None
+        rt.audit = None
+        return rt
+
+    calls = []
+    monkeypatch.setattr(harness, "build_throwaway_runtime", unopened_runtime)
+    monkeypatch.setattr(
+        harness, "LocalDispatcher", lambda *a, **k: calls.append("dispatcher")
+    )
+    monkeypatch.setattr(
+        harness, "MissionRunner", lambda *a, **k: calls.append("MissionRunner")
+    )
+    monkeypatch.setattr(
+        LocalDispatcher, "__call__", lambda self, step, /: calls.append(step)
+    )
+
+    with pytest.raises(RuntimeError, match="runtime stores unopened") as info:
+        harness.run_development_integration_harness(str(tmp_path))
+
+    assert "simulated startup store blocker" in str(info.value)
+    assert calls == []
+
+
+def test_development_harness_still_runs_with_open_stores(tmp_path):
+    from capabilities.memory_documents_integration_harness import (
+        run_development_integration_harness,
+    )
+
+    evidence = run_development_integration_harness(str(tmp_path))
+
+    assert evidence["preflight"]["go"] is False
+    assert evidence["statuses"] and evidence["audit_chain"]["intact"] is True
