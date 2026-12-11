@@ -1,5 +1,8 @@
 """Suite-wide test seam (CONTRACT-B6-R1 r2.1, F-5; WP-C).
 
+It lives at the 01-CORE-ENGINE root (moved from tests/conftest.py, REVIEW-C2
+M-1) so it covers every pytest.ini testpath: tests/ AND capabilities/tests/.
+
 core.state_client.r1_required() selects R1 mode when JARVIS_STATE is set or
 the host's /etc/jarvis/safety-manifest.json is protocol 2. The hermetic suite
 must not depend on the host: this autouse fixture points the manifest probe at

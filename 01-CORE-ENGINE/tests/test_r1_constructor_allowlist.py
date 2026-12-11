@@ -93,22 +93,22 @@ class Entry:
 ALLOWLIST = (
     # core/bootstrap.py: Runtime builds the local gates in legacy mode only; in
     # R1 it builds SafetyReader/Remote* instead (contract 6 WP-C bootstrap).
-    # Prefix: the wiring may move the legacy branch into a Runtime helper.
-    Entry("core/bootstrap.py", "Runtime", "KillSwitch",
-          "legacy-mode KillSwitch; R1 builds SafetyReader", "no", prefix=True),
-    Entry("core/bootstrap.py", "Runtime", "AutonomyDial",
-          "legacy-mode dial; R1 builds RemoteAutonomyDial", "no", prefix=True),
-    Entry("core/bootstrap.py", "Runtime", "AuditLog",
-          "legacy-mode audit; R1 builds RemoteAuditLog", "no", prefix=True),
-    Entry("core/bootstrap.py", "Runtime", "IdempotencyLedger",
-          "legacy ledger_factory; R1 ledger_factory returns RemoteIdempotencyLedger", "no",
-          prefix=True, stable=False),
+    # Exact methods (REVIEW-C2 L-1): a local store added to Runtime._init_r1 (or
+    # any other Runtime method) is a new hit and fails.
+    Entry("core/bootstrap.py", "Runtime.__init__", "KillSwitch",
+          "legacy-mode KillSwitch; R1 builds SafetyReader", "no"),
+    Entry("core/bootstrap.py", "Runtime.__init__", "AutonomyDial",
+          "legacy-mode dial; R1 builds RemoteAutonomyDial", "no"),
+    Entry("core/bootstrap.py", "Runtime.__init__", "AuditLog",
+          "legacy-mode audit; R1 builds RemoteAuditLog", "no"),
+    Entry("core/bootstrap.py", "Runtime._legacy_ledger", "IdempotencyLedger",
+          "legacy ledger_factory; R1 ledger_factory returns RemoteIdempotencyLedger", "no"),
     # core/mission_runner.py:698 default ledger when no ledger and no factory.
     Entry("core/mission_runner.py", "MissionRunner.__init__", "IdempotencyLedger",
           "legacy default ledger (W10); R1 uses rt.ledger_factory()", "no"),
     # core/route_entrypoint.py
     Entry("core/route_entrypoint.py", "run_one_step", "IdempotencyLedger",
-          "legacy ledger (W10); R1 uses rt.ledger_factory()", "no", stable=False),
+          "legacy ledger (W10); R1 uses rt.ledger_factory()", "no"),
     Entry("core/route_entrypoint.py", "build_guard_provider._provider", "PersistentRecoveryGuard",
           "recovery guard (W11); R1 refuses recovery steps first (RECOVERY_NOT_AVAILABLE_IN_R1)",
           "no"),
@@ -162,9 +162,9 @@ ALLOWLIST = (
     Entry("jarvis_platform/daemon/intake.py", "_open_audit", "AuditLog",
           "legacy intake audit (W3); R1 returns core.state_client.open_audit()", "no"),
     Entry("jarvis_platform/api/server.py", "_Handler._audit", AUDIT_CONN,
-          "legacy audit view (W6); R1 uses read_recent, never .conn", "no", stable=False),
+          "legacy audit view (W6); R1 uses read_recent, never .conn", "no"),
     Entry("jarvis_platform/report/morning.py", "_audit_rows", AUDIT_CONN,
-          "legacy morning rows (W6); R1 uses read_by_correlation", "no", stable=False),
+          "legacy morning rows (W6); R1 uses read_by_correlation", "no"),
     Entry("jarvis_platform/report/morning.py", "_readonly_audit", "ReadOnlyAuditLog",
           "legacy morning report; R1 uses open_audit(), no ReadOnlyAuditLog by path", "no"),
     Entry("jarvis_platform/sim/harness.py", "Sim._boot", "IdempotencyLedger",
@@ -310,6 +310,10 @@ def test_c_t24_allowlist_entries_are_documented():
         assert entry.reason.strip(), entry
         assert entry.r1 in R1_VALUES, entry
         assert (ROOT / entry.path).is_file(), entry
+    # REVIEW-C2 L-1: the wiring is final, so every entry is exact and stable
+    # (a stale entry fails test_c_t24_stable_allowlist_entries_still_match).
+    for entry in ALLOWLIST:
+        assert entry.stable and not entry.prefix, entry
 
 
 def test_c_t24_every_store_constructor_hit_is_allowlisted():

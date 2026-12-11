@@ -567,3 +567,40 @@ def test_review_c1_f4_rows_truncated_surfaced():
         audit.read_by_correlation("C")
     exact = "z" * 500
     assert sc.normalize_trip_text(exact, "w" * 100) == (exact, "w" * 100)
+
+# REVIEW-C2 L-6: SWEEP_PASS reply heartbeat_at / refused types and their
+# consistency with swept.
+def _sweep_reply(**over):
+    reply = {"swept": True, "results": {}, "persistent_failures": [], "heartbeat_at": 1.5,
+             "refused": None}
+    reply.update(over)
+    return reply
+
+
+@pytest.mark.parametrize("reply", [
+    _sweep_reply(),
+    _sweep_reply(swept=False, heartbeat_at=None, refused="HALTED"),
+    _sweep_reply(swept=False, heartbeat_at=None, refused=None),
+])
+def test_review_c2_l6_sweep_pass_consistent_replies_accepted(reply):
+    client = sc.StateClient(DAEMON_UID, STORE_GID,
+                            transport=ScriptedTransport(lambda verb, args: dict(reply)))
+    assert client.sweep_pass(report_sha256="0" * 64) == reply
+
+
+@pytest.mark.parametrize("reply", [
+    _sweep_reply(heartbeat_at="1.5"),                         # not a float
+    _sweep_reply(heartbeat_at=1),                             # int, not float
+    _sweep_reply(heartbeat_at=True),                          # bool
+    _sweep_reply(heartbeat_at=None),                          # swept without heartbeat
+    _sweep_reply(refused="HALTED"),                           # swept with a refusal
+    _sweep_reply(refused=7),                                  # refused not a str
+    _sweep_reply(swept=False, heartbeat_at=None, refused=["HALTED"]),
+    _sweep_reply(swept=False, heartbeat_at=2.0, refused="HALTED"),   # heartbeat without credit
+])
+def test_review_c2_l6_sweep_pass_inconsistent_replies_malformed(reply):
+    client = sc.StateClient(DAEMON_UID, STORE_GID,
+                            transport=ScriptedTransport(lambda verb, args: dict(reply)))
+    with pytest.raises(StateWriterUncertain) as err:
+        client.sweep_pass(report_sha256="0" * 64)
+    assert err.value.code == "MALFORMED"

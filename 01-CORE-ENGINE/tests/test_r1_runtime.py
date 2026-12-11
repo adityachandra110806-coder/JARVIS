@@ -141,9 +141,9 @@ def test_c_t30_green_r1_fixture_only_halt_blocks(r1, monkeypatch):
     # exactly one blocker, the HALT (the construction-time status already
     # latched the same text, so the detail repeats it as KillSwitch does)
     halt_detail = f"halt file present: {binding.ANCHOR / binding.HALT}"
-    assert len(report["blockers"]) == 1
-    assert report["blockers"][0].startswith("kill switch halted: ")
-    assert set(report["blockers"][0][len("kill switch halted: "):].split("; ")) == {halt_detail}
+    # REVIEW-C2 L-3 / contract r2.5 3.6 (F-ALIGN-8): the exact doubled form
+    # that A17/A20 assert, not a set of the "; "-split parts.
+    assert report["blockers"] == [f"kill switch halted: {halt_detail}; {halt_detail}"]
 
 
 def test_c_t28_r1_runtime_constructs_no_local_store(r1, monkeypatch):
@@ -368,6 +368,47 @@ def test_c_t25_ledger_path():
     assert ledger_path(SimpleNamespace(data="/d", state=None)) == os.path.join("/d",
                                                                               "jarvis_intent.db")
     assert ledger_path(SimpleNamespace(data="/d")) == os.path.join("/d", "jarvis_intent.db")
+
+
+# REVIEW-C2 L-2: an R1 runtime (state set) without a ledger_factory never opens
+# a local ledger; it is refused like jarvis_platform.__main__.runner_ledger.
+def _forbid_local_ledger(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("local IdempotencyLedger opened for an R1 runtime")
+    monkeypatch.setattr(IdempotencyLedger, "__init__", boom)
+
+
+def test_l2_mission_runner_refuses_local_ledger_without_factory_in_r1(monkeypatch):
+    _forbid_local_ledger(monkeypatch)
+    with pytest.raises(sp.StateWriterRefused) as err:
+        MissionRunner(SimpleNamespace(state="/s", data="/d"), new_id(EntityType.MISSION),
+                      lambda s: "ok")
+    assert err.value.code == "R1_LEDGER_FACTORY_MISSING"
+
+
+def test_l2_mission_runner_legacy_fallback_unchanged(tmp_path):
+    for rt in (SimpleNamespace(data=str(tmp_path)), SimpleNamespace(state=None, data=str(tmp_path)),
+               SimpleNamespace(state="", data=str(tmp_path))):
+        runner = MissionRunner(rt, new_id(EntityType.MISSION), lambda s: "ok")
+        assert isinstance(runner.ledger, IdempotencyLedger)
+        close = getattr(runner.ledger, "close", None)
+        if close is not None:
+            close()
+
+
+def test_l2_route_refuses_local_ledger_without_factory_in_r1(monkeypatch):
+    _forbid_local_ledger(monkeypatch)
+    built = []
+    monkeypatch.setattr(route, "build_dispatcher", lambda *a, **k: built.append("dispatcher"))
+    monkeypatch.setattr(route, "MissionRunner", lambda *a, **k: built.append("runner"))
+    rt = SimpleNamespace(state="/s", data="/d",
+                         preflight=lambda **kw: {"go": True, "checks": {}, "blockers": []})
+    payload = {"mission_id": new_id(EntityType.MISSION), "index": 0, "total_steps": 1,
+               "step": step(step_id="s1")}
+    with pytest.raises(sp.StateWriterRefused) as err:
+        route.run_one_step(payload, rt)
+    assert err.value.code == "R1_LEDGER_FACTORY_MISSING"
+    assert built == []
 
 
 # ------------------------------------------------------ MissionRunner in R1
