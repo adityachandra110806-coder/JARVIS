@@ -606,9 +606,11 @@ def test_acceptance_reads_the_reports_structured_lines():
 
 
 def _report_diff_check_fn():
+    """ac7_hardening + report_diff_check, cut verbatim out of run-acceptance.sh."""
     text = _lf_text(ACCEPT)
-    start = text.index('DIFF_MSG=""\nreport_diff_check() {')
-    end = text.index("\n}\n", start) + 3
+    start = text.index('AC7_HARD=()\nac7_hardening() {')
+    fn = text.index('DIFF_MSG=""\nreport_diff_check() {', start)
+    end = text.index("\n}\n", fn) + 3
     return text[start:end]
 
 
@@ -624,11 +626,22 @@ printf 'MSG=%s\n' "$DIFF_MSG"
 
 @needs_bash
 @pytest.mark.skipif(shutil.which("git") is None, reason="no git on this host")
-@pytest.mark.parametrize("variant", ["agree", "stat-differs", "head-differs", "no-worktree"])
+@pytest.mark.parametrize("variant", [
+    "agree", "stat-differs", "head-differs", "no-worktree",
+    # REVIEW-M1-fixes finding 1: a normal mission end releases the worktree (isolation._close_scope
+    # -> release), so AC7 falls back to the branch tip plus the saved _patches/<id>.patch.
+    "released-agree", "released-patch-differs", "released-tip-differs", "released-no-patch",
+    "released-empty-but-patch-not",
+    # a HALT keeps the worktree (COUNCIL-m1-safety-r1 S3): the live-worktree path is used even
+    # though the saved patch exists too
+    "halt-kept",
+    # REVIEW-M1-fixes NIT 8: AC7's host git is hardened; a configured filter driver never runs
+    "agree-driver-blanked", "released-driver-blanked"])
 def test_ac7_git_cross_check(tmp_path, variant):
-    def git(*a, cwd):
+    def git(*a, cwd, env=None):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false",
-                               *a], cwd=str(cwd), check=True, capture_output=True, text=True, timeout=60).stdout
+                               *a], cwd=str(cwd), check=True, capture_output=True, text=True, timeout=60,
+                              env=env).stdout
     repo = tmp_path / "repo"
     _git_init(repo)
     (repo / "a.txt").write_bytes(b"1\n")
@@ -643,30 +656,67 @@ def test_ac7_git_cross_check(tmp_path, variant):
     (wt / "b.txt").write_bytes(b"x\ny\n")                       # untracked: still part of the diff
     (wt / ".jarvis_runs").mkdir()
     (wt / ".jarvis_runs" / "junk.txt").write_bytes(b"never counted\n")
+    # the saved patch, written the way isolation.capture_diff writes it
+    data = tmp_path / "data"
+    patches = data / "task_worktrees" / "_patches"
+    patches.mkdir(parents=True)
+    idx_env = dict(os.environ, GIT_INDEX_FILE=str(tmp_path / "tmp.index"))
+    git("add", "-A", "--", ".", ":(exclude).jarvis_runs", cwd=wt, env=idx_env)
+    patch = subprocess.run(["git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--binary",
+                            base], cwd=str(wt), env=idx_env, check=True, capture_output=True, timeout=60).stdout
+    if variant == "released-patch-differs":                   # committed change only: 1 file
+        patch = subprocess.run(["git", "diff", "--binary", base, head], cwd=str(wt), check=True,
+                               capture_output=True, timeout=60).stdout
+    if variant != "released-no-patch":
+        (patches / "7.patch").write_bytes(patch)
+    released = variant.startswith("released") or variant == "no-worktree"
+    if released:
+        git("worktree", "remove", "--force", str(wt), cwd=repo)
+        git("worktree", "prune", cwd=repo)
+        assert not wt.exists()
+    marker = tmp_path / "driver-ran"
+    if variant.endswith("driver-blanked"):
+        git("config", "filter.evil.clean", f"sh -c 'touch {marker.as_posix()}; cat'", cwd=repo)
+        git("config", "filter.evil.smudge", f"sh -c 'touch {marker.as_posix()}; cat'", cwd=repo)
+        git("config", "filter.evil.required", "true", cwd=repo)
+        info = repo / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        (info / "attributes").write_bytes(b"* filter=evil\n")
     summary = "2 files changed, 3 insertions(+), 1 deletion(-)"
     if variant == "stat-differs":
         summary = "1 file changed, 1 insertion(+)"
-    if variant == "head-differs":
+    if variant in ("head-differs", "released-tip-differs"):
         head = base
     branch = "jarvis/night/7" if variant != "no-worktree" else "jarvis/night/8"
+    stat_line = f"- **VERIFIED** diff stat summary: `{summary}`\n"
+    if variant == "released-empty-but-patch-not":
+        stat_line = "- **VERIFIED** diff stat: empty (no file changed)\n"
     report = tmp_path / "report.md"
     report.write_text("**VERIFIED** AUDIT CHAIN: INTACT | FINAL MISSION STATE: DONE\n\n"
                       f"- **VERIFIED** diff captured at mission end: branch `{branch}`, base commit `{base}`, "
-                      f"head `{head}`\n- **VERIFIED** diff stat summary: `{summary}`\n",
-                      encoding="utf-8", newline="\n")
+                      f"head `{head}`\n" + stat_line, encoding="utf-8", newline="\n")
     fn = tmp_path / "fn.sh"
     fn.write_text(_report_diff_check_fn(), encoding="utf-8", newline="\n")
     drv = tmp_path / "drv.sh"
     drv.write_text(_DIFF_DRIVER, encoding="utf-8", newline="\n")
     env = dict(os.environ, LIB=LIB.as_posix(), FN=fn.as_posix(), REPORT_FILE=report.as_posix(),
-               REPO=repo.as_posix())
+               REPO=repo.as_posix(), JARVIS_DATA=data.as_posix())
     res = subprocess.run([_bash(), drv.as_posix()], capture_output=True, text=True, timeout=120, env=env,
                          stdin=subprocess.DEVNULL)
-    assert res.returncode == 0, res.stderr + res.stdout
-    if variant == "agree":
-        assert "RC=0" in res.stdout and "agrees with the report" in res.stdout, res.stdout + res.stderr
+    out = res.stdout + res.stderr
+    assert res.returncode == 0, out
+    if variant in ("agree", "halt-kept", "agree-driver-blanked"):
+        assert "RC=0" in res.stdout and "git diff --stat of" in res.stdout and "agrees with the report" in res.stdout, out
+    elif variant in ("released-agree", "released-driver-blanked"):
+        assert "RC=0" in res.stdout and "worktree released" in res.stdout, out
+        assert "7.patch agrees with the report" in res.stdout and "weaker independence" in res.stdout, out
     else:
-        assert "RC=1" in res.stdout, res.stdout
+        assert "RC=1" in res.stdout, out
         want = {"stat-differs": "gives '2 files changed", "head-differs": "the report says",
-                "no-worktree": "no worktree of"}[variant]
-        assert want in res.stdout, res.stdout
+                "no-worktree": "branch tip is 'missing'",
+                "released-patch-differs": "git apply --stat of the saved patch",
+                "released-tip-differs": "(released) and the branch tip is",
+                "released-no-patch": "is missing, so the diff cannot be re-checked",
+                "released-empty-but-patch-not": "but the saved patch"}[variant]
+        assert want in res.stdout, out
+    assert not marker.exists(), "a configured filter driver ran during the AC7 cross-check"

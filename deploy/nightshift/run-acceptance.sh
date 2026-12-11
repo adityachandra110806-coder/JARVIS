@@ -24,9 +24,14 @@
 #        THE HOST IS LEFT HALTED. This script never removes HALT. Without the flag AC6 is NOT-RUN.
 #   AC7  report verification for the AC4 task: the report is rendered into a ROOT-OWNED file,
 #        `python -m jarvis_platform.report <id> --verify --report <that file>` exits 0 with no
-#        MISMATCH line, AND an independent check agrees: `git diff --stat` of the task worktree
-#        against the base commit gives the report's diff stat summary, and the worktree HEAD is
-#        the report's head.
+#        MISMATCH line, AND an independent check agrees. If the task worktree still exists (e.g.
+#        kept after a HALT): `git diff --stat` of it against the base commit gives the report's
+#        diff stat summary, and its HEAD is the report's head. If it was released (every normal
+#        mission end removes it): the branch tip is the report's head, and `git apply --stat` of
+#        the saved patch <JARVIS_DATA>/task_worktrees/_patches/<id>.patch gives the report's
+#        summary (that patch is daemon-written: weaker independence, said in the evidence).
+#        Every AC7 git runs as jarvis with the platform's task-git hardening (no hooks, no
+#        fsmonitor, no filter / diff / merge drivers, no transport).
 #
 # A result is PASS only on evidence from this run. Anything else is FAIL or NOT-RUN, and the
 # script exits 0 only when all seven are PASS. It never clears HALT, never raises autonomy and
@@ -50,7 +55,7 @@ while [ "$#" -gt 0 ]; do
     --dry-run) NS_DRY_RUN=1 ;;
     --include-halt-test) HALT_TEST=1 ;;
     --config) [ "$#" -ge 2 ] || { echo "STOP: --config needs a value" >&2; exit 1; }; CONFIG="$2"; shift ;;
-    -h|--help) sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "STOP: unknown argument: $1 (see --help)" >&2; exit 1 ;;
   esac
   shift
@@ -117,14 +122,53 @@ main_pid() { systemctl show -p MainPID --value "$NS_UNIT" 2>/dev/null || true; }
 sandbox_count() { ns_engine_cmd ps -q --filter label=jarvis.sandbox=1 2>/dev/null | grep -c . || true; }
 task_sandbox_count() { ns_task_containers "$1" | grep -c . || true; }
 
+# ac7_hardening DIR: sets AC7_HARD to the git options every AC7 git runs with in DIR, the same
+# switches jarvis_platform.workspace.isolation.hardened_git_args uses for task git (the files in a
+# task worktree are model-written): no hooks, no fsmonitor, no pager / editor / askpass /
+# credential helper / external diff, no submodule descent, every transport off, and every filter /
+# diff / merge driver program visible from DIR blanked (git has no wildcard override, so the names
+# are listed first with `git config --get-regexp`, which runs no configured program). Returns 1
+# (fail closed) if the driver list cannot be read, is too long or holds a name -c cannot express.
+AC7_HARD=()
+ac7_hardening() {
+  local dir="$1" tmp rc=0 key n=0
+  local -a base=(-c core.hooksPath=/dev/null -c core.fsmonitor= -c core.pager=cat -c core.editor=true
+                 -c core.askPass= -c credential.helper= -c diff.external=
+                 -c diff.ignoreSubmodules=all -c submodule.recurse=false
+                 -c protocol.allow=never -c protocol.file.allow=user -c safe.directory="$REPO")
+  local -a drivers=() filters=()
+  tmp=$(mktemp) || return 1
+  ns_as_jarvis git "${base[@]}" --no-pager -C "$dir" config -z --name-only --get-regexp \
+    '^(filter|diff|merge)\..*\.(clean|smudge|process|command|textconv|driver)$' > "$tmp" 2>/dev/null || rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then rm -f "$tmp"; return 1; fi      # 1 = no such key
+  while IFS= read -r -d '' key; do
+    n=$((n + 1))
+    if [ "$n" -gt 200 ] || ! printf '%s' "$key" | grep -Eiq '^(filter|diff|merge)\.[^=]+\.(clean|smudge|process|command|textconv|driver)$' ||
+       [ "$(printf '%s' "$key" | wc -l)" -ne 0 ] || [[ "$key" == *$'\r'* ]]; then
+      rm -f "$tmp"; return 1
+    fi
+    drivers+=(-c "$key=")
+    case "$key" in [Ff][Ii][Ll][Tt][Ee][Rr].*) key="${key#*.}"; filters+=(-c "filter.${key%.*}.required=false") ;; esac
+  done < "$tmp"
+  rm -f "$tmp"
+  AC7_HARD=("${base[@]}" "${drivers[@]}" "${filters[@]}" --no-pager)
+}
+
 # report_diff_check REPORT: the independent half of AC7. Reads the branch, base commit, head and
-# diff stat summary the report prints, finds the task worktree with `git worktree list` (not
-# from the report), recomputes the stat there the way isolation.capture_diff does (all files,
-# .jarvis_runs excluded, against the base commit, through a throw-away index) and compares.
-# Sets DIFF_MSG; returns 0 only when everything agrees.
+# diff stat summary the report prints, then:
+#   * task worktree still there (found with `git worktree list`, not from the report; e.g. kept
+#     after a HALT): its HEAD must be the report's head, and the stat is recomputed there the way
+#     isolation.capture_diff does (all files, .jarvis_runs excluded, against the base commit,
+#     through a throw-away index);
+#   * worktree released (every normal mission end: isolation._close_scope -> release): the branch
+#     tip must be the report's head, and the summary of `git apply --stat` of the saved patch
+#     <JARVIS_DATA>/task_worktrees/_patches/<branch suffix>.patch must equal the report's. That
+#     patch is daemon-written, so this check is weaker than the live worktree; DIFF_MSG says so.
+# Every git runs as jarvis with the AC7_HARD options. Sets DIFF_MSG; returns 0 only when
+# everything agrees.
 DIFF_MSG=""
 report_diff_check() {
-  local rep="$1" line branch base head want wt got wt_head
+  local rep="$1" line branch base head want wt got wt_head tip patch data
   line=$(sed -n 's/^- \*\*VERIFIED\*\* diff captured at mission end: branch `\([^`]*\)`, base commit `\([^`]*\)`, head `\([^`]*\)`$/\1 \2 \3/p' "$rep" | head -n 1)
   read -r branch base head <<< "$line" || true
   if [ -z "${head:-}" ]; then DIFF_MSG="the report has no 'diff captured at mission end' line"; return 1; fi
@@ -136,17 +180,44 @@ report_diff_check() {
     want=$(sed -n 's/^- \*\*VERIFIED\*\* diff stat summary: `\(.*\)`$/\1/p' "$rep" | head -n 1)
     [ -n "$want" ] || { DIFF_MSG="the report has neither a diff stat summary nor 'diff stat: empty'"; return 1; }
   fi
-  wt=$(ns_as_jarvis git -c safe.directory="$REPO" -C "$REPO" worktree list --porcelain 2>/dev/null |
+  ac7_hardening "$REPO" || { DIFF_MSG="the git driver list of $REPO could not be read safely, so git was not run"; return 1; }
+  wt=$(ns_as_jarvis git "${AC7_HARD[@]}" -C "$REPO" worktree list --porcelain 2>/dev/null |
        awk -v b="branch refs/heads/$branch" '/^worktree /{w=substr($0, 10)} $0 == b {print w; exit}') || true
-  if [ -z "$wt" ]; then DIFF_MSG="no worktree of $REPO is on $branch, so the diff cannot be re-checked"; return 1; fi
-  wt_head=$(ns_as_jarvis git -C "$wt" rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || wt_head=""
+  if [ -z "$wt" ]; then
+    # Released worktree: branch tip + the saved patch (isolation.capture_diff's output).
+    tip=$(ns_as_jarvis git "${AC7_HARD[@]}" -C "$REPO" rev-parse --verify --quiet "refs/heads/$branch^{commit}" 2>/dev/null) || tip=""
+    if [ "$tip" != "$head" ]; then
+      DIFF_MSG="no worktree of $REPO is on $branch (released) and the branch tip is '${tip:-missing}', the report says '$head'"; return 1
+    fi
+    data="${JARVIS_DATA:-/srv/jarvis/data}"
+    patch="$data/task_worktrees/_patches/${branch#jarvis/night/}.patch"
+    if [ ! -f "$patch" ] || [ -L "$patch" ]; then
+      DIFF_MSG="no worktree of $REPO is on $branch (released) and the saved patch $patch is missing, so the diff cannot be re-checked"; return 1
+    fi
+    if [ -z "$want" ]; then
+      if [ -s "$patch" ]; then DIFF_MSG="the report says 'diff stat: empty' but the saved patch $patch is not empty"; return 1; fi
+      got=""
+    else
+      got=$(ns_as_jarvis git "${AC7_HARD[@]}" -C "$REPO" apply --stat "$patch" 2>/dev/null) ||
+        { DIFF_MSG="git apply --stat could not read the saved patch $patch"; return 1; }
+      got=$(printf '%s\n' "$got" | sed '/^[[:space:]]*$/d' | tail -n 1 | tr -s ' \t' ' ' | sed 's/^ //; s/ $//')
+      if [ "$got" != "$want" ]; then
+        DIFF_MSG="git apply --stat of the saved patch $patch gives '${got:-empty}', the report says '${want:-empty}'"; return 1
+      fi
+    fi
+    DIFF_MSG="worktree released: branch $branch tip is the report's head $head, and git apply --stat of the saved patch $patch agrees with the report ('${want:-empty}'); uncommitted edits were checked through that daemon-written patch, which is weaker independence than a live worktree"
+    return 0
+  fi
+  ac7_hardening "$wt" || { DIFF_MSG="the git driver list of $wt could not be read safely, so git was not run"; return 1; }
+  wt_head=$(ns_as_jarvis git "${AC7_HARD[@]}" -C "$wt" rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || wt_head=""
   if [ "$wt_head" != "$head" ]; then DIFF_MSG="worktree $wt HEAD is '${wt_head:-unreadable}', the report says '$head'"; return 1; fi
   # shellcheck disable=SC2016
   got=$(ns_as_jarvis bash -c 'set -e
+    wt="$1"; base="$2"; shift 2
     idx=$(mktemp -u); trap '\''rm -f "$idx" "$idx.lock"'\'' EXIT
     export GIT_INDEX_FILE="$idx"
-    git -C "$1" add -A -- . ":(exclude).jarvis_runs"
-    git -C "$1" diff --cached --no-ext-diff --no-textconv --no-color --stat "$2"' _ "$wt" "$base" 2>/dev/null) ||
+    git "$@" -C "$wt" add -A -- . ":(exclude).jarvis_runs"
+    git "$@" -C "$wt" diff --cached --no-ext-diff --no-textconv --no-color --stat "$base"' _ "$wt" "$base" "${AC7_HARD[@]}" 2>/dev/null) ||
     { DIFF_MSG="git diff --stat could not be computed in $wt"; return 1; }
   got=$(printf '%s\n' "$got" | sed '/^[[:space:]]*$/d' | tail -n 1 | tr -s ' \t' ' ' | sed 's/^ //; s/ $//')
   if [ "$got" != "$want" ]; then
@@ -220,7 +291,8 @@ ac4_ac3_ac7() {
     plan "AC3 (after): fingerprint of $REPO -> $OUT_DIR/fingerprint-after.txt ; PASS only if identical to before"
     plan "AC7: + (as jarvis) $NS_PY -m jarvis_platform.report <id> > $OUT_DIR/report-<id>.md   (root-owned copy)"
     plan "AC7: + (as jarvis) $NS_PY -m jarvis_platform.report <id> --verify --report $OUT_DIR/report-<id>.md   -> exit 0 and no MISMATCH line"
-    plan "AC7: + (as jarvis) git diff --stat <base commit> in the task worktree on jarvis/night/<id> (found with git worktree list) must equal the report's diff stat summary, and its HEAD the report's head"
+    plan "AC7: + (as jarvis, hardened git) if a worktree of $REPO is on jarvis/night/<id> (found with git worktree list, e.g. kept after a HALT): git diff --stat <base commit> there must equal the report's diff stat summary, and its HEAD the report's head"
+    plan "AC7: + (as jarvis, hardened git) if the worktree was released (normal mission end): the branch tip must be the report's head, and git apply --stat of \$JARVIS_DATA/task_worktrees/_patches/<id>.patch must give the report's summary (daemon-written patch: weaker independence)"
     plan "AC7: PASS only if both the verify and the git cross-check agree"
     return 0
   fi
