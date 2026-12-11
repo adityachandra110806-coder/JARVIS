@@ -336,6 +336,22 @@ def codex_disabled(rt: Any) -> bool:
     return bool(getattr(getattr(rt, "codex_executable", None), "disabled", False))
 
 
+#: Value of the `refused` key when `run_one_step()` refuses a service-bearing
+#: step in R1 mode (F-093 R1, CONTRACT-B6-R1 WP-C): the state writer has no
+#: recovery verbs, so no recovery store may be opened by a jarvis process.
+RECOVERY_NOT_AVAILABLE_IN_R1 = "RECOVERY_NOT_AVAILABLE_IN_R1"
+
+
+def r1_mode(rt: Any) -> bool:
+    """True when the Runtime was built in R1 mode (``rt.state`` set)."""
+    state = getattr(rt, "state", None)
+    return isinstance(state, str) and bool(state)
+
+
+def _state_dir(rt: Any) -> str:
+    return rt.state if r1_mode(rt) else rt.data
+
+
 def _is_service_step(step: Any) -> bool:
     # Same test run_one_step() uses for the recovery path; anything else
     # (including a non-dict step) counts as a Codex step and is refused.
@@ -402,7 +418,7 @@ def build_guard_provider(rt: Any) -> Callable[[str], RecoveryGuard]:
     entry point unless `python -m core.reconciliation_sweep` has run
     recently, structurally, not merely by deployment discipline.
     """
-    claim_state_path = os.path.join(rt.data, RECOVERY_CLAIM_STATE_FILENAME)
+    claim_state_path = os.path.join(_state_dir(rt), RECOVERY_CLAIM_STATE_FILENAME)
 
     def _provider(service: str) -> PersistentRecoveryGuard:
         return PersistentRecoveryGuard(
@@ -435,7 +451,7 @@ def build_recovery_authorizer(rt: Any) -> PersistentRecoveryAuthorizer:
     anywhere else in this process (the idempotency ledger, the audit
     log) is never caught or misclassified here.
     """
-    state_path = os.path.join(rt.data, RECOVERY_AUTHORIZER_STATE_FILENAME)
+    state_path = os.path.join(_state_dir(rt), RECOVERY_AUTHORIZER_STATE_FILENAME)
     try:
         cs = _open_campaign_state_with_retry(state_path)
     except sqlite3.OperationalError as exc:
@@ -536,6 +552,13 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
     # F-105 payload check -> validate(mission_id) -> this refusal. It returns
     # before any recovery authorizer, ledger, dispatcher or MissionRunner is
     # built, so no ledger row and no audit row exist for it.
+    # F-093 R1 (CONTRACT-B6-R1 5.2 order): a service-bearing step in R1 mode
+    # is refused here, before any recovery authorizer, guard, claim store,
+    # ledger, dispatcher or MissionRunner exists.
+    if r1_mode(rt) and _is_service_step(payload.get("step")):
+        return {"preflight": preflight, "dispatched": False,
+                "refused": RECOVERY_NOT_AVAILABLE_IN_R1}
+
     disabled = codex_disabled(rt)
     if disabled and not _is_service_step(payload.get("step")):
         return {"preflight": preflight, "dispatched": False,
@@ -573,7 +596,8 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
     )
 
     recovery_config = payload.get("recovery")
-    ledger = IdempotencyLedger(ledger_path(rt))
+    factory = getattr(rt, "ledger_factory", None)
+    ledger = factory() if callable(factory) else IdempotencyLedger(ledger_path(rt))
     runner = None
     try:
         # Disabled mode reaches here only for a service-bearing step, which

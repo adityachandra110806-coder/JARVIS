@@ -74,6 +74,7 @@ tick regardless of the previous invocation's outcome.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -143,7 +144,41 @@ def run_one_sweep(rt: Any) -> Dict[str, Any]:
     preflight = rt.preflight(role="reconciliation_sweep")
     if not preflight["go"]:
         return {"preflight": preflight, "swept": False}
+    # F-093 R1 (CONTRACT-B6-R1 3.8, WP-C; Council COUNCIL-b6r1-trip-sweeprole-r1
+    # Q2): in R1 mode the writer performs the pass. SWEEP_PASS is sent only
+    # here, only after the literal-role preflight above returned GO; the
+    # report hash is diagnostic. The writer never calls run_one_sweep (it
+    # would re-run preflight as jarvis-state, REVIEW-P1 finding 3).
+    if _r1_mode(rt):
+        from core.state_protocol import StateWriterError
+        refused = {"preflight": preflight, "swept": False, "results": {},
+                   "persistent_failures": [], "heartbeat_at": None}
+        client = getattr(rt, "state_client", None)
+        if client is None:
+            return {**refused, "refused": "STATE_WRITER:UNAVAILABLE"}
+        try:
+            result = client.sweep_pass(report_sha256=_report_sha256(preflight))
+        except StateWriterError as exc:
+            return {**refused, "refused": f"STATE_WRITER:{exc.code}"}
+        return {"preflight": preflight, **result}
+    return _sweep_pass_body(rt, preflight)
 
+
+def _r1_mode(rt: Any) -> bool:
+    state = getattr(rt, "state", None)
+    return isinstance(state, str) and bool(state)
+
+
+def _report_sha256(preflight: Dict[str, Any]) -> str:
+    from core.safety_binding import canonical
+    normalized = json.loads(json.dumps(preflight, sort_keys=True, default=str))
+    return hashlib.sha256(canonical(normalized)).hexdigest()
+
+
+def _sweep_pass_body(rt: Any, preflight: Dict[str, Any]) -> Dict[str, Any]:
+    """The pass body of ``run_one_sweep`` (legacy mode), with no preflight
+    call of its own (REVIEW-P1 finding 3): the caller has already obtained
+    the literal-role preflight GO and passes its report through."""
     # cs's connection lifetime is protected from immediately after a
     # successful acquisition through every exit path below -- including a
     # subsequent initialization failure (e.g. RecoveryReservationStore's own
