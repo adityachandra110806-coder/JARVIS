@@ -76,7 +76,11 @@ class MissionBudgetHook:
     def begin(self, mid: str, context: Any) -> str:
         task = context.get("task") if isinstance(context, Mapping) else None
         tid = self.task_id_for(mid, context)
-        self.guard.start(tid, budget_for_task(task, self.env))
+        owner = task.get("created_at") if isinstance(task, Mapping) else None
+        # review N3: the queue row's created_at names the row's owner (None = not a queue task)
+        self.guard.start(tid, budget_for_task(task, self.env),
+                         owner=repr(float(owner)) if isinstance(owner, (int, float))
+                         and not isinstance(owner, bool) else None)
         self.guard.bind_mission(tid, mid)
         with self._lock:
             self._task_of[mid], self._mission_of[tid] = tid, mid
@@ -168,6 +172,22 @@ class MissionBudgetHook:
         rec0 = engine.store.get(mid)
         if rec0 is None or rec0.state in TERMINAL:
             return inner(mid, context)   # nothing will run; the engine reports it as before
+        parent = self.current_task()
+        if parent is not None:
+            # REVIEW-safety N1: a NESTED mission (project_run inside a running mission) runs under
+            # the enclosing task's budget row: same counters, same wall clock, same kill key. No
+            # new row is begun and the parent's clock is not stopped here.
+            with self._lock:
+                self._task_of[mid] = parent
+            try:
+                return inner(mid, context)
+            except BudgetExceeded as exc:
+                return self._stop(engine, mid, exc.limit)
+            except BudgetGuardError as exc:
+                return self._guard_error(engine, mid, exc)
+            finally:
+                with self._lock:
+                    self._task_of.pop(mid, None)
         try:
             tid = self.begin(mid, context)
         except Exception as exc:   # no budget record = no run (fail closed)

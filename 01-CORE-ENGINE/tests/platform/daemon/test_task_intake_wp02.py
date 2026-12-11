@@ -109,7 +109,8 @@ def test_old_queue_db_is_migrated_and_keeps_its_rows(tmp_path):
     got = q2.get(new)
     assert (got.repo, got.budget, got.actor) == ("/r", {"max_steps": 3}, "cli:x")
     assert q2.get(1).goal == "old row" and intake.task_context(q2.get(1)) is None
-    assert intake.task_context(got) == {"id": str(new), "repo": "/r", "budget": {"max_steps": 3}}
+    assert intake.task_context(got) == {"id": str(new), "repo": "/r", "budget": {"max_steps": 3},
+                                        "created_at": got.created_at}   # budget-row owner (review N3)
 
 
 def test_plain_enqueue_still_works_and_bad_types_are_refused():
@@ -189,7 +190,8 @@ def test_submit_list_survives_restart_and_runs_at_next_tick(env, capsys):
     res = d.tick()
     assert res["ran"] == [{"queue_id": tid, "mission_id": "mis_1", "outcome": "DONE", "reason": ""}]
     assert eng.goals == ["investigate the failing test"]
-    assert eng.calls == [("mis_1", {"task": {"id": str(tid), "repo": env.real_repo, "budget": budget}})]
+    assert eng.calls == [("mis_1", {"task": {"id": str(tid), "repo": env.real_repo, "budget": budget,
+                                              "created_at": item.created_at}})]
     assert q.get(tid).state is QState.DONE and q.get(tid).mission_id == "mis_1"
 
 
@@ -210,8 +212,9 @@ def test_submitted_task_reaches_the_real_mission_engine_through_build_daemon(env
     res = d.tick()
     d.stop()
     assert [r["queue_id"] for r in res["ran"]] == [tid]
-    assert seen == [{"task": {"id": str(tid), "repo": env.real_repo, "budget": {"max_steps": 4}}}]
     item = d.queue.get(tid)
+    assert seen == [{"task": {"id": str(tid), "repo": env.real_repo, "budget": {"max_steps": 4},
+                              "created_at": item.created_at}}]
     assert item.state in (QState.DONE, QState.FAILED) and item.mission_id   # it ran; outcome is the gates' call
     assert d.engine.store.get(item.mission_id).goal == "write a summary"
 
@@ -444,15 +447,29 @@ def test_report_says_clearly_when_the_report_module_is_broken(env, capsys, monke
     assert "report unavailable" in capsys.readouterr().out
 
 
-def test_report_delegates_to_morning_render(env, capsys, monkeypatch):
+def test_report_delegates_to_the_report_module_with_the_configured_data_dir(env, capsys, monkeypatch):
+    """REVIEW-features S3: the verb hands its flags to morning.main with Sources(data_dir=JARVIS_DATA,
+    audit_db=the bootstrap-resolved audit DB) and returns the report module's exit code."""
     code, out, _ = submit(capsys, "goal", "--repo", env.repo)
     tid = out.strip()
     pkg, morning = types.ModuleType("jarvis_platform.report"), types.ModuleType("jarvis_platform.report.morning")
-    morning.render = lambda task_id: f"# Morning Report for task {task_id!r}"
+    seen = []
+    morning.Sources = lambda **kw: kw
+
+    def fake_main(argv, sources=None):
+        seen.append((argv, sources))
+        print(f"# Morning Report for task {argv[0]!r}")
+        return 0
+    morning.main = fake_main
     pkg.morning = morning
     monkeypatch.setitem(sys.modules, "jarvis_platform.report", pkg)
     monkeypatch.setitem(sys.modules, "jarvis_platform.report.morning", morning)
     assert M.main(["report", tid]) == 0
     assert capsys.readouterr().out.strip() == f"# Morning Report for task '{tid}'"
-    morning.render = lambda task_id: (_ for _ in ()).throw(KeyError("no evidence"))
+    assert M.main(["report", tid, "--verify"]) == 0
+    assert seen[-1][0] == [tid, "--verify"]
+    assert seen[-1][1]["data_dir"] == os.environ["JARVIS_DATA"] and seen[-1][1]["audit_db"]
+    morning.main = lambda argv, sources=None: 1          # MISMATCH passes through
+    assert M.main(["report", tid, "--verify"]) == 1
+    morning.main = lambda argv, sources=None: (_ for _ in ()).throw(KeyError("no evidence"))
     assert M.main(["report", tid]) == 1 and "failed: report for task" in capsys.readouterr().out

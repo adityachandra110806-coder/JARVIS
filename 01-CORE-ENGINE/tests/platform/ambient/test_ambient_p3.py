@@ -103,7 +103,7 @@ def test_systemd_unit_hardening_keys():
     rw = [ln for ln in text.splitlines() if ln.startswith("ReadWritePaths=")]
     # Decision 34 (W8): plus the B6 store and the cp0708 interlock dir, as the runbook unit has.
     assert rw == ["ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
-                  " /srv/jarvis/safety /var/lib/jarvis-interlock"]
+                  " /srv/jarvis/safety /var/lib/jarvis-interlock /srv/jarvis-repos"]   # Council B1
     assert "User=root" not in text
     assert "\r" not in text
 
