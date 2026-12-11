@@ -50,6 +50,8 @@ python -m core.bootstrap preflight
 python -m core.bootstrap status
 
 # Scan for shell injection paths (AST taint trace)
+# exit 0 clean, 1 CRITICAL (wins even if incomplete), 2 usage/invalid root,
+# 3 incomplete scan without CRITICAL; any non-zero exit is a stop (HARDWARE_RUNBOOK.md Stage 7)
 python -m tools.interpreter_trace .
 ```
 
