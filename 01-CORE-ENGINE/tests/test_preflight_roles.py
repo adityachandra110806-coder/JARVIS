@@ -400,16 +400,54 @@ def test_t11_only_the_sweep_passes_a_preflight_role():
     assert isinstance(value, ast.Constant) and value.value == PREFLIGHT_ROLE_RECONCILIATION_SWEEP
 
 
+def _protocol_sweep_role_declaration(tree):
+    """The value node of the exact module-level `SWEEP_ROLE = "reconciliation_sweep"`
+    assignment (Council COUNCIL-b6r1-trip-sweeprole-r1 Q2), or None."""
+    matches = [stmt.value for stmt in tree.body
+               if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+               and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id == "SWEEP_ROLE"
+               and isinstance(stmt.value, ast.Constant)
+               and stmt.value.value == PREFLIGHT_ROLE_RECONCILIATION_SWEEP]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _names_with_functions(tree):
+    """(name, enclosing function qualname or None, node) for every Name/Attribute/alias."""
+    out = []
+
+    def visit(node, scope):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            scope = f"{scope}.{node.name}" if scope else node.name
+        name = (node.id if isinstance(node, ast.Name)
+                else node.attr if isinstance(node, ast.Attribute)
+                else node.name if isinstance(node, ast.alias) else None)
+        if isinstance(name, str):
+            out.append((name, scope, node))
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope)
+
+    visit(tree, None)
+    return out
+
+
 def test_t11_sweep_role_literal_and_constant_appear_only_where_expected():
     """REVIEW-P1 finding 1: indirect routes (functools.partial, getattr, an imported constant)
     would escape the call census above. The literal role string may appear only in
-    core/bootstrap.py (definition) and core/reconciliation_sweep.py (the one call); the
-    role constant names may be used only in core/bootstrap.py."""
+    core/bootstrap.py (definition) and core/reconciliation_sweep.py (the one call), plus ONE
+    additional occurrence admitted by Council COUNCIL-b6r1-trip-sweeprole-r1 Q2: the exact
+    module-level declaration `SWEEP_ROLE = "reconciliation_sweep"` in core/state_protocol.py.
+    The role constant names may be used only in core/bootstrap.py. Parse errors fail."""
     literal_files, constant_files = set(), set()
+    exempt_seen = 0
     for rel, path in _production_python_files():
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        exempt = (_protocol_sweep_role_declaration(tree)
+                  if rel.as_posix() == "core/state_protocol.py" else None)
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and node.value == PREFLIGHT_ROLE_RECONCILIATION_SWEEP:
+                if exempt is not None and node is exempt:
+                    exempt_seen += 1
+                    continue
                 literal_files.add(rel.as_posix())
             name = (node.id if isinstance(node, ast.Name)
                     else node.attr if isinstance(node, ast.Attribute)
@@ -419,6 +457,36 @@ def test_t11_sweep_role_literal_and_constant_appear_only_where_expected():
     assert literal_files <= {"core/bootstrap.py", "core/reconciliation_sweep.py"}, literal_files
     assert "core/reconciliation_sweep.py" in literal_files
     assert constant_files <= {"core/bootstrap.py"}, constant_files
+    assert exempt_seen == 1
+
+
+def test_t11_protocol_sweep_role_used_only_as_wire_value():
+    """Council Q2: in production SWEEP_ROLE may appear only in its protocol declaration,
+    its SWEEP_PASS schema validator (state_protocol._role) and as the fixed wire value in
+    StateClient.sweep_pass; never for preflight role selection."""
+    allowed = {("core/state_protocol.py", None), ("core/state_protocol.py", "_role"),
+               ("core/state_client.py", "StateClient.sweep_pass")}
+    uses = set()
+    for rel, path in _production_python_files():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for name, scope, node in _names_with_functions(tree):
+            if name == "SWEEP_ROLE":
+                uses.add((rel.as_posix(), scope))
+    assert uses <= allowed, uses - allowed
+    assert ("core/state_protocol.py", None) in uses
+    import inspect
+    from core.state_client import StateClient
+    assert list(inspect.signature(StateClient.sweep_pass).parameters) == ["self", "report_sha256"]
+
+
+def test_t11_sweep_pass_sole_production_caller_is_run_one_sweep():
+    callers = set()
+    for rel, path in _production_python_files():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for name, scope, node in _names_with_functions(tree):
+            if name == "sweep_pass" and isinstance(node, ast.Attribute):
+                callers.add((rel.as_posix(), scope))
+    assert callers == {("core/reconciliation_sweep.py", "run_one_sweep")}, callers
 
 
 def test_t11_run_one_sweep_takes_no_role_parameter():

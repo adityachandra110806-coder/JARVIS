@@ -124,6 +124,22 @@ def test_read_recent_and_by_correlation(w):
     assert audit.read_by_correlation("NOPE") == []
 
 
+def test_read_recent_accepts_object_reason_and_rows_truncated():
+    """Contract r2.4 3.4 / RESULT-B review round 2 L5: AUDIT_READ_RECENT rows may
+    carry a reason truncation object and the reply carries rows_truncated."""
+    row = {"seq": 3, "correlation_id": "C", "phase": "authorization", "actor": "jarvis-peer:a",
+           "tool": None, "decision": "allow",
+           "reason": {"reason_truncated": True, "bytes": 9000, "sha256": "a" * 64},
+           "risk_tier": None, "recorded_at": 1.0}
+    replies = [{"rows": [row], "rows_truncated": True}, {"rows": [row]}]
+    client = sc.StateClient(DAEMON_UID, STORE_GID,
+                            transport=ScriptedTransport(lambda verb, args: replies.pop(0)))
+    audit = sc.RemoteAuditLog(client)
+    assert audit.read_recent(200) == [row]
+    with pytest.raises(StateWriterUnavailable):
+        audit.read_recent(200)          # rows_truncated missing: malformed
+
+
 # ---------------------------------------------------------------- C-T26
 def test_c_t26_autonomy_operator_raise_refused_and_errors_observe(w):
     dial = sc.RemoteAutonomyDial(w.client, "/s/jarvis_autonomy.db")

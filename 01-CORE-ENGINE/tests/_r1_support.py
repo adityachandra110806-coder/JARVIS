@@ -82,7 +82,7 @@ class Writer:
                                                   protocol=2)
         self.binding = binding.load_binding()
         self.state = tmp_path / "state"
-        self.state.mkdir(exist_ok=True)
+        self.state.mkdir(parents=True, exist_ok=True)
         self.paths = sw.StatePaths(str(self.state))
         self.audit = AuditLog(self.paths.audit)
         self.autonomy = AutonomyDial(self.paths.autonomy)
