@@ -303,19 +303,31 @@ def test_real_enrollment_verify_and_access(tree):
 
 
 @root_only
-@pytest.mark.parametrize("point", ["p1_after_wal", "p1_after_commit", "active_after_commit"])
-def test_d_t23_real_sigkill_resume(tree, point):
+@pytest.mark.parametrize(("point", "state"), [
+    ("p1_after_wal_pragma", "S2"),   # (a0) after the successful WAL pragma, before the schema read
+    ("p1_after_wal", "S2"),          # (a) after the schema read
+    ("p1_after_commit", "S3"),       # (b) after the P1 COMMIT, before close
+    ("active_after_commit", "S5"),   # (c) after the ACTIVE COMMIT, before close
+])
+def test_d_t23_real_sigkill_resume(tree, point, state):
     prep = tree.prepare()
     tree.kill_at = point
     code, out, err = tree.commit(prep)
     assert code == 3, out + err
+    assert out.strip().endswith(f"state {state}"), out
     print(f"D-T23 {point}: {out.strip().splitlines()[-1]}; store {json.dumps(tree.listing())}")
     tree.kill_at = None
     code, out, err = tree.commit(prep)
     assert code == 0, out + err
+    last = out.strip().splitlines()[-1]
+    assert last.startswith(f"ENROLLED installation_id={prep['installation_id']}") or \
+        last == "ALREADY ENROLLED (verified)"
     code, out, _ = tree.verify()
     assert code == 0 and out.strip().splitlines()[-1] == "VERIFIED"
     assert tree.halt.exists()
+    with binding.pin_directory(binding.ANCHOR) as anchor:
+        assert binding.verified_flag(anchor, "HALT")
+        assert binding.verified_flag(anchor, "RESTART_BLOCK")
 
 
 @root_only

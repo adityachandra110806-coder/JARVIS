@@ -97,9 +97,11 @@ MACHINE_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 UTC_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 ACCOUNT_PATTERN = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 RECOGNIZED = ("S0", "S1", "S2", "S3", "S4", "S5")
-# A child failing in one of these stages is a post-commit live-verification
-# failure (4.6 steps 10 and 12): STOP, never "interrupted".
-FATAL_CHILD_STAGES = frozenset({"post_commit_check", "halt_recheck"})
+# A child reporting a failure in one of these stages is a post-commit
+# verification failure (4.6 steps 10 and 12; review F-2): STOP, never
+# "interrupted". A child killed or losing its result reports no stage and is
+# mapped by a fresh state read (4.7 child-interruption rule; D-T23).
+FATAL_CHILD_STAGES = frozenset({"post_commit_check", "post_commit_read_back", "halt_recheck"})
 _CHILDREN = set()
 
 
@@ -808,15 +810,16 @@ def _probe_empty(ctx, current, directory):
     return False
 
 
-def _open_wal(ctx, conn, *, expect_empty):
-    """Switch to WAL (must report wal), then one read so SQLite opens -wal/-shm.
-
-    Deviation D-1 (RESULT-D.md): on a new store SQLite creates the sidecars at
-    the first read after the journal-mode switch, not at the switch itself, so
-    the pre-transaction live check of 4.6 step 10 needs this read to run at all.
+def _open_wal(ctx, conn, *, expect_empty, point=None):
+    """4.6 steps 10/12 (r2.2, Council D-1): require PRAGMA journal_mode=WAL to
+    return ("wal",), then execute SELECT count(*) FROM sqlite_master once and
+    fetch it (zero required for P1; no predicate for ACTIVE). On a new store
+    SQLite creates -wal/-shm at this read, before the pre-transaction check.
     """
     if conn.execute("PRAGMA journal_mode=WAL").fetchone() != ("wal",):
         raise ctx.B.BindingError("safety DB did not switch to WAL")
+    if point:
+        _interruption_point(point)
     count = conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
     if expect_empty and count != 0:
         raise ctx.B.BindingError("P1 requires a new SQLite store")
@@ -956,7 +959,7 @@ def _child_p1(ctx, stage):
         try:
             _interruption_point("p1_before_wal")
             stage["name"] = "wal"
-            _open_wal(ctx, conn, expect_empty=True)
+            _open_wal(ctx, conn, expect_empty=True, point="p1_after_wal_pragma")
             _interruption_point("p1_after_wal")
             stage["name"] = "pre_transaction_check"
             sidecars = S._trip_sidecars(current, directory, {})
@@ -964,6 +967,7 @@ def _child_p1(ctx, stage):
             _interruption_point("p1_before_commit")
             stage["name"] = "transaction"
             if H["_transition"](conn, current, "P1", epoch=1) != (1, "PENDING", S.TRIPPED):
+                stage["name"] = "post_commit_check"
                 raise B.BindingError("P1 transaction returned an unexpected state")
             stage["name"] = "after_commit"
             _interruption_point("p1_after_commit")
@@ -972,7 +976,7 @@ def _child_p1(ctx, stage):
             S._verify_open(current, directory, info, sidecars, before)
         finally:
             conn.close()
-    stage["name"] = "read_back"
+    stage["name"] = "post_commit_read_back"
     if tuple(S._read_db(current)) != (1, "PENDING", S.TRIPPED):
         raise B.BindingError("P1 read-back disagrees")
     return {"db": [1, "PENDING", S.TRIPPED]}
@@ -1010,13 +1014,14 @@ def _child_active(ctx, stage):
         conn, info, before = _connect_verified(ctx, current, directory)
         try:
             stage["name"] = "wal"
-            _open_wal(ctx, conn, expect_empty=False)
+            _open_wal(ctx, conn, expect_empty=False, point="active_after_wal_pragma")
             stage["name"] = "pre_transaction_check"
             sidecars = S._trip_sidecars(current, directory, {})
             S._verify_open(current, directory, info, sidecars, before)
             _interruption_point("active_before_commit")
             stage["name"] = "transaction"
             if H["_transition"](conn, current, "ACTIVE", epoch=1) != (1, "ACTIVE", S.ARMED):
+                stage["name"] = "post_commit_check"
                 raise B.BindingError("ACTIVE transaction returned an unexpected state")
             stage["name"] = "after_commit"
             _interruption_point("active_after_commit")
@@ -1028,7 +1033,7 @@ def _child_active(ctx, stage):
                 raise B.BindingError("HALT changed during enrollment")
         finally:
             conn.close()
-    stage["name"] = "read_back"
+    stage["name"] = "post_commit_read_back"
     if tuple(S._read_db(current)) != (1, "ACTIVE", S.ARMED):
         raise B.BindingError("ACTIVE read-back disagrees")
     return {"db": [1, "ACTIVE", S.ARMED]}
@@ -1569,7 +1574,15 @@ def cmd_commit(ctx):
         if state != expected:
             raise Stop(f"after step {step} the state is {state} ({reason}); expected {expected}")
     _b0_gate(ctx, "13 verify")
-    _run_step(ctx, "13 verify", _verify_before)
+    # A crash before the verify children start is an interruption (D-T12
+    # before_verify: exit 3 at S5); any failure inside step 13 is STOP.
+    _run_step(ctx, "13 verify", lambda _ctx: _interruption_point("before_verify"))
+    try:
+        _verify_children(ctx)
+    except Outcome:
+        raise
+    except Exception as exc:  # noqa: BLE001 - review F-1: post-commit verification
+        raise Stop(f"post-commit live verification failed at step 13 ({_why(exc)})") from None
     ctx.step_time("14 final inventory")
     final = _final_inventory(ctx)
     ctx.step_time("15 evidence")
@@ -1579,11 +1592,6 @@ def cmd_commit(ctx):
     if entry == "S5":
         _out("ALREADY ENROLLED (verified)")
     return 0
-
-
-def _verify_before(ctx):
-    _interruption_point("before_verify")
-    _verify_children(ctx)
 
 
 def _installed_intent(ctx, current):
