@@ -3,6 +3,8 @@ queue-owning JarvisDaemon.start(); a standalone `api` (build_daemon + authorize_
 neither, keeps its in-memory halt watcher, and leaves the daemon's processes and containers alone.
 No container engine is used: the runner is a recording fake; the engine argv is built, not run.
 """
+import os
+
 import pytest
 
 from jarvis_platform import __main__ as M
@@ -43,7 +45,11 @@ def world(tmp_path, monkeypatch, b6_binding):
     leftovers = []
     monkeypatch.setattr(procs, "reap_leftovers", lambda: (leftovers.append(procs._ledger_path), 0)[1])
     procs.configure_ledger(None)
-    monkeypatch.setattr(sandbox, "_controller", sandbox._controller)
+    # The controller id is process-global: any earlier test that ran JarvisDaemon.start() in this
+    # process leaves it at DAEMON_CONTROLLER. Start every test from the module's own default
+    # (`proc-<pid>`, what a fresh standalone process has) and restore the prior value afterwards.
+    monkeypatch.setattr(sandbox, "_controller", f"proc-{os.getpid()}")
+    assert sandbox.controller_id() != sandbox.DAEMON_CONTROLLER
     yield type("W", (), {"data": data, "runner": runner, "leftovers": leftovers})
     procs.configure_ledger(None)
 
