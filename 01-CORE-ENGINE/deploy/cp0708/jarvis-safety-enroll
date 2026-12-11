@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """B6 first-time safety enrollment: P1 on a fresh host at manifest protocol 2.
 
-CONTRACT-B6-R1 revision 2.1, section 4 (work package D). Root only. Three
+CONTRACT-B6-R1 revision 2.3, section 4 (work package D). Root only. Three
 subcommands, no others:
 
     prepare --daemon-user jarvis-state --reader-user jarvis
@@ -1500,7 +1500,7 @@ def _evidence(ctx, kind, final):
     args, current = ctx.args, ctx.current
     record = {
         "record": f"jarvis-safety-enroll {kind}",
-        "contract": "CONTRACT-B6-R1 r2.1 section 4",
+        "contract": "CONTRACT-B6-R1 r2.3 section 4",
         "protocol": 2,
         "installation_id": current.installation_id,
         "host_key": ctx.host_key,

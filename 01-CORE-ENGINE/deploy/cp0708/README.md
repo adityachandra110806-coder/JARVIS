@@ -106,7 +106,7 @@ Its internal primitives cover inventory, backup, WAL folding and
 classification, recording an acknowledged INTENT and tombstone, and
 P1/M1/C1, witness staging and activation.
 
-The enroll CLI `jarvis-safety-enroll` (CONTRACT-B6-R1 r2.1 section 4,
+The enroll CLI `jarvis-safety-enroll` (CONTRACT-B6-R1 r2.3 section 4,
 work package D; root only; `prepare`, `commit`, `verify`) implements P1
 at manifest protocol 2 (`daemon_uid` = jarvis-state, `store_gid` =
 jarvis-state's group, `reader_uid` = jarvis; store `root:store_gid
