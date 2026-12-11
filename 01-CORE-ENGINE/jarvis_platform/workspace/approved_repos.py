@@ -12,10 +12,21 @@ A task may name a repository only when BOTH hold:
 The registry has two sources (their union):
   * `JARVIS_APPROVED_REPOS`: absolute paths separated by os.pathsep (`:` on POSIX, `;` on
     Windows) in the daemon's environment (root-set `/etc/jarvis/jarvis.env` on the target host);
-  * `<JARVIS_DATA>/approved_repos.json`: `{"repos": ["/abs/path", ...]}`; maintained with
-    `python -m jarvis_platform.workspace.approved_repos add|remove <path>` (each change is
-    audited first: no audit row, no write).
+  * a JSON file `{"repos": ["/abs/path", ...]}`:
+      - POSIX (Council COUNCIL-m1-safety-r1 S4): `/etc/jarvis/approved_repos.json`, accepted
+        only as a regular file, root:root, mode 0644, one link, reached through root-owned
+        directories that the daemon cannot write or replace (no world / non-root-group / daemon
+        group write, no extended ACL, access(2) says not writable). It is opened with O_NOFOLLOW
+        and the OPENED file is validated before it is read. Missing, unsafe or invalid = zero
+        approvals (unsafe / invalid is reported). Updates are operator-only (root edits the
+        file); the `add` / `remove` helper refuses on POSIX. A `<JARVIS_DATA>/approved_repos.json`
+        is ignored on POSIX (reported);
+      - Windows (development, ADVISORY): `<JARVIS_DATA>/approved_repos.json`, maintained with
+        `python -m jarvis_platform.workspace.approved_repos add|remove <path>` (each change is
+        audited first: no audit row, no write). The daemon user can write it.
 An entry approves exactly that directory (compared after realpath), not its parents or children.
+`python -m jarvis_platform.workspace.approved_repos check <path>` prints `approved: <path>` and
+exits 0 when approved, else prints the reason and exits 2.
 
 Always denied, even if listed (`deny_reason`):
   * a path that is, lies inside, or contains: JARVIS_APP, the directory of the running JARVIS
@@ -30,10 +41,9 @@ Checked three times (defence in depth): CLI `submit`, `POST /api/tasks` (both au
 `jarvis_platform.daemon.intake`) and again in `isolation.prepare_task_worktree` just before any
 worktree or copy is made.
 
-HONEST LABEL: app-level policy, best-effort, NOT an OS boundary. The data file lives in
-JARVIS_DATA, which the daemon user can write, so it is not protected from the daemon itself (or
-from model-written code that escapes the best-effort containment); the environment variable is the
-stronger source when the environment file is root-owned. The deny list is in code and does not
+HONEST LABEL: app-level policy, best-effort, NOT an OS boundary. On POSIX both sources are
+root-controlled (the env file and /etc/jarvis/approved_repos.json), so the daemon cannot approve
+a repository for itself; on Windows the data file is daemon-writable (ADVISORY). The deny list is in code and does not
 depend on either source. The check is made at submit time and again at start time; a directory
 swapped in between is caught only by the second check.
 """
@@ -156,8 +166,181 @@ def deny_reason(repo_path: str, env: Optional[Mapping[str, str]] = None) -> Opti
     return None
 
 
-def registry_path(env: Optional[Mapping[str, str]] = None) -> str:
+POSIX = os.name != "nt"
+WINDOWS_LABEL = ("ADVISORY (Windows development): the registry file lives in the data directory, "
+                 "which the daemon user can write")
+
+
+def data_registry_path(env: Optional[Mapping[str, str]] = None) -> str:
+    """`<JARVIS_DATA>/approved_repos.json`: the registry file on Windows (development, ADVISORY).
+    On POSIX it is NOT read (daemon-writable): a file there is reported and ignored."""
     return os.path.join(_real(data_dir(env)), REGISTRY_FILE)
+
+
+def registry_path(env: Optional[Mapping[str, str]] = None) -> str:
+    """The registry FILE in force: POSIX `/etc/jarvis/approved_repos.json` (root-controlled,
+    Council COUNCIL-m1-safety-r1 S4); Windows `<JARVIS_DATA>/approved_repos.json` (ADVISORY)."""
+    if POSIX:
+        return os.path.join(ETC_DIR, REGISTRY_FILE)
+    return data_registry_path(env)
+
+
+def registry_label() -> str:
+    if POSIX:
+        return (f"root-controlled file {os.path.join(ETC_DIR, REGISTRY_FILE)} (root:root 0644, "
+                "root-owned directories) + JARVIS_APPROVED_REPOS")
+    return WINDOWS_LABEL
+
+
+# ---- POSIX trust check of the registry file (Council S4) ----
+_ACL_XATTRS = ("system.posix_acl_access", "system.posix_acl_default")
+
+
+def _daemon_gids() -> set:
+    gids = set()
+    for f in (getattr(os, "getgroups", None), ):
+        try:
+            gids.update(f() if f else ())
+        except OSError:
+            pass
+    for f in (getattr(os, "getegid", None), getattr(os, "getgid", None)):
+        try:
+            if f:
+                gids.add(f())
+        except OSError:
+            pass
+    return gids
+
+
+def _writable_by_daemon(path: str) -> bool:
+    """access(2) honours supplementary groups and ACLs. Skipped for root (root can write anything;
+    a daemon running as root defeats every file control anyway)."""
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is not None and geteuid() == 0:
+        return False
+    return os.access(path, os.W_OK)
+
+
+def _has_acl(path: str) -> Optional[bool]:
+    """True: an extended POSIX ACL is present. None: cannot tell (treated as unsafe)."""
+    lx = getattr(os, "listxattr", None)
+    if lx is None:
+        return None
+    try:
+        names = lx(path, follow_symlinks=False)
+    except OSError as exc:
+        import errno
+        if exc.errno in (errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP)):
+            return False                     # no xattr support on this filesystem: no ACLs
+        return None
+    return any(n in _ACL_XATTRS for n in names)
+
+
+def _unsafe_node(path: str, st: os.stat_result, kind: str, trusted_uid: int, trusted_gid: int,
+                 gids: set) -> Optional[str]:
+    if st.st_uid != trusted_uid:
+        return f"{kind} {path} is not owned by root"
+    if st.st_mode & 0o002:
+        return f"{kind} {path} is world-writable"
+    if st.st_mode & 0o020 and (st.st_gid != trusted_gid or st.st_gid in gids):
+        return f"{kind} {path} is group-writable by a group other than root or by a daemon group"
+    acl = _has_acl(path)
+    if acl is not False:
+        return f"{kind} {path} " + ("has an extended ACL" if acl else "ACLs cannot be checked")
+    if _writable_by_daemon(path):
+        return f"{kind} {path} is writable by the daemon user"
+    return None
+
+
+def trusted_file_problem(path: str, *, trusted_uid: int = 0, trusted_gid: int = 0,
+                         stop_at: Optional[str] = None) -> Optional[str]:
+    """POSIX: why `path` is NOT a trusted root-controlled registry file, or None when it is.
+    Required: a regular file (not a link), root:root, mode exactly 0644, one link; every directory
+    from `/` down to it root-owned, a real directory (not a link), not world-writable, not
+    writable through a non-root or daemon group, no extended ACL, and not writable by the daemon
+    user (access(2): supplementary groups and ACLs). `stop_at` (tests only) ends the directory walk
+    below that directory. Missing file -> "missing"."""
+    gids = _daemon_gids()
+    path = os.path.abspath(path)
+    parts, cur = [], os.path.dirname(path)
+    while True:
+        parts.append(cur)
+        if stop_at is not None and os.path.normcase(cur) == os.path.normcase(os.path.abspath(stop_at)):
+            break
+        nxt = os.path.dirname(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    for d in reversed(parts):
+        try:
+            st = os.lstat(d)
+        except OSError as exc:
+            return f"directory {d} cannot be inspected ({type(exc).__name__})"
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return f"directory {d} is a link or not a directory"
+        bad = _unsafe_node(d, st, "directory", trusted_uid, trusted_gid, gids)
+        if bad:
+            return bad
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return "missing"
+    except OSError as exc:
+        return f"file cannot be inspected ({type(exc).__name__})"
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return "the file is a link or not a regular file"
+    if st.st_gid != trusted_gid:
+        return "the file's group is not root"
+    if stat.S_IMODE(st.st_mode) != 0o644:
+        return f"the file's mode is {stat.S_IMODE(st.st_mode):04o}, not 0644"
+    if st.st_nlink != 1:
+        return "the file has more than one hard link"
+    return _unsafe_node(path, st, "file", trusted_uid, trusted_gid, gids)
+
+
+def _read_trusted_posix(path: str, **trust: Any) -> Tuple[List[str], List[str]]:
+    """POSIX registry file: path checks, then open with O_NOFOLLOW and validate the OPENED file
+    (same inode, root:root, 0644, regular) before reading. Unsafe / invalid = zero entries,
+    reported; missing = zero entries, silent."""
+    why = trusted_file_problem(path, **trust)
+    if why == "missing":
+        return [], []
+    if why is not None:
+        return [], [f"registry file {path} is unsafe ({why}): ignored, it approves nothing"]
+    try:
+        before = os.lstat(path)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError as exc:
+        return [], [f"registry file {path} not readable ({type(exc).__name__}): ignored"]
+    try:
+        st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) != (before.st_dev, before.st_ino) or not stat.S_ISREG(st.st_mode) \
+                or st.st_uid != trust.get("trusted_uid", 0) or st.st_gid != trust.get("trusted_gid", 0) \
+                or stat.S_IMODE(st.st_mode) != 0o644 or st.st_nlink != 1:
+            return [], [f"registry file {path} changed or is unsafe when opened: ignored"]
+        if st.st_size > MAX_REGISTRY_BYTES:
+            return [], ["registry file is too large: ignored"]
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            raw = f.read(MAX_REGISTRY_BYTES + 1)
+    except OSError as exc:
+        return [], [f"registry file {path} not readable ({type(exc).__name__}): ignored"]
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    return _parse(raw)
+
+
+def _parse(raw: bytes) -> Tuple[List[str], List[str]]:
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:
+        return [], [f"registry file is not valid JSON ({type(exc).__name__}): ignored"]
+    repos = doc.get("repos") if isinstance(doc, dict) else None
+    if not isinstance(repos, list) or not all(isinstance(r, str) for r in repos) \
+            or len(repos) > MAX_ENTRIES:
+        return [], ['registry file must be {"repos": [<absolute path>, ...]}: ignored']
+    return list(repos), []
 
 
 def _read_file(path: str) -> Tuple[List[str], List[str]]:
@@ -194,7 +377,14 @@ def approved_entries(env: Optional[Mapping[str, str]] = None) -> Tuple[List[Tupl
     for part in (e.get(ENV_VAR) or "").split(os.pathsep):
         if part.strip():
             raw.append((part.strip(), "env"))
-    from_file, problems = _read_file(registry_path(e))
+    if POSIX:
+        from_file, problems = _read_trusted_posix(registry_path(e))
+        stale = data_registry_path(e)
+        if os.path.lexists(stale):
+            problems.append(f"{stale} is ignored on POSIX (the daemon can write it); approvals "
+                            f"belong in {registry_path(e)} or {ENV_VAR}")
+    else:
+        from_file, problems = _read_file(registry_path(e))
     raw += [(r, "file") for r in from_file]
     out: List[Tuple[str, str]] = []
     for value, source in raw[:MAX_ENTRIES]:
@@ -226,8 +416,11 @@ def check(repo_path: Any, env: Optional[Mapping[str, str]] = None) -> str:
     raise RepoRefused(NOT_APPROVED, (
         f"repo refused: {repo[:300]} is not in the approved-repo registry{note}. An operator "
         f"approves a repository by adding its absolute path to {ENV_VAR} in the daemon's "
-        f"environment or to {REGISTRY_FILE} in the data directory "
-        "(python -m jarvis_platform.workspace.approved_repos add <path>). Absence is not consent."))
+        "root-managed environment or to " + (
+            f"the root-owned file {registry_path(env)} (root:root 0644)" if POSIX else
+            f"{REGISTRY_FILE} in the data directory (python -m "
+            "jarvis_platform.workspace.approved_repos add <path>; Windows development, ADVISORY)")
+        + ". Absence is not consent."))
 
 
 def refusal(repo_path: Any, env: Optional[Mapping[str, str]] = None) -> Optional[str]:
@@ -256,7 +449,16 @@ def _write_file(path: str, repos: List[str]) -> None:
 
 
 def _change(verb: str, target: str) -> int:
-    """add / remove one entry of the data file. Audited BEFORE the file changes."""
+    """add / remove one entry of the data file. Audited BEFORE the file changes.
+    Windows development only (ADVISORY). On POSIX the registry file is operator-only
+    (Council S4): this helper refuses and changes nothing."""
+    if POSIX:
+        print(f"refused: on POSIX the approved-repo registry is operator-only. As root, edit "
+              f"{registry_path()} (a regular file, root:root, mode 0644, in root-owned "
+              f'directories; {{"repos": ["/abs/path", ...]}}) or set {ENV_VAR} in the '
+              "root-owned environment file. The daemon user cannot change approvals; nothing "
+              "was changed")
+        return EXIT_REFUSED
     from jarvis_platform.daemon import intake
     path = registry_path()
     if not os.path.isdir(os.path.dirname(path)):
@@ -316,6 +518,7 @@ def main(argv: List[str]) -> int:
             print(f"{source}\t{p}" + (f"\tALWAYS DENIED: {why}" if why else ""))
         if not entries:
             print("no approved repositories (every task repo is refused)")
+        print(f"registry: {registry_label()}")
         for prob in problems:
             print(f"problem: {prob}")
         return EXIT_OK

@@ -155,23 +155,23 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     # halt held only in the runtime's in-memory latch is seen too (not just the halt file / safety DB)
     from jarvis_platform.tools import computer
     computer.configure(kill_switch=rt.kill_switch)
-    # WP-04 sandbox wiring (one block): a starting controller removes sandbox containers left by a
-    # crashed one (reaper). No engine or no sandbox image = nothing to do; never raises.
-    from jarvis_platform.sandbox import startup_reap
-    startup_reap()
+    # WP-04 sandbox reaper + WP-05 process ledger: NOT here (Council COUNCIL-m1-safety-r1 S1).
+    # The standalone `api` also calls build_daemon(); only the queue-owning JarvisDaemon.start()
+    # configures the ledger and removes leftover containers, and only those labelled as started
+    # by the daemon controller (proc_ledger / reap_containers below).
     state = DaemonState()
     state.objection_log = objection_status(objections)   # shown in status / the app (decision 6)
     # --- WP-05 halt watcher (AUD-1211-006): a thread that reads the kill switch every <= 1 s; on a
     # halt it kills every registered process tree / container, marks RUNNING queue items
     # INTERRUPTED and writes an audit row. Started by JarvisDaemon.run() / run_once() and by the
     # standalone api (api/server.run_from_env), stopped by stop(). The ledger file lets the NEXT
-    # start kill what a hard-killed daemon left running (POSIX; JarvisDaemon.start()).
-    from jarvis_platform.daemon import procs as _procs
+    # start kill what a hard-killed daemon left running (POSIX); it is configured by
+    # JarvisDaemon.start(), never at construction (Council S1).
     from jarvis_platform.daemon.procs import HaltWatcher
-    _procs.configure_ledger(os.path.join(data, "tracked_procs.jsonl"))
     halt_watcher = HaltWatcher(rt, interval_s=1.0, queue=queue)
     return JarvisDaemon(
         halt_watcher=halt_watcher,
+        proc_ledger=os.path.join(data, "tracked_procs.jsonl"), reap_containers=True,
         rt=rt, engine=engine, queue=queue, bus=bus, memory=memory, reflection=reflection,
         initiative=InitiativeEngine(bus=bus, memory=memory, queue=queue, world=world_feed.world),
         state=state, identity=Identity(memory), scheduler=scheduler,

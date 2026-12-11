@@ -55,7 +55,7 @@ import stat
 import subprocess
 import tempfile
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from security import path_containment as pc
 
@@ -156,10 +156,10 @@ def _driver_overrides(repo: str) -> List[str]:
     first: `git config --get-regexp`, which runs no configured program). FAIL CLOSED: if the list
     cannot be read, is too long, or holds a name that `-c` cannot express, IsolationError."""
     try:
-        p = subprocess.run(["git"] + list(_BASE_CONFIG) + ["--no-pager", "config", "-z", "--name-only",
-                                                           "--get-regexp", _DRIVER_PATTERN],
-                           cwd=repo, env=_git_base_env(repo), capture_output=True,
-                           timeout=GIT_TIMEOUT, shell=False)
+        p = _launch(["git"] + list(_BASE_CONFIG) + ["--no-pager", "config", "-z", "--name-only",
+                                                    "--get-regexp", _DRIVER_PATTERN],
+                    dict(cwd=repo, env=_git_base_env(repo), capture_output=True,
+                         timeout=GIT_TIMEOUT, shell=False))
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise IsolationError(f"git config (driver list) could not run: {type(exc).__name__}") from None
     if p.returncode not in (0, 1):               # 1 = no such key: nothing to switch off
@@ -221,6 +221,68 @@ def hardened_git_env(worktree: Optional[str] = None) -> Dict[str, str]:
     return env
 
 
+# ------------------------------------------------------------------ HALT-aware scope close
+# Council COUNCIL-m1-safety-r1 S3 (AMEND). While a task scope is being closed with a HALT check,
+# every host git launch (diff capture and worktree release) first reads the check (fail closed:
+# an exception counts as halted) and then runs as a process REGISTERED with the process registry
+# (daemon.procs), so the halt watcher's kill_all stops one already in flight.
+SCOPE_HALTED_REASON = "not captured: system halted"
+_CLEANUP: contextvars.ContextVar = contextvars.ContextVar("jarvis_scope_cleanup", default=None)
+
+
+class ScopeHalted(IsolationError):
+    """The system is halted: the scope-close git command was NOT started."""
+
+
+def _halted_now(halted: Callable[[], Any]) -> bool:
+    try:
+        return bool(halted())
+    except Exception:
+        return True                       # fail closed: an unreadable kill switch is a halt
+
+
+def _guarded_git(argv: List[str], kw: Dict[str, Any], guard: tuple) -> subprocess.CompletedProcess:
+    """One scope-close git command: HALT check, then a tracked process (killed by the halt
+    watcher through the registry). Same result shape as subprocess.run(capture_output=True)."""
+    halted, key = guard
+    if _halted_now(halted):
+        raise ScopeHalted("scope-close git not started: system halted")
+    from jarvis_platform.daemon import procs
+    popen_kw = {k: v for k, v in kw.items() if k not in ("capture_output", "timeout")}
+    popen_kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    if os.name != "nt":
+        popen_kw["start_new_session"] = True   # its own group: the registry can killpg it
+    p = subprocess.Popen(argv, **popen_kw)
+    try:
+        procs.register(key, pid=p.pid)      # while halted, register() kills it at once
+    except Exception:
+        with contextlib.suppress(OSError):
+            p.kill()
+        with contextlib.suppress(Exception):
+            p.communicate(timeout=5)
+        raise IsolationError("scope-close git could not be tracked: stopped (fail closed)") from None
+    try:
+        out, err = p.communicate(timeout=kw.get("timeout", GIT_TIMEOUT))
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            p.kill()
+        with contextlib.suppress(Exception):
+            p.communicate(timeout=5)
+        raise
+    finally:
+        procs.forget_if_done(key)            # a finished helper leaves no registry entry
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
+def _launch(argv: List[str], kw: Dict[str, Any]) -> subprocess.CompletedProcess:
+    """Every host git process of this module starts here: during a HALT-aware scope close it is
+    HALT-checked and registered (_guarded_git); otherwise a plain subprocess.run."""
+    guard = _CLEANUP.get()
+    if guard is not None:
+        return _guarded_git(argv, kw, guard)
+    return subprocess.run(argv, **kw)
+
+
 def _git(args: List[str], cwd: str, *, ceiling: Optional[str] = None,
          env: Optional[Dict[str, str]] = None, check: bool = True,
          text: bool = True, own_hooks_path: bool = False) -> subprocess.CompletedProcess:
@@ -232,9 +294,12 @@ def _git(args: List[str], cwd: str, *, ceiling: Optional[str] = None,
                               shell=False)
     if text:
         kw.update(text=True, encoding="utf-8", errors="replace")
+    guard = _CLEANUP.get()
+    if guard is not None and _halted_now(guard[0]):    # before ANY git, also the driver listing
+        raise ScopeHalted("scope-close git not started: system halted")
     try:
         hard = list(_BASE_CONFIG) if own_hooks_path else hardened_git_args(cwd)
-        p = subprocess.run(["git"] + hard + list(args), **kw)
+        p = _launch(["git"] + hard + list(args), kw)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise IsolationError(f"git {args[0]} could not run: {type(exc).__name__}") from None
     if check and p.returncode != 0:
@@ -319,6 +384,8 @@ def prepare_task_worktree(repo_path: str, task_id: str, root: str) -> TaskWorksp
         approved_repos.check(repo)
     except approved_repos.RepoRefused as exc:
         raise IsolationError(str(exc)) from None
+    except Exception as exc:   # REVIEW-safety N2: any other failure of the check is a refusal too
+        raise IsolationError(f"repo check failed: {type(exc).__name__}") from None
     os.makedirs(root, exist_ok=True)
     path = os.path.join(root, task_id)
     if os.path.lexists(path):
@@ -686,20 +753,64 @@ def last_result(task_id: str) -> Optional[dict]:
     return None
 
 
-def _close_scope(ws: TaskWorkspace) -> None:
+_KEPT_NOTE = ("system halted: task directory kept for operator cleanup after HALT is cleared "
+              "(git -C <original_repo> worktree remove --force <path>; git worktree prune)")
+
+
+def _close_scope(ws: TaskWorkspace, halted: Optional[Callable[[], Any]] = None) -> None:
     """End of task: capture the diff, record it, remove the directory. Never raises (the mission's
-    outcome is already decided); if the diff cannot be captured the directory is KEPT."""
+    outcome is already decided); if the diff cannot be captured the directory is KEPT.
+
+    `halted` (Council COUNCIL-m1-safety-r1 S3): the mission engine's fail-closed HALT check. It is
+    read before the capture, before the release and at every git launch (each launched git is
+    registered with the process registry, so the halt watcher can stop it). When a HALT stops the
+    capture the record says `captured: false`, `reason: "not captured: system halted"`,
+    `released: false`; evidence captured before the HALT is kept and the record says the release
+    was skipped / interrupted. In both cases the worktree is KEPT for the operator."""
     res: Dict[str, Any] = {"task_id": ws.task_id, "branch": ws.branch, "base_commit": ws.base_commit,
                            "original_repo": ws.original_repo, "path": ws.path, "released": False}
+
+    def stopped() -> bool:
+        return halted is not None and _halted_now(halted)
+
+    def halted_record() -> None:
+        res.update(captured=False, reason=SCOPE_HALTED_REASON, error=SCOPE_HALTED_REASON,
+                   kept_for_operator=True, release_skipped=_KEPT_NOTE)
+
+    # registry key of the close's git processes: its own (the task key's entry is not recreated
+    # after the task's runtime closed); kill_all() at a HALT stops it like any other
+    token = _CLEANUP.set((halted, f"{ws.task_id}.scope-close")) if halted is not None else None
     try:
-        res.update(capture_diff(ws))
-        try:
-            release(ws)
-            res["released"] = True
-        except Exception as exc:
-            res["release_error"] = f"{type(exc).__name__}: {exc}"[:300]
-    except Exception as exc:
-        res["error"] = f"diff not captured, task directory kept: {type(exc).__name__}: {exc}"[:300]
+        if stopped():
+            halted_record()
+        else:
+            captured = False
+            try:
+                res.update(capture_diff(ws))
+                res["captured"] = captured = True
+            except Exception as exc:
+                if isinstance(exc, ScopeHalted) or stopped():
+                    halted_record()
+                else:
+                    res["error"] = (f"diff not captured, task directory kept: "
+                                    f"{type(exc).__name__}: {exc}")[:300]
+            if captured:
+                if stopped():
+                    res.update(kept_for_operator=True,
+                               release_skipped="release skipped: " + _KEPT_NOTE)
+                else:
+                    try:
+                        release(ws)
+                        res["released"] = True
+                    except Exception as exc:
+                        if isinstance(exc, ScopeHalted) or stopped():
+                            res.update(kept_for_operator=True,
+                                       release_skipped="release interrupted: " + _KEPT_NOTE)
+                        else:
+                            res["release_error"] = f"{type(exc).__name__}: {exc}"[:300]
+    finally:
+        if token is not None:
+            _CLEANUP.reset(token)
     patches = os.path.join(os.path.dirname(ws.path), PATCH_DIR)
     # keyed on the record's path, so results under different worktree roots never mix
     _RESULTS[os.path.normcase(os.path.join(patches, ws.task_id + ".json"))] = res
@@ -712,13 +823,15 @@ def _close_scope(ws: TaskWorkspace) -> None:
 
 
 @contextlib.contextmanager
-def task_scope(context: Any, mission_id: str = "") -> Iterator[Optional[TaskWorkspace]]:
+def task_scope(context: Any, mission_id: str = "",
+               halted: Optional[Callable[[], Any]] = None) -> Iterator[Optional[TaskWorkspace]]:
     """Confine the calling context's tools to a fresh task worktree for the duration of the block
     when `context["task"]["repo"]` is set; otherwise a no-op (yields None, old behaviour).
 
     The task id is `context["task"]["id"]` (or `task_id`), else `mission_id`. If that id was used
     before (a re-queued task), `-r2`, `-r3`, ... is appended so an earlier attempt's branch is
-    never reused or overwritten. Setup failures raise IsolationError BEFORE the block runs."""
+    never reused or overwritten. Setup failures raise IsolationError BEFORE the block runs.
+    `halted`: the caller's fail-closed HALT check, handed to the scope close (Council S3)."""
     repo = task_repo_of(context)
     if repo is None:
         yield None
@@ -740,7 +853,7 @@ def task_scope(context: Any, mission_id: str = "") -> Iterator[Optional[TaskWork
         yield ws
     finally:
         _ACTIVE.reset(token)
-        _close_scope(ws)
+        _close_scope(ws, halted)
 
 
 def _branch_exists(repo_path: str, branch: str) -> bool:

@@ -224,6 +224,22 @@ def register(task_id: str, *, pid: Optional[int] = None, container_task: bool = 
         kill_task(task_id)
 
 
+def forget_if_done(task_id: str) -> bool:
+    """Drop `task_id` from the registry when nothing of it is alive (no process, no container).
+    For short tracked helpers (the HALT-aware scope close's git). Never raises."""
+    try:
+        with _lock:
+            t = _tasks.get(task_id)
+            if t is None or not _empty(t):
+                return False
+            _tasks.pop(task_id)
+            if t.job is not None:
+                t.job.close()
+            return True
+    except Exception:
+        return False
+
+
 def registered() -> Dict[str, Dict[str, Any]]:
     """Read-only view for status / tests: task id -> {"processes": n or None, "container": bool}."""
     out: Dict[str, Dict[str, Any]] = {}

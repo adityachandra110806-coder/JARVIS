@@ -137,10 +137,113 @@ def get_runner() -> Optional[SandboxRunner]:
 
 
 def reset_runner_cache() -> None:
-    """Forget the cached probe result (configuration change; tests)."""
+    """Forget the cached probe result and any cached rootless verification (configuration
+    change; tests)."""
     global _cached, _negative_until
     with _lock:
         _cached, _negative_until = None, 0.0
+    with _verify_lock:
+        _verified.clear()
+
+
+# ---- tier-1 gate: a VERIFIED rootless engine for the endpoint the runner will use ----
+# Council COUNCIL-m1-safety-r1 S2 (a). `sandbox_test_run` (tier 1, unattended) may start a test
+# only after this returns status "ROOTLESS" for the runner it is about to use. Everything else
+# (ADVISORY, UNVERIFIED, NO_ENGINE, a failed check) refuses. A positive answer is cached per
+# endpoint fingerprint (engine kind + CLI path + CLI binary identity + the environment and config
+# file that pick the engine endpoint) for at most VERIFY_TTL_S; any change re-verifies.
+# This is a PLATFORM gate. It does not change the kernel's ENFORCED/ADVISORY labels
+# (core/bootstrap.py is unchanged), which this check does not downgrade.
+VERIFY_TTL_S = 300.0
+# Environment variables the docker / podman CLI reads to choose the engine endpoint.
+ENDPOINT_ENV_KEYS = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY",
+                     "DOCKER_CERT_PATH", "CONTAINER_HOST", "CONTAINER_CONNECTION",
+                     "CONTAINERS_CONF", "CONTAINERS_REGISTRIES_CONF", "XDG_RUNTIME_DIR",
+                     "XDG_CONFIG_HOME", "HOME")
+_verify_lock = threading.Lock()
+_verified: dict = {}          # fingerprint -> (runner, monotonic time of the ROOTLESS verification)
+
+
+def _file_identity(path) -> tuple:
+    try:
+        st = os.stat(path)
+    except (OSError, TypeError, ValueError):
+        return ("absent",)
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def endpoint_fingerprint(runner, env=None) -> tuple:
+    """What decides which engine endpoint `runner` talks to. A change in any part invalidates a
+    cached verification. Raises nothing for a well-formed runner; callers treat errors as
+    'not verified'."""
+    env = os.environ if env is None else env
+    kind = getattr(runner, "engine_kind", None)
+    path = getattr(runner, "engine_path", None)
+    cfg_dir = env.get("DOCKER_CONFIG") or os.path.join(os.path.expanduser("~"), ".docker")
+    return (id(runner), str(kind), str(path), _file_identity(path) if path else ("absent",),
+            tuple((k, env.get(k)) for k in ENDPOINT_ENV_KEYS),
+            _file_identity(os.path.join(cfg_dir, "config.json")))
+
+
+def verify_runner_rootless(runner, env=None, in_docker_group=None, now=None) -> dict:
+    """Is the engine endpoint `runner` will use VERIFIED rootless? Never raises; starts no
+    container (one read-only `info` query through the runner itself, so the endpoint checked is
+    the one the run would use).
+
+    Returns {"status": "ROOTLESS" | "ADVISORY" | "UNVERIFIED" | "NO_ENGINE" | "CHECK_FAILED",
+             "ok": bool (True only for ROOTLESS), "cached": bool, "detail": str}."""
+    if runner is None:
+        return {"status": "NO_ENGINE", "ok": False, "cached": False,
+                "detail": "no sandbox runner (no usable container engine)"}
+    t = time.monotonic() if now is None else now
+    try:
+        fp = endpoint_fingerprint(runner, env)
+    except Exception as exc:   # noqa: BLE001 - fail closed
+        return {"status": "CHECK_FAILED", "ok": False, "cached": False,
+                "detail": f"endpoint fingerprint failed: {type(exc).__name__}"}
+    try:
+        grp_member = (_in_docker_group if in_docker_group is None else in_docker_group)()
+    except Exception:          # noqa: BLE001
+        grp_member = None
+    if grp_member is True:
+        # rootful socket reachable whatever the runner's endpoint is: never cached as good
+        with _verify_lock:
+            _verified.pop(fp, None)
+        return {"status": "ADVISORY", "ok": False, "cached": False,
+                "detail": f"{ROOTFUL_ENGINE_LABEL}: the daemon user is in the docker group"}
+    with _verify_lock:
+        hit = _verified.get(fp)
+        if hit is not None and hit[0] is runner and 0 <= t - hit[1] < VERIFY_TTL_S:
+            return {"status": "ROOTLESS", "ok": True, "cached": True,
+                    "detail": "verified rootless (cached for this endpoint)"}
+        _verified.pop(fp, None)
+    probe = getattr(runner, "engine_security", None)
+    if not callable(probe):
+        return {"status": "UNVERIFIED", "ok": False, "cached": False,
+                "detail": "the runner cannot report whether its engine is rootless"}
+    try:
+        sec = probe()
+    except Exception as exc:   # noqa: BLE001 - fail closed
+        return {"status": "CHECK_FAILED", "ok": False, "cached": False,
+                "detail": f"engine check failed: {type(exc).__name__}"}
+    rootless = sec.get("rootless") if isinstance(sec, dict) else None
+    detail = str(sec.get("detail", "")) if isinstance(sec, dict) else "no usable answer"
+    if rootless is False:
+        return {"status": "ADVISORY", "ok": False, "cached": False,
+                "detail": f"{ROOTFUL_ENGINE_LABEL}: {detail}"}
+    if rootless is not True:
+        return {"status": "UNVERIFIED", "ok": False, "cached": False,
+                "detail": f"not verified rootless: {detail}"}
+    try:
+        fp_after = endpoint_fingerprint(runner, env)
+    except Exception:          # noqa: BLE001
+        fp_after = None
+    if fp_after != fp:         # the endpoint changed while it was being checked
+        return {"status": "CHECK_FAILED", "ok": False, "cached": False,
+                "detail": "the engine endpoint changed during verification"}
+    with _verify_lock:
+        _verified[fp] = (runner, t)   # holds the runner: its id() cannot be reused while cached
+    return {"status": "ROOTLESS", "ok": True, "cached": False, "detail": detail}
 
 
 def _in_docker_group() -> Optional[bool]:
@@ -218,8 +321,29 @@ def engine_enforcement_report(env=None, in_docker_group=None) -> dict:
             "detail": str(sec.get("detail", "")), "verdict": verdict}
 
 
-def startup_reap() -> int:
+# ---- controller identity of the containers this process starts (Council S1) ----
+DAEMON_CONTROLLER = "daemon"     # the queue-owning daemon: stable across restarts
+_controller = f"proc-{os.getpid()}"
+
+
+def controller_id() -> str:
+    """Label value jarvis.controller=<id> put on every container this process starts. Default
+    `proc-<pid>` (e.g. a standalone API); JarvisDaemon.start() sets DAEMON_CONTROLLER."""
+    return _controller
+
+
+def set_controller(name: str) -> None:
+    import re
+    global _controller
+    if not isinstance(name, str) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$", name):
+        raise ValueError(f"controller id refused: {name!r}")
+    _controller = name
+
+
+def startup_reap(controller: Optional[str] = None) -> int:
     """Controller start: remove sandbox containers left behind by a crashed controller.
+    `controller`: only containers labelled with that controller id (the restarting daemon's own,
+    Council S1); None = every sandbox container (an engine dedicated to one controller only).
     Returns the number removed (0 when no engine is usable). Never raises.
     Also logs the rootful-engine advisory (engine_enforcement_report) once per start."""
     try:
@@ -231,7 +355,9 @@ def startup_reap() -> int:
     try:
         runner = get_runner()
         reap = getattr(runner, "reap_orphans", None)
-        return int(reap()) if callable(reap) else 0
+        if not callable(reap):
+            return 0
+        return int(reap() if controller is None else reap(controller=controller))
     except Exception as exc:   # noqa: BLE001 - startup must not die on a reaper error
         _log.warning("sandbox reaper failed: %s", exc)
         return 0
@@ -239,4 +365,5 @@ def startup_reap() -> int:
 
 __all__ = ["SANDBOX_LABEL", "ROOTFUL_ENGINE_LABEL", "engine_enforcement_report", "DEFAULT_IMAGE", "SandboxResult", "SandboxRunner", "SandboxError",
            "SandboxRefused", "SandboxUnavailable", "get_runner", "reset_runner_cache",
-           "startup_reap"]
+           "startup_reap", "controller_id", "set_controller", "DAEMON_CONTROLLER",
+           "verify_runner_rootless", "endpoint_fingerprint", "VERIFY_TTL_S"]
