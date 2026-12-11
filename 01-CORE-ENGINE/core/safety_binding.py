@@ -8,11 +8,13 @@ import json
 import os
 import posixpath
 import re
+import secrets
 import stat
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from uuid import uuid4
 
 ANCHOR = Path("/etc/jarvis")
@@ -23,6 +25,16 @@ ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 MAX_EPOCH = (1 << 63) - 1
 MANIFEST_FIELDS = ("protocol_version", "installation_id", "db", "witness", "halt",
                    "daemon_uid", "store_gid", "mount_policy")
+# Layout v2 (CONTRACT-B6-R1 WP-A): protocol 1 plus reader_uid, in this exact
+# order. Protocol 1 stays the legacy/test/Windows layout, unchanged.
+MANIFEST_FIELDS_V2 = ("protocol_version", "installation_id", "db", "witness", "halt",
+                      "daemon_uid", "store_gid", "reader_uid", "mount_policy")
+MANIFEST_FIELDS_BY_PROTOCOL = MappingProxyType({1: MANIFEST_FIELDS, 2: MANIFEST_FIELDS_V2})
+# Protocol-2 store directory mode: root:store_gid, others search-only (the
+# reader only stat()s registered names and never opens the store). Council
+# CQ-1 APPROVED 0o1771 with conditions; this is the one place it is defined.
+STORE_MODE_V2 = 0o1771
+STORE_MODE = MappingProxyType({1: 0o1770, 2: STORE_MODE_V2})
 WITNESS_FIELDS = ("protocol_version", "installation_id", "epoch", "state")
 # Exact manifest mount policies. There is no default and no fallback between
 # them. SAME_AS_ROOT keeps its original strict meaning: every component of a
@@ -248,6 +260,13 @@ class MountWalk:
             refuse("mount does not start at this component")
 
 
+def store_mode_for(protocol):
+    """Exact store directory mode of a manifest protocol; unknown refuses."""
+    if type(protocol) is not int or protocol not in STORE_MODE:
+        raise BindingError("unknown safety layout protocol")
+    return STORE_MODE[protocol]
+
+
 def writable(path):
     if os.access in os.supports_effective_ids:
         return os.access(path, os.W_OK, effective_ids=True)
@@ -370,7 +389,10 @@ class Directory:
 
 
 @contextmanager
-def pin_directory(path, *, writable_group=None, private=False, mount_policy=SAME_AS_ROOT):
+def pin_directory(path, *, writable_group=None, private=False, mount_policy=SAME_AS_ROOT,
+                  store_mode=STORE_MODE[1]):
+    if type(store_mode) is not int or store_mode not in STORE_MODE.values():
+        raise BindingError("unknown safety store mode")
     if sys.platform != "linux":
         raise BindingError("Linux descriptor and mount checks unavailable")
     if type(mount_policy) is not str or mount_policy not in MOUNT_POLICIES:
@@ -388,7 +410,7 @@ def pin_directory(path, *, writable_group=None, private=False, mount_policy=SAME
             walk.admit(mount_id(fd), info, current)
             refuse_posix_acl(fd, current)
             if current == path and writable_group is not None:
-                if info.st_gid != writable_group or mode != 0o1770:
+                if info.st_gid != writable_group or mode != store_mode:
                     raise BindingError(f"expected root-owned sticky safety store: {current}")
             elif ((mode & 0o022) or (os.geteuid() != 0 and writable(current))
                   or (current == path and private and (info.st_gid != 0 or mode != 0o700))):
@@ -430,13 +452,21 @@ class SafetyBinding:
     gid: int
     digest: str
     mount_policy: str
+    protocol: int = 1
+    reader_uid: int | None = None
 
     def anchor(self):
         return pin_directory(self.manifest.parent)
 
     def store(self):
+        store_mode = store_mode_for(self.protocol)
+        if self.protocol == 1:
+            # Exactly the pre-layout-v2 call (pin_directory's default store
+            # mode is STORE_MODE[1]).
+            return pin_directory(self.db.parent, writable_group=self.gid,
+                                 mount_policy=self.mount_policy)
         return pin_directory(self.db.parent, writable_group=self.gid,
-                             mount_policy=self.mount_policy)
+                             mount_policy=self.mount_policy, store_mode=store_mode)
 
     def require_daemon(self):
         if sys.platform != "linux":
@@ -453,6 +483,30 @@ class SafetyBinding:
                     expected.remove(key)
         if expected:
             raise BindingError("daemon capabilities could not be verified")
+
+    def require_reader(self):
+        """Protocol-2 reader role: this process is exactly reader_uid, holds
+        no store group (primary, saved or supplementary) and no capability.
+        The reader never opens the store; it only stats registered names."""
+        if sys.platform != "linux":
+            raise BindingError("Linux reader identity checks unavailable")
+        if (type(self.protocol) is not int or self.protocol != 2
+                or type(self.reader_uid) is not int or self.reader_uid <= 0):
+            raise BindingError("reader role requires protocol 2")
+        if os.getresuid() != (self.reader_uid,) * 3:
+            raise BindingError("runtime UID differs from the manifest reader")
+        if self.gid in os.getresgid() or self.gid in os.getgroups():
+            raise BindingError("reader holds the safety store group")
+        expected = {"CapEff", "CapPrm", "CapAmb"}
+        with open(_proc_self_status(), encoding="ascii") as status:
+            for line in status:
+                key, _, value = line.partition(":")
+                if key in expected:
+                    if int(value, 16):
+                        raise BindingError("reader has Linux capabilities")
+                    expected.remove(key)
+        if expected:
+            raise BindingError("reader capabilities could not be verified")
 
     def halt_present(self):
         with self.anchor() as directory:
@@ -501,23 +555,82 @@ def verified_flag(directory, name):
     return True
 
 
+def _proc_self_status():
+    """Capability source for require_reader (a test seam; production path fixed)."""
+    return "/proc/self/status"
+
+
+def _manifest_fields(raw):
+    """Exact field list selected by protocol_version, which is read first.
+
+    Only exactly int 1 or int 2 selects its own list. Anything else (absent,
+    bool, str, float, other ints) selects the protocol-1 list, whose field
+    and policy checks then refuse it: there is no fallback that admits.
+    """
+    record = json.loads(raw.decode("ascii"))
+    version = record.get("protocol_version") if type(record) is dict else None
+    if type(version) is int and version in MANIFEST_FIELDS_BY_PROTOCOL:
+        return MANIFEST_FIELDS_BY_PROTOCOL[version]
+    return MANIFEST_FIELDS
+
+
 def load_binding():
     """Read the fixed anchor before permitting any SQLite open."""
     with pin_directory(ANCHOR) as directory:
         raw = directory.read(MANIFEST, 4096, uid=0, gid=0, mode=0o644)
-        record = read_record(raw, MANIFEST_FIELDS)
+        fields = _manifest_fields(raw)
+        record = read_record(raw, fields)
+    return _manifest_binding(raw, record, fields)
+
+
+def _manifest_binding(raw, record, fields):
+    """Validate a parsed manifest (either protocol) and build its binding."""
+    protocol = record["protocol_version"]
     installation_id = record["installation_id"]
-    if (type(record["protocol_version"]) is not int or record["protocol_version"] != 1
+    if (type(protocol) is not int or MANIFEST_FIELDS_BY_PROTOCOL.get(protocol) is not fields
             or type(installation_id) is not str or not ID_PATTERN.fullmatch(installation_id)
             or type(record["daemon_uid"]) is not int or record["daemon_uid"] <= 0
             or type(record["store_gid"]) is not int or record["store_gid"] <= 0
             or type(record["mount_policy"]) is not str
             or record["mount_policy"] not in MOUNT_POLICIES):
         raise BindingError("invalid manifest policy")
+    reader_uid = None
+    if protocol == 2:
+        reader_uid = record["reader_uid"]
+        if type(reader_uid) is not int or reader_uid <= 0 or reader_uid == record["daemon_uid"]:
+            raise BindingError("invalid manifest policy")
     db, witness, halt = (_absolute(record[key]) for key in ("db", "witness", "halt"))
     if (witness != Path(f"{db}.witness") or halt != ANCHOR / HALT
             or db.parent == ANCHOR or ANCHOR in db.parents or db.parent == Path(db.anchor)):
         raise BindingError("manifest paths violate the safety layout")
     return SafetyBinding(ANCHOR / MANIFEST, db, witness, halt, installation_id,
                          record["daemon_uid"], record["store_gid"], hashlib.sha256(raw).hexdigest(),
-                         record["mount_policy"])
+                         record["mount_policy"], protocol, reader_uid)
+
+
+def manifest_bytes(*, protocol, db, daemon_uid, store_gid, reader_uid):
+    """Protocol-2 manifest bytes for offline prepublication (builds, never writes).
+
+    Fresh installation_id, witness = db + ".witness", halt = the fixed anchor
+    HALT, SELF_BIND; validated by the same rules as load_binding().
+    """
+    if type(protocol) is not int or protocol != 2:
+        raise BindingError("manifest_bytes builds protocol 2 only")
+    try:
+        db = os.fspath(db)
+    except TypeError as exc:
+        raise BindingError("path must be a string") from exc
+    _absolute(db)
+    record = dict(zip(MANIFEST_FIELDS_V2, (
+        2, secrets.token_hex(16), db, f"{db}.witness", str(ANCHOR / HALT),
+        daemon_uid, store_gid, reader_uid, SELF_BIND,
+    )))
+    try:
+        raw = canonical(record)
+    except (TypeError, ValueError) as exc:
+        raise BindingError("manifest values are not serializable") from exc
+    if len(raw) > 4096:
+        raise BindingError("oversized manifest")
+    fields = _manifest_fields(raw)
+    _manifest_binding(raw, read_record(raw, fields), fields)
+    return raw
