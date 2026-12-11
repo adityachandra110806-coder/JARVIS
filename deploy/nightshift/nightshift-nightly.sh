@@ -165,7 +165,7 @@ if [ "$NS_DRY_RUN" -eq 1 ]; then
   ns_say "DRY-RUN: wait up to $WAIT_MIN minute(s) for the task (poll every 30 s)"
   ns_say "DRY-RUN: on timeout: + (as jarvis) $NS_PY -m jarvis_platform cancel <id>   (removes it only if it never started)"
   ns_say "DRY-RUN: + (as jarvis) $NS_PY -m jarvis_platform.report <id> > $REPORT_DIR/$TODAY-task-<id>.md"
-  ns_say "DRY-RUN: + (as jarvis) $NS_PY -m jarvis_platform.report <id> --verify   -> Verify column: OK or the number of MISMATCH lines"
+  ns_say "DRY-RUN: + (as jarvis) $NS_PY -m jarvis_platform.report <id> --verify --report $REPORT_DIR/$TODAY-task-<id>.md   (the root-owned copy) -> Verify column: OK or the number of MISMATCH lines"
   ns_say "DRY-RUN: + append one row to $LOG : | night | $TODAY | <id> | <state> | <report file> | <verify> | PENDING | |"
   ns_say "DRY-RUN: the Owner verdict column is left PENDING: only the owner writes USEFUL / NOT-USEFUL."
   ns_say "DRY-RUN: nothing was changed."
@@ -212,7 +212,8 @@ VERIFY="NOT-RENDERED"
 ensure_log
 if ns_jarvis_py -m jarvis_platform.report "$ID" > "$REPORT" 2> "$REPORT.err"; then
   rc=0
-  ns_jarvis_py -m jarvis_platform.report "$ID" --verify > "$REPORT.verify.txt" 2>&1 || rc=$?
+  # Verify the root-owned copy the owner reads, not the jarvis-writable saved copy (review S6).
+  ns_jarvis_py -m jarvis_platform.report "$ID" --verify --report "$REPORT" > "$REPORT.verify.txt" 2>&1 || rc=$?
   n=$(grep -c 'MISMATCH' "$REPORT.verify.txt" || true)
   if [ "$rc" -eq 0 ] && [ "$n" -eq 0 ]; then VERIFY=OK; else VERIFY="$n MISMATCH (exit $rc)"; fi
 else

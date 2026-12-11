@@ -6,8 +6,8 @@
 # through the drop-in 20-nightshift.conf (owner Decisions 40 and 45).
 #
 # STATUS: UNVERIFIED-ON-HOST. No engine existed on the builder host; only --dry-run has run.
-# deploy/sandbox/Dockerfile arrives with the M1 integration branch (WP-04); on a branch without
-# it this script says so and stops.
+# It builds deploy/sandbox/Dockerfile under --source-dir; if that file is not found there, this
+# script says so and stops.
 #
 # Rules it keeps:
 #   - REFUSES to build while the Dockerfile's base image is not digest-pinned
@@ -63,9 +63,9 @@ DF_SHA="<sha256 of the Dockerfile>"
 PINNED=0
 if [ ! -f "$DOCKERFILE" ]; then
   if [ "$NS_DRY_RUN" -eq 1 ]; then
-    ns_say "DRY-RUN: a real run REFUSES here: $DOCKERFILE does not exist on this branch (it arrives with the M1 integration branch, WP-04)"
+    ns_say "DRY-RUN: a real run REFUSES here: $DOCKERFILE not found under --source-dir"
   else
-    ns_die "$DOCKERFILE does not exist. It arrives with the M1 integration branch (WP-04). Nothing was built."
+    ns_die "$DOCKERFILE not found under --source-dir. Nothing was built."
   fi
 else
   ns_refuse_cr_bom "$DOCKERFILE"

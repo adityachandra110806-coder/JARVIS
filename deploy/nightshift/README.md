@@ -1,9 +1,6 @@
 # deploy/nightshift
 
-Ready-to-run host scripts for JARVIS Night Shift (roadmap M1, WP-11; owner Decisions 34, 40,
-44, 45). **All of it is UNVERIFIED-ON-HOST**: the builder host had no virtualization, no WSL2
-and no Docker, so only the dry runs and refusals have executed
-(`01-CORE-ENGINE/tests/deploy_nightshift/`). Start with `OWNER-CHECKLIST.md`.
+Ready-to-run host scripts for JARVIS Night Shift (roadmap M1, WP-11, Owner Decisions 34, 40, 44 and 45). The hermetic suite ran in a Linux clone, including dry runs and refusal checks for these scripts (`01-CORE-ENGINE/tests/deploy_nightshift/`). The scripts and units remain **UNVERIFIED-ON-HOST**, including real container-engine and systemd runs. Start with `OWNER-CHECKLIST.md`.
 
 Every script has `--dry-run` (prints each step, changes nothing, needs no root). No script
 here removes `/etc/jarvis/HALT`, raises autonomy, or enables or starts the JARVIS daemon,

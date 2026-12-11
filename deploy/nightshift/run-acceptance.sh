@@ -12,16 +12,21 @@
 #   AC3  original repository unchanged: the fingerprint of the approved repository
 #        (jarvis_platform.workspace.isolation.original_fingerprint, plus git HEAD and status)
 #        is identical before and after the AC4 task.
-#   AC4  a real task in the sandbox: the task ends DONE and sandbox containers were seen
-#        running while it worked.
-#   AC5  a budget stop: a task with a 0.02 minute budget ends FAILED and its report names
-#        BUDGET_EXCEEDED.
+#   AC4  a real task in the sandbox: the task ends DONE and sandbox containers labelled for
+#        THIS task (jarvis.sandbox=1 and jarvis.task=<id>) were seen running while it worked.
+#   AC5  a budget stop: a task with a 0.02 minute budget ends FAILED, the report's first line
+#        (the task's own outcome field) is "AUDIT CHAIN: INTACT | FINAL MISSION STATE:
+#        BUDGET_EXCEEDED", and the budget record names the wall_clock limit. A mention of
+#        BUDGET_EXCEEDED anywhere else in the report does not count.
 #   AC6  halt kills children: with a task running, the operator HALT file is created; within
 #        5 seconds no sandbox container and no child process of the daemon is left.
 #        ONLY with --include-halt-test, and it runs LAST, because it trips the real halt:
 #        THE HOST IS LEFT HALTED. This script never removes HALT. Without the flag AC6 is NOT-RUN.
-#   AC7  report verification: `python -m jarvis_platform.report <id> --verify` exits 0 and
-#        prints no MISMATCH line for the AC4 task.
+#   AC7  report verification for the AC4 task: the report is rendered into a ROOT-OWNED file,
+#        `python -m jarvis_platform.report <id> --verify --report <that file>` exits 0 with no
+#        MISMATCH line, AND an independent check agrees: `git diff --stat` of the task worktree
+#        against the base commit gives the report's diff stat summary, and the worktree HEAD is
+#        the report's head.
 #
 # A result is PASS only on evidence from this run. Anything else is FAIL or NOT-RUN, and the
 # script exits 0 only when all seven are PASS. It never clears HALT, never raises autonomy and
@@ -45,7 +50,7 @@ while [ "$#" -gt 0 ]; do
     --dry-run) NS_DRY_RUN=1 ;;
     --include-halt-test) HALT_TEST=1 ;;
     --config) [ "$#" -ge 2 ] || { echo "STOP: --config needs a value" >&2; exit 1; }; CONFIG="$2"; shift ;;
-    -h|--help) sed -n '2,37p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "STOP: unknown argument: $1 (see --help)" >&2; exit 1 ;;
   esac
   shift
@@ -58,6 +63,10 @@ OUT_DIR="$NS_STATE_DIR/acceptance/$STAMP"
 TABLE="$NS_STATE_DIR/acceptance/ACCEPTANCE-$STAMP.md"
 AC2_TEST=tests/test_sandbox_validation_docker.py
 BUDGET_MINUTES=0.02
+# AC5 reads the task's own outcome: the report's structured first line (jarvis_platform.report
+# render_records) and the budget-record line, never a BUDGET_EXCEEDED quoted in free text.
+AC5_FIRST_LINE='**VERIFIED** AUDIT CHAIN: INTACT | FINAL MISSION STATE: BUDGET_EXCEEDED'
+AC5_LIMIT_RE='^- \*\*VERIFIED\*\* budget limit that stopped the task, from the budget record: `wall_clock`(;|$)'
 ACS=(AC1 AC2 AC3 AC4 AC5 AC6 AC7)
 declare -A TITLE=(
   [AC1]="daemon start / submit / stop"
@@ -66,7 +75,7 @@ declare -A TITLE=(
   [AC4]="a real task in the sandbox"
   [AC5]="a budget stop"
   [AC6]="halt kills children"
-  [AC7]="report --verify has no mismatches"
+  [AC7]="report --verify (root-owned copy) and git diff agree"
 )
 declare -A RESULT EVIDENCE
 for a in "${ACS[@]}"; do RESULT[$a]=NOT-RUN; EVIDENCE[$a]="not reached"; done
@@ -106,6 +115,46 @@ unit_active() { [ "$(systemctl is-active "$NS_UNIT" 2>/dev/null || true)" = acti
 wait_active() { local i; for i in $(seq 1 30); do unit_active && return 0; sleep 1; done; return 1; }
 main_pid() { systemctl show -p MainPID --value "$NS_UNIT" 2>/dev/null || true; }
 sandbox_count() { ns_engine_cmd ps -q --filter label=jarvis.sandbox=1 2>/dev/null | grep -c . || true; }
+task_sandbox_count() { ns_task_containers "$1" | grep -c . || true; }
+
+# report_diff_check REPORT: the independent half of AC7. Reads the branch, base commit, head and
+# diff stat summary the report prints, finds the task worktree with `git worktree list` (not
+# from the report), recomputes the stat there the way isolation.capture_diff does (all files,
+# .jarvis_runs excluded, against the base commit, through a throw-away index) and compares.
+# Sets DIFF_MSG; returns 0 only when everything agrees.
+DIFF_MSG=""
+report_diff_check() {
+  local rep="$1" line branch base head want wt got wt_head
+  line=$(sed -n 's/^- \*\*VERIFIED\*\* diff captured at mission end: branch `\([^`]*\)`, base commit `\([^`]*\)`, head `\([^`]*\)`$/\1 \2 \3/p' "$rep" | head -n 1)
+  read -r branch base head <<< "$line" || true
+  if [ -z "${head:-}" ]; then DIFF_MSG="the report has no 'diff captured at mission end' line"; return 1; fi
+  printf '%s' "$base" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$' || { DIFF_MSG="base commit '$base' is not a full commit id"; return 1; }
+  printf '%s' "$branch" | grep -Eq '^jarvis/night/[A-Za-z0-9._-]+$' || { DIFF_MSG="branch '$branch' is not a jarvis/night/ branch"; return 1; }
+  if grep -qx -- '- \*\*VERIFIED\*\* diff stat: empty (no file changed)' "$rep"; then
+    want=""
+  else
+    want=$(sed -n 's/^- \*\*VERIFIED\*\* diff stat summary: `\(.*\)`$/\1/p' "$rep" | head -n 1)
+    [ -n "$want" ] || { DIFF_MSG="the report has neither a diff stat summary nor 'diff stat: empty'"; return 1; }
+  fi
+  wt=$(ns_as_jarvis git -c safe.directory="$REPO" -C "$REPO" worktree list --porcelain 2>/dev/null |
+       awk -v b="branch refs/heads/$branch" '/^worktree /{w=substr($0, 10)} $0 == b {print w; exit}') || true
+  if [ -z "$wt" ]; then DIFF_MSG="no worktree of $REPO is on $branch, so the diff cannot be re-checked"; return 1; fi
+  wt_head=$(ns_as_jarvis git -C "$wt" rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || wt_head=""
+  if [ "$wt_head" != "$head" ]; then DIFF_MSG="worktree $wt HEAD is '${wt_head:-unreadable}', the report says '$head'"; return 1; fi
+  # shellcheck disable=SC2016
+  got=$(ns_as_jarvis bash -c 'set -e
+    idx=$(mktemp -u); trap '\''rm -f "$idx" "$idx.lock"'\'' EXIT
+    export GIT_INDEX_FILE="$idx"
+    git -C "$1" add -A -- . ":(exclude).jarvis_runs"
+    git -C "$1" diff --cached --no-ext-diff --no-textconv --no-color --stat "$2"' _ "$wt" "$base" 2>/dev/null) ||
+    { DIFF_MSG="git diff --stat could not be computed in $wt"; return 1; }
+  got=$(printf '%s\n' "$got" | sed '/^[[:space:]]*$/d' | tail -n 1 | tr -s ' \t' ' ' | sed 's/^ //; s/ $//')
+  if [ "$got" != "$want" ]; then
+    DIFF_MSG="git diff --stat $base in $wt gives '${got:-empty}', the report says '${want:-empty}'"; return 1
+  fi
+  DIFF_MSG="git diff --stat of $wt against $base agrees with the report ('${want:-empty}'); HEAD $head"
+  return 0
+}
 fingerprint() {  # fingerprint OUTFILE: the contract fingerprint plus git HEAD and status
   {
     ns_jarvis_py -c 'import json, sys
@@ -166,11 +215,13 @@ ac1() {
 # ---------------------------------------------------------------- AC4, AC3, AC7 (the main task)
 ac4_ac3_ac7() {
   if [ "$NS_DRY_RUN" -eq 1 ]; then
-    plan "AC4: wait up to $WAIT_S s for the task; poll the engine for containers labelled jarvis.sandbox=1"
-    plan "AC4: PASS only if the task ends DONE and sandbox containers were seen running"
+    plan "AC4: wait up to $WAIT_S s for the task; poll the engine for containers labelled jarvis.sandbox=1 AND jarvis.task=<id> (this task only)"
+    plan "AC4: PASS only if the task ends DONE and at least one poll saw a sandbox container of this task running"
     plan "AC3 (after): fingerprint of $REPO -> $OUT_DIR/fingerprint-after.txt ; PASS only if identical to before"
-    plan "AC7: + (as jarvis) $NS_PY -m jarvis_platform.report <id> > $OUT_DIR/report-<id>.md"
-    plan "AC7: + (as jarvis) $NS_PY -m jarvis_platform.report <id> --verify   -> PASS only on exit 0 and no MISMATCH line"
+    plan "AC7: + (as jarvis) $NS_PY -m jarvis_platform.report <id> > $OUT_DIR/report-<id>.md   (root-owned copy)"
+    plan "AC7: + (as jarvis) $NS_PY -m jarvis_platform.report <id> --verify --report $OUT_DIR/report-<id>.md   -> exit 0 and no MISMATCH line"
+    plan "AC7: + (as jarvis) git diff --stat <base commit> in the task worktree on jarvis/night/<id> (found with git worktree list) must equal the report's diff stat summary, and its HEAD the report's head"
+    plan "AC7: PASS only if both the verify and the git cross-check agree"
     return 0
   fi
   if [ -z "$TASK_MAIN" ]; then
@@ -183,11 +234,11 @@ ac4_ac3_ac7() {
   local finished=1 rc=0
   if ns_wait_task "$TASK_MAIN" "$WAIT_S" 5; then finished=0; fi
   if [ "$finished" -eq 0 ] && [ "$NS_LAST_STATE" = DONE ] && [ "$NS_SEEN_SANDBOX" -gt 0 ]; then
-    set_result AC4 PASS "task $TASK_MAIN ended DONE; sandbox containers seen in $NS_SEEN_SANDBOX poll(s)"
+    set_result AC4 PASS "task $TASK_MAIN ended DONE; sandbox containers labelled jarvis.task=$TASK_MAIN seen in $NS_SEEN_SANDBOX poll(s)"
   elif [ "$finished" -ne 0 ]; then
     set_result AC4 FAIL "task $TASK_MAIN did not finish within $WAIT_S s (last state $NS_LAST_STATE)"
   else
-    set_result AC4 FAIL "task $TASK_MAIN ended $NS_LAST_STATE; sandbox containers seen in $NS_SEEN_SANDBOX poll(s) (DONE and at least 1 needed)"
+    set_result AC4 FAIL "task $TASK_MAIN ended $NS_LAST_STATE; sandbox containers labelled jarvis.task=$TASK_MAIN seen in $NS_SEEN_SANDBOX poll(s) (DONE and at least 1 needed)"
   fi
 
   if [ "$finished" -ne 0 ]; then
@@ -203,11 +254,14 @@ ac4_ac3_ac7() {
   ns_jarvis_py -m jarvis_platform.report "$TASK_MAIN" > "$OUT_DIR/report-$TASK_MAIN.md" 2> "$OUT_DIR/report-$TASK_MAIN.err" || rc=$?
   if [ "$rc" -ne 0 ]; then set_result AC7 FAIL "the report could not be rendered (exit $rc; report-$TASK_MAIN.err)"; return 0; fi
   rc=0
-  ns_jarvis_py -m jarvis_platform.report "$TASK_MAIN" --verify > "$OUT_DIR/verify-$TASK_MAIN.txt" 2>&1 || rc=$?
-  if [ "$rc" -eq 0 ] && ! grep -q 'MISMATCH' "$OUT_DIR/verify-$TASK_MAIN.txt"; then
-    set_result AC7 PASS "report --verify exit 0, no MISMATCH (report-$TASK_MAIN.md, verify-$TASK_MAIN.txt)"
+  # Verify the ROOT-OWNED copy (the file the owner reads), not the jarvis-writable saved copy.
+  ns_jarvis_py -m jarvis_platform.report "$TASK_MAIN" --verify --report "$OUT_DIR/report-$TASK_MAIN.md" > "$OUT_DIR/verify-$TASK_MAIN.txt" 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ] || grep -q 'MISMATCH' "$OUT_DIR/verify-$TASK_MAIN.txt"; then
+    set_result AC7 FAIL "report --verify --report report-$TASK_MAIN.md exit $rc, $(grep -c 'MISMATCH' "$OUT_DIR/verify-$TASK_MAIN.txt" || true) MISMATCH line(s) (verify-$TASK_MAIN.txt)"
+  elif ! report_diff_check "$OUT_DIR/report-$TASK_MAIN.md"; then
+    set_result AC7 FAIL "report --verify exit 0, but the git cross-check disagrees: $DIFF_MSG"
   else
-    set_result AC7 FAIL "report --verify exit $rc, $(grep -c 'MISMATCH' "$OUT_DIR/verify-$TASK_MAIN.txt" || true) MISMATCH line(s) (verify-$TASK_MAIN.txt)"
+    set_result AC7 PASS "report --verify --report (root-owned report-$TASK_MAIN.md) exit 0, no MISMATCH (verify-$TASK_MAIN.txt); $DIFF_MSG"
   fi
 }
 
@@ -215,21 +269,24 @@ ac4_ac3_ac7() {
 ac5() {
   if [ "$NS_DRY_RUN" -eq 1 ]; then
     plan "AC5: + (as jarvis) $NS_PY -m jarvis_platform submit \"$GOAL\" --repo $REPO --max-minutes $BUDGET_MINUTES"
-    plan "AC5: wait up to 300 s; render the report; PASS only if the task ends FAILED and the report names BUDGET_EXCEEDED"
+    plan "AC5: wait up to 300 s; render the report; PASS only if the task ends FAILED, the report's first line (the outcome field) is exactly '$AC5_FIRST_LINE', and the budget record names wall_clock"
+    plan "AC5: BUDGET_EXCEEDED quoted anywhere else in the report (reason, objection, step error) does not count"
     return 0
   fi
   if ! unit_active; then set_result AC5 NOT-RUN "the daemon is not running"; return 0; fi
   if ! ns_submit "$GOAL" "$REPO" --max-minutes "$BUDGET_MINUTES"; then
     set_result AC5 FAIL "submit failed: $(ns_md_cell "$NS_SUBMIT_OUT")"; return 0
   fi
-  local id="$NS_TASK_ID" hit
+  local id="$NS_TASK_ID" first outcome=no limit=no
   if ! ns_wait_task "$id" 300 3; then set_result AC5 FAIL "task $id was not stopped within 300 s (last state $NS_LAST_STATE)"; return 0; fi
   ns_jarvis_py -m jarvis_platform.report "$id" > "$OUT_DIR/report-$id.md" 2> "$OUT_DIR/report-$id.err" || true
-  hit=$(grep -m 1 'BUDGET_EXCEEDED' "$OUT_DIR/report-$id.md" || true)
-  if [ "$NS_LAST_STATE" = FAILED ] && [ -n "$hit" ]; then
-    set_result AC5 PASS "task $id ended FAILED; report says: $(ns_md_cell "$hit")"
+  first=$(head -n 1 "$OUT_DIR/report-$id.md" 2>/dev/null | tr -d '\r' || true)
+  [ "$first" = "$AC5_FIRST_LINE" ] && outcome=yes
+  grep -Eq "$AC5_LIMIT_RE" "$OUT_DIR/report-$id.md" 2>/dev/null && limit=yes
+  if [ "$NS_LAST_STATE" = FAILED ] && [ "$outcome" = yes ] && [ "$limit" = yes ]; then
+    set_result AC5 PASS "task $id ended FAILED; report outcome line: $(ns_md_cell "$first"); budget record names wall_clock"
   else
-    set_result AC5 FAIL "task $id ended $NS_LAST_STATE; BUDGET_EXCEEDED $( [ -n "$hit" ] && echo found || echo 'not found' ) in report-$id.md"
+    set_result AC5 FAIL "task $id ended $NS_LAST_STATE (FAILED needed); outcome line $( [ "$outcome" = yes ] && echo 'is' || echo 'is NOT' ) BUDGET_EXCEEDED with an intact chain ($(ns_md_cell "${first:-none}")); wall_clock budget-record line $( [ "$limit" = yes ] && echo found || echo 'not found' ) (report-$id.md)"
   fi
 }
 

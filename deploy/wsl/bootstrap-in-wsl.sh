@@ -103,6 +103,9 @@ run sudo install -d -o root -g jarvis -m 1770 /srv/jarvis/safety
 # fix/b6-rebase-1210, #83). It is in the unit's ReadWritePaths, so it must exist before
 # jarvis-platform.service can start.
 run sudo install -d -o root -g root -m 0700 /var/lib/jarvis-interlock
+# Night Shift clone root (COUNCIL-m1-hostfix-r1 B1), jarvis:jarvis 0750, outside /srv/jarvis (the
+# approved-repo deny list refuses JARVIS_HOME and JARVIS_DATA). Also in the unit's ReadWritePaths.
+run sudo install -d -o jarvis -g jarvis -m 0750 /srv/jarvis-repos
 
 # Start HALTED (runbook Stage 2). The HALT file is root-owned: tripping and clearing are
 # operator-only, and the jarvis account must not be able to remove it. B6 accepts HALT only as a
