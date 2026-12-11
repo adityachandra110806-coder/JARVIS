@@ -209,6 +209,18 @@ def test_open_with_retry_survives_concurrent_first_time_creation(tmp_path):
 
 # -------------------------------------------------- run_one_sweep, end-to-end
 
+def _sweep_preflight_double(report=None):
+    """F-094 / P1: a preflight double that only accepts the exact call
+    run_one_sweep() makes -- the literal sweep role, keyword-only -- rather
+    than silently swallowing arbitrary arguments."""
+    def double(*args, **kwargs):
+        assert args == ()
+        assert kwargs == {"role": "reconciliation_sweep"}
+        assert type(kwargs["role"]) is str
+        return dict(report if report is not None else {"go": True})
+    return double
+
+
 def _fake_rt(tmp_path, monkeypatch, pre_authorized_services=""):
     from tests._cp0708_service_worker import enroll_runtime
 
@@ -235,7 +247,7 @@ def _fake_rt(tmp_path, monkeypatch, pre_authorized_services=""):
 
 def test_run_one_sweep_reconciles_a_real_crashed_claim(tmp_path, monkeypatch):
     rt = _fake_rt(tmp_path, monkeypatch)
-    monkeypatch.setattr(rt, "preflight", lambda: {"go": True})
+    monkeypatch.setattr(rt, "preflight", _sweep_preflight_double())
 
     cs = _open_campaign_state_with_retry(claim_state_path(rt))
     res = RecoveryReservationStore(reservation_path(rt))
@@ -276,7 +288,7 @@ def test_run_one_sweep_reconciles_a_real_crashed_claim(tmp_path, monkeypatch):
 
 def test_run_one_sweep_one_service_failure_does_not_block_others(tmp_path, monkeypatch):
     rt = _fake_rt(tmp_path, monkeypatch)
-    monkeypatch.setattr(rt, "preflight", lambda: {"go": True})
+    monkeypatch.setattr(rt, "preflight", _sweep_preflight_double())
     cs = _open_campaign_state_with_retry(claim_state_path(rt))
     write_heartbeat(cs, time.time())
 
@@ -324,7 +336,7 @@ def test_run_one_sweep_one_service_failure_does_not_block_others(tmp_path, monke
 
 def test_run_one_sweep_persistent_failure_marker(tmp_path, monkeypatch):
     rt = _fake_rt(tmp_path, monkeypatch)
-    monkeypatch.setattr(rt, "preflight", lambda: {"go": True})
+    monkeypatch.setattr(rt, "preflight", _sweep_preflight_double())
     cs = _open_campaign_state_with_retry(claim_state_path(rt))
     write_heartbeat(cs, time.time())
     cs.create("recovery_claim:always-broken:fake-id", "admitted",
@@ -361,7 +373,7 @@ def test_run_one_sweep_closes_its_connection_on_success_and_on_escaping_exceptio
     import core.reconciliation_sweep as rs
 
     rt = _fake_rt(tmp_path, monkeypatch)
-    monkeypatch.setattr(rt, "preflight", lambda: {"go": True})
+    monkeypatch.setattr(rt, "preflight", _sweep_preflight_double())
 
     captured: list = []
     real_open = rs._open_campaign_state_with_retry
@@ -395,6 +407,185 @@ def test_run_one_sweep_closes_its_connection_on_success_and_on_escaping_exceptio
     assert len(captured) == 1
     with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
         captured[0].conn.execute("SELECT 1")
+
+
+# ------------------------------- F-094 / P1: role-scoped sweep preflight
+
+def _nominal_sweep_rt(tmp_path, monkeypatch, *, workspace_writable=False):
+    """A real Runtime and the REAL preflight, with nominal enforcement
+    reports (this dev host is advisory) and a read-only workspace as in the
+    Stage 9b unit. Hermetic branch coverage only -- not evidence of Linux
+    confinement or of F-093 resolution."""
+    from tests.cp13_test_support import TestExecutableBinding
+
+    rt = _fake_rt(tmp_path, monkeypatch)
+    rt.codex_executable = TestExecutableBinding("codex")
+    rt.systemctl_executable = TestExecutableBinding("systemctl")
+    monkeypatch.setattr(rt.kill_switch, "enforcement_report",
+                        lambda: {"os_enforced": True, "verdict": "ENFORCED"})
+    monkeypatch.setattr(rt.scope_guard, "enforcement_report",
+                        lambda: {"os_enforced": True, "verdict": "ENFORCED"})
+    real_access = os.access
+    workspace = rt.workspace
+    monkeypatch.setattr(os, "access", lambda path, mode, *a, **k:
+                        workspace_writable if path == workspace
+                        else real_access(path, mode, *a, **k))
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    return rt
+
+
+def _spy_sweep_stores(monkeypatch):
+    import core.reconciliation_sweep as rs
+
+    events = []
+    for attr in ("_open_campaign_state_with_retry", "RecoveryReservationStore",
+                 "write_heartbeat", "reconcile_service"):
+        real = getattr(rs, attr)
+
+        def make(attr=attr, real=real):
+            def spy(*a, **k):
+                events.append(attr)
+                return real(*a, **k)
+            return spy
+
+        monkeypatch.setattr(rs, attr, make())
+    return events
+
+
+def test_p1_sweep_passes_real_preflight_with_read_only_workspace(tmp_path, monkeypatch):
+    rt = _nominal_sweep_rt(tmp_path, monkeypatch)
+    calls = []
+    real_preflight = rt.preflight
+
+    def recording(**kwargs):
+        calls.append(kwargs)
+        return real_preflight(**kwargs)
+
+    monkeypatch.setattr(rt, "preflight", recording)
+    assert not os.path.exists(claim_state_path(rt))      # cold stores
+
+    result = run_one_sweep(rt)
+
+    assert calls == [{"role": "reconciliation_sweep"}]
+    assert result["swept"] is True, result["preflight"]["blockers"]
+    report = result["preflight"]
+    assert report["role"] == "reconciliation_sweep" and report["role_valid"] is True
+    assert report["checks"]["workspace_writable"] is False      # measured, not manufactured
+    assert report["resource_requirements"] == {"workspace_writable": False,
+                                               "data_writable": True}
+    assert os.path.exists(f"{rt.audit.db_path}.checkpoint.lock")  # audit lock created
+    cs = _open_campaign_state_with_retry(claim_state_path(rt))
+    first = cs.read("recovery_sweep_heartbeat").payload["last_swept_at"]
+    assert (time.time() - first) < 5
+
+    # Warm stores: a second pass on the existing stores also succeeds.
+    assert run_one_sweep(rt)["swept"] is True
+    assert cs.read("recovery_sweep_heartbeat").payload["last_swept_at"] >= first
+    cs.close()
+
+    # The same runtime is not weakened for any other caller.
+    full = real_preflight()
+    assert full["go"] is False
+    assert f"workspace not writable: {rt.workspace}" in full["blockers"]
+
+
+def _inject_halt(rt, monkeypatch):
+    with open(rt.halt_file, "w"):
+        pass
+
+
+def _inject_kill_switch_advisory(rt, monkeypatch):
+    monkeypatch.setattr(rt.kill_switch, "enforcement_report",
+                        lambda: {"os_enforced": False, "verdict": "ADVISORY"})
+
+
+def _inject_scope_guard_advisory(rt, monkeypatch):
+    monkeypatch.setattr(rt.scope_guard, "enforcement_report",
+                        lambda: {"os_enforced": False, "verdict": "ADVISORY"})
+
+
+def _inject_audit_broken(rt, monkeypatch):
+    monkeypatch.setattr(rt.audit, "verify_chain", lambda: {"intact": False, "reason": "broken"})
+
+
+def _inject_root(rt, monkeypatch):
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+
+
+def _inject_safety_binding(rt, monkeypatch):
+    os.mkdir(os.path.join(os.path.dirname(rt.halt_file), "RESTART_BLOCK"))
+
+
+def _inject_executable_binding(rt, monkeypatch):
+    from security.exec_verify import ExecutableRefusal
+
+    class Refusing:
+        def verify(self):
+            raise ExecutableRefusal("EXECUTABLE_TEST_REFUSAL")
+    rt.systemctl_executable = Refusing()
+
+
+def _inject_topology(rt, monkeypatch):
+    rt.workspace = rt.app
+
+
+def _inject_data_unwritable(rt, monkeypatch):
+    previous = os.access
+    monkeypatch.setattr(os, "access", lambda path, mode, *a, **k:
+                        False if path == rt.data else previous(path, mode, *a, **k))
+
+
+SWEEP_FAILURES = {
+    "halt": (_inject_halt, "kill switch halted"),
+    "kill_switch": (_inject_kill_switch_advisory, "kill switch is advisory"),
+    "scope_guard": (_inject_scope_guard_advisory, "scope guard is advisory"),
+    "audit": (_inject_audit_broken, "audit chain: broken"),
+    "root": (_inject_root, "running as root"),
+    "safety_binding": (_inject_safety_binding, "safety binding or restart block unverified"),
+    "executable_binding": (_inject_executable_binding, "executable configuration"),
+    "topology": (_inject_topology, "workspace not nested under app"),
+    "data": (_inject_data_unwritable, "data not writable"),
+}
+
+
+@pytest.mark.parametrize("failure", sorted(SWEEP_FAILURES))
+def test_p1_sweep_role_still_refuses_before_any_store_or_heartbeat(
+        tmp_path, monkeypatch, failure):
+    rt = _nominal_sweep_rt(tmp_path, monkeypatch)
+    inject, expected = SWEEP_FAILURES[failure]
+    inject(rt, monkeypatch)
+    events = _spy_sweep_stores(monkeypatch)
+
+    result = run_one_sweep(rt)
+
+    assert result == {"preflight": result["preflight"], "swept": False}
+    assert result["preflight"]["go"] is False
+    assert result["preflight"]["role"] == "reconciliation_sweep"
+    assert any(b.startswith(expected) for b in result["preflight"]["blockers"])
+    assert not any(b.startswith("workspace not writable")
+                   for b in result["preflight"]["blockers"])
+    assert events == []                                # no store opened, no heartbeat
+    assert not os.path.exists(claim_state_path(rt))
+    assert not os.path.exists(reservation_path(rt))
+
+
+@pytest.mark.parametrize("broken", ["_open_campaign_state_with_retry",
+                                    "RecoveryReservationStore"])
+def test_p1_unavailable_sweep_store_after_preflight_writes_no_heartbeat(
+        tmp_path, monkeypatch, broken):
+    import core.reconciliation_sweep as rs
+
+    rt = _nominal_sweep_rt(tmp_path, monkeypatch)
+    heartbeats = []
+    monkeypatch.setattr(rs, "write_heartbeat", lambda *a, **k: heartbeats.append(a))
+
+    def unavailable(*a, **k):
+        raise OSError("store unavailable")
+
+    monkeypatch.setattr(rs, broken, unavailable)
+    with pytest.raises(OSError, match="store unavailable"):
+        run_one_sweep(rt)
+    assert heartbeats == []
 
 
 # ------------------- the critical test: hard gate vs. real approval flow
