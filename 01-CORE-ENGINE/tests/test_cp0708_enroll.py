@@ -805,11 +805,13 @@ CRASHES = {
     "after_intent": ("after_intent", False, "S1"),
     "after_db_create": ("after_db_create", False, "S2"),
     "p1_before_wal": ("p1_before_wal", False, "S2"),
+    "p1_after_wal_pragma_before_read": ("p1_after_wal_pragma", False, "S2"),
     "p1_after_wal_switch_sidecars_left": ("p1_after_wal", True, "S2"),
     "p1_before_commit": ("p1_before_commit", False, "S2"),
     "after_p1_commit_before_close": ("p1_after_commit", False, "S3"),
     "witness_before_replace": (None, False, "S3"),
     "after_witness": ("witness_after_stage", False, "S4"),
+    "active_after_wal_pragma_before_read": ("active_after_wal_pragma", False, "S4"),
     "active_before_commit": ("active_before_commit", False, "S4"),
     "active_crash_sidecars_left": ("active_after_commit", True, "S5"),
     "after_active": ("after_active", False, "S5"),
@@ -1401,3 +1403,44 @@ def test_halt_changed_before_final_inventory_is_stop(host, monkeypatch, change):
     monkeypatch.setattr(host.E, "_verify_children", then_change)
     code, out, _ = host.commit(prep)
     assert code == 4 and "HALT changed during the run" in out, out
+
+# --------------------------------------------------------------------------- review F-1, F-2
+
+
+@pytest.mark.parametrize("child", ["_child_verify_reader", "_child_verify_daemon"])
+def test_f1_step13_child_exception_is_stop(host, monkeypatch, child):
+    prep = host.prepared()
+
+    def broken(ctx, stage, *args):
+        stage["name"] = "identity"
+        raise binding.BindingError("reader holds the safety store group")
+
+    monkeypatch.setattr(host.E, child, broken)
+    code, out, _ = host.commit(prep)
+    assert code == 4 and "post-commit live verification failed at step 13" in out, out
+    # Still recognized S5 on disk; a later (fixed) run verifies it.
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize(("point", "step"), [("p1_after_commit", "10 p1"),
+                                             ("active_after_commit", "12 active")])
+def test_f2_post_commit_read_back_mismatch_is_stop(host, monkeypatch, point, step):
+    prep = host.prepared()
+    armed = []
+    real_read = safety._read_db
+
+    def hook(name):
+        if name == point:
+            armed.append(name)
+
+    def lying_read(current):
+        value = real_read(current)
+        if armed:
+            armed.clear()
+            return (1, "PENDING", "ARMED")
+        return value
+
+    monkeypatch.setattr(host.E, "_interruption_point", hook)
+    monkeypatch.setattr(safety, "_read_db", lying_read)
+    code, out, _ = host.commit(prep)
+    assert code == 4 and f"post-commit live check failed at step {step}" in out, out
