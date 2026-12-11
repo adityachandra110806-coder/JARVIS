@@ -436,7 +436,9 @@ def run_status_child(child_fn=_status_child_verdict, timeout=STATUS_CHILD_TIMEOU
 def open_sqlite_descriptors(fd_dir="/proc/self/fd"):
     """Descriptor targets of this process that look like SQLite files
     (``*.db``, ``*-wal``, ``*-shm``, ``*-journal``). Review F3: the supervisor
-    refuses to fork while any is open. An unreadable fd directory refuses."""
+    refuses to fork while any is open. An unreadable fd directory or fd link
+    refuses (review B2 L3); only an fd that closed meanwhile is skipped. A
+    deleted-but-open file (" (deleted)" suffix) still counts."""
     try:
         names = os.listdir(fd_dir)
     except OSError as exc:
@@ -445,8 +447,13 @@ def open_sqlite_descriptors(fd_dir="/proc/self/fd"):
     for name in names:
         try:
             target = os.readlink(os.path.join(fd_dir, name))
-        except OSError:
+        except FileNotFoundError:
+            continue                      # closed in a race (e.g. listdir's own fd)
+        except OSError as exc:
+            found.append(f"unreadable {name}: {exc}")
             continue
+        if target.endswith(" (deleted)"):
+            target = target[:-len(" (deleted)")]
         if target.endswith((".db", "-wal", "-shm", "-journal")):
             found.append(target)
     return found

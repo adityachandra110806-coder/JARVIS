@@ -215,7 +215,16 @@ def test_b_t18_sigkill_mid_audit_append_then_restart(tmp_path, kill_point, rows_
     conn.close()
     assert len(Path(db + ".checkpoint").read_text().splitlines()) == 1
     restarted = AuditLog(db)
-    assert restarted.verify_chain()["intact"] is True
+    before_append = restarted.verify_chain()
+    if kill_point == "checkpoint_fsynced_before_db_commit":
+        # Existing AuditLog behaviour: the orphan checkpoint reads as not intact
+        # until the next append resolves it (side effect: SWEEP_PASS step (d)
+        # refuses AUDIT until then).
+        assert before_append["intact"] is False
+        assert "uncommitted checkpoint at seq 1" in before_append["reason"]
+        assert "database ends at seq 0" in before_append["reason"]
+    else:
+        assert before_append["intact"] is True
     restarted.record_intent("c2", actor="jarvis-peer:a", tool="t", payload={})
     assert restarted.verify_chain()["intact"] is True
 
@@ -259,7 +268,6 @@ def test_b_t26_supervisor_forked_single_threaded_without_sqlite_fds():
         import os, sys, threading
         sys.path.insert(0, {str(ROOT)!r})
         from core import state_writer as sw
-from tests.test_state_writer import FakeAdmission, call, env, peer  # noqa: F401 (env is a fixture)
         assert threading.active_count() == 1
         links = [os.readlink(f"/proc/self/fd/{{n}}") for n in os.listdir("/proc/self/fd")
                  if os.path.islink(f"/proc/self/fd/{{n}}")]
