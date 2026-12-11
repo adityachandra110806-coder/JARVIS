@@ -9,7 +9,7 @@ Nothing below enforces safety on its own; the tier-3 human approval gate is the 
 Used by code_run / code_fix_loop / app_test / app_test_bound / app_run and the approved
 (terminal_admin, tier 3) `python -m pytest`. Two layers, both best-effort:
 
-1. OS resource limits on the child process TREE (fail closed):
+1. OS resource limits on the child process (tree where the OS supports it; fail closed):
    * Windows: the child is created suspended, put in a Job Object (kernel32 CreateJobObjectW +
      SetInformationJobObject JOBOBJECT_EXTENDED_LIMIT_INFORMATION: per-process memory limit,
      active-process limit, per-process user-mode CPU time limit, KILL_ON_JOB_CLOSE), then resumed.
@@ -18,6 +18,9 @@ Used by code_run / code_fix_loop / app_test / app_test_bound / app_run and the a
    * POSIX: resource.setrlimit in preexec_fn (RLIMIT_AS, RLIMIT_CPU, RLIMIT_NPROC, RLIMIT_FSIZE,
      RLIMIT_NOFILE) plus setsid; on timeout the process group is killed. A grandchild that calls
      setsid itself escapes the group kill (but spawning is refused by layer 2 for Python children).
+     RLIMIT_NPROC is NOT a per-tree limit: the kernel counts every task of the real uid. On Linux
+     it is set as a real-uid ceiling (pre-fork estimate of the uid's tasks + max_processes, see
+     posix_nproc_limit); macOS/BSD also count per user and keep the bare value (not addressed).
    If the limits cannot be applied the run is REFUSED (ToolError) -- unless trusted wiring code
    passed containment=False (never read from a step).
 2. Python-level policy in the child (`_containment_boot.py`, see its docstring): a deny-by-default
