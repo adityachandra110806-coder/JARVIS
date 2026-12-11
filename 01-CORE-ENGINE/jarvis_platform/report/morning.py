@@ -686,11 +686,12 @@ def _s_evidence(rec, L):
                                    f"truncated by the state writer's reply budget ({code(t.get('bytes'), 20)} "
                                    f"bytes stored, sha256 {code(t.get('sha256'), 64)}); the stored row is "
                                    "unchanged"))
-        if cid in (rec.get("audit_rows_truncated") or ()):
+        truncated_ids = rec.get("audit_rows_truncated") or ()
+        if rec["audit_available"] and not rows and cid not in truncated_ids:
+            L.append(v(f"{_label(s)}: correlation id {code(cid, 80)}; the audit log has no row for it"))
+        if cid in truncated_ids:
             L.append(f"- {NOT_RECORDED} {_label(s)}: further audit rows for correlation id {code(cid, 80)} "
                      "were cut from the state writer's reply (reply budget); they are not shown")
-        else:
-            L.append(v(f"{_label(s)}: correlation id {code(cid, 80)}; the audit log has no row for it"))
     if not rec["ev"]["steps"]:
         L.append(v("no step rows, so no audit rows are linked"))
 
