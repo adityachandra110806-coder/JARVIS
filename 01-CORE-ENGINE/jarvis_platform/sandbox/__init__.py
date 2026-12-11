@@ -151,7 +151,8 @@ def reset_runner_cache() -> None:
 # only after this returns status "ROOTLESS" for the runner it is about to use. Everything else
 # (ADVISORY, UNVERIFIED, NO_ENGINE, a failed check) refuses. A positive answer is cached per
 # endpoint fingerprint (engine kind + CLI path + CLI binary identity + the environment and config
-# file that pick the engine endpoint) for at most VERIFY_TTL_S; any change re-verifies.
+# file that pick the engine endpoint + the identity of the engine sockets) for at most
+# VERIFY_TTL_S; any change re-verifies. Docker-group membership that cannot be determined refuses.
 # This is a PLATFORM gate. It does not change the kernel's ENFORCED/ADVISORY labels
 # (core/bootstrap.py is unchanged), which this check does not downgrade.
 VERIFY_TTL_S = 300.0
@@ -172,6 +173,32 @@ def _file_identity(path) -> tuple:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
+def _socket_identity(path) -> tuple:
+    """(dev, inode) of an engine socket: a different engine bound to the same path is a new inode.
+    Timestamps are left out (a socket's are not a reliable change signal)."""
+    try:
+        st = os.stat(path)
+    except (OSError, TypeError, ValueError):
+        return ("absent",)
+    return (st.st_dev, st.st_ino)
+
+
+def _endpoint_sockets(env) -> tuple:
+    """The unix sockets that can be the engine endpoint: the ones DOCKER_HOST / CONTAINER_HOST
+    name (`unix://<path>`), else the default rootless Docker / Podman sockets and the rootful
+    Docker socket (REVIEW-M1-fixes NIT 6)."""
+    paths = []
+    for key in ("DOCKER_HOST", "CONTAINER_HOST"):
+        val = env.get(key)
+        if isinstance(val, str) and val.startswith("unix://"):
+            paths.append(val[len("unix://"):])
+    xdg = env.get("XDG_RUNTIME_DIR")
+    if isinstance(xdg, str) and xdg:
+        paths += [os.path.join(xdg, "docker.sock"), os.path.join(xdg, "podman", "podman.sock")]
+    paths.append("/var/run/docker.sock")
+    return tuple((p, _socket_identity(p)) for p in paths)
+
+
 def endpoint_fingerprint(runner, env=None) -> tuple:
     """What decides which engine endpoint `runner` talks to. A change in any part invalidates a
     cached verification. Raises nothing for a well-formed runner; callers treat errors as
@@ -182,7 +209,8 @@ def endpoint_fingerprint(runner, env=None) -> tuple:
     cfg_dir = env.get("DOCKER_CONFIG") or os.path.join(os.path.expanduser("~"), ".docker")
     return (id(runner), str(kind), str(path), _file_identity(path) if path else ("absent",),
             tuple((k, env.get(k)) for k in ENDPOINT_ENV_KEYS),
-            _file_identity(os.path.join(cfg_dir, "config.json")))
+            _file_identity(os.path.join(cfg_dir, "config.json")),
+            _endpoint_sockets(env))
 
 
 def verify_runner_rootless(runner, env=None, in_docker_group=None, now=None) -> dict:
@@ -211,6 +239,13 @@ def verify_runner_rootless(runner, env=None, in_docker_group=None, now=None) -> 
             _verified.pop(fp, None)
         return {"status": "ADVISORY", "ok": False, "cached": False,
                 "detail": f"{ROOTFUL_ENGINE_LABEL}: the daemon user is in the docker group"}
+    if grp_member is not False:
+        # REVIEW-M1-fixes NIT 5: membership that cannot be determined is not "not a member"
+        # (fail closed; never cached as good)
+        with _verify_lock:
+            _verified.pop(fp, None)
+        return {"status": "UNVERIFIED", "ok": False, "cached": False,
+                "detail": "docker group membership of the daemon user cannot be determined"}
     with _verify_lock:
         hit = _verified.get(fp)
         if hit is not None and hit[0] is runner and 0 <= t - hit[1] < VERIFY_TTL_S:
@@ -280,7 +315,8 @@ def engine_enforcement_report(env=None, in_docker_group=None) -> dict:
              "docker_group": True | False | None, "label": ROOTFUL_ENGINE_LABEL or "",
              "downgrades": names of the bootstrap checks to treat as advisory, "verdict": text}.
     Limits: it does not find an engine the sandbox is not configured to use other than through
-    the docker group (e.g. a sudoers rule), and it is a report, not a control."""
+    the docker group (e.g. a sudoers rule), and it is a report, not a control (tier-1
+    `sandbox_test_run` has its own gate: `verify_runner_rootless`)."""
     kind, sec = None, {"rootless": None, "detail": "no container engine configured or found"}
     try:
         from .docker import DockerRunner, detect_engine

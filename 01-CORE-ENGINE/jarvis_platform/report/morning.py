@@ -922,8 +922,10 @@ def main(argv: Optional[List[str]] = None, sources: Optional[Sources] = None) ->
             task_id = a
         i += 1
     if not task_id or (sources is not None and opts.get("data-dir")) \
-            or (opts["verify"] and opts.get("out")):
-        # --out with --verify would be silently ignored (REVIEW-features N5): refused instead
+            or (opts["verify"] and opts.get("out")) \
+            or (opts.get("report") and not opts["verify"]):
+        # --out with --verify would be silently ignored (REVIEW-features N5), and so would
+        # --report without --verify (REVIEW-M1-fixes NIT 10): both refused instead
         print(USAGE)
         return EXIT_USAGE
     src = sources if sources is not None else Sources(data_dir=opts.get("data-dir"))

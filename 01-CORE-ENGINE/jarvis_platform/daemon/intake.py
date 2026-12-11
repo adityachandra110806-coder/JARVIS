@@ -36,7 +36,7 @@ USAGE = ('usage: python -m jarvis_platform submit "<goal>" --repo <path> [--max-
          "[--max-cost X] [--max-steps N]\n"
          "       python -m jarvis_platform list\n"
          "       python -m jarvis_platform cancel <id>\n"
-         "       python -m jarvis_platform report <id>")
+         "       python -m jarvis_platform report <id> [--verify] [--report FILE] [--out FILE]")
 VERBS = ("submit", "list", "cancel", "report")
 
 RUNNING_CANCEL_MESSAGE = (

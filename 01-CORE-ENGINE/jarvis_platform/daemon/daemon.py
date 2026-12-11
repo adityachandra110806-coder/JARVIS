@@ -237,7 +237,8 @@ class JarvisDaemon:
         not protected from the daemon process.
 
         Platform-level REPORT only: it does not change the kernel preflight, its blockers or its
-        ENFORCED/ADVISORY labels (core/bootstrap.py is not touched) and it blocks nothing. A
+        ENFORCED/ADVISORY labels (core/bootstrap.py is not touched) and it blocks nothing
+        (tier-1 `sandbox_test_run` has its own gate: `sandbox.verify_runner_rootless`). A
         status that is not advisory proves nothing by itself either: it only means this check
         found no reason to downgrade. FAIL CLOSED in what it says: a check that raises or returns
         something unusable is reported as UNVERIFIED (advisory). Never raises; starts no

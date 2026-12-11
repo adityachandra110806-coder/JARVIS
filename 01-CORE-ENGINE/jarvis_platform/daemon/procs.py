@@ -226,7 +226,9 @@ def register(task_id: str, *, pid: Optional[int] = None, container_task: bool = 
 
 def forget_if_done(task_id: str) -> bool:
     """Drop `task_id` from the registry when nothing of it is alive (no process, no container).
-    For short tracked helpers (the HALT-aware scope close's git). Never raises."""
+    For short tracked helpers (the HALT-aware scope close's git). Never raises.
+    Only the in-memory entry is dropped: a POSIX ledger line written for it stays until the
+    ledger is compacted. That is harmless (start tokens keep a reused pid from being killed)."""
     try:
         with _lock:
             t = _tasks.get(task_id)

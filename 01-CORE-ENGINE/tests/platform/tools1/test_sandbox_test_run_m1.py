@@ -928,6 +928,41 @@ def test_s2_cache_is_invalidated_on_engine_or_endpoint_change(monkeypatch):
     assert sb._verified == {}
 
 
+def test_s2_unknown_docker_group_membership_refuses_and_evicts(monkeypatch):
+    """REVIEW-M1-fixes NIT 5: 'cannot tell' (None) or a failing lookup is not 'not a member'."""
+    sb = _real_sandbox(monkeypatch)
+    r = _SecRunner(True)
+    assert sb.verify_runner_rootless(r, env={}, in_docker_group=lambda: False, now=10.0)["status"] == "ROOTLESS"
+    rep = sb.verify_runner_rootless(r, env={}, in_docker_group=lambda: None, now=11.0)
+    assert rep["status"] == "UNVERIFIED" and rep["ok"] is False and "cannot be determined" in rep["detail"]
+
+    def boom():
+        raise OSError("nss down")
+    assert sb.verify_runner_rootless(r, env={}, in_docker_group=boom, now=12.0)["status"] == "UNVERIFIED"
+    assert sb._verified == {}                                     # the earlier positive entry is gone
+    rep = sb.verify_runner_rootless(r, env={}, in_docker_group=lambda: False, now=13.0)
+    assert rep["status"] == "ROOTLESS" and rep["cached"] is False and r.queries == 2
+
+
+def test_s2_cache_is_invalidated_when_the_engine_socket_is_replaced(monkeypatch, tmp_path):
+    """REVIEW-M1-fixes NIT 6: another engine bound to the same socket path is a new inode."""
+    sb = _real_sandbox(monkeypatch)
+    no = lambda: False
+    sock = tmp_path / "engine.sock"
+    sock.write_bytes(b"")                       # stands in for the socket inode (os.stat only)
+    env = {"DOCKER_HOST": "unix://" + str(sock)}
+    r = _SecRunner(True)
+    assert sb.verify_runner_rootless(r, env=env, in_docker_group=no, now=100.0)["cached"] is False
+    assert sb.verify_runner_rootless(r, env=env, in_docker_group=no, now=101.0)["cached"] is True
+    old = sb._socket_identity(str(sock))
+    sock.rename(tmp_path / "keep.sock")         # keep the old inode alive so it cannot be reused
+    sock.write_bytes(b"")                       # same path, new inode
+    if sb._socket_identity(str(sock)) == old:
+        pytest.skip("this filesystem reports no inode identity")
+    rep = sb.verify_runner_rootless(r, env=env, in_docker_group=no, now=102.0)
+    assert rep["cached"] is False and r.queries == 2
+
+
 def test_s2_real_gate_with_a_rootful_runner_refuses(monkeypatch, spawn_spy, wt):
     sb = _real_sandbox(monkeypatch)
     r = _SecRunner(False)

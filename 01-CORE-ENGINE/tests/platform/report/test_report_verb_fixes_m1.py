@@ -63,6 +63,10 @@ def test_report_out_write_failure_is_reported_not_a_traceback(queued, env, capsy
     assert M.main(["report", str(tid), "--out", str(bad)]) == morning.EXIT_USAGE
     assert "cannot write" in capsys.readouterr().out
     assert M.main(["report", str(tid), "--verify", "--out", str(env.tmp / "x.md")]) == morning.EXIT_USAGE
+    # REVIEW-M1-fixes NIT 10: --report without --verify would be ignored silently: refused
+    capsys.readouterr()
+    assert M.main(["report", str(tid), "--report", str(env.tmp / "x.md")]) == morning.EXIT_USAGE
+    assert "usage" in capsys.readouterr().out.lower()
 
 
 def test_default_paths_never_fall_back_to_cwd_data():
