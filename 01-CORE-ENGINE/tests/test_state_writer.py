@@ -1366,3 +1366,69 @@ def test_b_t11_trip_still_refuses_invalid_requests_without_a_trip(env, monkeypat
     assert json.loads(env.writer.handle(sp.CONTROL, raw, peer()))["ok"] is True
     assert json.loads(env.writer.handle(sp.CONTROL, raw, peer()))["error"] == sp.ERR_REPLAY
     assert calls == [("r", "jarvis-peer:b")]
+
+# --------------------- F-ALIGN-3: journal lines for accepted TRIP / SWEEP_PASS
+import re as _re
+
+TRIP_LINE = _re.compile(
+    r"STATE-WRITER-TRIP peer_uid=(\d+) peer_pid=(\d+) code=([A-Z_]+) epoch=(\d+|-) "
+    r"correlation_id=([0-9a-f]{32}|-) reason_len=(\d+) reason_sha256=([0-9a-f]{64})")
+SWEEP_LINE = _re.compile(
+    r"STATE-WRITER-SWEEP peer_uid=(\d+) peer_pid=(\d+) "
+    r"cgroup=0::/system\.slice/jarvis-reconciliation-sweep\.service swept=(true|false) "
+    r"refused=([A-Z_]+|-) heartbeat_at=(\S+)")
+
+
+def _lines(env, prefix):
+    return [l for l in env.log.getvalue().splitlines() if l.startswith(prefix)]
+
+
+def test_falign3_accepted_trip_logs_one_structured_line_without_free_text(env):
+    secret = "operator reason with words " + "x" * 600
+    ok, result, _ = call(env, "TRIP", {"reason": secret, "by": "proof"})
+    assert ok and result["code"] == "TRIPPED"
+    lines = _lines(env, "STATE-WRITER-TRIP")
+    assert len(lines) == 1
+    match = TRIP_LINE.fullmatch(lines[0])
+    assert match, lines[0]
+    normalized = sp.normalize_trip_args({"reason": secret, "by": "proof"})["reason"]
+    assert match.groups() == (str(READER_UID), str(READER_PID), "TRIPPED", "1",
+                              result["correlation_id"], str(len(normalized)),
+                              hashlib.sha256(normalized.encode("utf-8")).hexdigest())
+    assert "operator reason" not in env.log.getvalue() and "proof" not in lines[0]
+
+
+def test_falign3_degraded_trip_logged_and_refused_trip_not_logged(env, monkeypatch):
+    call(env, "TRIP", {"reason": "r", "by": "b"}, socket=sp.STATE)          # refused: wrong socket
+    call(env, "TRIP", {"reason": "r", "by": "b"}, who=peer(uid=1002))       # refused: peer
+    assert _lines(env, "STATE-WRITER-TRIP") == []
+    failed = safety.SinkResult("FAILED", "test", None, "X")
+    monkeypatch.setattr(safety, "_trip_witness", lambda current: failed)
+    ok, result, _ = call(env, "TRIP", {"reason": "r", "by": "b"})
+    assert ok and result["code"] == "HALT_PERSIST_DEGRADED"
+    match = TRIP_LINE.fullmatch(_lines(env, "STATE-WRITER-TRIP")[0])
+    assert match.group(3) == "HALT_PERSIST_DEGRADED" and match.group(4) == "1"
+
+
+def test_falign3_accepted_sweep_logs_outcome_refused_peer_not_logged(env):
+    ok, result, _ = _sweep(env, (1, 1))
+    assert result["swept"] is True
+    env.mono.now += 200
+    env.writer.supervisor = FakeSupervisor([False])
+    _sweep(env, (2, 1))
+    _sweep(env, (2, 1))                                    # ERR_SWEEP_RATE: not accepted
+    call(env, "SWEEP_PASS", sweep_args(), who=peer(sweep=None))   # ERR_SWEEP_PEER
+    lines = _lines(env, "STATE-WRITER-SWEEP")
+    assert len(lines) == 2
+    first, second = (SWEEP_LINE.fullmatch(l) for l in lines)
+    assert first.groups() == (str(READER_UID), str(READER_PID), "true", "-", "1234.5")
+    assert second.groups() == (str(READER_UID), str(READER_PID), "false", "HALTED", "-")
+
+
+def test_falign3_sweep_internal_error_still_logged(env, monkeypatch):
+    def boom():
+        raise RuntimeError("disk")
+    monkeypatch.setattr(env.audit, "verify_chain", boom)
+    assert _sweep(env, (1, 1))[2] == sp.ERR_INTERNAL
+    match = SWEEP_LINE.fullmatch(_lines(env, "STATE-WRITER-SWEEP")[0])
+    assert match.group(3, 4, 5) == ("false", "INTERNAL", "-")

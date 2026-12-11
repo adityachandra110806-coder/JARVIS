@@ -570,6 +570,14 @@ class StateWriter:
         if hook is not None:
             hook()
 
+    def _journal(self, line):
+        """One accepted-action line to the writer's stderr (journal); never
+        changes an outcome."""
+        try:
+            print(line, file=self.refusals.stream or sys.stderr, flush=True)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _refuse(self, request_id, code, verb, peer):
         self.refusals.refusal(code, verb, getattr(peer, "uid", None), getattr(peer, "pid", None))
         return sp.encode_reply(request_id, False, None, code)
@@ -710,12 +718,30 @@ class StateWriter:
         reason/by values are normalized under 3.4a (Council
         COUNCIL-b6r1-trip-sweeprole-r1 Q1), never refused, once admitted."""
         text = sp.normalize_trip_args(args)
-        switch = safety.KillSwitch(_defer_status=True)
+        reason_bytes = text["reason"].encode("utf-8")
+        result = None
         try:
-            result = switch.trip(text["reason"], by=sp.ACTOR_PREFIX + text["by"])
-        except safety.TripPersistenceError as exc:
-            result = exc.result
-        return asdict(result)
+            switch = safety.KillSwitch(_defer_status=True)
+            try:
+                result = switch.trip(text["reason"], by=sp.ACTOR_PREFIX + text["by"])
+            except safety.TripPersistenceError as exc:
+                result = exc.result
+            return asdict(result)
+        finally:
+            # Accepted TRIP: exactly one STATE-WRITER-TRIP line (F-ALIGN-3,
+            # COUNCIL-b6r1-verify-a27-r1 N-1). No free text: reason length and
+            # SHA-256 of the normalized reason only.
+            if result is None:
+                code, epoch, cid = "INTERNAL", "-", "-"
+            else:
+                code, cid = result.code, result.correlation_id
+                epoch = result.database.epoch if result.database.epoch is not None \
+                    else result.witness.epoch
+                epoch = "-" if epoch is None else epoch
+            self._journal(f"STATE-WRITER-TRIP peer_uid={peer.uid} peer_pid={peer.pid} "
+                          f"code={code} epoch={epoch} correlation_id={cid} "
+                          f"reason_len={len(text['reason'])} "
+                          f"reason_sha256={hashlib.sha256(reason_bytes).hexdigest()}")
 
     # --------------------------------------------------------- audit verbs
     def _v_audit_record(self, args, peer):
@@ -873,6 +899,24 @@ class StateWriter:
 
     def _v_sweep_pass(self, args, peer):
         self._admit_sweep_peer(peer)                                          # (a)
+        # Accepted (passed admission): exactly one STATE-WRITER-SWEEP line,
+        # whatever the outcome (F-ALIGN-3).
+        result = None
+        try:
+            result = self._sweep_pass_admitted(args, peer)
+            return result
+        finally:
+            if result is None:
+                swept, refused, heartbeat = "false", "INTERNAL", "-"
+            else:
+                swept = "true" if result["swept"] is True else "false"
+                refused = result["refused"] or "-"
+                heartbeat = "-" if result["heartbeat_at"] is None else repr(result["heartbeat_at"])
+            self._journal(f"STATE-WRITER-SWEEP peer_uid={peer.uid} peer_pid={peer.pid} "
+                          f"cgroup={sp.SWEEP_CGROUP_LINE} swept={swept} refused={refused} "
+                          f"heartbeat_at={heartbeat}")
+
+    def _sweep_pass_admitted(self, args, peer):
         if self.fatal is not None or safety.process_latch_reason() is not None:
             return self._sweep_result(refused=sp.SWEEP_HALTED)                # (b)
         if not self._status_armed():                                          # (c)
