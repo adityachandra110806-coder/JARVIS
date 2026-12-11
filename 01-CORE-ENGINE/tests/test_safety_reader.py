@@ -97,6 +97,10 @@ def test_c_t8_reply_field_cases(env, overrides, source, detail):
     (lambda e: {"manifest_sha256": "0" * 64}, "DIGEST"),
     (lambda e: {"binding_verified": "yes"}, "MALFORMED"),
     (lambda e: {"db": {"ok": True}}, "MALFORMED"),
+    # REVIEW-C1 F-6: closed value sets
+    (lambda e: {"db": {"ok": True, "epoch": 1, "phase": "ACTIVE", "switch": "OFF"}}, "MALFORMED"),
+    (lambda e: {"db": {"ok": True, "epoch": 1, "phase": 7, "switch": "ARMED"}}, "MALFORMED"),
+    (lambda e: {"witness": {"ok": True, "epoch": 1, "state": "tripped"}}, "MALFORMED"),
 ])
 def test_c_t8_writer_mismatch_codes(env, make, code):
     st = detail_of(env, **make(env))
@@ -157,16 +161,18 @@ TRIPPED_STATUS = {"db": {"ok": True, "epoch": 1, "phase": "ACTIVE", "switch": "T
 def test_c_t10_trip_confirmed_latch_first_and_normalized_text(env):
     env.trip_reply = _trip_reply()
     env.overrides = TRIPPED_STATUS
-    reason = "boom\x00" + "🚀" + "\udc00" + "r" * 700
-    by = "op\x00" + "\ud800" + "b" * 300
+    nul, fffd, rocket = chr(0), chr(0xFFFD), chr(0x1F680)
+    pair = chr(0xD83D) + chr(0xDE80)          # real surrogate pair, two code points (F-7)
+    reason = "boom" + nul + pair + chr(0xDC00) + "r" * 700
+    by = "op" + nul + chr(0xD800) + "b" * 300
     result = env.reader().trip(reason, by=by)
     assert result.code == "TRIPPED"
     verbs = [v for v, _ in env.events]
     assert verbs == ["TRIP", "SAFETY_STATUS"]
     assert env.events[0][1] == reason                     # local latch set before the send
     sent = [a for _, v, a in env.transport.sent if v == "TRIP"][0]
-    expected_reason = ("boom\x00🚀�" + "r" * 700)[:500 - len(SUFFIX)] + SUFFIX
-    expected_by = ("op��" + "b" * 300)[:100 - len(SUFFIX)] + SUFFIX
+    expected_reason = ("boom" + nul + rocket + fffd + "r" * 700)[:500 - len(SUFFIX)] + SUFFIX
+    expected_by = ("op" + fffd + fffd + "b" * 300)[:100 - len(SUFFIX)] + SUFFIX
     assert sent == {"reason": expected_reason, "by": expected_by}
     assert len(sent["reason"]) == 500 and len(sent["by"]) == 100
     assert safety.process_latch_reason() == reason        # never cleared
@@ -179,6 +185,15 @@ def test_c_t10_lost_reply_uncertain(env):
     assert err.value.result.witness.outcome == "UNCERTAIN"
     assert err.value.result.database.outcome == "UNCERTAIN"
     assert safety.process_latch_reason() == "halt now"
+
+
+@pytest.mark.parametrize("code", ["CONNECT", "SOCKET_PATH"])
+def test_c_t10_trip_never_delivered_is_failed(env, code):
+    env.trip_reply = sc.TransportError(code)
+    with pytest.raises(TripPersistenceError) as err:
+        env.reader().trip("halt now")
+    assert err.value.result.witness.outcome == "FAILED"
+    assert err.value.result.witness.error == code
 
 
 def test_c_t10_writer_reports_failed_sink(env):
