@@ -6,3 +6,4 @@
 *.py text eol=lf
 *.md text eol=lf
 env/*.example text eol=lf
+wsl/*.template text eol=lf

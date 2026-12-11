@@ -28,6 +28,16 @@ export type ApiEvent = { type: string; data: any };
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
+// Owner Decision 34 (W9). Shown when the API cannot be reached at all (no HTTP response). In the
+// WSL2 setup the unit's ExecStartPre refuses to start the daemon while /etc/jarvis/HALT exists, so a
+// halted host looks exactly like this. The app cannot see the host, so this is a hint, never a
+// HALTED status: HALTED is shown only when the daemon itself reports halted=true.
+// Same text in apps/phone/app.js.
+export const DAEMON_DOWN_HINT =
+  "daemon not running: check HALT on the host (the service refuses to start while /etc/jarvis/HALT exists; the app cannot reach the API, so it cannot tell why)";
+export class DaemonUnreachable extends ApiError {
+  constructor() { super(0, DAEMON_DOWN_HINT); }
+}
 
 export const isMock = () => new URLSearchParams(location.search).get("mock") === "1";
 export const getSetting = (k: string, d = "") => localStorage.getItem("jarvis." + k) ?? d;
@@ -49,11 +59,16 @@ export async function getToken(): Promise<string> {
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   if (isMock()) return (await import("./mock")).mockRequest(method, path, body) as T;
   const token = await getToken();
-  const r = await fetch(baseUrl() + path, {
-    method,
-    headers: { "X-Jarvis-Token": token, "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let r: Response;
+  try {
+    r = await fetch(baseUrl() + path, {
+      method,
+      headers: { "X-Jarvis-Token": token, "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new DaemonUnreachable();   // network error: nothing answered (an HTTP error is not this)
+  }
   if (!r.ok) {
     let msg = r.statusText;
     try { const j = await r.json(); msg = j.detail ?? j.error ?? JSON.stringify(j); } catch { /* ignore */ }

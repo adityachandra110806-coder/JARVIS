@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  api, subscribe, getSetting, setSetting, isMock, GATES, LEVELS,
+  api, subscribe, getSetting, setSetting, isMock, GATES, LEVELS, DAEMON_DOWN_HINT, DaemonUnreachable,
   type Approval, type ApiEvent, type AuditRow, type Gate, type GateResult, type Level,
   type MemoryItem, type Mission, type MissionSummary, type State,
 } from "./api";
@@ -21,13 +21,21 @@ export default function App() {
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [confirmKill, setConfirmKill] = useState(false);
   const [err, setErr] = useState("");
+  const [down, setDown] = useState(false);   // API unreachable (W9): a hint, not a HALTED status
 
   const refresh = useCallback(async () => {
     try {
       setState(await api.state());
+      setDown(false);
       setApprovals(await api.approvals());
       setErr("");
-    } catch (e) { setErr(errMsg(e)); }
+    } catch (e) {
+      // Only "no HTTP response" means not running; an HTTP error (401, 503...) means it answered.
+      const unreachable = e instanceof DaemonUnreachable;
+      setDown(unreachable);
+      if (unreachable) { setState(null); setApprovals([]); }   // never keep stale RUNNING / approvals
+      setErr(errMsg(e));
+    }
   }, []);
 
   useEffect(() => {
@@ -54,7 +62,11 @@ export default function App() {
     <div className="app">
       <header>
         <b>JARVIS</b>
-        <span className={"pill " + (state?.halted ? "deny" : "pass")}>{state?.halted ? "HALTED" : state ? "RUNNING" : "OFFLINE"}</span>
+        {/* owner Decision 34 (W9): HALTED only when the daemon reports it; unreachable shows the hint */}
+        <span className={"pill " + (state?.halted ? "deny" : state ? "pass" : down ? "warn" : "")}
+              title={!state && down ? DAEMON_DOWN_HINT : ""}>
+          {state?.halted ? "HALTED" : state ? "RUNNING" : down ? "DAEMON NOT RUNNING" : "OFFLINE"}
+        </span>
         <span className="pill">autonomy: {state?.autonomy ?? "?"}</span>
         {/* owner decision 6: an objection log that is off must be visible, never silent */}
         <span className={"pill " + (state?.objection_log === "ON" ? "pass" : state ? "deny" : "")}

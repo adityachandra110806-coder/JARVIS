@@ -149,7 +149,8 @@ def test_unit_serves_api_in_daemon_and_loads_platform_env_after_kernel_env():
     assert "ExecStart=/srv/jarvis/venv/bin/python -m jarvis_platform daemon --api" in lines
     envs = [ln for ln in lines if ln.startswith("EnvironmentFile=")]
     assert envs == ["EnvironmentFile=/etc/jarvis/jarvis.env", "EnvironmentFile=-/etc/jarvis/jarvis-platform.env"]
-    assert "ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups" in lines
+    assert ("ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
+            " /srv/jarvis/safety /var/lib/jarvis-interlock") in lines       # Decision 34 (W8)
     assert "User=jarvis" in lines and "User=root" not in text
     # the flag the unit uses is one main() accepts
     assert M.main(["daemon", "--api", "--bogus"]) == 64
@@ -172,7 +173,8 @@ def test_wsl_bootstrap_starts_halted_and_checks_jarvis_cannot_clear_it():
     text = raw.decode("utf-8")
     assert "HALT:-0" not in text                         # HALT is no longer opt-in
     lines = [ln.strip() for ln in text.splitlines()]
-    assert "run sudo touch /etc/jarvis/HALT" in lines and "run sudo chown root:root /etc/jarvis/HALT" in lines
+    # chown -h: never follow a symlink (review F3 of 66425b4)
+    assert "run sudo touch /etc/jarvis/HALT" in lines and "run sudo chown -h root:root /etc/jarvis/HALT" in lines
     assert "sudo -u jarvis rm -f /etc/jarvis/HALT 2>/dev/null || true" in lines
     assert text.index("sudo touch /etc/jarvis/HALT") < text.index("sudo -u jarvis rm -f /etc/jarvis/HALT 2>")
     assert "wsl.exe -u root" in (ROOT / "deploy/wsl/README.md").read_text(encoding="utf-8")
