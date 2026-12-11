@@ -1170,6 +1170,29 @@ def test_f3_open_sqlite_descriptor_scan(tmp_path, monkeypatch):
     assert sw.open_sqlite_descriptors(str(fd_dir)) != []          # unreadable refuses
 
 
+def test_l3_fd_scan_refuses_unreadable_links_and_counts_deleted_files(tmp_path, monkeypatch):
+    import errno as errno_mod
+    links = {"3": PermissionError(errno_mod.EACCES, "denied"), "4": "pipe:[1]"}
+
+    def readlink(path):
+        value = links[os.path.basename(path)]
+        if isinstance(value, BaseException):
+            raise value
+        return value
+    monkeypatch.setattr(sw.os, "listdir", lambda d: list(links))
+    monkeypatch.setattr(sw.os, "readlink", readlink)
+    found = sw.open_sqlite_descriptors(str(tmp_path))
+    assert len(found) == 1 and found[0].startswith("unreadable 3:")     # EACCES refuses
+    links.clear()
+    links.update({"5": FileNotFoundError(errno_mod.ENOENT, "gone"), "6": "pipe:[2]"})
+    assert sw.open_sqlite_descriptors(str(tmp_path)) == []              # closed fd skipped
+    links.clear()
+    links.update({"7": "/srv/jarvis/state/jarvis_audit.db (deleted)",
+                  "8": "/srv/jarvis/state/x.db-shm (deleted)", "9": "/tmp/notes (deleted)"})
+    assert sorted(sw.open_sqlite_descriptors(str(tmp_path))) == [
+        "/srv/jarvis/state/jarvis_audit.db", "/srv/jarvis/state/x.db-shm"]
+
+
 # --------------------------------------------- review F4: lost heartbeat CAS
 def test_f4_lost_heartbeat_write_is_not_credited(env, monkeypatch):
     monkeypatch.setattr(sw, "write_heartbeat", lambda cs, now: None)     # lost race / no row
