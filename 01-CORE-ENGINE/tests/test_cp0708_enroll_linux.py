@@ -303,8 +303,10 @@ def test_real_enrollment_verify_and_access(tree):
     assert out.strip().splitlines()[-1].startswith(f"ENROLLED installation_id={prep['installation_id']}")
     listing = tree.listing()
     accounts = tree.accounts
-    assert listing["jarvis_safety.db"] == (0, accounts["store_gid"], "0o660", 1)
-    assert listing["jarvis_safety.db.witness"] == (accounts["daemon_uid"], accounts["store_gid"], "0o640", 1)
+    # listing() returns (uid, gid, mode, nlink, inode, size, sha256) since REVIEW-D2 N-4; the ownership
+    # contract is the first four fields (clone A A7, 2026-12-11).
+    assert listing["jarvis_safety.db"][:4] == (0, accounts["store_gid"], "0o660", 1)
+    assert listing["jarvis_safety.db.witness"][:4] == (accounts["daemon_uid"], accounts["store_gid"], "0o640", 1)
     assert set(listing) <= {"jarvis_safety.db", "jarvis_safety.db.witness", "jarvis_safety.db-wal",
                             "jarvis_safety.db-shm"}
     code, out, _ = tree.verify()
