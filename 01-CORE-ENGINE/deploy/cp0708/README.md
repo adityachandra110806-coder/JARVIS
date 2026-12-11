@@ -106,7 +106,7 @@ Its internal primitives cover inventory, backup, WAL folding and
 classification, recording an acknowledged INTENT and tombstone, and
 P1/M1/C1, witness staging and activation.
 
-The enroll CLI `jarvis-safety-enroll` (CONTRACT-B6-R1 r2.3 section 4,
+The enroll CLI `jarvis-safety-enroll` (CONTRACT-B6-R1 r2.4 section 4,
 work package D; root only; `prepare`, `commit`, `verify`) implements P1
 at manifest protocol 2 (`daemon_uid` = jarvis-state, `store_gid` =
 jarvis-state's group, `reader_uid` = jarvis; store `root:store_gid
@@ -128,6 +128,12 @@ signed off-host adapter remain unimplemented, and the HP-only P4/C4
 release has no command. The exact LF SHA-256 of `jarvis-safety-enroll`
 is recorded in the review record after independent review (Stage 5b
 Step 0 compares it).
+
+`verify` (CONTRACT-B6-R1 r2.4 section 4.8) is a read-only enrollment
+check; at S5 it re-runs the full C8 (B0) inventory and requires HALT as
+the sole halt source, so it exits 4 once the writer or any JARVIS unit
+is active, or after a HALT release. Council COUNCIL-b6r1-verify-a27-r1
+N-2: Run `verify` before Stage 5c, with verified HALT asserted and all C8 (B0) conditions satisfied. After writer activation, use this check only in the authorized offline Stage 12 restore procedure.
 
 **Layout v2 incompatibility.** The interlock files (`jarvis-death-check`,
 `jarvis-restart-block-check`, `10-cp0708-interlock.conf`,

@@ -1,4 +1,4 @@
-"""WP-D (CONTRACT-B6-R1 r2.3 section 4): hermetic tests for jarvis-safety-enroll.
+"""WP-D (CONTRACT-B6-R1 r2.4 section 4): hermetic tests for jarvis-safety-enroll.
 
 The command runs against an emulated host (tests/_cp0708_service_worker.py
 emulate(), plus a policy-aware test directory so owner/mode refusals of flags

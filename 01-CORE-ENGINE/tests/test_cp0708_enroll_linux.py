@@ -1,4 +1,4 @@
-"""WP-D Linux tests for jarvis-safety-enroll (CONTRACT-B6-R1 r2.3, 6 WP-D, 7.2 A7).
+"""WP-D Linux tests for jarvis-safety-enroll (CONTRACT-B6-R1 r2.4, 6 WP-D, 7.2 A7).
 
 L  = Linux, any uid (D-T16 non-root, D-T22).
 LR = Linux root on a disposable VM clone / CI-root only (D-T17, D-T23, D-T28,
