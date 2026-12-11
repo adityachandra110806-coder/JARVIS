@@ -37,9 +37,9 @@ from security.exec_verify import DisabledExecutable, ExecutableBinding, Executab
 #: Codex-disabled mode (every Codex dispatch path refuses). Exact match only:
 #: unset, empty, case variants or whitespace keep the full binding checks and
 #: therefore INVALID_EXECUTABLE_CONFIG. JARVIS_SYSTEMCTL_BIN has no disabled
-#: form. Kept in this one constant (Council question CQ-5 is pending on the
-#: literal); it is not a valid absolute path, so it can never shadow a real
-#: binding.
+#: form. Council CQ-5 (AMEND) approved this exact literal; it is kept in this
+#: one constant. It is not a valid absolute path, so it can never shadow a
+#: real binding.
 CODEX_DISABLED_VALUE = "disabled"
 
 
