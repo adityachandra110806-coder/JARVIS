@@ -1,4 +1,4 @@
-"""WP-D Linux tests for jarvis-safety-enroll (CONTRACT-B6-R1 r2.1, 6 WP-D, 7.2 A7).
+"""WP-D Linux tests for jarvis-safety-enroll (CONTRACT-B6-R1 r2.3, 6 WP-D, 7.2 A7).
 
 L  = Linux, any uid (D-T16 non-root, D-T22).
 LR = Linux root on a disposable VM clone / CI-root only (D-T17, D-T23, D-T28,
@@ -7,6 +7,7 @@ LR = Linux root on a disposable VM clone / CI-root only (D-T17, D-T23, D-T28,
      accounts jarvis-state and jarvis plus group jarvis-stateread (Stage 2).
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -117,6 +118,13 @@ class RootTree:
         self.H = load_helper()
         self.accounts = _real_accounts(self.E)
         self.base = Path(tempfile.mkdtemp(prefix="b6r1-enroll-", dir="/"))
+        try:
+            self._setup(monkeypatch)
+        except BaseException:
+            shutil.rmtree(self.base, ignore_errors=True)
+            raise
+
+    def _setup(self, monkeypatch):
         os.chmod(self.base, 0o755)
         self.anchor = self.base / "etc-jarvis"
         self.srv = self.base / "srv"
@@ -174,9 +182,20 @@ class RootTree:
         return self.run("verify", "--daemon-user", DAEMON, "--reader-user", READER)
 
     def listing(self):
-        return {name: (info.st_uid, info.st_gid, oct(info.st_mode & 0o7777), info.st_nlink)
-                for name in sorted(os.listdir(self.store))
-                for info in [os.lstat(self.store / name)]}
+        """Store entries: owner, mode, links, inode, size, SHA-256 (-shm by identity only, F12)."""
+        result = {}
+        for name in sorted(os.listdir(self.store)):
+            info = os.lstat(self.store / name)
+            digest = (None if name.endswith("-shm")
+                      else hashlib.sha256((self.store / name).read_bytes()).hexdigest())
+            result[name] = (info.st_uid, info.st_gid, oct(info.st_mode & 0o7777), info.st_nlink,
+                            info.st_ino, None if name.endswith("-shm") else info.st_size, digest)
+        return result
+
+    def anchor_hashes(self):
+        return {name: hashlib.sha256((self.anchor / name).read_bytes()).hexdigest()
+                for name in sorted(os.listdir(self.anchor))
+                if (self.anchor / name).is_file()}
 
     def remove(self):
         shutil.rmtree(self.base, ignore_errors=True)
@@ -319,11 +338,16 @@ def test_d_t23_real_sigkill_resume(tree, point, state):
     tree.kill_at = None
     code, out, err = tree.commit(prep)
     assert code == 0, out + err
-    last = out.strip().splitlines()[-1]
-    assert last.startswith(f"ENROLLED installation_id={prep['installation_id']}") or \
-        last == "ALREADY ENROLLED (verified)"
+    lines = out.strip().splitlines()
+    enrolled = f"ENROLLED installation_id={prep['installation_id']} protocol=2 epoch=1"
+    if state == "S5":
+        assert lines[-1] == "ALREADY ENROLLED (verified)" and lines[-2].startswith(enrolled), out
+    else:
+        assert lines[-1].startswith(enrolled), out
     code, out, _ = tree.verify()
     assert code == 0 and out.strip().splitlines()[-1] == "VERIFIED"
+    evidence = json.loads(out.strip().splitlines()[-2])
+    assert evidence["children"]["13 verify daemon"]["sources"] == ["halt_file"]
     assert tree.halt.exists()
     with binding.pin_directory(binding.ANCHOR) as anchor:
         assert binding.verified_flag(anchor, "HALT")
@@ -341,7 +365,8 @@ def test_d_t23_hot_journal_stops(tree):
     journal.write_bytes(b"\0" * 512)
     os.chown(journal, tree.accounts["daemon_uid"], tree.accounts["store_gid"])
     os.chmod(journal, 0o660)
-    before = tree.listing()
+    before, anchor_before = tree.listing(), tree.anchor_hashes()
     code, out, _ = tree.commit(prep)
     assert code == 4 and out.startswith("STOP:")
     assert tree.listing() == before
+    assert tree.anchor_hashes() == anchor_before

@@ -1,4 +1,4 @@
-"""WP-D (CONTRACT-B6-R1 r2.1 section 4): hermetic tests for jarvis-safety-enroll.
+"""WP-D (CONTRACT-B6-R1 r2.3 section 4): hermetic tests for jarvis-safety-enroll.
 
 The command runs against an emulated host (tests/_cp0708_service_worker.py
 emulate(), plus a policy-aware test directory so owner/mode refusals of flags
@@ -802,26 +802,26 @@ def test_d_t11_rerun_commit_is_already_enrolled(host):
 # --------------------------------------------------------------------------- D-T12
 
 CRASHES = {
-    "after_intent": ("after_intent", False, "S1"),
-    "after_db_create": ("after_db_create", False, "S2"),
-    "p1_before_wal": ("p1_before_wal", False, "S2"),
-    "p1_after_wal_pragma_before_read": ("p1_after_wal_pragma", False, "S2"),
-    "p1_after_wal_switch_sidecars_left": ("p1_after_wal", True, "S2"),
-    "p1_before_commit": ("p1_before_commit", False, "S2"),
-    "after_p1_commit_before_close": ("p1_after_commit", False, "S3"),
-    "witness_before_replace": (None, False, "S3"),
-    "after_witness": ("witness_after_stage", False, "S4"),
-    "active_after_wal_pragma_before_read": ("active_after_wal_pragma", False, "S4"),
-    "active_before_commit": ("active_before_commit", False, "S4"),
-    "active_crash_sidecars_left": ("active_after_commit", True, "S5"),
-    "after_active": ("after_active", False, "S5"),
-    "before_verify": ("before_verify", False, "S5"),
+    "after_intent": ("after_intent", False, "S1", "8 intent"),
+    "after_db_create": ("after_db_create", False, "S2", "9 create db"),
+    "p1_before_wal": ("p1_before_wal", False, "S2", "10 p1"),
+    "p1_after_wal_pragma_before_read": ("p1_after_wal_pragma", False, "S2", "10 p1"),
+    "p1_after_wal_switch_sidecars_left": ("p1_after_wal", True, "S2", "10 p1"),
+    "p1_before_commit": ("p1_before_commit", False, "S2", "10 p1"),
+    "after_p1_commit_before_close": ("p1_after_commit", False, "S3", "10 p1"),
+    "witness_before_replace": (None, False, "S3", "11 witness"),
+    "after_witness": ("witness_after_stage", False, "S4", "11 witness"),
+    "active_after_wal_pragma_before_read": ("active_after_wal_pragma", False, "S4", "12 active"),
+    "active_before_commit": ("active_before_commit", False, "S4", "12 active"),
+    "active_crash_sidecars_left": ("active_after_commit", True, "S5", "12 active"),
+    "after_active": ("after_active", False, "S5", "12 active"),
+    "before_verify": ("before_verify", False, "S5", "13 verify"),
 }
 
 
 @pytest.mark.parametrize("case", list(CRASHES))
 def test_d_t12_crash_then_resume(host, monkeypatch, case):
-    point, leak, state = CRASHES[case]
+    point, leak, state, step = CRASHES[case]
     prep = host.prepared()
     if case == "witness_before_replace":
         real_replace = PolicyDirectory.replace
@@ -837,8 +837,7 @@ def test_d_t12_crash_then_resume(host, monkeypatch, case):
     host.fault, host.leak = point, leak
     code, out, err = host.commit(prep)
     assert code == 3, out + err
-    assert out.strip().splitlines()[-1].startswith("INTERRUPTED at step ")
-    assert out.strip().endswith(f"state {state}"), out
+    assert out.strip().splitlines()[-1] == f"INTERRUPTED at step {step}; state {state}", out
     assert host.halt.exists()
     worker_code, _ = fresh_worker(host)
     assert worker_code == 78
