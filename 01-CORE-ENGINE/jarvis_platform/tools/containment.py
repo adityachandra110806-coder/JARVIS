@@ -64,7 +64,8 @@ class Limits:
     memory_bytes: int = 512 * 1024 * 1024     # per process (Windows job / POSIX RLIMIT_AS)
     cpu_seconds: Optional[int] = 20           # per process user CPU (None = no CPU limit)
     max_processes: int = 8                    # Windows: active processes in the job; POSIX: RLIMIT_NPROC
-    #   (Linux: applied as the uid's current task count + this value, see posix_nproc_limit)
+    #   (Linux: a real-uid ceiling = pre-fork estimate of the uid's tasks + this value; see
+    #   posix_nproc_limit. Reported values are this configured allowance.)
     #   (dataclass default only; production tools use _common.default_limits(), MAX_PROCS = 32,
     #   and every result dict reports the value actually applied)
     file_size: int = 8 * 1024 * 1024          # POSIX RLIMIT_FSIZE only
@@ -261,8 +262,11 @@ def _uid_task_count(uid: int, proc_root: str = "/proc") -> Optional[int]:
 
     RLIMIT_NPROC on Linux is checked against ALL tasks of the real uid, not the child's own
     tree. With a bare `max_processes` ceiling a contained child cannot start even one thread
-    once its user already runs that many tasks (the daemon, pytest workers). Returns None if
-    /proc is unreadable; the caller then keeps the strict bare value (fail closed)."""
+    once its user already runs that many tasks (the daemon, pytest workers).
+    Returns None only if listing /proc fails; the caller then keeps the bare value. An
+    individual status file that is missing, unreadable or malformed (a process that exited, or
+    restricted /proc visibility) is SKIPPED, so the result is a partial sum, i.e. an estimate
+    that can be low."""
     try:
         entries = os.listdir(proc_root)
     except OSError:
@@ -288,12 +292,16 @@ def _uid_task_count(uid: int, proc_root: str = "/proc") -> Optional[int]:
 
 
 def posix_nproc_limit(max_processes: int, proc_root: str = "/proc") -> int:
-    """The RLIMIT_NPROC value to apply: on Linux, the uid's current task count plus
-    `max_processes` (so the child may create at most that many MORE tasks); elsewhere, or if
-    the count is unavailable, the bare `max_processes` (strict, the previous behaviour).
-    LIMIT: the budget is shared with every other process of the same uid, and the count is a
-    snapshot (racy by nature). The per-tree process limit on a Night Shift host is the
-    container's pids limit (WP-04), not this rlimit."""
+    """The RLIMIT_NPROC value to apply. On Linux this is a ceiling on the REAL UID's total task
+    count, set to a pre-fork estimate of that count plus `max_processes`; elsewhere, or if
+    /proc cannot be listed, the bare `max_processes` (the previous behaviour).
+    It is NOT a per-child allowance: the headroom is shared with every other process of the
+    same uid (overlapping runs, the daemon's own threads) and the estimate is a snapshot, so a
+    child can get less headroom (new same-uid tasks, skipped status files, a lower inherited
+    hard limit) or more (tasks that exit after the snapshot). Real uid 0 and processes with
+    CAP_SYS_ADMIN/CAP_SYS_RESOURCE are exempt from RLIMIT_NPROC. `max_processes` as reported in
+    results is the configured allowance, not a measured value. The per-tree process cap on a
+    Night Shift host is the container's --pids-limit (WP-04), not this rlimit."""
     if not sys.platform.startswith("linux"):
         return max_processes
     current = _uid_task_count(os.getuid(), proc_root)

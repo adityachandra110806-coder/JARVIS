@@ -62,6 +62,33 @@ def test_limit_is_bare_value_off_linux(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="real /proc: Linux only")
 def test_real_proc_counts_this_process():
+    # Each assertion uses ONE snapshot (Council COUNCIL-nproc-linux-r1 condition 2): no ordering
+    # assumption between two live counts.
     n = cm._uid_task_count(os.getuid())
-    assert n is not None and n >= 1
-    assert cm.posix_nproc_limit(8) >= n + 8
+    assert n is not None and n >= 1          # at least this test's own thread
+    assert cm.posix_nproc_limit(8) >= 1 + 8  # this process is always counted
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="RLIMIT_NPROC per-uid semantics: Linux only")
+@pytest.mark.skipif(hasattr(os, "getuid") and os.getuid() == 0, reason="real uid 0 is exempt from RLIMIT_NPROC")
+def test_contained_child_can_thread_and_fork_under_same_uid_task_pressure(tmp_path):
+    """Regression for the 2026-12-11 Linux failures, through the normal spawn path: with more
+    same-uid tasks alive than max_processes, a contained child must still start a thread and a
+    subprocess (the bare-value ceiling made both fail with EAGAIN)."""
+    import threading
+    stop = threading.Event()
+    pressure = [threading.Thread(target=stop.wait, daemon=True) for _ in range(40)]
+    for t in pressure:
+        t.start()
+    try:
+        src = ("import subprocess, sys, threading\n"
+               "t = threading.Thread(target=lambda: None); t.start(); t.join()\n"
+               "r = subprocess.run([sys.executable, '-c', 'pass'])\n"
+               "print('OK', r.returncode)\n")
+        r = cm.run([sys.executable, "-I", "-c", src], cwd=str(tmp_path), timeout=20, env=None,
+                   limits=cm.Limits(), output_cap=4000)
+    finally:
+        stop.set()
+        for t in pressure:
+            t.join()
+    assert r["ok"] and "OK 0" in r["stdout"], r
