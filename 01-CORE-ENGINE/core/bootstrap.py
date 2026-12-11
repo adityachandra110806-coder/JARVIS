@@ -31,7 +31,22 @@ from security.protected_state_registry import (
     safety_protected_paths,
 )
 from security.scope_guard import ScopeGuard
-from security.exec_verify import ExecutableBinding, ExecutableRefusal
+from security.exec_verify import DisabledExecutable, ExecutableBinding, ExecutableRefusal
+
+#: Owner Decision 49: the one exact value of JARVIS_CODEX_BIN that selects the
+#: Codex-disabled mode (every Codex dispatch path refuses). Exact match only:
+#: unset, empty, case variants or whitespace keep the full binding checks and
+#: therefore INVALID_EXECUTABLE_CONFIG. JARVIS_SYSTEMCTL_BIN has no disabled
+#: form. Kept in this one constant (Council question CQ-5 is pending on the
+#: literal); it is not a valid absolute path, so it can never shadow a real
+#: binding.
+CODEX_DISABLED_VALUE = "disabled"
+
+
+def _codex_executable(value: Any) -> Any:
+    if type(value) is str and value == CODEX_DISABLED_VALUE:
+        return DisabledExecutable()
+    return ExecutableBinding(value)
 
 
 def env(name: str, default: str) -> str:
@@ -197,7 +212,7 @@ class Runtime:
             env("JARVIS_AUTONOMY_DB", os.path.join(data, "jarvis_autonomy.db")), "AUTONOMY_DB")
         halt_file = _resolve_state_path(
             "JARVIS_HALT_FILE", env("JARVIS_HALT_FILE", "/etc/jarvis/HALT"), "HALT_FILE")
-        self.codex_executable = ExecutableBinding(os.environ.get("JARVIS_CODEX_BIN"))
+        self.codex_executable = _codex_executable(os.environ.get("JARVIS_CODEX_BIN"))
         self.systemctl_executable = ExecutableBinding(os.environ.get("JARVIS_SYSTEMCTL_BIN"))
         self.home = home
         self.app = env("JARVIS_APP", os.path.join(self.home, "app"))
@@ -310,8 +325,11 @@ class Runtime:
             "running_as_root": hasattr(os, "geteuid") and os.geteuid() == 0,
         }
         executable_reason = None
+        codex_state = "REFUSED"
         try:
             self.codex_executable.verify()
+            codex_state = ("DISABLED" if getattr(self.codex_executable, "disabled", False)
+                           else "FD_BOUND")
             self.systemctl_executable.verify()
         except ExecutableRefusal as exc:
             executable_reason = exc.code
@@ -385,6 +403,7 @@ class Runtime:
                 "mode": "FD_BOUND" if executable_reason is None else "REFUSED",
                 "residual_risk": ("ROOT_OR_MOUNT_REPLACEMENT" if executable_reason is None
                                   else "NONE_EXECUTED"),
+                "codex": codex_state,
             },
             "autonomy": level.name if level is not None else "UNAVAILABLE",
             "halted": status.halted,
@@ -432,6 +451,15 @@ def main(argv=None) -> int:
     binding = report["safety_binding"]
     print(f"safety binding verified: {binding['verified']}")
     print(f"restart block: {binding['restart_block']} (service enforcement unverified)")
+    codex_state = report.get("executable_security", {}).get("codex")
+    if codex_state == "DISABLED":
+        print("codex dispatch: DISABLED (every Codex dispatch path refuses)")
+    elif codex_state == "FD_BOUND":
+        print("codex dispatch: BOUND")
+    else:
+        codex_code = next((b.split(": ", 1)[1] for b in report["blockers"]
+                           if b.startswith("executable configuration: ")), "UNKNOWN")
+        print(f"codex dispatch: REFUSED ({codex_code})")
     print()
     for name, ok in report["checks"].items():
         mark = "ok  " if (ok if name != "running_as_root" else not ok) else "FAIL"

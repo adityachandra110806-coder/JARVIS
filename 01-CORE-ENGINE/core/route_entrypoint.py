@@ -112,7 +112,13 @@ step dispatched:
     }
 
 `dispatched: False` payloads omit every key past `preflight` — there is
-nothing else to report, because nothing else was constructed.
+nothing else to report, because nothing else was constructed. One exception
+(Owner Decision 49): when `JARVIS_CODEX_BIN=disabled` (Codex-disabled mode,
+selected only by `core/bootstrap.py`), a step without a `service` field is
+refused after preflight, the F-105 payload check and `mission_id` validation, with
+`{"preflight": {...}, "dispatched": false, "refused": "CODEX_DISABLED"}`;
+no ledger, audit row, dispatcher or `MissionRunner` is created for it.
+Service-bearing steps still go only to `RecoveryExecutor`.
 
 Exit codes
 --------------
@@ -314,8 +320,37 @@ def _validate_executable_payload(payload: Dict[str, Any]) -> None:
         raise PayloadExecutableConfigError("EXECUTABLE_OVERRIDE_FORBIDDEN", forbidden)
 
 
-def build_dispatcher(rt: Any, config: Optional[Dict[str, Any]]) -> CodexCliDispatcher:
+class CodexDisabled(ValueError):
+    """Owner Decision 49: Codex dispatch is disabled on this host
+    (`JARVIS_CODEX_BIN=disabled`, read only by `core/bootstrap.py`)."""
+
+
+#: Value of the `refused` key when `run_one_step()` refuses a non-service step
+#: because Codex dispatch is disabled (Owner Decision 49).
+CODEX_DISABLED_REFUSAL = "CODEX_DISABLED"
+
+
+def codex_disabled(rt: Any) -> bool:
+    """True only when the Runtime itself selected the disabled executable.
+    Never read from the payload, the step or the live environment."""
+    return bool(getattr(getattr(rt, "codex_executable", None), "disabled", False))
+
+
+def _is_service_step(step: Any) -> bool:
+    # Same test run_one_step() uses for the recovery path; anything else
+    # (including a non-dict step) counts as a Codex step and is refused.
+    return isinstance(step, dict) and bool(step.get("service"))
+
+
+def build_dispatcher(rt: Any, config: Optional[Dict[str, Any]], *,
+                     service_step: bool = False) -> CodexCliDispatcher:
     """The only place a `CodexCliDispatcher` is constructed for `/route`.
+
+    Codex-disabled mode (Owner Decision 49, CONTRACT-B6-R1 r2.1): raises
+    `CodexDisabled` unless `service_step` is True. Only `run_one_step()`
+    passes `service_step=True`, for a service-bearing step; the dispatcher it
+    then gets is bound to the `DisabledExecutable` (which refuses if ever
+    called), and MissionRunner never calls it for a service step (CR-3).
 
     `workdir`/`app_root` come from `rt.workspace`/`rt.app` — the same
     operator-controlled environment variables `Runtime` itself is built from
@@ -324,6 +359,9 @@ def build_dispatcher(rt: Any, config: Optional[Dict[str, Any]]) -> CodexCliDispa
     caller-configurable, and only via the top-level `dispatcher` payload
     key, never per-step.
     """
+    if codex_disabled(rt) and service_step is not True:
+        raise CodexDisabled(
+            "CODEX_DISABLED: Codex dispatch is disabled on this host (Decision 49)")
     config = config or {}
     return CodexCliDispatcher(
         executable=rt.codex_executable,
@@ -492,6 +530,17 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
     # §0.2 already instructs generating this via core.identity's own public
     # API — this enforces that in code rather than trusting the prose.
     validate(mission_id, IdMode.STRICT, field="mission_id")
+
+    # Owner Decision 49: in Codex-disabled mode a non-service step has no
+    # dispatcher to go to. Fixed order (CONTRACT-B6-R1 r2 N-6): preflight ->
+    # F-105 payload check -> validate(mission_id) -> this refusal. It returns
+    # before any recovery authorizer, ledger, dispatcher or MissionRunner is
+    # built, so no ledger row and no audit row exist for it.
+    disabled = codex_disabled(rt)
+    if disabled and not _is_service_step(payload.get("step")):
+        return {"preflight": preflight, "dispatched": False,
+                "refused": CODEX_DISABLED_REFUSAL}
+
     index = int(payload.get("index", 0))
     step: Step = payload["step"]
     total_steps = int(payload.get("total_steps", index + 1))
@@ -527,8 +576,16 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
     ledger = IdempotencyLedger(ledger_path(rt))
     runner = None
     try:
+        # Disabled mode reaches here only for a service-bearing step, which
+        # MissionRunner routes only to `recovery_dispatcher` (CR-3); its
+        # ordinary dispatcher is bound to the DisabledExecutable and refuses
+        # if ever called (r2.1 F-6).
+        # The enabled-mode call is unchanged from before Decision 49.
+        dispatcher = (build_dispatcher(rt, payload.get("dispatcher"), service_step=True)
+                      if disabled and _is_service_step(step)
+                      else build_dispatcher(rt, payload.get("dispatcher")))
         runner = MissionRunner(
-            rt, mission_id, build_dispatcher(rt, payload.get("dispatcher")),
+            rt, mission_id, dispatcher,
             ledger=ledger, approver=approver,
             health_check=build_health_check(rt, recovery_config),
             recovery_dispatcher=build_recovery_executor(rt, recovery_config),
