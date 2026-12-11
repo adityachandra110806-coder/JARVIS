@@ -1,0 +1,41 @@
+# JARVIS state writer (F-093 R1, CONTRACT-B6-R1): the only process that opens protected runtime state.
+# No HALT ExecStartPre on purpose: it must serve SAFETY_STATUS and TRIP while halted.
+# NOT AUTHORIZED for deployment until F-093/F-094 are reviewed, merged and verified. Do not enable.
+[Unit]
+Description=JARVIS state writer (F-093 R1)
+Requires=jarvis-state-writer.socket
+After=jarvis-state-writer.socket
+
+[Service]
+Type=simple
+User=jarvis-state
+Group=jarvis-state
+EnvironmentFile=/etc/jarvis/jarvis.env
+WorkingDirectory=/
+ExecStart=/usr/bin/python3 -I -B -c "import sys; sys.path.insert(0, '/srv/jarvis/app'); from core.state_writer import main; raise SystemExit(main())"
+Restart=on-failure
+RestartSec=2
+RestartPreventExitStatus=78
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=/srv/jarvis/state /srv/jarvis/safety
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+SystemCallArchitectures=native
+NoExecPaths=/srv /tmp /var /run /dev/shm
+UMask=0077
+AppArmorProfile=jarvis-state
+TasksMax=16
+MemoryMax=512M

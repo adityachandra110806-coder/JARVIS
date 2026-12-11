@@ -1,0 +1,20 @@
+# JARVIS state writer sockets (F-093 R1, CONTRACT-B6-R1). Install under /usr/local/lib/systemd/system.
+# NOT AUTHORIZED for deployment until F-093/F-094 are reviewed, merged and verified. Do not enable.
+[Unit]
+Description=JARVIS state writer sockets (F-093 R1)
+
+[Socket]
+ListenSequentialPacket=/run/jarvis-state/control.sock
+ListenSequentialPacket=/run/jarvis-state/state.sock
+SocketUser=jarvis-state
+SocketGroup=jarvis
+SocketMode=0660
+DirectoryMode=0755
+Accept=no
+Backlog=64
+PassCredentials=yes
+RemoveOnStop=yes
+Service=jarvis-state-writer.service
+
+[Install]
+WantedBy=sockets.target
