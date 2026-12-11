@@ -15,12 +15,14 @@
 # digest of python:3.12-slim read from registry-1.docker.io on 2026-12-11 (the value
 # `docker image inspect --format '{{index .RepoDigests 0}}'` reports); its linux/amd64 manifest is
 # sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217. Review pending.
-# Still open: `pip install` below has no --require-hashes (needs the wheel hashes, network).
+# pip installs from requirements-sandbox.txt with --require-hashes (hash-locked 2026-12-11).
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # pytest is the only extra package: it is what the approved `python -m pytest` step runs.
-# Pinned so a rebuild gives the same toolchain.
-RUN pip install --no-cache-dir --disable-pip-version-check "pytest==8.3.4" \
+# Pinned (pytest==8.3.4) and hash-locked with its dependencies so a rebuild gives the same toolchain.
+COPY requirements-sandbox.txt /tmp/requirements-sandbox.txt
+RUN pip install --no-cache-dir --disable-pip-version-check --require-hashes -r /tmp/requirements-sandbox.txt \
+    && rm /tmp/requirements-sandbox.txt \
     && groupadd --gid 10001 sandbox \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin sandbox \
     && mkdir /work && chown 10001:10001 /work
