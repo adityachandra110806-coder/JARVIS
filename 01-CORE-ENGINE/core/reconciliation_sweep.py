@@ -153,11 +153,10 @@ def run_one_sweep(rt: Any) -> Dict[str, Any]:
         from core.state_protocol import StateWriterError
         refused = {"preflight": preflight, "swept": False, "results": {},
                    "persistent_failures": [], "heartbeat_at": None}
-        client = getattr(rt, "state_client", None)
-        if client is None:
+        if getattr(rt, "state_client", None) is None:
             return {**refused, "refused": "STATE_WRITER:UNAVAILABLE"}
         try:
-            result = client.sweep_pass(report_sha256=_report_sha256(preflight))
+            result = rt.state_client.sweep_pass(report_sha256=_report_sha256(preflight))
         except StateWriterError as exc:
             return {**refused, "refused": f"STATE_WRITER:{exc.code}"}
         return {"preflight": preflight, **result}
