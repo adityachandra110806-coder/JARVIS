@@ -738,6 +738,171 @@ def test_b_t20_listen_env_checks_and_main_exit_78():
     assert sw.main(environ=environ) == 78
 
 
+# ------------------------------------- r2 condition 2: /etc/group, no NSS
+# COUNCIL-b6r1-a14-apparmor-r2: the writer resolves jarvis-stateread once per
+# startup by parsing /etc/group; no grp/pwd lookup on the startup path.
+_GROUP_OK = (b"root:x:0:\nadm:x:4:syslog\njarvis-state:x:997:\n"
+             b"jarvis-stateread:x:4321:jarvis\njarvis:x:1000:\n")
+
+
+def _group_file(tmp_path, raw, name="group"):
+    path = tmp_path / name
+    path.write_bytes(raw)
+    return str(path)
+
+
+def test_r2_stateread_gid_good_entry(tmp_path):
+    assert sw._stateread_gid(_group_file(tmp_path, _GROUP_OK)) == 4321
+    # last line without a newline, empty member list
+    assert sw._stateread_gid(_group_file(tmp_path, b"root:x:0:\njarvis-stateread:x:7:")) == 7
+
+
+@pytest.mark.parametrize("raw", [
+    b"root:x:0:\njarvis:x:1000:\n",                                     # missing
+    b"",                                                                # empty file
+    b"jarvis-statereader:x:5:\njarvis-stateread2:x:6:\n",               # prefix names only
+    _GROUP_OK + b"jarvis-stateread:x:4321:\n",                          # duplicate (same GID)
+    _GROUP_OK + b"jarvis-stateread:x:999:\n",                           # duplicate (other GID)
+    b"jarvis-stateread:x:4321\n",                                       # 3 fields
+    b"jarvis-stateread:x:4321::\n",                                     # 5 fields
+    b" jarvis-stateread:x:4321:\n",                                     # leading blank
+    b"+jarvis-stateread:x:4321:\n",                                     # compat entry
+    b"jarvis-stateread:x:abc:\n",                                       # non-numeric
+    b"jarvis-stateread:x::\n",                                          # empty GID
+    b"jarvis-stateread:x:0:\n",                                         # zero GID
+    b"jarvis-stateread:x:-5:\n",                                        # negative
+    b"jarvis-stateread:x:+5:\n",                                        # signed
+    b"jarvis-stateread:x:0042:\n",                                      # leading zero
+    b"jarvis-stateread:x: 42:\n",                                       # blank in GID
+    b"jarvis-stateread:x:\xd9\xa4\xd9\xa2:\n",                          # non-ASCII digits
+    b"jarvis-stateread:x:4294967295:\n",                                # (gid_t)-1
+    b"jarvis-stateread:x:99999999999:\n",                               # out of range
+])
+def test_r2_stateread_gid_missing_duplicate_malformed_refused(tmp_path, raw):
+    with pytest.raises(sw.StartupRefused):
+        sw._stateread_gid(_group_file(tmp_path, raw))
+
+
+def test_r2_stateread_gid_unreadable_refused(tmp_path, monkeypatch):
+    with pytest.raises(sw.StartupRefused, match="unreadable"):
+        sw._stateread_gid(str(tmp_path / "absent"))
+    if os.name != "nt":
+        with pytest.raises(sw.StartupRefused):
+            sw._stateread_gid(str(tmp_path))                    # a directory
+    real_open = os.open
+
+    def denied(path, *args, **kwargs):
+        if str(path).endswith("group"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, *args, **kwargs)
+
+    path = _group_file(tmp_path, _GROUP_OK)
+    monkeypatch.setattr(sw.os, "open", denied)
+    with pytest.raises(sw.StartupRefused, match="unreadable"):
+        sw._stateread_gid(path)
+
+
+def test_r2_stateread_gid_oversize_refused(tmp_path):
+    raw = _GROUP_OK + b"#" * (sw.GROUP_FILE_MAX + 1)
+    with pytest.raises(sw.StartupRefused):
+        sw._stateread_gid(_group_file(tmp_path, raw))
+
+
+class _StateDirStat:
+    def __init__(self, uid, gid, mode=0o040710):
+        self.st_mode, self.st_uid, self.st_gid, self.st_nlink = mode, uid, gid, 1
+
+
+def _lstat_state(state, uid, gid):
+    def lstat(path):
+        if path == state:
+            return _StateDirStat(uid, gid)
+        os.lstat(path)                     # FileNotFoundError for absent stores
+        return _StateDirStat(uid, 0, 0o100600)
+    return lstat
+
+
+class _NoNss(types.ModuleType):
+    def __getattr__(self, name):
+        raise AssertionError(f"NSS lookup on the writer startup path: {self.__name__}.{name}")
+
+
+def test_r2_startup_uses_group_file_and_checks_state_dir_gid(env, monkeypatch, tmp_path):
+    state = env.paths.state
+    monkeypatch.setattr(sw, "GROUP_FILE", _group_file(tmp_path, _GROUP_OK))
+    for mod in ("grp", "pwd"):
+        monkeypatch.setitem(sys.modules, mod, _NoNss(mod))
+    current, paths = sw.startup_checks({"JARVIS_STATE": state},
+                                       lstat=_lstat_state(state, env.binding.uid, 4321))
+    assert current == env.binding and paths.state == state
+    # GID mismatch between /etc/group and the state directory refuses
+    with pytest.raises(sw.StartupRefused, match="jarvis-stateread 0710"):
+        sw.startup_checks({"JARVIS_STATE": state},
+                          lstat=_lstat_state(state, env.binding.uid, 4322))
+    # the stateread_gid seam is still honoured
+    sw.startup_checks({"JARVIS_STATE": state}, stateread_gid=lambda: 4322,
+                      lstat=_lstat_state(state, env.binding.uid, 4322))
+
+
+@pytest.mark.parametrize("raw", [b"root:x:0:\n", _GROUP_OK + _GROUP_OK,
+                                 b"jarvis-stateread:x:zz:\n", None])
+def test_r2_main_exits_78_before_sqlite_on_bad_group_file(tmp_path, monkeypatch, capsys, raw):
+    setup_enrollment(tmp_path / "safety" / "jarvis_safety.db", tmp_path / "etc" / "HALT",
+                     monkeypatch, protocol=2)
+    state = tmp_path / "state"
+    state.mkdir()
+    group = str(tmp_path / "absent-group") if raw is None else _group_file(tmp_path, raw)
+    monkeypatch.setattr(sw, "GROUP_FILE", group)
+    monkeypatch.setattr(sw, "listeners_from_env", lambda environ: {})
+    for mod in ("grp", "pwd"):
+        monkeypatch.setitem(sys.modules, mod, _NoNss(mod))
+
+    def no_sqlite(*args, **kwargs):
+        raise AssertionError("SQLite opened before the startup refusal")
+
+    monkeypatch.setattr(sqlite3, "connect", no_sqlite)
+    monkeypatch.setattr(sw.StatusSupervisor, "start",
+                        classmethod(lambda cls: pytest.fail("supervisor started")))
+    assert sw.main(environ={"JARVIS_STATE": str(state)}) == sw.EXIT_CONFIG == 78
+    err = capsys.readouterr().err
+    assert "STATE-WRITER-STARTUP-REFUSED" in err and group in err
+    assert list(state.iterdir()) == []
+
+
+_NSS_NAMES = {"pwd", "grp", "getpwnam", "getgrnam", "getpwuid", "getgrgid", "getpwall",
+              "getgrall", "getgrouplist", "initgroups", "getlogin", "getuser"}
+
+
+def test_r2_writer_startup_import_closure_has_no_nss_lookup():
+    """Static: the writer and every project module it imports at startup
+    (measured in a fresh -I -B -S interpreter) name no grp/pwd lookup, and
+    importing the writer loads neither grp nor pwd."""
+    probe = ("import json, sys; sys.path.insert(0, sys.argv[1]); import core.state_writer; "
+             "print(json.dumps([sorted(m for m in sys.modules if m.split('.')[0] in "
+             "('core', 'infrastructure', 'security')), 'pwd' in sys.modules, "
+             "'grp' in sys.modules]))")
+    root = Path(__file__).resolve().parents[1]
+    out = subprocess.run([sys.executable, "-I", "-B", "-S", "-c", probe, str(root)],
+                         capture_output=True, text=True, timeout=60, check=True).stdout
+    modules, pwd_loaded, grp_loaded = json.loads(out)
+    assert "core.state_writer" in modules and not pwd_loaded and not grp_loaded
+    assert "core.state_client" not in modules
+    for name in modules:
+        module_path = root.joinpath(*name.split("."))
+        source = (module_path / "__init__.py" if module_path.is_dir()
+                  else module_path.with_suffix(".py"))
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert not {a.name for a in node.names} & {"pwd", "grp", "getpass"}, name
+            elif isinstance(node, ast.ImportFrom):
+                assert node.module not in ("pwd", "grp", "getpass"), name
+            elif isinstance(node, ast.Attribute):
+                assert node.attr not in _NSS_NAMES, (name, node.attr)
+            elif isinstance(node, ast.Name):
+                assert node.id not in _NSS_NAMES, (name, node.id)
+
+
 def test_b_t20_listeners_must_be_the_two_named_paths():
     import socket as socket_mod
 

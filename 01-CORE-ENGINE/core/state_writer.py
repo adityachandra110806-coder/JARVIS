@@ -1203,9 +1203,59 @@ def listeners_from_env(environ, *, getpid=os.getpid, socket_factory=None):
             environ.pop(key, None)
 
 
-def _stateread_gid():
-    import grp
-    return grp.getgrnam(STATE_READ_GROUP).gr_gid
+GROUP_FILE = "/etc/group"
+GROUP_FILE_MAX = 1 << 20
+
+
+def _stateread_gid(group_file=None):
+    """GID of jarvis-stateread, parsed once per startup from /etc/group
+    (COUNCIL-b6r1-a14-apparmor-r2 condition 2). No NSS account or group
+    lookup (grp/pwd): under the jarvis-state profile those open AF_UNIX
+    streams (nscd/systemd-userdb) that the tripwire alerts on. Requires
+    exactly one well-formed local entry name:passwd:gid:members with a
+    positive decimal GID; a missing, duplicate, malformed or unreadable
+    entry or file raises StartupRefused (exit 78, before SQLite opens).
+    Enrollment-time local-account and NSS consistency checks are separate
+    and unchanged."""
+    group_file = GROUP_FILE if group_file is None else group_file
+    flags = (os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
+             | getattr(os, "O_BINARY", 0))
+    try:
+        fd = os.open(group_file, flags)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise StartupRefused(f"{group_file} is not a regular file")
+            with os.fdopen(os.dup(fd), "rb") as handle:
+                raw = handle.read(GROUP_FILE_MAX + 1)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise StartupRefused(f"{group_file} unreadable: {_error_text(exc)}") from exc
+    if len(raw) > GROUP_FILE_MAX:
+        raise StartupRefused(f"{group_file} exceeds {GROUP_FILE_MAX} bytes")
+    name = STATE_READ_GROUP.encode("ascii")
+    found = []
+    for line in raw.split(b"\n"):
+        fields = line.split(b":")
+        if fields[0] != name:
+            if fields[0].strip(b" \t\r+-") == name:
+                raise StartupRefused(f"malformed {STATE_READ_GROUP} entry in {group_file}")
+            continue
+        if len(fields) != 4:
+            raise StartupRefused(f"malformed {STATE_READ_GROUP} entry in {group_file}")
+        gid_text = fields[2]
+        if (not gid_text or not gid_text.isdigit() or not gid_text.isascii()
+                or (len(gid_text) > 1 and gid_text.startswith(b"0"))):
+            raise StartupRefused(f"{STATE_READ_GROUP} GID in {group_file} is not a decimal number")
+        gid = int(gid_text)
+        if gid <= 0 or gid >= 0xFFFFFFFF:
+            raise StartupRefused(f"{STATE_READ_GROUP} GID in {group_file} is not a valid positive GID")
+        found.append(gid)
+    if not found:
+        raise StartupRefused(f"{STATE_READ_GROUP} has no entry in {group_file}")
+    if len(found) != 1:
+        raise StartupRefused(f"{STATE_READ_GROUP} has {len(found)} entries in {group_file}")
+    return found[0]
 
 
 def _canonical_absolute(value):
@@ -1221,7 +1271,10 @@ def _canonical_absolute(value):
 
 def startup_checks(environ, *, load=None, stateread_gid=_stateread_gid, lstat=os.lstat):
     """3.10 (2): no SQLite opened here (load_binding, require_daemon, a store
-    pin, and lstat of the state tree only)."""
+    pin, and lstat of the state tree only). Daemon UID, store GID and reader
+    UID come from the validated protocol-2 binding; the jarvis-stateread GID
+    is parsed from /etc/group and checked against the state directory. No
+    NSS account or group lookup on this path."""
     load = load or binding.load_binding
     try:
         current = load()
@@ -1237,7 +1290,7 @@ def startup_checks(environ, *, load=None, stateread_gid=_stateread_gid, lstat=os
     state = _canonical_absolute(environ.get("JARVIS_STATE"))
     try:
         info = lstat(state)
-        gid = stateread_gid()
+        gid = stateread_gid()                 # once per startup; no NSS (r2 cond. 2)
     except (OSError, KeyError) as exc:
         raise StartupRefused(f"state directory: {_error_text(exc)}") from exc
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != current.uid or info.st_gid != gid
