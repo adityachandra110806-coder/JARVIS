@@ -284,7 +284,7 @@ def test_b_t26_supervisor_forked_single_threaded_without_sqlite_fds():
             print("REFUSED-WITH-THREADS")
         t.join()
     """)
-    out = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True,
+    out = subprocess.run([sys.executable, "-I", "-B", "-c", script], capture_output=True, text=True,
                          timeout=60)
     assert out.returncode == 0, out.stderr
     assert "REFUSED-WITH-THREADS" in out.stdout

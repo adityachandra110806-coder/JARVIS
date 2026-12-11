@@ -34,7 +34,7 @@ def _fresh_process(db, halt):
     # Council CQ-11) after the engine root; the worker imports pytest's MonkeyPatch.
     extra = os.environ.get("PYTHONPATH")
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ENGINE)] + ([extra] if extra else []))}
-    return subprocess.run([sys.executable, worker, "emulated-refusal", db, halt],
+    return subprocess.run([sys.executable, "-B", worker, "emulated-refusal", db, halt],
                           cwd=ENGINE, env=env, capture_output=True, timeout=15)
 
 
