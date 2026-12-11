@@ -79,7 +79,8 @@ def test_bootstrap_creates_b6_layout_with_runbook_owners_and_modes():
     for needed in (
             "run sudo install -d -o root -g root -m 0755 /srv /srv/jarvis",
             "run sudo install -d -o jarvis -g jarvis -m 0750 /srv/jarvis/data /srv/jarvis/backups",
-            "run sudo install -d -o root -g jarvis -m 1770 /srv/jarvis/safety",
+            "run sudo install -d -o root -g jarvis-state -m 1771 /srv/jarvis/safety",
+            "run sudo install -d -o jarvis-state -g jarvis-stateread -m 0710 /srv/jarvis/state",
             "run sudo install -d -o root -g root -m 0700 /var/lib/jarvis-interlock",
             "run sudo touch /etc/jarvis/HALT",
             "run sudo chown -h root:root /etc/jarvis/HALT",
@@ -87,7 +88,7 @@ def test_bootstrap_creates_b6_layout_with_runbook_owners_and_modes():
         assert needed in lines, needed
     # touch -> chown -> chmod, all before the jarvis-cannot-remove check
     i = [text.index(s) for s in ("sudo touch /etc/jarvis/HALT", "sudo chown -h root:root /etc/jarvis/HALT",
-                                 "sudo chmod 0644 /etc/jarvis/HALT", "sudo -u jarvis rm -f /etc/jarvis/HALT 2>")]
+                                 "sudo chmod 0644 /etc/jarvis/HALT", 'if sudo -u "$a" test -w "$p"; then')]
     assert i == sorted(i)
     # Decision 13: never a symlink or install(1) for HALT; symlinks on the path STOP first
     assert "ln -s" not in _code(text)
@@ -115,7 +116,8 @@ def test_bootstrap_read_only_checks_fail_loudly():
     assert 'die() { echo "STOP: $*" >&2; exit 1; }' in text
     # exact stat checks (runbook Stage 2)
     assert '"root:root 644 1 regular empty file"|"root:root 644 1 regular file") ;;' in text
-    assert '= "root:jarvis 1770 directory" || die' in text
+    assert '= "root:jarvis-state 1771 directory" || die' in text
+    assert '= "jarvis-state:jarvis-stateread 710 directory" || die' in text
     assert '= "root:root 700 directory" || die' in text
     assert '= "root:root 755 directory" || die' in text
     # same mount and same device as /
@@ -128,15 +130,15 @@ def test_bootstrap_read_only_checks_fail_loudly():
     assert "system.posix_acl_access" in text and "system.posix_acl_default" in text
     assert "errno.ENODATA" in text and "STOP: POSIX ACL present" in text
     assert ("sudo python3 -I - / /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety "
-            "/var /var/lib /var/lib/jarvis-interlock <<'PY'") in text
+            "/srv/jarvis/state /var /var/lib /var/lib/jarvis-interlock <<'PY'") in text
     # Review F5: /etc (and /var, /var/lib) owner and mode are checked
     assert "for d in / /etc /srv /srv/jarvis; do" in text
     assert "for d in / /etc /var /var/lib; do" in text and "(( 8#$o_mode & 8#022 ))" in text
-    assert ("for p in /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety /var /var/lib "
-            "/var/lib/jarvis-interlock; do") in text
+    assert ("for p in /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety /srv/jarvis/state "
+            "/var /var/lib /var/lib/jarvis-interlock; do") in text
     # account sanity: system UID range, not uid/gid 0, nologin, own group only, locked
     for frag in ("SYS_UID_MAX", '"$uid" -eq 0', '"$gid" -eq 0', '"$uid" -gt "$sys_uid_max"',
-                 "/usr/sbin/nologin", '"$(id -G jarvis)" != "$gid"', "passwd -S jarvis", "!= L ]]"):
+                 "/usr/sbin/nologin", '"$jarvis_groups" != "$gid"', "passwd -S jarvis", "!= L ]]"):
         assert frag in text, frag
     assert "sudo -l -U jarvis" in text
 
@@ -198,9 +200,9 @@ def test_bootstrap_does_not_enroll_b6_and_says_so():
     for forbidden in ("safety-manifest", "jarvis_safety.db", "RESTART_BLOCK", "witness",
                       "systemctl enable", "systemctl start", "cp0708", "rm -f /etc/jarvis/HALT\n"):
         assert forbidden not in code, forbidden
-    # the only HALT removal attempt is the must-be-denied check as jarvis
-    assert [ln.strip() for ln in text.splitlines() if "rm -f /etc/jarvis/HALT" in ln and "echo" not in ln] == \
-        ["sudo -u jarvis rm -f /etc/jarvis/HALT 2>/dev/null || true"]
+    # CONTRACT-B6-R1 R-6: no HALT removal is even attempted; the check is a non-mutating test -w
+    assert [ln.strip() for ln in text.splitlines() if "rm -f /etc/jarvis/HALT" in ln] == []
+    assert 'if sudo -u "$a" test -w "$p"; then' in text
     assert "Stage 5b" in text and "Decision 20" in text
     assert "reviewed enrollment command" in text and "stays halted" in text
     assert "No unit was installed or started." in text
@@ -248,7 +250,7 @@ def _rw(path):
 
 def test_platform_unit_read_write_paths_match_the_runbook_stage9_block():
     expected = ("ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
-                " /srv/jarvis/safety /var/lib/jarvis-interlock /srv/jarvis-repos")   # Council B1
+                " /var/lib/jarvis-interlock /srv/jarvis-repos")   # Council B1
     assert _rw(ROOT / "deploy/systemd/jarvis-platform.service") == [expected]
     # Owner Decision 44: the runbook's Stage 9 block is this unit (the jarvis.service mirror is
     # retired). The runbook may be checked out with CRLF on Windows; splitlines() handles it.
@@ -484,3 +486,23 @@ def test_phone_app_shows_hint_when_the_api_is_unreachable(tmp_path):
     out = json.loads(p.stdout)
     assert out["err"] == HINT
     assert "halted" not in out["state"].lower()             # no fabricated state
+
+
+# ------------------------------------------------------------ CONTRACT-B6-R1 E-T6 (bootstrap, static)
+def test_e_t6_bootstrap_creates_r1_accounts_and_layout_without_enrolling_or_starting():
+    text = _bootstrap()
+    lines = [ln.strip() for ln in text.splitlines()]
+    for needed in (
+            "run sudo useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin jarvis-state",
+            "getent group jarvis-stateread >/dev/null || run sudo groupadd --system jarvis-stateread",
+            "run sudo install -d -o root -g jarvis-state -m 1771 /srv/jarvis/safety",
+            "run sudo install -d -o jarvis-state -g jarvis-stateread -m 0710 /srv/jarvis/state"):
+        assert needed in lines, needed
+    assert "run sudo usermod -a -G jarvis-stateread jarvis" in text
+    assert "/proc/sys/kernel/yama/ptrace_scope" in text
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith(("#", "echo", "warn")))
+    assert "sysctl" not in code
+    for forbidden in ("jarvis-safety-enroll", "jarvis-state-writer", "systemctl enable", "systemctl start"):
+        assert forbidden not in code, forbidden
+    # the predicate is valid bash: no `! { ...; }` group inside [[ ]] (proof-kit F-ALIGN-4 / D-K1)
+    assert "! { [" not in text

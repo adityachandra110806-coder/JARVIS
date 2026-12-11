@@ -55,9 +55,13 @@ fi
 IFS=: read -r account _ uid gid _ account_home account_shell < <(getent passwd jarvis)
 sys_uid_max=$(awk '$1 == "SYS_UID_MAX" {print $2}' /etc/login.defs)
 sys_uid_max=${sys_uid_max:-999}
+# jarvis holds its own primary group plus at most one supplementary group, jarvis-stateread (F-093 R1).
+jarvis_groups=$(id -G jarvis)
+stateread_gid=$(getent group jarvis-stateread | cut -d: -f3 || true)
 if [[ "$account" != jarvis || "$uid" -eq 0 || "$uid" -gt "$sys_uid_max" ||
       "$gid" -eq 0 || "$account_home" != /home/jarvis || "$account_shell" != /usr/sbin/nologin ||
-      "$(id -gn jarvis)" != jarvis || "$(id -G jarvis)" != "$gid" ||
+      "$(id -gn jarvis)" != jarvis ||
+      ( "$jarvis_groups" != "$gid" && "$jarvis_groups" != "$gid $stateread_gid" ) ||
       "$(sudo passwd -S jarvis | awk '{print $2}')" != L ]]; then
   die "incompatible jarvis account (uid=$uid gid=$gid home=$account_home shell=$account_shell); review it, do not silently alter it"
 fi
@@ -77,9 +81,43 @@ fi
 read -r -p "Type YES if you reviewed the sudoers policy and no sudo grant applies to jarvis: " ans2
 [ "$ans2" = "YES" ] || { echo aborted; exit 1; }
 
+# ---------------------------------------------------------------- Stage 2: state-writer account (F-093 R1)
+# jarvis-state owns every protected runtime store; jarvis never does. jarvis-stateread is the
+# traverse-only group of /srv/jarvis/state with exactly one member, jarvis.
+if ! getent passwd jarvis-state >/dev/null; then
+  if getent group jarvis-state >/dev/null; then die 'jarvis-state group exists without account'; fi
+  run sudo useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin jarvis-state
+fi
+IFS=: read -r s_account _ s_uid s_gid _ s_home s_shell < <(getent passwd jarvis-state)
+if [[ "$s_account" != jarvis-state || "$s_uid" -eq 0 || "$s_uid" -gt "$sys_uid_max" ||
+      "$s_home" != /nonexistent || "$s_shell" != /usr/sbin/nologin ||
+      "$(id -gn jarvis-state)" != jarvis-state || "$(id -G jarvis-state)" != "$s_gid" ||
+      -n "$(getent group jarvis-state | cut -d: -f4)" ||
+      "$(awk -F: -v g="$s_gid" '$4 == g' /etc/passwd | wc -l)" -ne 1 ||
+      "$(sudo passwd -S jarvis-state | awk '{print $2}')" != L ]]; then
+  die "incompatible jarvis-state account; review it, do not silently alter it"
+fi
+getent group jarvis-stateread >/dev/null || run sudo groupadd --system jarvis-stateread
+id -nG jarvis | tr ' ' '\n' | grep -qx jarvis-stateread || run sudo usermod -a -G jarvis-stateread jarvis
+test "$(getent group jarvis-stateread | cut -d: -f4)" = jarvis || die "jarvis-stateread members must be exactly jarvis"
+for a in jarvis jarvis-state; do
+  sudo test ! -e "/var/lib/systemd/linger/$a" || die "linger enabled for $a"
+done
+state_sudo_out=$(LC_ALL=C sudo -l -U jarvis-state 2>&1) || true
+printf '%s\n' "$state_sudo_out" | grep -q 'is not allowed to run sudo' ||
+  die "'sudo -l -U jarvis-state' does not say 'not allowed'; review the sudoers policy by hand"
+echo "ok: jarvis-state account uid=$s_uid gid=$s_gid, no members, nologin, locked; jarvis-stateread = {jarvis}"
+# The state writer admits a sweep heartbeat only if same-UID processes cannot ptrace the sweep.
+# Reported only; this script never changes the sysctl.
+ps_scope=$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || echo missing)
+case "$ps_scope" in
+  1|2|3) echo "ok: kernel.yama.ptrace_scope=$ps_scope" ;;
+  *) echo "WARNING: kernel.yama.ptrace_scope=$ps_scope (need 1 or higher): the R1 preflight refuses (no GO) and the state writer refuses every SWEEP_PASS; not changed here" >&2 ;;
+esac
+
 # ---------------------------------------------------------------- Stage 2: layout
 # No symlinks on the HALT path, the store path or the interlock path (owner Decision 13).
-for p in /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety /var /var/lib /var/lib/jarvis-interlock; do
+for p in /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety /srv/jarvis/state /var /var/lib /var/lib/jarvis-interlock; do
   if [ -L "$p" ]; then die "$p is a symlink; B6 halts FAIL_CLOSED on a symlinked anchor/HALT (Decision 13)"; fi
 done
 # Ancestors B6 walks that this script does not create: root-owned, not group/other-writable.
@@ -97,8 +135,10 @@ for d in / /etc /srv /srv/jarvis; do
   if sudo -u jarvis test -w "$d"; then die "jarvis can write $d"; fi
 done
 run sudo install -d -o jarvis -g jarvis -m 0750 /srv/jarvis/data /srv/jarvis/backups
-# B6 safety store: root-owned, sticky, writable by the daemon's primary group only.
-run sudo install -d -o root -g jarvis -m 1770 /srv/jarvis/safety
+# B6 safety store, layout v2 (F-093 R1): root-owned, sticky, writable by the state writer's group only.
+run sudo install -d -o root -g jarvis-state -m 1771 /srv/jarvis/safety
+# Protected runtime state: owned by jarvis-state; jarvis may only traverse (group jarvis-stateread).
+run sudo install -d -o jarvis-state -g jarvis-stateread -m 0710 /srv/jarvis/state
 # cp0708 interlock record directory, root:root 0700 (01-CORE-ENGINE/deploy/cp0708/README.md on
 # fix/b6-rebase-1210, #83). It is in the unit's ReadWritePaths, so it must exist before
 # jarvis-platform.service can start.
@@ -123,7 +163,8 @@ case "$(sudo stat -c '%U:%G %a %h %F' /etc/jarvis/HALT)" in
   "root:root 644 1 regular empty file"|"root:root 644 1 regular file") ;;
   *) die "HALT is not a root:root 0644 single-link regular file: $(sudo stat -c '%U:%G %a %h %F' /etc/jarvis/HALT)" ;;
 esac
-test "$(stat -c '%U:%G %a %F' /srv/jarvis/safety)" = "root:jarvis 1770 directory" || die "safety store is not root:jarvis 1770"
+test "$(stat -c '%U:%G %a %F' /srv/jarvis/safety)" = "root:jarvis-state 1771 directory" || die "safety store is not root:jarvis-state 1771"
+test "$(sudo stat -c '%U:%G %a %F' /srv/jarvis/state)" = "jarvis-state:jarvis-stateread 710 directory" || die "/srv/jarvis/state is not jarvis-state:jarvis-stateread 710"
 test "$(sudo stat -c '%U:%G %a %F' /var/lib/jarvis-interlock)" = "root:root 700 directory" || die "/var/lib/jarvis-interlock is not root:root 700"
 # Same mount and same device as /: the B6 directory walk refuses any other mount here.
 root_dev=$(stat -c '%d' /)
@@ -135,7 +176,7 @@ done
 # only ENODATA counts as "no ACL"; EOPNOTSUPP refuses. (core/safety_binding.py additionally
 # lists xattrs first; the ACL verdict is the same. getfacl is not used: it shows the mode bits
 # as an ACL where none is stored.)
-sudo python3 -I - / /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety /var /var/lib /var/lib/jarvis-interlock <<'PY'
+sudo python3 -I - / /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety /srv/jarvis/state /var /var/lib /var/lib/jarvis-interlock <<'PY'
 import errno, os, sys
 for path in sys.argv[1:]:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -153,20 +194,16 @@ for path in sys.argv[1:]:
 PY
 echo "ok: layout, modes, same mount/device as /, no POSIX ACLs"
 
-# Verify jarvis genuinely cannot clear its own halt (runbook: STOP unless both are denied).
-echo "+ sudo -u jarvis rm -f /etc/jarvis/HALT   (must be denied)"
-sudo -u jarvis rm -f /etc/jarvis/HALT 2>/dev/null || true
-if ! sudo test -f /etc/jarvis/HALT; then
-  echo "STOP: the jarvis user removed /etc/jarvis/HALT. The kill switch is decoration here." >&2
-  exit 1
-fi
-echo "+ sudo -u jarvis touch /etc/jarvis/TEST   (must be denied)"
-if sudo -u jarvis touch /etc/jarvis/TEST 2>/dev/null; then
-  sudo rm -f /etc/jarvis/TEST
-  echo "STOP: the jarvis user can write in /etc/jarvis. The kill switch is decoration here." >&2
-  exit 1
-fi
-echo "ok: jarvis can neither remove HALT nor write in /etc/jarvis"
+# Verify neither service account can clear the halt (runbook Stage 2; non-mutating, CONTRACT-B6-R1 R-6).
+for p in /etc/jarvis /etc/jarvis/HALT; do
+  for a in jarvis jarvis-state; do
+    if sudo -u "$a" test -w "$p"; then
+      echo "STOP: $a can write $p. The kill switch is decoration here." >&2
+      exit 1
+    fi
+  done
+done
+echo "ok: jarvis can neither remove HALT nor write in /etc/jarvis (nor can jarvis-state)"
 
 # ---------------------------------------------------------------- Stage 5: env files (from COMMIT)
 install_env() {  # install_env <path in repo> <destination>

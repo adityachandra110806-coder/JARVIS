@@ -88,7 +88,7 @@ fi
 # ---------------------------------------------------------------- 0. start checks (read-only)
 ns_check "running as root" ns_is_root
 ns_check "this is Linux (inside the distro)" ns_is_linux
-ns_check "the jarvis account exists and is in no extra group (not docker)" ns_jarvis_no_extra_groups
+ns_check "the jarvis account exists and is in no extra group except jarvis-stateread (not docker)" ns_jarvis_no_extra_groups
 [ "$NS_DRY_RUN" -eq 1 ] || ns_load_all_env
 engine_rootless() { [ "$(ns_engine_status)" = ROOTLESS ]; }
 ns_check "the engine of the jarvis account answers and reports ROOTLESS (run install-docker-in-wsl.sh first)" engine_rootless

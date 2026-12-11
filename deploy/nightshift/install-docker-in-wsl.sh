@@ -75,7 +75,7 @@ ns_check "running as root" ns_is_root
 ns_check "this is Linux (inside the distro)" ns_is_linux
 ns_check "PID 1 is systemd" ns_pid1_systemd
 ns_check "the jarvis account exists (run deploy/wsl/provision-jarvis-kernel.sh first)" ns_has_jarvis
-ns_check "the jarvis account is in no extra group (not docker, not sudo)" ns_jarvis_no_extra_groups
+ns_check "the jarvis account is in no extra group except jarvis-stateread (not docker, not sudo)" ns_jarvis_no_extra_groups
 
 # ---------------------------------------------------------------- 1. packages (network)
 if [ "$ENGINE" = docker ]; then PKGS=("${DOCKER_PACKAGES[@]}"); else PKGS=("${PODMAN_PACKAGES[@]}"); fi
