@@ -1191,15 +1191,26 @@ applicable. Retain the required `ReadWritePaths` entries.
 
 ```bash
 ( set -euo pipefail
-test -f /etc/jarvis/HALT                       # HALT asserted
-if [ ! -e /var/lib/jarvis-interlock ] && [ ! -L /var/lib/jarvis-interlock ]; then
-  sudo install -d -o root -g root -m 0700 /var/lib/jarvis-interlock
+D=/var/lib/jarvis-interlock
+if ! test -f /etc/jarvis/HALT; then
+  echo 'STOP: /etc/jarvis/HALT is not asserted' >&2; exit 1
+fi
+if [ ! -e "$D" ] && [ ! -L "$D" ]; then
+  sudo install -d -o root -g root -m 0700 "$D"
 fi
 # A real, non-symlink directory, root:root 0700; STOP on any mismatch and never
 # touch an existing invocation record inside it.
-test ! -L /var/lib/jarvis-interlock && test -d /var/lib/jarvis-interlock
-test "$(stat -c '%U:%G %a' /var/lib/jarvis-interlock)" = "root:root 700"
-test "$(stat -c '%U:%G %a' /srv/jarvis-repos)" = "jarvis:jarvis 750"
+if [ -L "$D" ] || [ ! -d "$D" ]; then
+  echo "STOP: $D is not a real directory (symlink, missing or other type)" >&2; exit 1
+fi
+if [ "$(stat -c '%U:%G %a' "$D")" != "root:root 700" ]; then
+  echo "STOP: $D is $(stat -c '%U:%G %a' "$D"), expected root:root 700" >&2; exit 1
+fi
+if [ -L /srv/jarvis-repos ] || [ ! -d /srv/jarvis-repos ] \
+   || [ "$(stat -c '%U:%G %a' /srv/jarvis-repos)" != "jarvis:jarvis 750" ]; then
+  echo 'STOP: /srv/jarvis-repos is not a real jarvis:jarvis 0750 directory' >&2; exit 1
+fi
+echo 'OK: interlock directory and /srv/jarvis-repos match Stage 9'
 )
 ```
 

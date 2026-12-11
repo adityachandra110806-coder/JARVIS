@@ -1218,8 +1218,10 @@ def _stateread_gid(group_file=None):
     Enrollment-time local-account and NSS consistency checks are separate
     and unchanged."""
     group_file = GROUP_FILE if group_file is None else group_file
+    # O_NONBLOCK: a FIFO (or other non-regular file) at /etc/group must not
+    # hang the open; the fstat check below then refuses it (exit 78).
     flags = (os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
-             | getattr(os, "O_BINARY", 0))
+             | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
     try:
         fd = os.open(group_file, flags)
         try:
@@ -1244,10 +1246,17 @@ def _stateread_gid(group_file=None):
         if len(fields) != 4:
             raise StartupRefused(f"malformed {STATE_READ_GROUP} entry in {group_file}")
         gid_text = fields[2]
-        if (not gid_text or not gid_text.isdigit() or not gid_text.isascii()
+        # At most 10 digits (4294967294 is the largest valid gid_t): also keeps
+        # int() below Python's 4300-digit conversion limit (REVIEW-r2-code B1).
+        if (not gid_text or len(gid_text) > 10 or not gid_text.isdigit()
+                or not gid_text.isascii()
                 or (len(gid_text) > 1 and gid_text.startswith(b"0"))):
             raise StartupRefused(f"{STATE_READ_GROUP} GID in {group_file} is not a decimal number")
-        gid = int(gid_text)
+        try:
+            gid = int(gid_text)
+        except ValueError as exc:
+            raise StartupRefused(
+                f"{STATE_READ_GROUP} GID in {group_file} is not a decimal number") from exc
         if gid <= 0 or gid >= 0xFFFFFFFF:
             raise StartupRefused(f"{STATE_READ_GROUP} GID in {group_file} is not a valid positive GID")
         found.append(gid)

@@ -261,6 +261,156 @@ def test_b_t20_real_state_dir_wrong_mode_refused(tmp_path, monkeypatch):
         sw.startup_checks({"JARVIS_STATE": str(state)}, stateread_gid=os.getgid)
 
 
+# ----------------------------------- SCM_RIGHTS closure (REVIEW-r2-code cond. A)
+# COUNCIL-b6r1-a14-apparmor-r2 accepted attach_disconnected on the basis that
+# the writer can never receive a foreign fd: recv_message's ancillary buffer
+# holds exactly one SCM_CREDENTIALS record, so an SCM_RIGHTS fd is never
+# installed (MSG_CTRUNC -> ERR_PEER). These tests pin that with real sockets.
+def _fd_targets():
+    """Multiset of this process's open fd targets (the listing's own dir fd
+    vanishes before readlink and is skipped)."""
+    targets = []
+    for name in os.listdir("/proc/self/fd"):
+        try:
+            targets.append(os.readlink(f"/proc/self/fd/{name}"))
+        except OSError:
+            continue
+    return sorted(targets)
+
+
+def _send_with_fd(sock, raw, fd):
+    import array
+    sock.sendmsg([raw], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))])
+
+
+@linux_only
+def test_scm_rights_fd_never_installed_by_recv_message(tmp_path):
+    marker = tmp_path / "passed-fd-marker"
+    marker.write_bytes(b"m")
+    marker_fd = os.open(marker, os.O_RDONLY)
+    a, b = _seqpacket_pair()
+    try:
+        b.setsockopt(socket.SOL_SOCKET, sp.SO_PASSCRED, 1)      # as the writer's conn
+        raw = sp.encode_request("PING", {})
+
+        # The ancillary buffer stays exactly one ucred record.
+        seen = {}
+
+        class Recorder:
+            def recvmsg(self, bufsize, ancbufsize=0, flags=0):
+                seen["ancbufsize"] = ancbufsize
+                return b.recvmsg(bufsize, ancbufsize, flags)
+
+        _send_with_fd(a, raw, marker_fd)
+        before = _fd_targets()
+        with pytest.raises(sp.ProtocolError) as info:
+            sp.recv_message(Recorder(), sp.REQUEST_CAP)
+        assert info.value.code == sp.ERR_PEER                     # MSG_CTRUNC
+        assert seen["ancbufsize"] == socket.CMSG_SPACE(sp.UCRED.size)
+        after = _fd_targets()
+        assert after == before
+        assert str(marker) not in [t for t in after if t not in before]
+
+        # Second request, plain recv_message: same refusal, same fd table.
+        _send_with_fd(a, raw, marker_fd)
+        with pytest.raises(sp.ProtocolError) as info:
+            sp.recv_message(b, sp.REQUEST_CAP)
+        assert info.value.code == sp.ERR_PEER
+        assert _fd_targets() == before
+
+        # Positive control: with room for the fd the kernel DOES install it,
+        # so the fd-count assertions above are sensitive.
+        _send_with_fd(a, raw, marker_fd)
+        room = socket.CMSG_SPACE(sp.UCRED.size) + socket.CMSG_SPACE(4)
+        _, ancdata, flags, _ = b.recvmsg(sp.REQUEST_CAP + 1, room)
+        received = [lvl_kind_data for lvl_kind_data in ancdata
+                    if lvl_kind_data[:2] == (socket.SOL_SOCKET, socket.SCM_RIGHTS)]
+        assert received and not flags & sp.MSG_CTRUNC
+        import array
+        got = array.array("i")
+        got.frombytes(received[0][2][:got.itemsize])
+        try:
+            assert _fd_targets().count(str(marker)) == before.count(str(marker)) + 1
+        finally:
+            os.close(got[0])
+        assert _fd_targets() == before
+    finally:
+        a.close()
+        b.close()
+        os.close(marker_fd)
+
+
+_SCM_CLIENT = textwrap.dedent("""
+    import array, os, socket, sys
+    path, marker, uid = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    fd = os.open(marker, os.O_RDONLY)
+    sys.path.insert(0, sys.argv[4])
+    from core import state_protocol as sp      # import before dropping privileges
+    if os.geteuid() == 0:
+        os.setgroups([])
+        os.setresgid(uid, uid, uid)
+        os.setresuid(uid, uid, uid)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    sock.settimeout(10)
+    sock.connect(path)
+    sock.sendmsg([sp.encode_request("PING", {})],
+                 [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))])
+    print(sock.recv(sp.REPLY_CAP).hex())
+""")
+
+
+@linux_only
+def test_scm_rights_fd_refused_by_serving_loop_and_fd_table_unchanged():
+    """Writer receive path end to end: serve_state on a real listener; a
+    client (setresuid to a non-root reader when run as root, as in VM step
+    A7) sends PING with an SCM_RIGHTS fd. The request is refused ERR_PEER
+    without reaching serve_request, and the writer's fd table is unchanged."""
+    base = tempfile.mkdtemp(prefix="jarvis-scm-", dir="/tmp")
+    os.chmod(base, 0o755)
+    path = os.path.join(base, "state.sock")
+    marker = os.path.join(base, "passed-fd-marker")
+    with open(marker, "wb") as handle:
+        handle.write(b"m")
+    os.chmod(marker, 0o644)
+    reader_uid = 4245 if IS_ROOT else os.getuid()
+    listener = _listener(path)
+    os.chmod(path, 0o777)
+    served = []
+    writer = _stub_writer(reader_uid)
+    writer.serve_request = lambda *args: served.append(args) or b""
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=sw.serve_state, args=(writer, listener, stop),
+        kwargs={"admission_factory": lambda conn: types.SimpleNamespace(close=lambda: None)},
+        daemon=True)
+    try:
+        thread.start()
+        time.sleep(0.2)
+        before = _fd_targets()
+        out = subprocess.run([sys.executable, "-I", "-B", "-c", _SCM_CLIENT, path, marker,
+                              str(reader_uid), str(ROOT)],
+                             capture_output=True, text=True, timeout=30)
+        assert out.returncode == 0, out.stderr
+        reply = json.loads(bytes.fromhex(out.stdout.strip()))
+        assert (reply["ok"], reply["error"], reply["result"]) == (False, sp.ERR_PEER, None)
+        assert served == []                                   # never reached the handler
+        deadline = time.monotonic() + 3.0
+        while _fd_targets() != before and time.monotonic() < deadline:
+            time.sleep(0.05)                                  # loop closes its conn
+        assert _fd_targets() == before
+        assert marker not in _fd_targets()
+    finally:
+        stop.set()
+        thread.join(timeout=3)
+        listener.close()
+        for name in (path, marker):
+            try:
+                os.unlink(name)
+            except FileNotFoundError:
+                pass
+        os.rmdir(base)
+
+
 # ------------------------------------------------------------------ B-T26
 @linux_only
 def test_b_t26_supervisor_forked_single_threaded_without_sqlite_fds():

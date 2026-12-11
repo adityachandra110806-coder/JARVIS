@@ -777,6 +777,8 @@ def test_r2_stateread_gid_good_entry(tmp_path):
     b"jarvis-stateread:x:\xd9\xa4\xd9\xa2:\n",                          # non-ASCII digits
     b"jarvis-stateread:x:4294967295:\n",                                # (gid_t)-1
     b"jarvis-stateread:x:99999999999:\n",                               # out of range
+    b"jarvis-stateread:x:" + b"1" * 5000 + b":\n",                      # > int() digit limit
+    b"jarvis-stateread:x:00000000001:\n",                               # 11 digits
 ])
 def test_r2_stateread_gid_missing_duplicate_malformed_refused(tmp_path, raw):
     with pytest.raises(sw.StartupRefused):
@@ -800,6 +802,47 @@ def test_r2_stateread_gid_unreadable_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(sw.os, "open", denied)
     with pytest.raises(sw.StartupRefused, match="unreadable"):
         sw._stateread_gid(path)
+
+
+def test_r2_stateread_gid_int_valueerror_maps_to_refusal(tmp_path, monkeypatch):
+    # belt for REVIEW-r2-code B1: any ValueError from int() is a StartupRefused
+    real_int = int
+
+    def bad_int(value, *args):
+        if isinstance(value, bytes):
+            raise ValueError("Exceeds the limit (4300 digits) for integer string conversion")
+        return real_int(value, *args)
+
+    monkeypatch.setattr(sw, "int", bad_int, raising=False)
+    with pytest.raises(sw.StartupRefused):
+        sw._stateread_gid(_group_file(tmp_path, _GROUP_OK))
+
+
+def test_r2_stateread_gid_largest_valid_gid(tmp_path):
+    raw = b"jarvis-stateread:x:4294967294:\n"
+    assert sw._stateread_gid(_group_file(tmp_path, raw)) == 4294967294
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo (POSIX)")
+def test_r2_stateread_gid_fifo_refused_without_hanging(tmp_path):
+    fifo = tmp_path / "group"
+    os.mkfifo(fifo)
+    result = {}
+
+    def run():
+        try:
+            sw._stateread_gid(str(fifo))
+        except sw.StartupRefused as exc:
+            result["refused"] = str(exc)
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(5.0)
+    if t.is_alive():                       # unblock a hung open before failing
+        with open(fifo, "wb"):
+            pass
+        pytest.fail("open of a FIFO /etc/group blocked (O_NONBLOCK missing)")
+    assert "not a regular file" in result.get("refused", "")
 
 
 def test_r2_stateread_gid_oversize_refused(tmp_path):
