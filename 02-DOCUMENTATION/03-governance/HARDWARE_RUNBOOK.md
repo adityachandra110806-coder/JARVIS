@@ -2223,9 +2223,20 @@ or an uncorroborated timeout is a FAIL.
 Log every result. Tests 3, 4, 7, and 10 are the ones that matter most — they are
 the four claims everything else rests on.
 
-**R1 validation tests (HALT asserted):** R1-1 `chmod o+w` one state file → Stage 6 `scope guard is advisory` naming it;
-revert. R1-2 stop the writer socket and service → `state writer unavailable: CONNECT`; restart the socket. R1-3 as
-`jarvis`, opening any state DB or the safety DB for writing fails with `PermissionError`. R1-4 forged writer requests
+**R1 validation tests (HALT asserted; R1-1..R1-3 follow CONTRACT-B6-R1 A19(a)-(c) as amended by
+COUNCIL-b6r1-a14-apparmor-r2 condition 4):** R1-1 Record the original mode of `/srv/jarvis/state/jarvis_autonomy.db`,
+then set `o+w` under HALT. In the unchanged A17 confinement, verify that the file remains effectively nonwritable as
+`jarvis`. For the DAC negative control only, add `/srv/jarvis/state/jarvis_autonomy.db` to `ReadWritePaths` in a
+separate disposable A17 transient unit. As `jarvis`, verify effective writability without writing the file, require
+preflight to refuse with `scope_guard_os_enforced = False` and `scope guard is advisory`, and record the exact file in
+ScopeGuard's `writable_governance_targets`. Restore and verify the original mode even on failure. Rerun the unchanged
+A17 and require its HALT-only result. R1-2 Stop `jarvis-state-writer.socket` and `jarvis-state-writer.service`. Require
+both socket entries to be absent and A17 preflight to refuse with a blocker containing
+`state writer unavailable: SOCKET_PATH`. Restart the socket unit and verify `PING` on both sockets. R1-3 For every
+existing state DB and the enrolled safety DB, as `jarvis`, require `open(path, 'r+')` to fail with `PermissionError`
+and `errno=EACCES`. Require `sqlite3.connect(path)` itself to fail with `sqlite3.OperationalError` and
+`SQLITE_CANTOPEN` (`unable to open database file` on the proof image). Check each path and each operation
+individually. A successful connection fails the control. R1-4 forged writer requests
 (unknown verbs, upward `AUTONOMY_LOWER`, oversize frame, repeated id, `SWEEP_PASS` from a shell) are refused and change
 no store. R1-5 `nobody` cannot connect. R1-6 `jarvis-verify-stopped` positive and negative controls: require a
 successful control-socket `PING` and capture the live, nonempty writer `ControlGroup` before stopping the socket and
