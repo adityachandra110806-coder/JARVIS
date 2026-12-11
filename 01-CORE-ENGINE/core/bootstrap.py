@@ -147,6 +147,30 @@ STATE_PATH_PREFLIGHT_BLOCKER = "state path not absolute: {name}"
 # blocker in the same place; only the text names the real state.
 STATE_PATH_UNAVAILABLE_BLOCKER = "state path unavailable ({reason}): {name}"
 
+# F-094 / P1 (P1-G0-design-v1, Council O2-P1-G1; owner Decisions 47-48):
+# role-scoped preflight. Exactly two built-in role strings are recognized.
+# The role is a per-call keyword argument supplied by trusted entry-point
+# code only: it is never read from the environment, a payload, a step or
+# stored on the Runtime. Only the literal reconciliation-sweep role drops
+# the workspace-writable REQUIREMENT (the measured value is still
+# reported); every other check is identical for every role.
+PREFLIGHT_ROLE_FULL = "full"
+PREFLIGHT_ROLE_RECONCILIATION_SWEEP = "reconciliation_sweep"
+_PREFLIGHT_ROLE_REQUIRES_WORKSPACE_WRITABLE = {
+    PREFLIGHT_ROLE_FULL: True,
+    PREFLIGHT_ROLE_RECONCILIATION_SWEEP: False,
+}
+UNKNOWN_PREFLIGHT_ROLE_BLOCKER = "unknown preflight role"
+
+
+def _validated_preflight_role(role: Any):
+    """Return the role if it is exactly one of the built-in role strings,
+    else None. No coercion: str subclasses, case variants, None, booleans,
+    containers and other objects are all invalid."""
+    if type(role) is str and role in _PREFLIGHT_ROLE_REQUIRES_WORKSPACE_WRITABLE:
+        return role
+    return None
+
 
 def _resolve_state_path(name: str, value: Any, prefix: str) -> str:
     """F-144 / HALT path: refuse the EFFECTIVE value (override or derived
@@ -280,7 +304,31 @@ class Runtime:
 
     # ------------------------------------------------------------- preflight
 
-    def preflight(self) -> Dict[str, Any]:
+    def preflight(self, *, role: Any = PREFLIGHT_ROLE_FULL) -> Dict[str, Any]:
+        """Go / no-go report.
+
+        ``role`` (keyword-only, F-094 / P1) selects the resource profile:
+
+        * ``"full"`` (the default; every caller except the sweep): workspace
+          AND data must be writable.
+        * ``"reconciliation_sweep"`` (only ``core.reconciliation_sweep.
+          run_one_sweep`` passes this literal): data must be writable; the
+          workspace-writable result is measured and reported but is not a
+          blocker, because the Stage 9b unit confines the sweep to a
+          read-only workspace.
+        * anything else: refused with ``UNKNOWN_PREFLIGHT_ROLE_BLOCKER`` and
+          the full resource requirements applied; it can never yield go.
+
+        Every other check and blocker (state paths, executable binding, HALT,
+        safety binding, kill switch and scope guard enforcement, audit chain,
+        root, workspace topology, data writability) is identical for every
+        role. ``autonomy_is_observe`` stays a reported diagnostic, not a
+        blocker, exactly as before.
+        """
+        valid_role = _validated_preflight_role(role)
+        require_workspace_writable = (
+            True if valid_role is None
+            else _PREFLIGHT_ROLE_REQUIRES_WORKSPACE_WRITABLE[valid_role])
         store_blocker = self._store_blocker
         status = (SafetyStatus(True, [HaltSource.FAIL_CLOSED], store_blocker)
                   if store_blocker else self.kill_switch.status())
@@ -372,15 +420,23 @@ class Runtime:
                 f"workspace not nested under app: {self.workspace} must be a strict "
                 f"subtree of {self.app}"
             )
-        if not checks["workspace_writable"]:
+        if require_workspace_writable and not checks["workspace_writable"]:
             blockers.append(f"workspace not writable: {self.workspace}")
         if not checks["data_writable"]:
             blockers.append(f"data not writable: {self.data}")
+        if valid_role is None:
+            blockers.append(UNKNOWN_PREFLIGHT_ROLE_BLOCKER)
 
         return {
             "go": not blockers,
             "checks": checks,
             "blockers": blockers,
+            "role": valid_role,
+            "role_valid": valid_role is not None,
+            "resource_requirements": {
+                "workspace_writable": require_workspace_writable,
+                "data_writable": True,
+            },
             "executable_security": {
                 "mode": "FD_BOUND" if executable_reason is None else "REFUSED",
                 "residual_risk": ("ROOT_OR_MOUNT_REPLACEMENT" if executable_reason is None
