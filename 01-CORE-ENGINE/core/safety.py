@@ -18,7 +18,10 @@ What this module actually provides
    - an in-process latch that, once set, cannot be cleared without a restart
 2. FAIL-CLOSED. Unreadable DB, missing directory, corrupt row, permission
    error, unexpected exception -> HALTED. There is no code path in which an
-   error results in "keep running".
+   error results in "keep running". The halt file reads "absent" only when
+   its parent is an existing directory and the entry itself is truly absent;
+   a missing or mistyped parent directory, or a dangling halt symlink, is
+   HALTED (F-146).
 3. NO CLEAR API. This module cannot arm the system. There is deliberately no
    function that writes ARMED. Clearing is an operator action taken outside
    the process (delete the halt file, update the row, restart).
@@ -42,6 +45,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import stat
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -127,7 +131,38 @@ class KillSwitch:
         try:
             os.stat(self.halt_file)
         except FileNotFoundError:
-            pass
+            # F-146 (COUNCIL-halt-parent-fix-scope-1209-r1): os.stat() also
+            # raises FileNotFoundError for a dangling symlink and for a halt
+            # path whose parent directory does not exist (a mistyped
+            # /etc/jarvsi/HALT hides the operator's /etc/jarvis/HALT). Only a
+            # truly absent entry inside an existing directory means "no halt
+            # file"; everything else fails closed.
+            halt_path_problem = None
+            try:
+                os.lstat(self.halt_file)
+            except FileNotFoundError:
+                halt_dir = os.path.dirname(self.halt_file) or os.curdir
+                try:
+                    halt_dir_st = os.stat(halt_dir)
+                except Exception as exc:  # noqa: BLE001
+                    halt_path_problem = (
+                        f"halt directory missing or unreadable: {halt_dir}: {exc}"
+                    )
+                else:
+                    if not stat.S_ISDIR(halt_dir_st.st_mode):
+                        halt_path_problem = (
+                            f"halt directory is not a directory: {halt_dir}"
+                        )
+            except Exception as exc:  # noqa: BLE001
+                halt_path_problem = f"cannot lstat halt file: {exc}"
+            else:
+                halt_path_problem = (
+                    "halt path exists but does not resolve (dangling symlink?): "
+                    f"{self.halt_file}"
+                )
+            if halt_path_problem is not None:
+                sources.append(HaltSource.FAIL_CLOSED)
+                details.append(halt_path_problem)
         except OSError as exc:
             sources.append(HaltSource.FAIL_CLOSED)
             details.append(f"cannot stat halt file: {exc}")
@@ -199,7 +234,15 @@ class KillSwitch:
 
     def enforcement_report(self) -> dict:
         """Is the OS actually preventing this process from clearing the switch?"""
-        halt_dir = os.path.dirname(self.halt_file) or "/"
+        # F-146: ENFORCED requires an absolute halt path whose parent is an
+        # existing directory this process cannot write. os.access() is False
+        # for a directory that does not exist, so it alone is not evidence.
+        halt_path_absolute = os.path.isabs(self.halt_file)
+        halt_dir = os.path.dirname(self.halt_file) or os.curdir
+        try:
+            halt_dir_exists = stat.S_ISDIR(os.stat(halt_dir).st_mode)
+        except Exception:  # noqa: BLE001 - cannot establish -> not enforced
+            halt_dir_exists = False
         can_write_halt_dir = os.access(halt_dir, os.W_OK)
         try:
             os.stat(self.db_path)
@@ -210,19 +253,35 @@ class KillSwitch:
             can_write_db = True
         else:
             can_write_db = os.access(self.db_path, os.W_OK)
-        enforced = not can_write_halt_dir
+        enforced = halt_path_absolute and halt_dir_exists and not can_write_halt_dir
+        if enforced:
+            verdict = "ENFORCED: this process cannot create or remove the halt file"
+        elif not halt_path_absolute:
+            verdict = (
+                f"ADVISORY ONLY: halt path not absolute: {self.halt_file}. "
+                "The kill switch is not enforced. Configure an absolute halt "
+                "path in a root-owned directory before running autonomously."
+            )
+        elif not halt_dir_exists:
+            verdict = (
+                "ADVISORY ONLY: halt directory does not exist or is not a "
+                f"directory: {halt_dir}. The kill switch is not enforced. "
+                "Create the root-owned halt directory before running "
+                "autonomously."
+            )
+        else:
+            verdict = (
+                "ADVISORY ONLY: this process can modify its own halt file. "
+                "The kill switch is not enforced. Move the halt file to a "
+                "root-owned directory before running autonomously."
+            )
         return {
             "halt_file": self.halt_file,
+            "halt_dir_exists": halt_dir_exists,
             "halt_dir_writable_by_this_process": can_write_halt_dir,
             "safety_db_writable_by_this_process": can_write_db,
             "os_enforced": enforced,
-            "verdict": (
-                "ENFORCED: this process cannot create or remove the halt file"
-                if enforced
-                else "ADVISORY ONLY: this process can modify its own halt file. "
-                "The kill switch is not enforced. Move the halt file to a "
-                "root-owned directory before running autonomously."
-            ),
+            "verdict": verdict,
         }
 
 
