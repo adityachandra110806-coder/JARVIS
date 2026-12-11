@@ -345,14 +345,17 @@ def fit_text(text, cap, *, nul_ok=True):
     return text[:cap - len(suffix)] + suffix
 
 
-TRIP_REASON_LIMIT = 500
-TRIP_BY_LIMIT = 100
+TRIP_REASON_LIMIT = sp.TRIP_REASON_LIMIT
+TRIP_BY_LIMIT = sp.TRIP_BY_LIMIT
 
 
 def normalize_trip_text(reason, by):
-    """The exact outbound TRIP values (reason keeps NUL; by replaces it)."""
-    return (fit_text(reason, TRIP_REASON_LIMIT, nul_ok=True),
-            fit_text(by, TRIP_BY_LIMIT, nul_ok=False))
+    """The exact outbound TRIP values: the shared protocol rule
+    (state_protocol.normalize_trip_args, Council Q1), so the client's values
+    equal what the writer itself would normalize to."""
+    out = sp.normalize_trip_args({"reason": reason if type(reason) is str else str(reason),
+                                  "by": by if type(by) is str else str(by)})
+    return out["reason"], out["by"]
 
 
 # ---------------------------------------------------------------- the client
@@ -593,8 +596,11 @@ class RemoteAuditLog:
         return result
 
     def read_recent(self, limit: int) -> List[Dict[str, Any]]:
+        """Newest first; the writer may budget ``reason`` and drop the oldest
+        rows when the reply would exceed the cap (``rows_truncated``)."""
         result = self.client.call("AUDIT_READ_RECENT", {"limit": limit})
-        if type(result) is not dict or list(result) != ["rows"] or type(result["rows"]) is not list:
+        if (type(result) is not dict or list(result) != ["rows", "rows_truncated"]
+                or type(result["rows"]) is not list or type(result["rows_truncated"]) is not bool):
             raise StateWriterUnavailable(MALFORMED, "AUDIT_READ_RECENT")
         return result["rows"]
 

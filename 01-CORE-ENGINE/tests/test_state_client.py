@@ -111,6 +111,19 @@ def test_c_t11_conn_and_begin_refused(w):
     assert audit.db_path == "/x/jarvis_audit.db"
 
 
+def test_read_recent_and_by_correlation(w):
+    audit = sc.RemoteAuditLog(w.client)
+    audit.record_intent("C20", actor="r", tool="t", payload={"big": "y" * 40000})
+    audit.record_authorization("C20", "allow", "fine")
+    recent = audit.read_recent(5)
+    assert [r["phase"] for r in recent] == ["authorization", "intent"]
+    assert recent[0]["actor"] == "jarvis-peer:trust_engine"
+    rows_ = audit.read_by_correlation("C20")
+    assert rows_[0]["payload_json"]["payload_truncated"] is True
+    assert rows_[1]["reason"] == "fine"
+    assert audit.read_by_correlation("NOPE") == []
+
+
 # ---------------------------------------------------------------- C-T26
 def test_c_t26_autonomy_operator_raise_refused_and_errors_observe(w):
     dial = sc.RemoteAutonomyDial(w.client, "/s/jarvis_autonomy.db")
