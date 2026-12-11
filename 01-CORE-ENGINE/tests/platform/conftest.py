@@ -10,7 +10,8 @@ the user site, so a contained `python -m pytest` (app_test, the approved termina
 pipeline's test stage) works only when pytest is installed in the interpreter's OWN site-packages:
 a venv (the deployment layout, HARDWARE_RUNBOOK Stage 4) or the system packages. On a host where
 pytest is reachable only through PYTHONPATH or the user site, those tests cannot run; they skip
-with the reason below instead of failing (or, worse, passing for the wrong reason)."""
+with the reason below instead of failing (or, worse, passing for the wrong reason).
+"""
 import subprocess
 import sys
 
