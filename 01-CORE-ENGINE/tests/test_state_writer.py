@@ -1152,6 +1152,10 @@ def test_f3_main_refusals_build_nothing(monkeypatch):
 
 
 def test_f3_supervisor_refuses_with_open_sqlite_descriptor(monkeypatch):
+    # Pin the single-thread precondition so this test exercises the SQLite-descriptor refusal itself:
+    # in a full suite run earlier tests leave threads alive, and the supervisor would (correctly, fail
+    # closed) refuse first for "not single-threaded" (Linux full run on 6fbec6f, 2026-12-11).
+    monkeypatch.setattr(sw.threading, "active_count", lambda: 1)
     monkeypatch.setattr(sw, "open_sqlite_descriptors", lambda: ["/srv/jarvis/state/jarvis_audit.db"])
     monkeypatch.setattr(sw.os, "fork", lambda: pytest.fail("must not fork"), raising=False)
     with pytest.raises(RuntimeError, match="SQLite"):
