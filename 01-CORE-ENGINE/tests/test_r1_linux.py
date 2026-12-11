@@ -320,7 +320,6 @@ def test_c_t31_l_unreadable_manifest_is_undetermined_and_halted(tmp_path, monkey
 
 
 @linux_only
-@pytest.mark.xfail(strict=True, reason=PENDING)
 def test_c_t31_l_runtime_refuses_r1_state_missing_before_any_resource(protocol2_manifest):
     from core.bootstrap import Runtime
 

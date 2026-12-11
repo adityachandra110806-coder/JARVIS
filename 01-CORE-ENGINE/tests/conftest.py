@@ -26,11 +26,19 @@ def _absent_manifest_probe(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
-def _r1_manifest_probe_seam(request, monkeypatch, _absent_manifest_probe):
+def _r1_manifest_probe_seam(request, _absent_manifest_probe):
+    # A private MonkeyPatch, not the shared ``monkeypatch`` fixture: requesting
+    # that fixture here would instantiate it before every module's own autouse
+    # fixtures, so its undo would run AFTER their teardown and change their
+    # cleanup order (seen in tests/platform/daemon/test_halt_watcher_wp05.py).
     if request.node.get_closest_marker("real_manifest_probe") is not None:
         yield
         return
     from core import state_client
-    monkeypatch.setattr(state_client, "MANIFEST_PROBE", _absent_manifest_probe)
-    monkeypatch.delenv("JARVIS_STATE", raising=False)
-    yield
+    patch = pytest.MonkeyPatch()
+    patch.setattr(state_client, "MANIFEST_PROBE", _absent_manifest_probe)
+    patch.delenv("JARVIS_STATE", raising=False)
+    try:
+        yield
+    finally:
+        patch.undo()

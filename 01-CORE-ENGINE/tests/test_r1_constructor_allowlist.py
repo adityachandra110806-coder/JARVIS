@@ -115,10 +115,11 @@ ALLOWLIST = (
     Entry("core/route_entrypoint.py", "build_recovery_authorizer",
           "_open_campaign_state_with_retry",
           "recovery authorizer store (W13); R1 refuses recovery steps first", "no"),
-    # core/reconciliation_sweep.py legacy pass (W14); R1 sends SWEEP_PASS.
-    Entry("core/reconciliation_sweep.py", "run_one_sweep", "_open_campaign_state_with_retry",
+    # core/reconciliation_sweep.py legacy pass (W14), factored out of run_one_sweep with no
+    # preflight call (REVIEW-P1 finding 3); R1 sends SWEEP_PASS and never reaches it.
+    Entry("core/reconciliation_sweep.py", "_sweep_pass_body", "_open_campaign_state_with_retry",
           "legacy sweep pass (W14); R1 branch sends SWEEP_PASS instead", "no"),
-    Entry("core/reconciliation_sweep.py", "run_one_sweep", "RecoveryReservationStore",
+    Entry("core/reconciliation_sweep.py", "_sweep_pass_body", "RecoveryReservationStore",
           "legacy sweep pass (W14); R1 branch sends SWEEP_PASS instead", "no"),
     # core/f108_launcher.py (W17): R1 refuses F108 before any open.
     Entry("core/f108_launcher.py", "reconcile_terminal", "IdempotencyLedger",
@@ -477,7 +478,6 @@ def test_q2_preflight_role_is_a_fixed_literal_everywhere():
     assert len(_preflight_calls(fn)) == 1
 
 
-@pytest.mark.xfail(strict=True, reason=PENDING)
 def test_q2_run_one_sweep_is_the_sole_sweep_pass_caller_after_go():
     calls = _sweep_pass_calls()
     assert [(rel, where) for rel, where, _ in calls] == [
