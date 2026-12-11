@@ -148,6 +148,10 @@ def build_step_evidence(step: Any, *, correlation_id: Optional[str] = None, resu
         for key in ("ok", "timed_out", "sandboxed"):
             if isinstance(result.get(key), bool):
                 ev[key] = result[key]
+        if "sandboxed" in result and result.get("sandboxed") is not True:
+            # REVIEW-safety N8: e.g. a sandboxed app_run answers ok=True while the container is
+            # still starting (sandboxed=None). Not an attested sandboxed run; never a success.
+            ev["sandbox_attested"] = False
         for key in ("containment", "label"):
             if isinstance(result.get(key), str):
                 ev[key] = result[key][:200]
@@ -329,9 +333,12 @@ def upsert_mission_evidence(conn: sqlite3.Connection, mission_id: str, *, task_i
 
 # ------------------------------------------------------------------ reading
 def default_paths(data_dir: Optional[str] = None, env: Optional[dict] = None) -> Dict[str, str]:
-    """Where the platform keeps its records (same defaults as build_daemon / core.bootstrap)."""
+    """Where the platform keeps its records (same defaults as build_daemon / core.bootstrap:
+    JARVIS_DATA, else <JARVIS_HOME or /srv/jarvis>/data; never ./data). With an explicit
+    `data_dir` the audit DB is <data_dir>/jarvis_audit.db unless the caller passes its own
+    (intake's `report` verb passes core.bootstrap's resolved audit DB)."""
     e = os.environ if env is None else env
-    data = data_dir or e.get("JARVIS_DATA") or os.path.join(e.get("JARVIS_HOME") or ".", "data")
+    data = data_dir or e.get("JARVIS_DATA") or os.path.join(e.get("JARVIS_HOME") or "/srv/jarvis", "data")
     audit = e.get("JARVIS_AUDIT_DB") if data_dir is None else None
     return {"data": data, "missions_db": os.path.join(data, MISSIONS_DB),
             "queue_db": os.path.join(data, QUEUE_DB),

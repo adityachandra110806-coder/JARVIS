@@ -150,7 +150,7 @@ def test_unit_serves_api_in_daemon_and_loads_platform_env_after_kernel_env():
     envs = [ln for ln in lines if ln.startswith("EnvironmentFile=")]
     assert envs == ["EnvironmentFile=/etc/jarvis/jarvis.env", "EnvironmentFile=-/etc/jarvis/jarvis-platform.env"]
     assert ("ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
-            " /srv/jarvis/safety /var/lib/jarvis-interlock") in lines       # Decision 34 (W8)
+            " /srv/jarvis/safety /var/lib/jarvis-interlock /srv/jarvis-repos") in lines   # Decision 34 (W8); Council B1
     assert "User=jarvis" in lines and "User=root" not in text
     # the flag the unit uses is one main() accepts
     assert M.main(["daemon", "--api", "--bogus"]) == 64

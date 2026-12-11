@@ -168,7 +168,8 @@ class MissionQueue:
         """Startup/halt recovery: RUNNING items are NOT re-run; they become INTERRUPTED."""
         with self._lock:
             cur = self._c.execute("UPDATE queue SET state=?, reason=?, finished_at=? WHERE state=?",
-                                  (QState.INTERRUPTED.value, reason, self.clock(), QState.RUNNING.value))
+                                  (QState.INTERRUPTED.value, str(reason)[:500], self.clock(),
+                                   QState.RUNNING.value))   # capped like finish() (review N8)
             self._c.commit()
             return cur.rowcount
 
