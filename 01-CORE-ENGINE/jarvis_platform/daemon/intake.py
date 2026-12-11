@@ -230,16 +230,18 @@ def halt_state() -> Tuple[bool, str]:
     boundary that stops work; this makes `submit` refuse on the same answer the API gives."""
     try:
         from core.bootstrap import _resolve_state_path, env as _env
-        from core.safety import KillSwitch
+        from core.safety_reader import switch_for_environment
         data = _resolve_state_path("JARVIS_DATA", data_dir(), "DATA")
         safety_db = _resolve_state_path(
             "JARVIS_SAFETY_DB", _env("JARVIS_SAFETY_DB", os.path.join(data, "jarvis_safety.db")),
             "SAFETY_DB")
         halt_file = _resolve_state_path(
             "JARVIS_HALT_FILE", _env("JARVIS_HALT_FILE", "/etc/jarvis/HALT"), "HALT_FILE")
-        switch = KillSwitch(db_path=safety_db if "JARVIS_SAFETY_DB" in os.environ else None,
-                            halt_file=halt_file if "JARVIS_HALT_FILE" in os.environ else None,
-                            _defer_status=True)
+        # F-093 R1 (CONTRACT-B6-R1 W16/W22): SafetyReader in R1 mode, KillSwitch in legacy mode;
+        # R1 required without JARVIS_STATE (or an undetermined mode) reads as halted.
+        switch = switch_for_environment(
+            safety_db if "JARVIS_SAFETY_DB" in os.environ else None,
+            halt_file if "JARVIS_HALT_FILE" in os.environ else None)
         status = switch.status()
         if status.halted is False:
             return False, ""
@@ -249,6 +251,13 @@ def halt_state() -> Tuple[bool, str]:
 
 
 def _open_audit(data: str) -> Any:
+    """The audit log for an intake row. F-093 R1 (CONTRACT-B6-R1 W3/W22): in R1 mode the rows go
+    through the state writer (core.state_client.open_audit); R1 required without JARVIS_STATE, or
+    an undetermined mode, raises (the caller changes nothing) and no local database is ever
+    created. Legacy mode: the local AuditLog, unchanged."""
+    from core import state_client
+    if state_client.r1_required():        # raises R1Undetermined: refuse
+        return state_client.open_audit()  # raises R1StateMissing without JARVIS_STATE
     from core.audit_log import AuditLog
     from core.bootstrap import _resolve_audit_db
     return AuditLog(db_path=_resolve_audit_db(data))
