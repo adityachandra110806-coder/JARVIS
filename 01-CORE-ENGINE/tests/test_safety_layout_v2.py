@@ -281,7 +281,7 @@ def test_a_t5_real_pin_directory_on_root_tree(root_tree, on_disk, requested, acc
         with pin:
             pass
     else:
-        with pytest.raises(binding.BindingError):
+        with pytest.raises(binding.BindingError, match="expected root-owned sticky safety store"):
             with pin:
                 pass
 
@@ -708,7 +708,9 @@ def test_cq1_writer_pin_succeeds_on_v2_store(root_tree):
         try:
             with binding.pin_directory(store, writable_group=STORE_GID_LR, mount_policy=binding.SELF_BIND):
                 pass
-        except binding.BindingError:
+        except binding.BindingError as exc:
+            # REVIEW-A finding 2: refuse for the mode reason, not an unrelated one (e.g. mount).
+            assert "expected root-owned sticky safety store" in str(exc), exc
             return
         raise AssertionError("protocol-1 pin accepted a 0o1771 store")
 
