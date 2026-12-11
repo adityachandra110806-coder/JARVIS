@@ -64,6 +64,7 @@ class Limits:
     memory_bytes: int = 512 * 1024 * 1024     # per process (Windows job / POSIX RLIMIT_AS)
     cpu_seconds: Optional[int] = 20           # per process user CPU (None = no CPU limit)
     max_processes: int = 8                    # Windows: active processes in the job; POSIX: RLIMIT_NPROC
+    #   (Linux: applied as the uid's current task count + this value, see posix_nproc_limit)
     #   (dataclass default only; production tools use _common.default_limits(), MAX_PROCS = 32,
     #   and every result dict reports the value actually applied)
     file_size: int = 8 * 1024 * 1024          # POSIX RLIMIT_FSIZE only
@@ -255,16 +256,63 @@ class Job:
 
 
 # ------------------------------------------------------------------ POSIX rlimits (layer 1)
+def _uid_task_count(uid: int, proc_root: str = "/proc") -> Optional[int]:
+    """Linux: number of tasks (threads) whose REAL uid is `uid`, read from /proc/<pid>/status.
+
+    RLIMIT_NPROC on Linux is checked against ALL tasks of the real uid, not the child's own
+    tree. With a bare `max_processes` ceiling a contained child cannot start even one thread
+    once its user already runs that many tasks (the daemon, pytest workers). Returns None if
+    /proc is unreadable; the caller then keeps the strict bare value (fail closed)."""
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return None
+    total = 0
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc_root, name, "status"), encoding="ascii",
+                      errors="replace") as fh:
+                real_uid = threads = None
+                for line in fh:
+                    if line.startswith("Uid:"):
+                        real_uid = int(line.split()[1])
+                    elif line.startswith("Threads:"):
+                        threads = int(line.split()[1])
+                if real_uid == uid and threads:
+                    total += threads
+        except (OSError, ValueError, IndexError):
+            continue        # process exited while we read, or unreadable: skip it
+    return total
+
+
+def posix_nproc_limit(max_processes: int, proc_root: str = "/proc") -> int:
+    """The RLIMIT_NPROC value to apply: on Linux, the uid's current task count plus
+    `max_processes` (so the child may create at most that many MORE tasks); elsewhere, or if
+    the count is unavailable, the bare `max_processes` (strict, the previous behaviour).
+    LIMIT: the budget is shared with every other process of the same uid, and the count is a
+    snapshot (racy by nature). The per-tree process limit on a Night Shift host is the
+    container's pids limit (WP-04), not this rlimit."""
+    if not sys.platform.startswith("linux"):
+        return max_processes
+    current = _uid_task_count(os.getuid(), proc_root)
+    if current is None:
+        return max_processes
+    return current + max_processes
+
+
 def posix_preexec(limits: Limits):
     """preexec_fn applying rlimits; it RAISES on failure, which makes Popen fail (fail closed)."""
     if limits is None:      # WP-05: the tree-handle-only path must not run Python in the child
         raise ValueError("no limits: use _posix_popen (start_new_session), not a preexec_fn")
     import resource
+    nproc = posix_nproc_limit(limits.max_processes)   # computed in the parent, before fork
 
     def apply() -> None:
         pairs = [(resource.RLIMIT_AS, limits.memory_bytes), (resource.RLIMIT_FSIZE, limits.file_size),
                  (resource.RLIMIT_NOFILE, limits.open_files),
-                 (getattr(resource, "RLIMIT_NPROC", None), limits.max_processes)]
+                 (getattr(resource, "RLIMIT_NPROC", None), nproc)]
         if limits.cpu_seconds:
             pairs.append((resource.RLIMIT_CPU, int(limits.cpu_seconds)))
         for res, val in pairs:
