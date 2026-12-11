@@ -5,11 +5,14 @@
 # STATUS: UNVERIFIED-ON-HOST example.
 
 # The approved repository (absolute path inside the distro): a CLONE made for JARVIS, owned by
-# the jarvis account, under /srv/jarvis/data (the daemon unit can write only there). JARVIS works
+# the jarvis account, at /srv/jarvis-repos/<name> (jarvis:jarvis 0750). It must be OUTSIDE
+# /srv/jarvis: the approved-repo deny list always refuses JARVIS_HOME and JARVIS_DATA. The same
+# exact path must be registered as JARVIS_APPROVED_REPOS=<path> in root-owned
+# /etc/jarvis/jarvis.env (OWNER-CHECKLIST.md step 7, with its approval check). JARVIS works
 # in a linked worktree on a branch jarvis/night/<task id>; that writes objects and the branch
 # into this clone's .git, while HEAD, the index and the files must stay unchanged (AC3).
 # Never point this at your only copy of a repository.
-NIGHTSHIFT_REPO=/srv/jarvis/data/repos/approved-repo
+NIGHTSHIFT_REPO=/srv/jarvis-repos/approved-repo
 
 # The approved goal, in plain words. One line.
 NIGHTSHIFT_GOAL=Run the test suite, find the first failing test, propose a fix on the task branch and report.

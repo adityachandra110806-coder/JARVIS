@@ -325,8 +325,9 @@ def test_unit_of_record_keeps_the_retired_units_confinement_and_does_not_loop():
                 "ProtectControlGroups=true", "RestrictSUIDSGID=true", "LockPersonality=true",
                 "CapabilityBoundingSet=", "User=jarvis", "Group=jarvis",
                 "EnvironmentFile=/etc/jarvis/jarvis.env", "WorkingDirectory=/srv/jarvis/app",
+                # Decision 44 change, COUNCIL-m1-hostfix-r1 B1: the Night Shift clone root.
                 "ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
-                " /srv/jarvis/safety /var/lib/jarvis-interlock",
+                " /srv/jarvis/safety /var/lib/jarvis-interlock /srv/jarvis-repos",
                 "ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "
                 "\"JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present\" >&2; exit 3; fi'",
                 "Restart=on-failure", "RestartPreventExitStatus=2 3 64 78"):
