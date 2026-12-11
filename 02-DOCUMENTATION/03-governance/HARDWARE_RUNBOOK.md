@@ -1054,7 +1054,7 @@ sudo systemd-analyze verify /etc/systemd/system/jarvis-platform.service
 >   `jarvis`. Check with
 >   `python -c "from jarvis_platform.sandbox import engine_enforcement_report as r; print(r())"`:
 >   only `ROOTLESS` is acceptable; `ADVISORY` and `UNVERIFIED` both mean stop.
->   This is a report, not a control.
+>   This is a report, not a control, except that tier-1 `sandbox_test_run` refuses unless the runner's engine is verified rootless (Council COUNCIL-m1-safety-r1 S2).
 > - **UNVERIFIED (needs a Gate-B VM test): the unit above may block a rootless
 >   engine.** `NoNewPrivileges=true`, `RestrictNamespaces=true`,
 >   `ProtectHome=true` and `PrivateDevices=true` are likely to stop a rootless

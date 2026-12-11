@@ -89,6 +89,7 @@ bash /root/jarvis-stage/src/deploy/nightshift/install-docker-in-wsl.sh
 
 The last line must read `ENGINE ENFORCEMENT STATUS: ROOTLESS`. `ADVISORY` or `UNVERIFIED`
 (exit 5) means stop and review: with a rootful engine the kill switch is advisory.
+Anything other than `ROOTLESS` also makes every tier-1 sandboxed test run refuse (Council S2).
 Open points to watch: whether the Ubuntu `docker.io` package ships `dockerd-rootless.sh`;
 whether memory/cpu/pids limits work rootless under WSL2; whether the container user can write
 the task worktree (rootless Docker has no keep-id; see `deploy/sandbox/README.md`).
@@ -178,6 +179,10 @@ bash -c '
 '
 ```
 
+Do not use `approved_repos add` on the host: it refuses on POSIX. The only other approval source
+is a root-edited `/etc/jarvis/approved_repos.json` (root:root 0644, root-owned directories); a
+daemon-writable `<JARVIS_DATA>/approved_repos.json` is ignored.
+
 ### 8. Start the daemon (your decision; needs both blockers cleared) [UNVERIFIED-ON-HOST]
 
 ```bash
@@ -203,6 +208,14 @@ The second line leaves AC6 as NOT-RUN. The third runs all seven; AC6 goes last, 
 real HALT file and **leaves the host HALTED**. Clearing it afterwards is step 8 again. The
 table is written to `/var/lib/jarvis-nightshift/acceptance/ACCEPTANCE-<time>.md`. Only "AC1-AC7
 ALL PASS" counts; NOT-RUN and FAIL both mean not passed.
+
+After AC6 (and after any night that ends in a HALT) the task worktree under
+`/srv/jarvis/data/task_worktrees/<id>` is kept for you. Once HALT is cleared, remove it as root:
+
+```bash
+runuser -u jarvis -- git -C /srv/jarvis-repos/approved-repo worktree remove --force <path>
+runuser -u jarvis -- git -C /srv/jarvis-repos/approved-repo worktree prune
+```
 
 ### 10. Enable the nightly timer [UNVERIFIED-ON-HOST]
 
@@ -243,7 +256,9 @@ bash /usr/local/lib/jarvis-nightshift/nightshift-nightly.sh --streak
 ```
 
 AC8 is met at 7 consecutive nights with verdict USEFUL and Verify OK. A night that did not run,
-failed, or was not useful breaks the run. The verdict is yours; no script writes it.
+failed, or was not useful breaks the run. The verdict is yours; no script writes it. A night
+that ended in a HALT leaves its task worktree in place: remove it as in step 9 once HALT is
+cleared.
 
 ### Back to VirtualBox
 
