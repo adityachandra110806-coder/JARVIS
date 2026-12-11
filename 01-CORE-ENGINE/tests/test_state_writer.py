@@ -1072,3 +1072,10 @@ def test_no_halt_removal_or_raise_paths_in_writer_source():
             if kw.arg == "operator":
                 assert isinstance(kw.value, ast.Constant) and kw.value.value is False
     assert "request_raise" not in source and "set_level(" in source
+
+
+def test_b_t26_supervisor_channel_is_two_pipes_no_socketpair():
+    source = inspect.getsource(sw.StatusSupervisor) + inspect.getsource(sw.run_status_child)
+    tree = ast.parse(inspect.getsource(sw))
+    assert not [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "socketpair"]
+    assert source.count("os.pipe()") >= 3      # two supervisor pairs + one per status child
