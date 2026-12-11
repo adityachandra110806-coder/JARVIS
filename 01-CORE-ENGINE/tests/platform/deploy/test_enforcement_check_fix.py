@@ -150,7 +150,7 @@ def test_unit_serves_api_in_daemon_and_loads_platform_env_after_kernel_env():
     envs = [ln for ln in lines if ln.startswith("EnvironmentFile=")]
     assert envs == ["EnvironmentFile=/etc/jarvis/jarvis.env", "EnvironmentFile=-/etc/jarvis/jarvis-platform.env"]
     assert ("ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
-            " /srv/jarvis/safety /var/lib/jarvis-interlock /srv/jarvis-repos") in lines   # Decision 34 (W8); Council B1
+            " /var/lib/jarvis-interlock /srv/jarvis-repos") in lines   # Decision 34 (W8); Council B1
     assert "User=jarvis" in lines and "User=root" not in text
     # the flag the unit uses is one main() accepts
     assert M.main(["daemon", "--api", "--bogus"]) == 64
@@ -175,8 +175,11 @@ def test_wsl_bootstrap_starts_halted_and_checks_jarvis_cannot_clear_it():
     lines = [ln.strip() for ln in text.splitlines()]
     # chown -h: never follow a symlink (review F3 of 66425b4)
     assert "run sudo touch /etc/jarvis/HALT" in lines and "run sudo chown -h root:root /etc/jarvis/HALT" in lines
-    assert "sudo -u jarvis rm -f /etc/jarvis/HALT 2>/dev/null || true" in lines
-    assert text.index("sudo touch /etc/jarvis/HALT") < text.index("sudo -u jarvis rm -f /etc/jarvis/HALT 2>")
+    # CONTRACT-B6-R1 R-6: non-mutating write check for both service accounts, after HALT exists
+    assert "for a in jarvis jarvis-state; do" in lines
+    assert 'if sudo -u "$a" test -w "$p"; then' in lines
+    assert not any("rm -f /etc/jarvis/HALT" in ln for ln in lines)
+    assert text.index("sudo touch /etc/jarvis/HALT") < text.index('if sudo -u "$a" test -w "$p"; then')
     assert "wsl.exe -u root" in (ROOT / "deploy/wsl/README.md").read_text(encoding="utf-8")
     bash = shutil.which("bash")
     if bash and sys.platform != "win32":

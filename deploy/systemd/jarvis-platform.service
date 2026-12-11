@@ -6,8 +6,8 @@
 # This unit has never been run under systemd.
 [Unit]
 Description=JARVIS platform daemon (ambient autonomous assistant)
-After=network-online.target
-Wants=network-online.target
+After=network-online.target jarvis-state-writer.socket
+Wants=network-online.target jarvis-state-writer.socket
 
 [Service]
 Type=simple
@@ -42,17 +42,15 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-# The kernel preflight requires the workspace to be writable; with only the data dir writable
-# the daemon refuses to start. /srv/jarvis/safety (B6 safety store) and /var/lib/jarvis-interlock
-# (cp0708 record dir) are needed too (owner Decisions 24 and 34/W8): without the store,
-# ProtectSystem=strict would make a trip impossible to record. Both must exist
-# (deploy/wsl/bootstrap-in-wsl.sh creates them on WSL).
+# The kernel preflight requires the workspace to be writable. Protected runtime state and the B6 store are written only
+# by jarvis-state-writer (F-093 R1; Council O-6 amends Decision 24's reason), so neither is writable here.
+# /var/lib/jarvis-interlock (cp0708 record dir, Decision 34/W8) must exist.
 # /srv/jarvis-repos holds the Night Shift approved clones (/srv/jarvis-repos/<name>, jarvis:jarvis
 # 0750; Decision 44 change, COUNCIL-m1-hostfix-r1 B1): the daemon writes objects and the
 # jarvis/night/<id> branch into the clone's .git. It lies outside /srv/jarvis because the
 # approved-repo deny list refuses JARVIS_HOME and JARVIS_DATA. It must exist before this unit
 # is verified or started (deploy/nightshift/OWNER-CHECKLIST.md step 7).
-ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /srv/jarvis/safety /var/lib/jarvis-interlock /srv/jarvis-repos
+ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /var/lib/jarvis-interlock /srv/jarvis-repos
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

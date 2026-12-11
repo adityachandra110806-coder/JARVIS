@@ -8,9 +8,9 @@
 # What it does (idempotent: run it again and it keeps what is already right):
 #   0. Read-only start checks (root, Linux, systemd is PID 1, source tree is root-owned).
 #   1. Installs missing base packages with apt-get (network; runbook Stage 1).
-#   2. Creates the locked system account 'jarvis' (the daemon user) and checks it (Stage 2).
+#   2. Creates the locked system accounts 'jarvis' and 'jarvis-state' (F-093 R1) and checks them.
 #   3. Lays out /etc/jarvis (root:root 755), /srv/jarvis, data/backups (jarvis 0750), the B6
-#      store /srv/jarvis/safety (root:jarvis 1770), /var/lib/jarvis-interlock (root 0700), and
+#      store /srv/jarvis/safety (root:jarvis-state 1771), /srv/jarvis/state (0710), interlock, and
 #      the Night Shift clone root /srv/jarvis-repos (jarvis 0750).
 #   4. Creates the root-owned HALT file (root:root 0644, single link). The host is ALWAYS left
 #      HALTED by this script. It never removes HALT.
@@ -198,7 +198,9 @@ account_ok() {
   max=$(awk '$1 == "SYS_UID_MAX" {print $2}' /etc/login.defs); max=${max:-999}
   [ "$account" = jarvis ] && [ "$uid" -ne 0 ] && [ "$uid" -le "$max" ] && [ "$gid" -ne 0 ] &&
     [ "$home" = /home/jarvis ] && [ "$shell" = /usr/sbin/nologin ] &&
-    [ "$(id -gn jarvis)" = jarvis ] && [ "$(id -G jarvis)" = "$gid" ] &&
+    [ "$(id -gn jarvis)" = jarvis ] &&
+    { [ "$(id -G jarvis)" = "$gid" ] ||
+      [ "$(id -G jarvis)" = "$gid $(getent group jarvis-stateread | cut -d: -f3)" ]; } &&
     [ "$(passwd -S jarvis | awk '{print $2}')" = L ]
 }
 no_sudo_grant() {
@@ -208,13 +210,65 @@ no_sudo_grant() {
   printf '%s\n' "$out"
   printf '%s\n' "$out" | grep -q 'is not allowed to run sudo'
 }
-check "jarvis: system UID, own primary group and NO other group (so not docker, not sudo), home /home/jarvis, nologin shell, locked password" account_ok
+check "jarvis: system UID, own primary group and NO other group except jarvis-stateread (so not docker, not sudo), home /home/jarvis, nologin shell, locked password" account_ok
 check "no sudo grant applies to jarvis ('sudo -l -U jarvis' says not allowed)" no_sudo_grant
+
+# ---------------------------------------------------------------- 2b. state-writer account (F-093 R1, Stage 2)
+# jarvis-state owns every protected runtime store; jarvis never does. jarvis-stateread is the
+# traverse-only group of /srv/jarvis/state with exactly one member, jarvis.
+state_group_without_account() { getent group jarvis-state >/dev/null && ! getent passwd jarvis-state >/dev/null; }
+if [ "$DRY_RUN" -eq 0 ] && state_group_without_account; then die "a 'jarvis-state' group exists without the account; review it by hand"; fi
+if need getent passwd jarvis-state >/dev/null; then
+  run useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin jarvis-state
+else
+  say "keep: account jarvis-state exists (it is checked, never altered)"
+fi
+if need getent group jarvis-stateread >/dev/null; then run groupadd --system jarvis-stateread; fi
+if [ "$DRY_RUN" -eq 1 ] || ! id -nG jarvis | tr ' ' '\n' | grep -qx jarvis-stateread; then
+  run usermod -a -G jarvis-stateread jarvis
+fi
+state_account_ok() {
+  local account uid gid home shell max
+  IFS=: read -r account _ uid gid _ home shell < <(getent passwd jarvis-state)
+  max=$(awk '$1 == "SYS_UID_MAX" {print $2}' /etc/login.defs); max=${max:-999}
+  [ "$account" = jarvis-state ] && [ "$uid" -ne 0 ] && [ "$uid" -le "$max" ] &&
+    [ "$home" = /nonexistent ] && [ "$shell" = /usr/sbin/nologin ] &&
+    [ "$(id -gn jarvis-state)" = jarvis-state ] && [ "$(id -G jarvis-state)" = "$gid" ] &&
+    [ -z "$(getent group jarvis-state | cut -d: -f4)" ] &&
+    [ "$(awk -F: -v g="$gid" '$4 == g' /etc/passwd | wc -l)" -eq 1 ] &&
+    [ "$(passwd -S jarvis-state | awk '{print $2}')" = L ]
+}
+stateread_ok() { [ "$(getent group jarvis-stateread | cut -d: -f4)" = jarvis ]; }
+no_linger() { [ ! -e /var/lib/systemd/linger/jarvis ] && [ ! -e /var/lib/systemd/linger/jarvis-state ]; }
+no_state_sudo_grant() {
+  command -v sudo >/dev/null 2>&1 || return 0
+  local out
+  out=$(LC_ALL=C sudo -l -U jarvis-state 2>&1) || true
+  printf '%s\n' "$out"
+  printf '%s\n' "$out" | grep -q 'is not allowed to run sudo'
+}
+check "jarvis-state: system UID, own group with no members and no other group, home /nonexistent, nologin shell, locked password" state_account_ok
+check "jarvis-stateread has exactly one member, jarvis" stateread_ok
+check "no linger session for jarvis or jarvis-state" no_linger
+check "no sudo grant applies to jarvis-state ('sudo -l -U jarvis-state' says not allowed)" no_state_sudo_grant
+# The state writer admits a sweep heartbeat only if same-UID processes cannot ptrace the sweep.
+# Reported, never changed here (setting the sysctl is a separate operator decision).
+ptrace_scope_ok() {
+  local s
+  s=$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || echo missing)
+  say "kernel.yama.ptrace_scope=$s"
+  case "$s" in 1|2|3) return 0 ;; *) return 1 ;; esac
+}
+if [ "$DRY_RUN" -eq 1 ]; then
+  say "DRY-RUN: report: kernel.yama.ptrace_scope must be 1 or higher (not changed by this script)"
+elif ! ptrace_scope_ok; then
+  warn "kernel.yama.ptrace_scope is below 1 or missing: the R1 preflight refuses (no GO) and the state writer refuses every SWEEP_PASS; this script does not change the sysctl"
+fi
 
 # ---------------------------------------------------------------- 3. layout (Stage 2)
 no_symlinks() {
   local p
-  for p in /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety /var /var/lib /var/lib/jarvis-interlock; do
+  for p in /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety /srv/jarvis/state /var /var/lib /var/lib/jarvis-interlock; do
     [ ! -L "$p" ] || { say "symlink: $p"; return 1; }
   done
 }
@@ -229,7 +283,10 @@ check "no symlink on the HALT, store or interlock paths (Decision 13)" no_symlin
 check "/, /etc, /var, /var/lib are root-owned and not group/other-writable" ancestors_ok
 run install -d -o root -g root -m 0755 /etc/jarvis /srv /srv/jarvis
 run install -d -o jarvis -g jarvis -m 0750 /srv/jarvis/data /srv/jarvis/backups
-run install -d -o root -g jarvis -m 1770 /srv/jarvis/safety
+# B6 safety store, layout v2 (F-093 R1): root-owned, sticky, writable by the state writer's group only.
+run install -d -o root -g jarvis-state -m 1771 /srv/jarvis/safety
+# Protected runtime state: owned by jarvis-state; jarvis may only traverse (group jarvis-stateread).
+run install -d -o jarvis-state -g jarvis-stateread -m 0710 /srv/jarvis/state
 run install -d -o root -g root -m 0700 /var/lib/jarvis-interlock
 # Night Shift clone root (COUNCIL-m1-hostfix-r1 B1): outside /srv/jarvis, because the approved-repo
 # deny list refuses JARVIS_HOME and JARVIS_DATA. The unit of record lists it in ReadWritePaths, so
@@ -355,7 +412,8 @@ modes_ok() {
     [ "$(stat -c '%U:%G %a' "$d")" = 'root:root 755' ] || { say "bad: $d $(stat -c '%U:%G %a' "$d")"; return 1; }
     ! runuser -u jarvis -- test -w "$d" || { say "jarvis can write $d"; return 1; }
   done
-  [ "$(stat -c '%U:%G %a %F' /srv/jarvis/safety)" = "root:jarvis 1770 directory" ] &&
+  [ "$(stat -c '%U:%G %a %F' /srv/jarvis/safety)" = "root:jarvis-state 1771 directory" ] &&
+    [ "$(stat -c '%U:%G %a %F' /srv/jarvis/state)" = "jarvis-state:jarvis-stateread 710 directory" ] &&
     [ "$(stat -c '%U:%G %a %F' /var/lib/jarvis-interlock)" = "root:root 700 directory" ] &&
     [ "$(stat -c '%U:%G %a' /srv/jarvis/data)" = 'jarvis:jarvis 750' ] &&
     [ "$(stat -c '%U:%G %a' /etc/jarvis/jarvis.env)" = 'root:root 644' ]
@@ -369,7 +427,7 @@ same_mount() {
 }
 # Same method as the runbook Stage 2 block: only ENODATA counts as "no ACL".
 no_acl() {
-  python3 -I - / /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety /var /var/lib /var/lib/jarvis-interlock <<'PY'
+  python3 -I - / /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety /srv/jarvis/state /var /var/lib /var/lib/jarvis-interlock <<'PY'
 import errno, os, sys
 for path in sys.argv[1:]:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -386,16 +444,22 @@ for path in sys.argv[1:]:
         os.close(fd)
 PY
 }
-jarvis_cannot_unhalt() {
-  runuser -u jarvis -- rm -f /etc/jarvis/HALT 2>/dev/null || true
+# Non-mutating (CONTRACT-B6-R1 R-6): write permission is tested, no removal is attempted.
+account_cannot_unhalt() {
+  local a="$1" p
   [ -f /etc/jarvis/HALT ] || return 1
-  if runuser -u jarvis -- touch /etc/jarvis/TEST 2>/dev/null; then rm -f /etc/jarvis/TEST; return 1; fi
+  for p in /etc/jarvis /etc/jarvis/HALT; do
+    ! runuser -u "$a" -- test -w "$p" || { say "$a can write $p"; return 1; }
+  done
 }
+jarvis_cannot_unhalt() { account_cannot_unhalt jarvis; }
+state_cannot_unhalt() { account_cannot_unhalt jarvis-state; }
 check "HALT is a root:root 0644 single-link regular file" halt_ok
 check "owners and modes of /etc/jarvis, /srv/jarvis, the store, the interlock dir, data and jarvis.env" modes_ok
 check "every governed directory is on the same mount and device as /" same_mount
 check "no POSIX ACL on any governed directory or on HALT" no_acl
 check "the jarvis account can neither remove HALT nor write in /etc/jarvis" jarvis_cannot_unhalt
+check "the jarvis-state account can neither remove HALT nor write in /etc/jarvis" state_cannot_unhalt
 
 say ""
 say "RESULT: JARVIS is HALTED: /etc/jarvis/HALT exists (root:root 0644). Only the operator clears it."

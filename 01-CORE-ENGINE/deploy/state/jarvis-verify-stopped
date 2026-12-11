@@ -1,0 +1,234 @@
+#!/usr/bin/python3 -I
+"""jarvis-verify-stopped: prove a stopped JARVIS writer unit left no process behind.
+
+F-093 R1 (CONTRACT-B6-R1 section 6 WP-E; Council O-5). Root only. Usage:
+
+    CG=$(systemctl show -p ControlGroup --value jarvis-state-writer.service)   # BEFORE stopping
+    systemctl stop jarvis-state-writer.socket jarvis-state-writer.service
+    /usr/bin/python3 -I -B /srv/jarvis/app/deploy/state/jarvis-verify-stopped jarvis-state-writer.service "$CG"
+
+Checks, after the stop (never trusts systemd's ``Result=``):
+
+1. the unit's cgroup directory is absent, or its ``cgroup.events`` says ``populated 0``;
+2. no process in /proc has any real, effective, saved or filesystem uid of the
+   writer account (default ``jarvis-state``);
+3. if AppArmor is enabled (``/sys/module/apparmor/parameters/enabled`` is ``Y``), no
+   process's ``attr/current`` starts with ``jarvis-state``; an unreadable
+   ``attr/current`` of a live process is unverifiable and counts as a failure.
+
+Any survivor or anything unverifiable: if HALT is absent it is created
+``root:root 0644`` and fsynced with its directory (an existing HALT is never
+modified), the line ``JARVIS-VERIFY-STOPPED-FAIL`` is printed and sent to the
+journal, and the exit status is 1. Success prints ``JARVIS-VERIFY-STOPPED-OK``
+and exits 0. Usage errors exit 2 and change nothing.
+
+Every root path is a parameter with the production default, so tests never
+touch /etc/jarvis/HALT, /proc or /sys. This script never removes HALT.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import socket
+import stat
+import sys
+
+TAG_OK = "JARVIS-VERIFY-STOPPED-OK"
+TAG_FAIL = "JARVIS-VERIFY-STOPPED-FAIL"
+PROFILE_PREFIX = "jarvis-state"
+
+
+class Unverifiable(Exception):
+    """A check could not be completed; treated exactly like a survivor."""
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="jarvis-verify-stopped", allow_abbrev=False)
+    p.add_argument("unit", help="the stopped unit, e.g. jarvis-state-writer.service")
+    p.add_argument("control_group", help="the unit's ControlGroup captured BEFORE the stop")
+    p.add_argument("--account", default="jarvis-state", help="writer account name")
+    p.add_argument("--uid", type=int, default=None, help="writer uid (default: resolve --account)")
+    p.add_argument("--halt-file", default="/etc/jarvis/HALT")
+    p.add_argument("--proc-root", default="/proc")
+    p.add_argument("--cgroup-root", default="/sys/fs/cgroup")
+    p.add_argument("--apparmor-enabled-file", default="/sys/module/apparmor/parameters/enabled")
+    p.add_argument("--journal-socket", default="/run/systemd/journal/socket")
+    return p
+
+
+def _resolve_uid(account: str) -> int:
+    try:
+        import pwd
+    except ImportError as exc:  # not POSIX
+        raise Unverifiable(f"cannot resolve account {account!r}: {exc}") from exc
+    try:
+        return pwd.getpwnam(account).pw_uid
+    except KeyError as exc:
+        raise Unverifiable(f"account {account!r} does not exist") from exc
+
+
+def check_cgroup(cgroup_root: str, control_group: str, unit: str) -> list[str]:
+    """Problems with the unit's cgroup (empty list = clean)."""
+    parts = control_group.split("/")
+    if (not control_group.startswith("/") or control_group.endswith("/")
+            or any(p in ("", ".", "..") for p in parts[1:])
+            or parts[-1] != unit):
+        raise Unverifiable(f"control group {control_group!r} is not an absolute cgroup path ending in /{unit}")
+    path = os.path.join(cgroup_root, *parts[1:])
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise Unverifiable(f"cannot stat cgroup {path}: {exc}") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise Unverifiable(f"cgroup path {path} is not a directory")
+    events = os.path.join(path, "cgroup.events")
+    try:
+        with open(events, encoding="ascii") as fh:
+            lines = fh.read().splitlines()
+    except FileNotFoundError:
+        # The directory vanished between the two calls: it is gone, which is clean.
+        if not os.path.lexists(path):
+            return []
+        raise Unverifiable(f"cgroup {path} has no readable cgroup.events")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Unverifiable(f"cannot read {events}: {exc}") from exc
+    populated = [ln.split() for ln in lines if ln.split()[:1] == ["populated"]]
+    if populated == [["populated", "0"]]:
+        return []
+    if populated == [["populated", "1"]]:
+        return [f"cgroup {control_group} still populated"]
+    raise Unverifiable(f"{events} has no single 'populated 0|1' line")
+
+
+def _status_uids(text: str) -> list[int]:
+    for line in text.splitlines():
+        if line.startswith("Uid:"):
+            fields = line.split()[1:]
+            if len(fields) != 4:
+                raise ValueError("Uid line does not have 4 fields")
+            return [int(f) for f in fields]
+    raise ValueError("no Uid line")
+
+
+def check_processes(proc_root: str, uid: int, apparmor_on: bool) -> list[str]:
+    """Survivors in /proc (empty list = clean). Vanished processes are skipped."""
+    try:
+        names = os.listdir(proc_root)
+    except OSError as exc:
+        raise Unverifiable(f"cannot list {proc_root}: {exc}") from exc
+    found: list[str] = []
+    pids = sorted((n for n in names if n.isdigit()), key=int)
+    if not pids:
+        raise Unverifiable(f"no process directories in {proc_root}")
+    for pid in pids:
+        base = os.path.join(proc_root, pid)
+        try:
+            with open(os.path.join(base, "status"), encoding="utf-8", errors="replace") as fh:
+                uids = _status_uids(fh.read())
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except (OSError, ValueError) as exc:
+            if not os.path.lexists(base):
+                continue
+            raise Unverifiable(f"cannot read {base}/status: {exc}") from exc
+        if uid in uids:
+            found.append(f"pid {pid} has uid {uid} (real/effective/saved/fs = {uids})")
+            continue
+        if apparmor_on:
+            try:
+                with open(os.path.join(base, "attr", "current"), encoding="utf-8",
+                          errors="replace") as fh:
+                    label = fh.read().strip("\x00\n ")
+            except (FileNotFoundError, ProcessLookupError):
+                if not os.path.lexists(base):
+                    continue
+                raise Unverifiable(f"cannot read {base}/attr/current")
+            except OSError as exc:
+                if not os.path.lexists(base):
+                    continue
+                raise Unverifiable(f"cannot read {base}/attr/current: {exc}") from exc
+            if label.startswith(PROFILE_PREFIX):
+                found.append(f"pid {pid} carries AppArmor label {label!r}")
+    return found
+
+
+def apparmor_enabled(path: str) -> bool:
+    try:
+        with open(path, encoding="ascii") as fh:
+            return fh.read().strip() == "Y"
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Unverifiable(f"cannot read {path}: {exc}") from exc
+
+
+def ensure_halt(halt_file: str) -> str:
+    """Create HALT root:root 0644 if absent; never modify an existing one."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(halt_file, flags, 0o644)
+    except FileExistsError:
+        return "present (untouched)"
+    try:
+        if hasattr(os, "fchown") and hasattr(os, "geteuid") and os.geteuid() == 0:
+            os.fchown(fd, 0, 0)
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o644)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    if os.name == "posix":
+        dfd = os.open(os.path.dirname(halt_file) or ".", os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    return "created"
+
+
+def journal(sock_path: str, message: str, priority: int) -> None:
+    """Best effort: send one entry to journald's native socket (stdout always has it too)."""
+    if not hasattr(socket, "AF_UNIX") or not os.path.exists(sock_path):
+        return
+    payload = (f"MESSAGE={message}\nPRIORITY={priority}\n"
+               "SYSLOG_IDENTIFIER=jarvis-verify-stopped\n").encode("utf-8", "replace")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto(payload, sock_path)
+    except OSError:
+        pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return 2 if exc.code else 0
+    problems: list[str] = []
+    try:
+        uid = args.uid if args.uid is not None else _resolve_uid(args.account)
+        problems += check_cgroup(args.cgroup_root, args.control_group, args.unit)
+        problems += check_processes(args.proc_root, uid, apparmor_enabled(args.apparmor_enabled_file))
+    except Unverifiable as exc:
+        problems.append(f"unverifiable: {exc}")
+    if not problems:
+        line = f"{TAG_OK} {args.unit}: cgroup empty or gone, no {args.account} process survives"
+        print(line)
+        journal(args.journal_socket, line, 6)
+        return 0
+    try:
+        halt = ensure_halt(args.halt_file)
+    except OSError as exc:
+        halt = f"COULD NOT CREATE ({exc}); assert HALT by hand now"
+    line = f"{TAG_FAIL} {args.unit}: " + "; ".join(problems) + f"; HALT {halt}"
+    print(line)
+    print(line, file=sys.stderr)
+    journal(args.journal_socket, line, 2)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
