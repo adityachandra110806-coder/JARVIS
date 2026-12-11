@@ -1,17 +1,21 @@
 abi <abi/4.0>,
 include <tunables/global>
-profile jarvis-state flags=(enforce) {
+profile jarvis-state flags=(enforce, attach_disconnected) {
   audit deny /** x,
   deny network inet,
   deny network inet6,
   signal (receive) peer=unconfined,
   unix (receive, send, accept, getattr, getopt, setopt, shutdown) type=seqpacket,
   /usr/bin/python3.12 mr,
+  /usr/lib/python3.12/ r,
   /usr/lib/python3.12/** r,
   /usr/lib/python3.12/lib-dynload/*.so mr,
   /usr/lib/x86_64-linux-gnu/*.so* mr,
   /etc/ld.so.cache r,
   /etc/localtime r,
+  /usr/share/zoneinfo/Etc/UTC r,
+  /usr/lib/locale/locale-archive r,
+  /usr/lib/x86_64-linux-gnu/gconv/gconv-modules.cache r,
   /etc/ssl/openssl.cnf r,
   /etc/passwd r,
   /etc/group r,

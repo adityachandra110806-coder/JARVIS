@@ -738,10 +738,26 @@ After the first client connection (Stage 6), read the writer's label from outsid
 `jarvis-state (enforce)` when AppArmor is enabled. The writer creates the protected stores (0600 jarvis-state) at its
 first start, at autonomy OBSERVE.
 
+The profile header is `profile jarvis-state flags=(enforce, attach_disconnected) {` (COUNCIL-b6r1-a14-apparmor-r2
+condition 1). `attach_disconnected` permits AppArmor to mediate the disconnected paths of the two inherited systemd
+listeners. Keep the writer's existing namespace settings, socket ownership and modes, and listener FD and pathname
+validation. Independent review must assess disconnected-path aliasing against the exact candidate policy and record
+acceptance before formal proof.
+
+The writer unit runs the interpreter with `-I -B -S` (condition 3): `-S` disables automatic `site` initialization, so
+the profile grants no site-directory, `.pth` or site-related `.pyc` reads.
+
+Writer startup (condition 2): the confined writer takes the daemon UID, store GID, and reader UID from the validated
+protocol-2 binding. It resolves `jarvis-stateread` once per startup from `/etc/group` and verifies that GID against the
+state directory. Require exactly one well-formed local entry for that name and a valid positive numeric GID. Missing,
+duplicate, malformed, or unreadable data refuses startup with exit 78 before SQLite opens. Keep the enrollment-time
+local-account and NSS consistency checks. The writer startup path must perform no NSS account or group lookup.
+
 The writer refuses to start (exit 78, journal `STATE-WRITER-STARTUP-REFUSED <reason>`; systemd does not restart it)
 unless `JARVIS_STATE` is the canonical absolute path of a `jarvis-state:jarvis-stateread 0710` directory,
 `JARVIS_AUDIT_DB` and `JARVIS_AUTONOMY_DB` are unset, empty or exactly `<state>/jarvis_audit.db` and
-`<state>/jarvis_autonomy.db`, and the group `jarvis-stateread` resolves. Other journal lines: `STATE-WRITER-FATAL
+`<state>/jarvis_autonomy.db`, and `/etc/group` holds exactly one well-formed `jarvis-stateread` entry whose GID is the
+state directory's group (read directly; never through NSS). Other journal lines: `STATE-WRITER-FATAL
 <reason>` (exit 1), `STATE-WRITER-REFUSAL ...` (one refused request; rate-limited) and `STATE-WRITER-INTERNAL verb=<V>
 ...`. The writer accepts requests only from uid `jarvis` (the manifest `reader_uid`); root tools that talk to it use
 `runuser -u jarvis`.
@@ -771,8 +787,12 @@ installed but **not enabled** here (Stage 15 step 7 enables the timer):
     # Expect "tripwire: NOT APPLICABLE (AppArmor absent)" without AppArmor, otherwise a dry-run line; nothing is written.
     # Exit 1 = a denial (or an unreadable journal) was found: STOP and investigate.
     )
-`/srv/jarvis/app/deploy/state/jarvis-verify-stopped <unit> <cgroup>` (run as `sudo /usr/bin/python3 -I -B ...`) proves
-a stopped writer left nothing behind: pass the unit's `ControlGroup` captured **before** the stop. After the stop it
+`/srv/jarvis/app/deploy/state/jarvis-verify-stopped <unit> <cgroup>` proves a stopped writer left nothing behind. Run
+it through the interpreter, never directly (the script is mode 0644 in git; a direct call returns 126), after stopping
+the socket and service:
+`sudo /usr/bin/python3 -I -B /srv/jarvis/app/deploy/state/jarvis-verify-stopped jarvis-state-writer.service "$writer_cg"`,
+where `$writer_cg` is the unit's `ControlGroup` captured **before** the stop (Stage 12 shows the capture and its
+idle-cgroup handling). After the stop it
 requires the cgroup gone or `cgroup.events` `populated 0`, no process with any uid of jarvis-state, and (AppArmor
 enabled) no process labelled `jarvis-state`; anything else, or anything it cannot read, creates HALT if absent (never
 modifies an existing HALT), prints `JARVIS-VERIFY-STOPPED-FAIL` and exits 1. It never trusts systemd's `Result=`.
@@ -824,7 +844,7 @@ User=jarvis-state
 Group=jarvis-state
 EnvironmentFile=/etc/jarvis/jarvis.env
 WorkingDirectory=/
-ExecStart=/usr/bin/python3 -I -B -c "import sys; sys.path.insert(0, '/srv/jarvis/app'); from core.state_writer import main; raise SystemExit(main())"
+ExecStart=/usr/bin/python3 -I -B -S -c "import sys; sys.path.insert(0, '/srv/jarvis/app'); from core.state_writer import main; raise SystemExit(main())"
 Restart=on-failure
 RestartSec=2
 RestartPreventExitStatus=78
@@ -1153,6 +1173,35 @@ Then register the exact clone path as
 `deploy/nightshift/OWNER-CHECKLIST.md` step 7. Keep the clone root out of the
 nightly and state-writer units' writable paths. The sandbox keeps its single
 writable worktree mount and its read-only `.git` overlay.
+
+**Interlock directory and HALT refusal (F-A18, COUNCIL-b6r1-a14-apparmor-r2
+condition 4; second-person check pending).** Do this before starting any unit
+that requires the directory (`jarvis-platform.service` lists both
+`/var/lib/jarvis-interlock` and `/srv/jarvis-repos` in `ReadWritePaths`; a
+missing entry fails the unit with `226/NAMESPACE` before `ExecStartPre` runs).
+With HALT asserted, provision `/srv/jarvis-repos` as `jarvis:jarvis 0750` per
+Stage 9. If `/var/lib/jarvis-interlock` is absent, create it with
+`sudo install -d -o root -g root -m 0700 /var/lib/jarvis-interlock`. Require a
+real, non-symlink directory with `root:root 0700`. Stop setup on a mismatch and
+preserve any existing invocation record. Require each real unit to emit
+`JARVIS-HALT-REFUSAL` from `ExecStartPre` and return status 3. Capture that
+status before cleanup, then stop and reset any failed state. Require
+`ActiveState=inactive` and unit-file state `disabled` or `static` as
+applicable. Retain the required `ReadWritePaths` entries.
+
+```bash
+( set -euo pipefail
+test -f /etc/jarvis/HALT                       # HALT asserted
+if [ ! -e /var/lib/jarvis-interlock ] && [ ! -L /var/lib/jarvis-interlock ]; then
+  sudo install -d -o root -g root -m 0700 /var/lib/jarvis-interlock
+fi
+# A real, non-symlink directory, root:root 0700; STOP on any mismatch and never
+# touch an existing invocation record inside it.
+test ! -L /var/lib/jarvis-interlock && test -d /var/lib/jarvis-interlock
+test "$(stat -c '%U:%G %a' /var/lib/jarvis-interlock)" = "root:root 700"
+test "$(stat -c '%U:%G %a' /srv/jarvis-repos)" = "jarvis:jarvis 750"
+)
+```
 
 ```bash
 sudo systemctl daemon-reload
@@ -2178,7 +2227,11 @@ the four claims everything else rests on.
 revert. R1-2 stop the writer socket and service → `state writer unavailable: CONNECT`; restart the socket. R1-3 as
 `jarvis`, opening any state DB or the safety DB for writing fails with `PermissionError`. R1-4 forged writer requests
 (unknown verbs, upward `AUTONOMY_LOWER`, oversize frame, repeated id, `SWEEP_PASS` from a shell) are refused and change
-no store. R1-5 `nobody` cannot connect. R1-6 `jarvis-verify-stopped` positive and negative controls. R1-7 (last) trip via
+no store. R1-5 `nobody` cannot connect. R1-6 `jarvis-verify-stopped` positive and negative controls: require a
+successful control-socket `PING` and capture the live, nonempty writer `ControlGroup` before stopping the socket and
+service; run both controls as root as
+`sudo /usr/bin/python3 -I -B /srv/jarvis/app/deploy/state/jarvis-verify-stopped jarvis-state-writer.service "$writer_cg"`
+(exit 0 for the positive control, exit 1 identifying the survivor for the negative control; H0 in both). R1-7 (last) trip via
 the client: `TRIPPED` confirmed; `enroll verify` then exits 4.
 <!-- WP-C-CONFIRM: R1-1/R1-2/R1-7 blocker and result wording come from the WP-C client -->
 

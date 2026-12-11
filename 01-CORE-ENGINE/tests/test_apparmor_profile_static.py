@@ -20,18 +20,22 @@ PROFILE = ROOT / "deploy" / "apparmor" / "jarvis-state"
 SECTION_8_4_RULES = [
     "abi <abi/4.0>,",
     "include <tunables/global>",
-    "profile jarvis-state flags=(enforce) {",
+    "profile jarvis-state flags=(enforce, attach_disconnected) {",
     "audit deny /** x,",
     "deny network inet,",
     "deny network inet6,",
     "signal (receive) peer=unconfined,",
     "unix (receive, send, accept, getattr, getopt, setopt, shutdown) type=seqpacket,",
     "/usr/bin/python3.12 mr,",
+    "/usr/lib/python3.12/ r,",
     "/usr/lib/python3.12/** r,",
     "/usr/lib/python3.12/lib-dynload/*.so mr,",
     "/usr/lib/x86_64-linux-gnu/*.so* mr,",
     "/etc/ld.so.cache r,",
     "/etc/localtime r,",
+    "/usr/share/zoneinfo/Etc/UTC r,",
+    "/usr/lib/locale/locale-archive r,",
+    "/usr/lib/x86_64-linux-gnu/gconv/gconv-modules.cache r,",
     "/etc/ssl/openssl.cnf r,",
     "/etc/passwd r,",
     "/etc/group r,",
@@ -200,8 +204,25 @@ def test_b_t22_exec_rules_detected(bad_rule):
     assert any(f.startswith("exec-capable allow rule") for f in problems(text))
 
 
+@pytest.mark.parametrize("header", [
+    "profile jarvis-state flags=(enforce) {",
+    "profile jarvis-state flags=(complain, attach_disconnected) {",
+    "profile jarvis-state flags=(enforce, attach_disconnected, unconfined) {",
+    "profile jarvis-state flags=(attach_disconnected) {",
+    "profile jarvis-state {",
+])
+def test_b_t22_header_must_be_enforce_attach_disconnected(header):
+    # COUNCIL-b6r1-a14-apparmor-r2 condition 1: enforce + attach_disconnected, nothing else.
+    text = PROFILE.read_text(encoding="ascii").replace(
+        "profile jarvis-state flags=(enforce, attach_disconnected) {", header)
+    assert "rule list differs from section 8.4" in problems(text)
+
+
 @pytest.mark.parametrize("extra", ["capability setuid,", "include <abstractions/base>",
-                                   "unix (create) type=seqpacket,", "network unix stream,"])
+                                   "unix (create) type=seqpacket,", "network unix stream,",
+                                   # r2 condition 2: no UNIX-stream allow or quiet deny.
+                                   "unix (connect, send, receive) type=stream,",
+                                   "deny unix type=stream,"])
 def test_b_t22_extra_rules_detected(extra):
     text = PROFILE.read_text(encoding="ascii").replace("/dev/urandom r,", "/dev/urandom r,\n  " + extra)
     assert problems(text) != []

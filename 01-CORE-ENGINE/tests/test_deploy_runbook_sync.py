@@ -473,7 +473,7 @@ def test_e_t1_state_units_equal_their_runbook_blocks_whole_file():
 
 def test_e_t1_state_units_run_the_intended_programs():
     svc = _directives(_lf((ENGINE / "deploy/state/jarvis-state-writer.service").read_bytes()))
-    assert ("ExecStart=/usr/bin/python3 -I -B -c \"import sys; sys.path.insert(0, '/srv/jarvis/app'); "
+    assert ("ExecStart=/usr/bin/python3 -I -B -S -c \"import sys; sys.path.insert(0, '/srv/jarvis/app'); "
             "from core.state_writer import main; raise SystemExit(main())\"") in svc
     assert "User=jarvis-state" in svc and "ReadWritePaths=/srv/jarvis/state /srv/jarvis/safety" in svc
     assert not any(ln.startswith("ExecStartPre=") for ln in svc)   # serves SAFETY_STATUS/TRIP while halted
