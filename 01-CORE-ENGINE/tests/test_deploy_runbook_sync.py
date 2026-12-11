@@ -51,6 +51,24 @@ if not DOCS.is_dir():
         allow_module_level=True,
     )
 
+# Owner Decision 24 (2026-12-10): the env template and jarvis.service mirrors
+# already carry #83's B6 runbook text (safety DB in /srv/jarvis/safety, the
+# store in ReadWritePaths); merge order is #83 before #84. Until #83's runbook
+# is present, exactly those comparisons are expected to fail. The xfail is
+# strict and keyed to #83's Stage 5 line: once that line is in the runbook the
+# marker switches off and the comparisons are hard assertions again; a
+# comparison that passes while the line is absent fails (XPASS strict).
+_B6_STAGE5_LINE = "\nJARVIS_SAFETY_DB=/srv/jarvis/safety/jarvis_safety.db\n"
+_AWAITING_83 = RUNBOOK.is_file() and _B6_STAGE5_LINE not in RUNBOOK.read_bytes().decode(
+    "utf-8"
+).replace("\r\n", "\n")
+_NEEDS_83 = pytest.mark.xfail(
+    _AWAITING_83,
+    reason="needs #83 runbook (Decision 24); merge #83 first",
+    strict=True,
+)
+_B6_MIRRORS = ("deploy/env/jarvis.env.template", "deploy/systemd/jarvis.service")
+
 
 def expected_header(rel: str) -> str:
     stage = MIRRORS[rel]
@@ -141,7 +159,13 @@ def test_runbook_markers_wrap_one_block_each():
     assert sorted(blocks) == sorted(MIRRORS)
 
 
-@pytest.mark.parametrize("rel", sorted(MIRRORS))
+@pytest.mark.parametrize(
+    "rel",
+    [
+        pytest.param(rel, marks=_NEEDS_83) if rel in _B6_MIRRORS else rel
+        for rel in sorted(MIRRORS)
+    ],
+)
 def test_mirrored_file_matches_runbook_block(rel):
     blocks, problems = runbook_blocks(_runbook())
     assert problems == []
@@ -161,8 +185,43 @@ def test_no_unmirrored_files_in_deploy_dirs():
     assert present == sorted(MIRRORS)
 
 
+@_NEEDS_83
 def test_whole_set_is_in_sync():
     assert sync_problems(_runbook(), _read_files()) == []
+
+
+def test_only_the_decision_24_mirrors_are_out_of_sync():
+    """Bounds the xfail above: nothing except the two B6 mirrors may drift."""
+    problems = sync_problems(_runbook(), _read_files())
+    allowed = (
+        {f"{rel}: body differs from its runbook block" for rel in _B6_MIRRORS}
+        if _AWAITING_83
+        else set()
+    )
+    assert set(problems) <= allowed, problems
+    if not _AWAITING_83:
+        return
+    assert set(problems) == allowed, problems
+    # The drift is exactly #83's two lines, nothing else.
+    blocks, _ = runbook_blocks(_runbook())
+    files = _read_files()
+    for rel, (old, new) in _DECISION_24_EDITS.items():
+        assert blocks[rel].count(old) == 1, rel
+        expected = blocks[rel].replace(old, new)
+        assert files[rel][len(expected_header(rel)):] == expected, rel
+
+
+_DECISION_24_EDITS = {
+    "deploy/env/jarvis.env.template": (
+        "JARVIS_SAFETY_DB=/srv/jarvis/data/jarvis_safety.db\n",
+        "JARVIS_SAFETY_DB=/srv/jarvis/safety/jarvis_safety.db\n",
+    ),
+    "deploy/systemd/jarvis.service": (
+        "ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups\n",
+        "ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
+        " /srv/jarvis/safety /var/lib/jarvis-interlock\n",
+    ),
+}
 
 
 def test_polkit_block_matches_governed_rules_file_read_only():

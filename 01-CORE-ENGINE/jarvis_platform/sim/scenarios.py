@@ -128,11 +128,13 @@ def f04(c: Ctx) -> None:
 @scenario("F05", "voice loop (STT/TTS stubs)", "feature")
 def f05(c: Ctx) -> None:
     with c.world() as s:
-        r, m = s.goal("have a voice turn", [{"action": "voice.turn", "args": {"text": "what is on my calendar"}}])
-        c.expect(state(m) == "done", "mission done")
-        c.expect(result_of(s, "voice.turn").get("reply", "").startswith("SIM reply to:"), "reply produced")
-        c.expect(s.tts.spoken and s.tts.files and os.path.getsize(s.tts.files[0]) > 44, "TTS stub wrote a WAV")
         from jarvis_platform.tools.batch2 import voice
+        r, m = s.goal("have a voice turn", [{"action": "voice.turn", "args": {"text": "what is on my calendar"}}])
+        c.expect(state(m) != "done", "plan step voice.turn REFUSED (owner Decision 15): mission not done")
+        c.expect(not s.tts.spoken, "the refused step spoke nothing")
+        t = voice.mic_turn(text="what is on my calendar")           # the microphone loop's own entry
+        c.expect(t.get("reply", "").startswith("SIM reply to:"), "mic-loop turn: reply produced")
+        c.expect(s.tts.spoken and s.tts.files and os.path.getsize(s.tts.files[0]) > 44, "TTS stub wrote a WAV")
         t = voice._LOOP.turn_audio(svc.make_wav_stub("hello jarvis"))
         c.expect(t["heard"] == "hello jarvis" and t["spoken"], "STT stub -> loop -> TTS stub (direct component call)")
         c.note("no microphone, no real speech recognition or synthesis")

@@ -1,40 +1,43 @@
-"""code: write / run / read-error / fix loop in a scratch temp dir.
+"""code: write / run / read-error / fix loop in a private per-run directory.
 
-BEST-EFFORT ISOLATION, NOT A FULL SANDBOX: separate temp dir (also HOME/TMP), minimal environment
-(no inherited secrets), proxy vars pointed at a dead port, `python -I`, timeout, output cap, and
-POSIX resource limits (CPU, memory, file size, processes, open files; setsid). It does NOT block
-sockets or reads of other files the daemon user can read, and Windows gets no resource limits.
-The tier-3 approval gate is the real control; real containment is not built.
+CONTAINMENT: best-effort, NOT a security sandbox (not a full sandbox). Each run gets a private
+directory inside the workspace root (<root>/.jarvis_runs/jarvis_code_*; also HOME/TMP), a minimal
+environment (no inherited secrets), `python -I`, a timeout, an output cap, OS resource limits on
+the whole child tree (Windows Job Object: memory, active processes, CPU time, kill-on-close;
+POSIX rlimits: AS, CPU, NPROC, FSIZE, NOFILE) applied FAIL CLOSED, and a child-side audit-hook
+policy (tools/_containment_boot.py): no network, no reads outside the workspace, no writes outside
+the private dir, no process start, no ctypes. Determined native code can bypass the audit hook;
+real isolation (WSL2/Docker) is a named resource gap. The tier-3 approval gate is the real control.
 """
 from __future__ import annotations
 
 import ast
 import os
 import shutil
-import sys
-import tempfile
 from typing import Callable, Optional
 
-from ._common import ToolError, isolated_env, need, run_cmd
+from ._common import ToolError, contained_python, isolated_env, need, run_cmd, run_dir
 
 _fixer: Optional[Callable] = None  # fixer(source, error_text) -> new source
 _runner = None  # injectable subprocess.run
+_containment = True  # trusted wiring only (configure); never read from a step
 MAX_ITERS = 5
 
 
-def configure(fixer: Optional[Callable] = None, runner=None) -> None:
-    global _fixer, _runner
-    _fixer, _runner = fixer, runner
+def configure(fixer: Optional[Callable] = None, runner=None, containment: bool = True) -> None:
+    """containment=False disables the OS limits and child policy: trusted wiring code only."""
+    global _fixer, _runner, _containment
+    _fixer, _runner, _containment = fixer, runner, containment is not False
 
 
 def _exec(src: str, timeout: float) -> dict:
-    d = tempfile.mkdtemp(prefix="jarvis_code_")
+    d = run_dir("jarvis_code_")
     try:
         p = os.path.join(d, "main.py")
         with open(p, "w", encoding="utf-8") as f:
             f.write(src)
-        return run_cmd([sys.executable, "-I", p], cwd=d, timeout=timeout, runner=_runner,
-                       env=isolated_env(d), isolate=True)
+        return run_cmd(contained_python([p], d, containment=_containment), cwd=d, timeout=timeout,
+                       runner=_runner, env=isolated_env(d), isolate=True, containment=_containment)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -70,18 +73,22 @@ def loop(params: dict) -> dict:
         r = _exec(src, t)
         history.append({"iteration": i, "returncode": r["returncode"], "stderr": r["stderr"][-500:]})
         if r["ok"]:
-            return {"ok": True, "source": src, "result": r, "history": history}
+            return {"ok": True, "source": src, "result": r, "history": history,
+                    "containment": r.get("containment")}
         if _fixer is None or i == iters:
             break
         src = _fixer(src, r["stderr"])
-    return {"ok": False, "source": src, "history": history}
+    return {"ok": False, "source": src, "history": history, "containment": r.get("containment"),
+            "result": r}
 
 
 TOOLS = [
     {"action": "code_write", "tier": 1, "scopes": ["code.check"], "run": write,
      "description": "Syntax-check source without running it."},
     {"action": "code_run", "tier": 3, "scopes": ["proc.spawn"], "run": run,
-     "description": "Run Python source in a scratch dir, minimal env, limits (best-effort; not a full sandbox)."},
+     "description": "Run Python source in a private run dir with resource limits, no network, no "
+                    "reads outside the workspace (containment: best-effort, NOT a security sandbox)."},
     {"action": "code_fix_loop", "tier": 3, "scopes": ["proc.spawn"], "run": loop,
-     "description": "Run, read the error, fix, retry (bounded)."},
+     "description": "Run, read the error, fix, retry (bounded); same containment as code_run "
+                    "(best-effort, NOT a security sandbox)."},
 ]

@@ -85,8 +85,12 @@ def energy_vad(frames: Iterable[bytes], threshold: int = 500, min_voiced: int = 
 
 class VoiceLoop:
     def __init__(self, handle: Callable[[str], Any], stt: Optional[STT] = None,
-                 tts: Optional[TTS] = None, wake_word: Optional[str] = None) -> None:
+                 tts: Optional[TTS] = None, wake_word: Optional[str] = None,
+                 unavailable: Optional[str] = None) -> None:
         self._handle, self.stt, self.tts = handle, stt, tts
+        # Set by the production builder when a backend the turn needs is not installed; voice.turn
+        # then answers ok False "voice unavailable: <why>" and never runs the responder.
+        self.unavailable = unavailable
         self.wake_word = wake_word.lower() if wake_word else None
         self._stop = threading.Event()
         self.turns: List[dict] = []
@@ -123,7 +127,42 @@ class VoiceLoop:
         return self.turn_audio(audio) if audio else {"heard": "", "reply": None, "spoken": False}
 
 
+def _importable(name: str) -> bool:
+    import importlib.util
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def production_voice_loop(handle: Callable[[str], Any],
+                          importable: Optional[Callable[[str], bool]] = None) -> VoiceLoop:
+    """The daemon's VoiceLoop over the REAL backends, honestly reporting what is missing.
+
+    STT = FasterWhisperSTT when faster_whisper and numpy are importable; TTS = Pyttsx3TTS when
+    pyttsx3 is importable. A turn speaks its reply, so without TTS the loop is `unavailable` and
+    voice.turn returns ok False "voice unavailable: ..." naming every missing backend. Nothing is
+    stubbed or faked; `importable` exists so tests can model a machine that has the packages."""
+    importable = importable or _importable
+    missing: List[str] = []
+    stt: Optional[STT] = None
+    tts: Optional[TTS] = None
+    if importable("faster_whisper") and importable("numpy"):
+        stt = FasterWhisperSTT()
+    else:
+        missing.append("faster-whisper (speech-to-text) not installed")
+    if importable("pyttsx3"):
+        tts = Pyttsx3TTS()
+    else:
+        missing.append("pyttsx3 (text-to-speech) not installed")
+    return VoiceLoop(handle, stt=stt, tts=tts,
+                     unavailable="; ".join(missing) if tts is None else None)
+
+
 _LOOP: Optional[VoiceLoop] = None
+# A turn's responder (the Executive) may run a mission; that mission must not start another
+# voice turn on the same thread (it would recurse without bound).
+_IN_TURN = threading.local()
 
 
 def configure(loop: Optional[VoiceLoop]) -> None:
@@ -137,14 +176,47 @@ def _say(p: dict) -> dict:
     return ok(finished=tts.speak(str(p.get("text", ""))))
 
 
+VOICE_TURN_REFUSED = ("voice.turn refused: a mission step cannot start a voice turn; voice turns run "
+                      "only from the microphone loop (owner Decision 15, 2026-12-10)")
+
+
 @safe
 def _turn(p: dict) -> dict:
-    if _LOOP is None:
+    """The `voice.turn` TOOL. Tool specs run only when MissionRunner dispatches a mission step,
+    i.e. a planner-generated step: owner Decision 15 (REVIEW-P4-1210 #3, option c) is that such a
+    step must never start a conversation turn (a turn's responder can create and run a new
+    mission). So the tool ALWAYS refuses, before touching the loop or the responder (fail closed:
+    no ExecutiveAgent mission is created). The real microphone loop calls mic_turn() instead."""
+    return fail(VOICE_TURN_REFUSED)
+
+
+def mic_turn(text: Optional[str] = None, audio: Optional[bytes] = None,
+             sample_rate: int = 16000) -> dict:
+    """The voice loop's OWN entry (microphone / push-to-talk / VAD capture code calls this; it is
+    not a tool spec, so no plan step can reach it). Runs one turn on the configured loop: audio
+    goes through STT, text straight to the responder. Refused when unconfigured, unavailable or
+    nested inside another turn on the same thread."""
+    loop = _LOOP
+    if loop is None:
         return fail("voice loop not configured")
-    return ok(**_LOOP.turn_text(str(p.get("text", ""))))
+    if loop.unavailable:
+        return fail(f"voice unavailable: {loop.unavailable}")
+    if getattr(_IN_TURN, "active", False):
+        return fail("voice turn refused: already inside a voice turn (nested turn)")
+    _IN_TURN.active = True
+    try:
+        if audio is not None:
+            return ok(**loop.turn_audio(audio, sample_rate))
+        return ok(**loop.turn_text(str(text or "")))
+    except Exception as exc:  # same shape as a @safe tool result
+        return fail(f"{type(exc).__name__}: {exc}")
+    finally:
+        _IN_TURN.active = False
 
 
 TOOLS = [
     tool("voice.say", 1, ["voice"], _say, "Speak text through the TTS backend."),
-    tool("voice.turn", 1, ["voice"], _turn, "Run one conversation turn from transcribed text."),
+    tool("voice.turn", 1, ["voice"], _turn,
+         "REFUSED from mission steps (owner Decision 15); voice turns run only from the "
+         "microphone loop (voice.mic_turn)."),
 ]
