@@ -1,0 +1,1093 @@
+"""cp0708 restart interlock v2 (layout v2): hermetic tests (W = every platform).
+
+Council COUNCIL-b6r1-interlock-v2-r1; Owner Decisions 58, 59. The real helper
+runs against an emulated protocol-2 enrollment (tests/_cp0708_service_worker.py):
+real record/incident files, real Directory.read/publish, real classification.
+Emulated: Linux ownership/mode policy (TestDirectory), the manager identity
+(cgroup + invocation xattr), the marker-directory descriptor, flock, the root
+flag writer (assert_flag, recorded in order) and the TRIP/transport children
+(run_bounded). Linux (L) and Linux-root (LR) tests are in
+tests/test_cp0708_interlock_v2_linux.py.
+"""
+
+import ast
+import errno
+import json
+import os
+import re
+import runpy
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from core import interlock_marker, safety_binding as binding
+from tests._cp0708_service_worker import READER_UID, setup_enrollment
+
+ENGINE = Path(__file__).resolve().parents[1]
+REPO = ENGINE.parent
+CP0708 = ENGINE / "deploy" / "cp0708"
+DEATH = CP0708 / "jarvis-death-check"
+RBC = CP0708 / "jarvis-restart-block-check"
+DROPIN = CP0708 / "10-cp0708-interlock.conf"
+ALERT_UNIT_FILE = CP0708 / "jarvis-halt-alert@.service"
+Y, Z, X, A = "a" * 32, "b" * 32, "c" * 32, "d" * 32
+BOOT = "a18d8a38-6a4a-4961-91a0-dee9762e48e2"
+OLD_BOOT = "b18d8a38-6a4a-4961-91a0-dee9762e48e2"
+ZERO = "0" * 16
+CLEAN = {"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"}
+PRE_MAIN = {"SERVICE_RESULT": "exit-code"}
+
+
+class FakeMarkerDir:
+    def __init__(self, path):
+        self.path = path
+
+    def names(self):
+        return sorted(os.listdir(self.path))
+
+    def claim(self, records_directory, target):
+        os.rename(self.path / "marker", records_directory.path / target)
+
+
+class Ilk:
+    def __init__(self, tmp_path, monkeypatch, protocol=2):
+        self.db, self.halt = setup_enrollment(tmp_path / "safety/s.db", tmp_path / "anchor/HALT",
+                                              monkeypatch, protocol=protocol)
+        self.anchor = self.halt.parent
+        self.ns = runpy.run_path(str(DEATH))["main"].__globals__
+        self.record_dir = tmp_path / "record"
+        self.record_dir.mkdir()
+        self.marker_dir = tmp_path / "varlib" / "jarvis-clean-exit"
+        self.marker_dir.mkdir(parents=True)
+        self.boot = BOOT
+        self.flags, self.fail_flags, self.children, self.sleeps = [], set(), [], []
+        self.identities, self.env_file_checks = [], 0
+        self.trip_result = self.child()
+        self.transport_rc = 0
+        ns, mp = self.ns, monkeypatch
+        mp.setitem(ns, "RECORD_DIR", self.record_dir)
+        mp.setitem(ns, "MARKER_PARENT", self.marker_dir.parent)
+        mp.setitem(ns, "MARKER_DIR", self.marker_dir)
+        mp.setitem(ns, "assert_flag", self.assert_flag)
+        mp.setitem(ns, "manager_identity", self.manager_identity)
+        mp.setitem(ns, "operator_identity", lambda: None)
+        mp.setitem(ns, "check_environment_files", self.check_environment_files)
+        mp.setitem(ns, "check_import_custody", lambda: None)
+        mp.setitem(ns, "_flock", lambda fd, timeout: None)
+        mp.setitem(ns, "directory_entries", lambda d: sorted(os.listdir(d.path)))
+        mp.setitem(ns, "open_marker_dir", self.open_marker_dir)
+        mp.setitem(ns, "reader_identity", self.reader_identity)
+        mp.setitem(ns, "run_bounded", self.run_bounded)
+        mp.setattr(ns["time"], "sleep", self.sleeps.append)
+
+    # --- doubles
+    def assert_flag(self, name, fields):
+        self.flags.append(name)
+        if name in self.fail_flags:
+            raise OSError(errno.EROFS, "fault-injected flag write")
+        path = self.anchor / name
+        if not path.exists():
+            path.write_bytes(binding.canonical(fields))
+
+    def manager_identity(self, unit, environ):
+        self.identities.append(unit)
+        return environ["INVOCATION_ID"], self.boot
+
+    def check_environment_files(self):
+        self.env_file_checks += 1
+
+    @contextmanager
+    def open_marker_dir(self, current, reader, records_directory):
+        yield FakeMarkerDir(self.marker_dir)
+
+    def reader_identity(self, current):
+        if current.protocol != 2 or type(current.reader_uid) is not int:
+            raise binding.BindingError("interlock v2 requires safety manifest protocol 2")
+        return self.ns["Reader"](current.reader_uid, current.reader_uid, "jarvis")
+
+    def child(self, rc=0, **over):
+        result = {"caps": {"CapAmb": ZERO, "CapEff": ZERO, "CapPrm": ZERO}, "code": "TRIPPED",
+                  "confirmed": True, "correlation_id": "e" * 32, "groups": [], "pid": 4242,
+                  "resgid": [READER_UID] * 3, "resuid": [READER_UID] * 3}
+        result.update(over)
+        out = (json.dumps(result, sort_keys=True) + "\n").encode("ascii")
+        return self.ns["Completed"](rc, out, b"", False, False)
+
+    def run_bounded(self, argv, **kwargs):
+        self.children.append((argv, kwargs))
+        if argv[0] == self.ns["PYTHON"]:
+            return self.trip_result
+        return self.ns["Completed"](self.transport_rc, b"", b"", False, False)
+
+    # --- helpers
+    def env(self, invocation, **extra):
+        return {"INVOCATION_ID": invocation, "JARVIS_CLEAN_EXIT_DIR": str(self.marker_dir),
+                "PYTHONUNBUFFERED": "1", **extra}
+
+    def alert_env(self, monitored, unit="jarvis-platform.service", **extra):
+        return {"INVOCATION_ID": A, "MONITOR_UNIT": unit, "MONITOR_INVOCATION_ID": monitored,
+                **extra}
+
+    def main(self, argv, environ):
+        return self.ns["main"](argv, environ)
+
+    def record(self):
+        path = self.record_dir / "last-invocation"
+        return json.loads(path.read_bytes()) if path.exists() else None
+
+    def set_record(self, state, invocation=None, boot=None):
+        (self.record_dir / "last-invocation").write_bytes(
+            self.ns["record_bytes"](state, invocation, boot))
+
+    def released(self):
+        self.set_record("RELEASED")
+
+    def write_marker(self, invocation, boot=BOOT, raw=None):
+        (self.marker_dir / "marker").write_bytes(
+            interlock_marker.marker_bytes(invocation, boot) if raw is None else raw)
+
+    def incident(self, incident_id):
+        path = self.record_dir / f"incident-{incident_id}"
+        return json.loads(path.read_bytes()) if path.exists() else None
+
+    def record_entries(self):
+        return sorted(name for name in os.listdir(self.record_dir)
+                      if name not in (".lock", ".handler.lock"))
+
+    def claims(self):
+        return [name for name in self.record_entries() if name.startswith("claim-")]
+
+    def trips(self):
+        return [call for call in self.children if call[0][0] == self.ns["PYTHON"]]
+
+    def flag_present(self, name):
+        return (self.anchor / name).exists()
+
+
+@pytest.fixture
+def ilk(tmp_path, monkeypatch):
+    return Ilk(tmp_path, monkeypatch)
+
+
+def terminal(err):
+    lines = [line for line in err.splitlines() if line.startswith("JARVIS-INTERLOCK-TERMINAL ")]
+    assert len(lines) == 1, err
+    return lines[0]
+
+
+def admitted_clean_cycle(ilk, invocation):
+    assert ilk.main([], ilk.env(invocation)) == 0
+    ilk.write_marker(invocation, ilk.boot)
+    assert ilk.main(["--post-stop"], ilk.env(invocation, **CLEAN)) == 0
+
+
+# ---------------------------------------------------------------- I2-T1 restart-block check
+
+@pytest.fixture
+def rbc(tmp_path, monkeypatch):
+    anchor = tmp_path / "anchor"
+    setup_enrollment(tmp_path / "safety/s.db", anchor / "HALT", monkeypatch, protocol=2)
+    namespace = runpy.run_path(str(RBC))["main"].__globals__
+    monkeypatch.setitem(namespace, "load_binding_module", lambda: binding)
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    return namespace, anchor
+
+
+def test_i2_t1_restart_block_check_absent_present_and_errors(rbc, monkeypatch, capsys):
+    namespace, anchor = rbc
+    assert namespace["main"]({}) == 0
+    assert capsys.readouterr().err == ""
+    (anchor / "RESTART_BLOCK").write_bytes(b"{}\n")
+    assert namespace["main"]({}) == 4
+    assert capsys.readouterr().err == (
+        "JARVIS-RESTART-BLOCK-REFUSAL: /etc/jarvis/RESTART_BLOCK present\n")
+    (anchor / "RESTART_BLOCK").unlink()
+    (anchor / "RESTART_BLOCK").mkdir()   # not a regular file: cannot be verified
+    assert namespace["main"]({}) == 1
+    assert "restart-block check refused: BindingError" in capsys.readouterr().err
+    (anchor / "RESTART_BLOCK").rmdir()
+    assert namespace["main"]({"LD_PRELOAD": "/tmp/x.so"}) == 1
+    assert "loader or interpreter variable LD_PRELOAD" in capsys.readouterr().err
+    assert namespace["main"]({"PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}) == 0
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    assert namespace["main"]({}) == 1
+    assert "execution identity: effective UID is not 0" in capsys.readouterr().err
+
+
+def test_restart_block_check_logs_helper_custody(monkeypatch, capsys):
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    namespace = runpy.run_path(str(RBC))["main"].__globals__
+    real_lstat = Path.lstat
+
+    def lstat(self):
+        raise binding.BindingError("specific refusal detail")
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    try:
+        assert namespace["main"]({}) == 1
+    finally:
+        monkeypatch.setattr(Path, "lstat", real_lstat)
+    assert "refused: BindingError: specific refusal detail" in capsys.readouterr().err
+
+    def unprotected(path):
+        raise namespace["Custody"](f"unprotected helper path: {path}")
+
+    monkeypatch.setitem(namespace, "protect", unprotected)
+    assert namespace["main"]({}) == 1
+    assert "refused: helper custody: unprotected helper path" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- admission (I2-T2, T8)
+
+def test_i2_t2_released_start_writes_pending(ilk, capsys):
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    assert ilk.record() == {"record_version": 2, "state": "PENDING", "unit": "jarvis-platform.service",
+                            "invocation_id": Y, "boot_id": BOOT}
+    assert (ilk.record_dir / "last-invocation").read_bytes() == ilk.ns["record_bytes"](
+        "PENDING", Y, BOOT)
+    err = capsys.readouterr().err
+    assert "JARVIS-INTERLOCK-ADMITTED unit=jarvis-platform.service invocation=" + Y in err
+    assert "class=ADMITTED rc=0" in terminal(err)
+    assert ilk.identities == ["jarvis-platform.service"] and ilk.env_file_checks == 1
+    assert ilk.flags == [] and ilk.trips() == []
+
+
+def test_released_record_exact_bytes(ilk):
+    assert ilk.ns["record_bytes"]("RELEASED") == (
+        b'{"record_version":2,"state":"RELEASED","unit":"jarvis-platform.service",'
+        b'"invocation_id":null,"boot_id":null}\n')
+
+
+@pytest.mark.parametrize("flag,status", [("HALT", 3), ("RESTART_BLOCK", 4)])
+def test_admission_flag_refusal_is_journal_only(ilk, capsys, flag, status):
+    ilk.released()
+    (ilk.anchor / flag).write_bytes(b"{}\n")
+    assert ilk.main([], ilk.env(Y)) == status
+    err = capsys.readouterr().err
+    assert ilk.ns["REFUSAL_LINES"][flag] in err
+    assert "JARVIS-INTERLOCK-INCIDENT" not in err
+    assert ilk.record()["state"] == "RELEASED" and ilk.flags == [] and ilk.trips() == []
+    assert ilk.record_entries() == ["last-invocation"]
+
+
+def test_final_boundary_flag_restores_the_record(ilk, monkeypatch, capsys):
+    ilk.released()
+    answers = iter([None, "RESTART_BLOCK"])
+    monkeypatch.setitem(ilk.ns, "present_flag", lambda: next(answers))
+    assert ilk.main([], ilk.env(Y)) == 4
+    assert ilk.record()["state"] == "RELEASED"
+    assert "JARVIS-RESTART-BLOCK-REFUSAL" in capsys.readouterr().err
+    assert ilk.flags == []
+
+
+def test_final_boundary_restore_failure_leaves_pending_for_post_stop(ilk, monkeypatch):
+    ilk.released()
+    answers = iter([None, "HALT"])
+    monkeypatch.setitem(ilk.ns, "present_flag", lambda: next(answers))
+    real = ilk.ns["publish_record"]
+    calls = []
+
+    def publish(directory, previous, raw):
+        calls.append(raw)
+        if len(calls) == 2:
+            raise OSError("restore interrupted")
+        return real(directory, previous, raw)
+
+    monkeypatch.setitem(ilk.ns, "publish_record", publish)
+    assert ilk.main([], ilk.env(Y)) == 3
+    assert ilk.record()["state"] == "PENDING"
+    monkeypatch.setitem(ilk.ns, "present_flag", lambda: "HALT")
+    # Post-stop: PENDING for this invocation is never benign.
+    assert ilk.main(["--post-stop"], ilk.env(Y, **PRE_MAIN)) == 1
+    assert ilk.incident(Y)["class"] == "LAUNCH_FAILURE"
+
+
+@pytest.mark.parametrize("fault,klass", [
+    ("missing", "RECORD_MISSING"), ("invalid", "RECORD_INVALID"),
+    ("pending-same-boot", "UNRESOLVED_INVOCATION"), ("pending-previous-boot", "UNRESOLVED_INVOCATION"),
+    ("record-residue", "RECORD_RESIDUE"), ("marker-residue", "MARKER_RESIDUE"),
+    ("reused", "RECORD_INVALID"), ("released-wrong-unit", "RECORD_INVALID"),
+])
+def test_i2_t8_admission_refusals_open_an_incident(ilk, capsys, fault, klass):
+    if fault == "invalid":
+        (ilk.record_dir / "last-invocation").write_bytes(b"RELEASED\n")
+    elif fault.startswith("pending"):
+        ilk.set_record("PENDING", X, BOOT if fault == "pending-same-boot" else OLD_BOOT)
+    elif fault == "reused":
+        ilk.set_record("CLEAN", Y, BOOT)
+    elif fault == "released-wrong-unit":
+        (ilk.record_dir / "last-invocation").write_bytes(binding.canonical(dict(
+            record_version=2, state="RELEASED", unit="jarvis-daemon.service",
+            invocation_id=None, boot_id=None)))
+    elif fault != "missing":
+        ilk.released()
+    if fault == "record-residue":
+        (ilk.record_dir / ".last-invocation.0123.tmp").write_bytes(b"")
+    if fault == "marker-residue":
+        ilk.write_marker(X)
+    path = ilk.record_dir / "last-invocation"
+    before = path.read_bytes() if path.exists() else None
+    assert ilk.main([], ilk.env(Y)) == 1
+    err = capsys.readouterr().err
+    assert f"JARVIS-INTERLOCK-REFUSAL unit=jarvis-platform.service invocation={Y} class={klass}" in err
+    incident = ilk.incident(Y)
+    assert incident["class"] == klass and incident["opened_by"] == "admission"
+    assert ilk.flags == ["HALT", "RESTART_BLOCK"]
+    assert incident["halt"]["state"] == incident["restart_block"]["state"] == "CONFIRMED"
+    assert incident["trip"]["state"] == incident["alert"]["state"] == "PENDING"
+    assert ilk.trips() == []        # TRIP and alert belong to the OnFailure handler
+    assert (path.read_bytes() if path.exists() else None) == before   # never advanced
+    if fault.startswith("pending"):
+        assert incident["subject_invocation_id"] == X
+        assert ("previous boot" in incident["detail"]) == (fault == "pending-previous-boot")
+    if fault == "marker-residue":
+        assert (ilk.marker_dir / "marker").exists()   # evidence left in place
+    assert "rc=1" in terminal(err)
+
+
+def test_i2_t20_protocol_1_manifest_is_refused(tmp_path, monkeypatch, capsys):
+    ilk = Ilk(tmp_path, monkeypatch, protocol=1)
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 1
+    incident = ilk.incident(Y)
+    assert incident["class"] == "READER_IDENTITY"
+    assert "requires safety manifest protocol 2" in incident["detail"]
+    assert ilk.record()["state"] == "RELEASED"
+
+
+def test_unresolved_incident_blocks_every_later_admission(ilk):
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    assert ilk.main(["--post-stop"], ilk.env(Y, **CLEAN)) == 1    # markerless
+    for flag in ("HALT", "RESTART_BLOCK"):          # even with both flags (wrongly) removed
+        (ilk.anchor / flag).unlink()
+    assert ilk.main([], ilk.env(Z)) == 1
+    assert ilk.incident(Z)["class"] == "RECORD_RESIDUE"
+    assert ilk.record() == {"record_version": 2, "state": "PENDING",
+                            "unit": "jarvis-platform.service", "invocation_id": Y, "boot_id": BOOT}
+
+
+# ---------------------------------------------------------------- clean cycle (I2-T3)
+
+def test_i2_t3_clean_cycles_claim_the_marker_and_never_trip(ilk, capsys):
+    ilk.released()
+    admitted_clean_cycle(ilk, Y)
+    assert ilk.record() == {"record_version": 2, "state": "CLEAN", "unit": "jarvis-platform.service",
+                            "invocation_id": Y, "boot_id": BOOT}
+    assert os.listdir(ilk.marker_dir) == [] and ilk.claims() == []
+    err = capsys.readouterr().err
+    assert f"JARVIS-INTERLOCK-CLEAN unit=jarvis-platform.service invocation={Y}" in err
+    # A verified clean receipt from a previous boot is admissible.
+    ilk.boot = OLD_BOOT
+    admitted_clean_cycle(ilk, Z)
+    assert ilk.record()["invocation_id"] == Z and ilk.record()["boot_id"] == OLD_BOOT
+    assert ilk.flags == [] and ilk.trips() == [] and not any(
+        name.startswith("incident-") for name in ilk.record_entries())
+
+
+def test_only_the_same_invocation_publishes_clean(ilk):
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    ilk.write_marker(Z)
+    # Z's post-stop (another invocation) cannot resolve Y's PENDING.
+    assert ilk.main(["--post-stop"], ilk.env(Z, **CLEAN)) == 1
+    assert ilk.incident(Z)["class"] == "UNCORRELATED_STOP"
+    assert ilk.record()["state"] == "PENDING" and ilk.record()["invocation_id"] == Y
+
+
+# ---------------------------------------------------------------- abnormal / markerless (I2-T4..T7)
+
+@pytest.mark.parametrize("manager,klass", [
+    ({"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "1"}, "ABNORMAL_EXIT"),
+    ({"SERVICE_RESULT": "signal", "EXIT_CODE": "killed", "EXIT_STATUS": "KILL"}, "ABNORMAL_SIGNAL"),
+    # systemd treats SIGTERM as a clean exit: success alone is insufficient.
+    ({"SERVICE_RESULT": "success", "EXIT_CODE": "killed", "EXIT_STATUS": "TERM"}, "ABNORMAL_SIGNAL"),
+    ({"SERVICE_RESULT": "core-dump", "EXIT_CODE": "dumped", "EXIT_STATUS": "SEGV"}, "ABNORMAL_SIGNAL"),
+    ({"SERVICE_RESULT": "timeout", "EXIT_CODE": "exited", "EXIT_STATUS": "0"}, "ABNORMAL_RESULT"),
+    ({"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "203"}, "LAUNCH_FAILURE"),
+    ({"SERVICE_RESULT": "exit-code"}, "LAUNCH_FAILURE"),
+    ({"SERVICE_RESULT": "success", "EXIT_CODE": "exited"}, "MALFORMED_MANAGER_METADATA"),
+    ({"EXIT_CODE": "exited", "EXIT_STATUS": "0"}, "MALFORMED_MANAGER_METADATA"),
+    ({"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0\nX=1"},
+     "MALFORMED_MANAGER_METADATA"),
+])
+@pytest.mark.parametrize("marker", ["none", "forged-matching", "stale"])
+def test_i2_t4_abnormal_outcomes_open_an_incident(ilk, capsys, manager, klass, marker):
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    if marker == "forged-matching":
+        ilk.write_marker(Y)
+    elif marker == "stale":
+        ilk.write_marker(X)
+    assert ilk.main(["--post-stop"], ilk.env(Y, **manager)) == 1
+    incident = ilk.incident(Y)
+    assert incident["class"] == klass and incident["opened_by"] == "post-stop"
+    assert incident["subject_invocation_id"] == Y
+    assert ilk.flags == ["HALT", "RESTART_BLOCK"]
+    assert ilk.record()["state"] == "PENDING"      # never CLEAN
+    # A forged or stale marker is claimed into root custody and preserved.
+    assert len(ilk.claims()) == (0 if marker == "none" else 1)
+    assert os.listdir(ilk.marker_dir) == []
+    err = capsys.readouterr().err
+    assert err.index("JARVIS-INTERLOCK-HALT CONFIRMED") < err.index(
+        "JARVIS-INTERLOCK-RESTART-BLOCK CONFIRMED")
+
+
+def test_halt_first_then_restart_block_each_persisted(ilk, monkeypatch):
+    order = []
+    real_flag, real_persist = ilk.ns["assert_flag"], ilk.ns["persist_incident"]
+
+    def flag(name, fields):
+        order.append(name)
+        return real_flag(name, fields)
+
+    def persist(policy, fresh, change=None):
+        stored = real_persist(policy, fresh, change)
+        order.append(("persist", stored["halt"]["state"], stored["restart_block"]["state"]))
+        return stored
+
+    monkeypatch.setitem(ilk.ns, "assert_flag", flag)
+    monkeypatch.setitem(ilk.ns, "persist_incident", persist)
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    assert ilk.main(["--post-stop"], ilk.env(Y, **CLEAN)) == 1
+    assert order == ["HALT", ("persist", "CONFIRMED", "PENDING"),
+                     "RESTART_BLOCK", ("persist", "CONFIRMED", "CONFIRMED")]
+
+
+def test_incident_persistence_failure_still_asserts_both_flags(ilk, monkeypatch, capsys):
+    def broken(policy, fresh, change=None):
+        raise OSError("record directory unavailable")
+
+    monkeypatch.setitem(ilk.ns, "persist_incident", broken)
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    assert ilk.main(["--post-stop"], ilk.env(Y, **CLEAN)) == 1
+    assert ilk.flags == ["HALT", "RESTART_BLOCK"]
+    assert capsys.readouterr().err.count("JARVIS-INTERLOCK-PERSIST UNCONFIRMED") == 2
+
+
+def test_markerless_clean_exit_is_an_incident(ilk):
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    assert ilk.main(["--post-stop"], ilk.env(Y, **CLEAN)) == 1
+    assert ilk.incident(Y)["class"] == "MARKERLESS_EXIT"
+
+
+@pytest.mark.parametrize("variant", ["other-invocation", "other-boot", "halt-observed", "extra-field",
+                                     "noncanonical", "oversized", "protocol-1-marker", "empty"])
+def test_i2_t5_stale_or_invalid_marker_is_refused_and_preserved(ilk, variant):
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    fields = dict(zip(interlock_marker.MARKER_FIELDS, (2, "jarvis-platform.service", Y, BOOT, False)))
+    raw = {
+        "other-invocation": interlock_marker.marker_bytes(X, BOOT),
+        "other-boot": interlock_marker.marker_bytes(Y, OLD_BOOT),
+        "halt-observed": binding.canonical({**fields, "halt_observed": True}),
+        "extra-field": binding.canonical({**fields, "extra": 1}),
+        "noncanonical": json.dumps(fields, indent=1).encode("ascii") + b"\n",
+        "oversized": b" " * 600,
+        "protocol-1-marker": binding.canonical(dict(invocation_id=Y, boot_id=BOOT,
+                                                    trip_state="NONE")),
+        "empty": b"",
+    }[variant]
+    ilk.write_marker(Y, raw=raw)
+    assert ilk.main(["--post-stop"], ilk.env(Y, **CLEAN)) == 1
+    assert ilk.incident(Y)["class"] == "MARKER_REFUSED"
+    claims = ilk.claims()
+    assert len(claims) == 1 and (ilk.record_dir / claims[0]).read_bytes() == raw
+    assert ilk.record()["state"] == "PENDING"
+
+
+def test_marker_numeric_lookalike_is_refused(ilk):
+    """halt_observed 0 or marker_version 2.0 compare equal as Python values;
+    only the canonical bytes are accepted."""
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    fields = dict(zip(interlock_marker.MARKER_FIELDS, (2, "jarvis-platform.service", Y, BOOT, 0)))
+    ilk.write_marker(Y, raw=binding.canonical(fields))
+    assert ilk.main(["--post-stop"], ilk.env(Y, **CLEAN)) == 1
+    assert ilk.incident(Y)["class"] == "MARKER_REFUSED"
+
+
+def test_i2_t6_marker_directory_residue_and_claim_failure(ilk, monkeypatch):
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    ilk.write_marker(Y)
+    (ilk.marker_dir / ".marker.x.tmp").write_bytes(b"")
+    assert ilk.main(["--post-stop"], ilk.env(Y, **CLEAN)) == 1
+    assert ilk.incident(Y)["class"] == "MARKER_RESIDUE"
+    # Next start: the incident and the leftover entry both refuse admission.
+    for flag in ("HALT", "RESTART_BLOCK"):
+        (ilk.anchor / flag).unlink()
+    assert ilk.main([], ilk.env(Z)) == 1
+
+
+def test_marker_directory_policy_failure_refuses_clean(ilk, monkeypatch):
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    ilk.write_marker(Y)
+
+    @contextmanager
+    def refused(current, reader, records_directory):
+        raise binding.BindingError("unexpected marker directory owner or mode")
+        yield
+
+    monkeypatch.setitem(ilk.ns, "open_marker_dir", refused)
+    assert ilk.main(["--post-stop"], ilk.env(Y, **CLEAN)) == 1
+    incident = ilk.incident(Y)
+    assert incident["class"] == "MARKER_REFUSED" and "owner or mode" in incident["detail"]
+
+
+def test_claimed_marker_changed_during_validation_is_refused(ilk, monkeypatch):
+    """The claimed inode stays untrusted: a change seen by the bounded read refuses."""
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    ilk.write_marker(Y)
+    real = ilk.ns["validate_claim"]
+
+    def tamper(directory, claim, reader, invocation_id, boot):
+        (directory.path / claim).write_bytes(interlock_marker.marker_bytes(X, BOOT))
+        return real(directory, claim, reader, invocation_id, boot)
+
+    monkeypatch.setitem(ilk.ns, "validate_claim", tamper)
+    assert ilk.main(["--post-stop"], ilk.env(Y, **CLEAN)) == 1
+    assert ilk.incident(Y)["class"] == "MARKER_REFUSED"
+
+
+def test_i2_t22_crash_before_the_receipt_leaves_pending(ilk, monkeypatch):
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    ilk.write_marker(Y)
+    real = ilk.ns["publish_record"]
+
+    def crash(directory, previous, raw):
+        if b'"CLEAN"' in raw:
+            raise OSError("power loss before the receipt was durable")
+        return real(directory, previous, raw)
+
+    monkeypatch.setitem(ilk.ns, "publish_record", crash)
+    assert ilk.main(["--post-stop"], ilk.env(Y, **CLEAN)) == 1
+    assert ilk.record()["state"] == "PENDING" and len(ilk.claims()) == 1
+    monkeypatch.setitem(ilk.ns, "publish_record", real)
+    for flag in ("HALT", "RESTART_BLOCK"):
+        (ilk.anchor / flag).unlink()
+    assert ilk.main([], ilk.env(Z)) == 1          # never admitted across an unresolved record
+
+
+def test_power_loss_pending_is_found_at_the_next_start(ilk):
+    """No post-stop ran (abrupt reset): the next boot's admission opens the incident."""
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    ilk.boot = OLD_BOOT.replace("b18", "c18")
+    assert ilk.main([], ilk.env(Z)) == 1
+    incident = ilk.incident(Z)
+    assert incident["class"] == "UNRESOLVED_INVOCATION" and incident["subject_invocation_id"] == Y
+    assert "previous boot" in incident["detail"]
+
+
+# ---------------------------------------------------------------- REFUSED_START (I2-T9)
+
+@pytest.mark.parametrize("flag,manager", [
+    ("HALT", PRE_MAIN), ("RESTART_BLOCK", PRE_MAIN),
+    ("HALT", {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "3"}),
+    ("RESTART_BLOCK", {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "4"}),
+])
+@pytest.mark.parametrize("record", ["absent", "released", "clean", "pending-other"])
+def test_i2_t9_positively_evidenced_refusal_is_journal_only(ilk, capsys, flag, manager, record):
+    if record == "released":
+        ilk.released()
+    elif record == "clean":
+        ilk.set_record("CLEAN", X, BOOT)
+    elif record == "pending-other":
+        ilk.set_record("PENDING", X, BOOT)
+    (ilk.anchor / flag).write_bytes(b"{}\n")
+    before = ilk.record_entries()
+    assert ilk.main(["--post-stop"], ilk.env(Y, **manager)) == 0
+    err = capsys.readouterr().err
+    assert len(re.findall(r"^JARVIS-INTERLOCK-REFUSED-START ", err, re.M)) == 1
+    assert f"invocation={Y} flag={flag}" in err
+    assert ilk.main(["--alert"], ilk.alert_env(Y, **{f"MONITOR_{k}": v for k, v in manager.items()})) == 0
+    err = capsys.readouterr().err
+    assert "JARVIS-INTERLOCK-CALLBACK" in err and "class=REFUSED_START" in err
+    assert ilk.flags == [] and ilk.trips() == [] and ilk.record_entries() == before
+
+
+@pytest.mark.parametrize("case", ["no-flag", "wrong-status", "status-flag-mismatch", "timeout",
+                                  "invalid-record", "pending-this"])
+def test_insufficient_refusal_evidence_is_not_benign(ilk, case):
+    manager = dict(PRE_MAIN)
+    if case != "no-flag":
+        (ilk.anchor / ("RESTART_BLOCK" if case == "status-flag-mismatch" else "HALT")).write_bytes(b"{}\n")
+    if case == "wrong-status":
+        manager.update(EXIT_CODE="exited", EXIT_STATUS="1")
+    if case == "status-flag-mismatch":
+        manager.update(EXIT_CODE="exited", EXIT_STATUS="3")
+    if case == "timeout":
+        manager["SERVICE_RESULT"] = "timeout"
+    if case == "invalid-record":
+        (ilk.record_dir / "last-invocation").write_bytes(b"garbage")
+    if case == "pending-this":
+        ilk.set_record("PENDING", Y, BOOT)
+    assert ilk.main(["--post-stop"], ilk.env(Y, **manager)) == 1
+    assert ilk.incident(Y) is not None
+
+
+# ---------------------------------------------------------------- alert handler (I2-T10..T14)
+
+def abnormal_incident(ilk, invocation=Y):
+    ilk.released()
+    assert ilk.main([], ilk.env(invocation)) == 0
+    manager = {"SERVICE_RESULT": "signal", "EXIT_CODE": "killed", "EXIT_STATUS": "KILL"}
+    assert ilk.main(["--post-stop"], ilk.env(invocation, **manager)) == 1
+    return {f"MONITOR_{k}": v for k, v in manager.items()}
+
+
+def test_i2_t10_alert_trips_once_as_the_reader_and_records_each_leg(ilk, capsys):
+    monitor = abnormal_incident(ilk)
+    capsys.readouterr()
+    assert ilk.main(["--alert"], ilk.alert_env(Y, **monitor)) == 1   # NO_TRANSPORT: visible failure
+    assert ilk.identities[-1] == "jarvis-halt-alert@jarvis-platform.service.service"
+    (argv, kwargs), = ilk.trips()
+    assert argv == ["/usr/bin/python3", "-I", "-B", "-S", "-c", ilk.ns["TRIP_CHILD"]]
+    assert kwargs["user"] == kwargs["group"] == READER_UID and kwargs["extra_groups"] == []
+    assert kwargs["env"] == {"PATH": "/usr/bin:/bin"} and kwargs["cwd"] == "/"
+    assert kwargs["umask"] == 0o077 and kwargs["timeout"] == 30.0
+    assert json.loads(kwargs["input"]) == {
+        "by": "jarvis-interlock", "reason": f"interlock incident {Y} (ABNORMAL_SIGNAL)"}
+    incident = ilk.incident(Y)
+    assert [incident[key]["state"] for key in ("halt", "restart_block", "trip", "alert")] == [
+        "CONFIRMED", "CONFIRMED", "CONFIRMED", "NO_TRANSPORT"]
+    assert "correlation_id=" + "e" * 32 in incident["trip"]["detail"]
+    assert "peer_pid=4242" in incident["trip"]["detail"]
+    assert incident["handler"]["mode"] == "alert" and incident["handler"]["invocation_id"] == A
+    assert incident["handler"]["outcome"] == "INCOMPLETE"
+    err = capsys.readouterr().err
+    assert "JARVIS-INTERLOCK-TRIP CONFIRMED incident=" + Y in err
+    assert "JARVIS-INTERLOCK-ALERT NO_TRANSPORT incident=" + Y in err
+    assert ilk.sleeps == []                              # NO_TRANSPORT is not retried
+    assert ilk.flags == ["HALT", "RESTART_BLOCK"]        # confirmed flag legs are not repeated
+
+
+def test_duplicate_or_delayed_callback_never_repeats(ilk, capsys):
+    monitor = abnormal_incident(ilk)
+    ilk.main(["--alert"], ilk.alert_env(Y, **monitor))
+    before = ilk.incident(Y)
+    capsys.readouterr()
+    assert ilk.main(["--alert"], ilk.alert_env(Y, **monitor)) == 1
+    assert len(ilk.trips()) == 1 and ilk.incident(Y) == before
+    assert "class=DUPLICATE" in capsys.readouterr().err
+
+
+def test_alert_completes_with_delivery(ilk):
+    monitor = abnormal_incident(ilk)
+    (ilk.anchor / "alert-transport").write_bytes(b"#!/bin/sh\n")
+    assert ilk.main(["--alert"], ilk.alert_env(Y, **monitor)) == 0
+    incident = ilk.incident(Y)
+    assert incident["alert"]["state"] == "DELIVERED" and incident["handler"]["outcome"] == "COMPLETE"
+    (transport_argv, transport_kwargs), = [c for c in ilk.children if c[0][0] != ilk.ns["PYTHON"]]
+    event = json.loads(transport_kwargs["input"])
+    assert event["incident_id"] == Y and event["trip"]["state"] == "CONFIRMED"
+
+
+def test_i2_t13_failing_transport_is_bounded(ilk):
+    monitor = abnormal_incident(ilk)
+    (ilk.anchor / "alert-transport").write_bytes(b"#!/bin/sh\n")
+    ilk.transport_rc = 1
+    assert ilk.main(["--alert"], ilk.alert_env(Y, **monitor)) == 1
+    assert len([c for c in ilk.children if c[0][0] != ilk.ns["PYTHON"]]) == 3
+    assert ilk.sleeps == [30.0, 30.0]
+    assert ilk.incident(Y)["alert"]["state"] == "UNDELIVERED"
+    assert ilk.flag_present("HALT") and ilk.flag_present("RESTART_BLOCK")
+
+
+@pytest.mark.parametrize("fault", ["exit-1", "timeout", "non-json", "two-lines", "oversized",
+                                   "wrong-uid", "supplementary-group", "capability",
+                                   "unconfirmed", "bad-correlation", "missing-key"])
+def test_i2_t12_trip_child_failures_are_unconfirmed(ilk, fault):
+    monitor = abnormal_incident(ilk)
+    Completed = ilk.ns["Completed"]
+    ilk.trip_result = {
+        "exit-1": ilk.child(rc=1),
+        "timeout": Completed(-9, b"", b"", True, False),
+        "non-json": Completed(0, b"TRIPPED\n", b"", False, False),
+        "two-lines": Completed(0, ilk.child().stdout * 2, b"", False, False),
+        "oversized": Completed(0, b"x" * 5000, b"", False, True),
+        "wrong-uid": ilk.child(resuid=[0, 0, 0]),
+        "supplementary-group": ilk.child(groups=[1000]),
+        "capability": ilk.child(caps={"CapAmb": ZERO, "CapEff": "0000000000200000", "CapPrm": ZERO}),
+        "unconfirmed": ilk.child(rc=1, confirmed=False, code="NO_DURABLE_HALT_CONFIRMED"),
+        "bad-correlation": ilk.child(correlation_id=None),
+        "missing-key": Completed(0, b'{"code":"TRIPPED"}\n', b"", False, False),
+    }[fault]
+    assert ilk.main(["--alert"], ilk.alert_env(Y, **monitor)) == 1
+    incident = ilk.incident(Y)
+    assert incident["trip"]["state"] == "UNCONFIRMED"
+    assert incident["halt"]["state"] == incident["restart_block"]["state"] == "CONFIRMED"
+
+
+def test_i2_t14_flag_failure_continues_to_every_later_step(ilk):
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    ilk.fail_flags = {"HALT"}
+    manager = {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "1"}
+    assert ilk.main(["--post-stop"], ilk.env(Y, **manager)) == 1
+    incident = ilk.incident(Y)
+    assert incident["halt"]["state"] == "UNCONFIRMED" and incident["restart_block"]["state"] == "CONFIRMED"
+    assert ilk.main(["--alert"], ilk.alert_env(Y, **{f"MONITOR_{k}": v for k, v in manager.items()})) == 1
+    incident = ilk.incident(Y)
+    # The handler retried only the unconfirmed HALT leg, then TRIP and alert.
+    assert ilk.flags == ["HALT", "RESTART_BLOCK", "HALT"]
+    assert incident["halt"]["attempts"] == 2 and incident["trip"]["state"] == "CONFIRMED"
+
+
+def test_q6_halt_observed_run_gets_one_correlated_trip(ilk):
+    """Decision 59 / Q-6: exit 1 after a run that observed a halt (flags already
+    present from the halt) -> the same incident records one TRIP attempt."""
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0
+    (ilk.anchor / "HALT").write_bytes(b"{}\n")          # the halt the run observed
+    manager = {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "1"}
+    assert ilk.main(["--post-stop"], ilk.env(Y, **manager)) == 1
+    assert ilk.main(["--alert"], ilk.alert_env(Y, **{f"MONITOR_{k}": v for k, v in manager.items()})) == 1
+    incident = ilk.incident(Y)
+    assert incident["class"] == "ABNORMAL_EXIT" and len(ilk.trips()) == 1
+    assert incident["halt"]["state"] == "CONFIRMED"     # verified, never replaced
+    assert (ilk.anchor / "HALT").read_bytes() == b"{}\n"
+
+
+def test_alert_opens_the_incident_when_post_stop_did_not(ilk):
+    ilk.released()
+    assert ilk.main([], ilk.env(Y)) == 0            # PENDING(Y); post-stop never ran
+    monitor = {"MONITOR_SERVICE_RESULT": "signal", "MONITOR_EXIT_CODE": "killed",
+               "MONITOR_EXIT_STATUS": "KILL"}
+    assert ilk.main(["--alert"], ilk.alert_env(Y, **monitor)) == 1
+    incident = ilk.incident(Y)
+    assert incident["class"] == "UNRESOLVED_AT_CALLBACK" and incident["opened_by"] == "alert"
+    assert ilk.flags == ["HALT", "RESTART_BLOCK"] and len(ilk.trips()) == 1
+
+
+@pytest.mark.parametrize("case", ["foreign-unit", "malformed-id", "missing-env"])
+def test_uncorrelated_callback_fails_closed(ilk, case):
+    environ = {"foreign-unit": ilk.alert_env(Y, unit="other.service"),
+               "malformed-id": ilk.alert_env("not-an-id"),
+               "missing-env": {"INVOCATION_ID": A}}[case]
+    assert ilk.main(["--alert"], environ) == 1
+    incident = ilk.incident(A)                      # keyed by the handler's own invocation
+    assert incident["class"] == "UNCORRELATED_CALLBACK"
+    assert ilk.flags == ["HALT", "RESTART_BLOCK"]
+
+
+def test_handler_unavailable_still_asserts_both_flags(ilk, monkeypatch, capsys):
+    @contextmanager
+    def busy(policy):
+        raise ilk.ns["CheckError"]("record directory lock busy")
+        yield
+
+    monkeypatch.setitem(ilk.ns, "handler_lock", busy)
+    assert ilk.main(["--alert"], ilk.alert_env(Y)) == 1
+    assert ilk.flags == ["HALT", "RESTART_BLOCK"] and ilk.trips() == []
+    assert "JARVIS-INTERLOCK-HANDLER UNAVAILABLE" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- status and replay
+
+def test_status_detects_incidents_without_handler_and_replay_runs_unfinished_legs(ilk, capsys):
+    abnormal_incident(ilk)
+    capsys.readouterr()
+    assert ilk.main(["--status"], {}) == 2
+    err = capsys.readouterr().err
+    assert f"JARVIS-INTERLOCK-STATUS-INCIDENT id={Y} class=ABNORMAL_SIGNAL" in err
+    assert "handler=NONE" in err and "unhandled=1" in err
+    # Replay by incident ID: TRIP and alert (the flag legs are already CONFIRMED).
+    (ilk.anchor / "alert-transport").write_bytes(b"#!/bin/sh\n")
+    assert ilk.main(["--replay", Y], {}) == 0
+    incident = ilk.incident(Y)
+    assert incident["handler"] == {**incident["handler"], "mode": "replay", "outcome": "COMPLETE"}
+    assert ilk.flags == ["HALT", "RESTART_BLOCK"] and len(ilk.trips()) == 1
+    # A second replay repeats nothing.
+    assert ilk.main(["--replay", Y], {}) == 0
+    assert len(ilk.trips()) == 1 and len(ilk.children) == 2
+    capsys.readouterr()
+    assert ilk.main(["--status"], {}) == 2              # still unresolved until the HP archives it
+    assert "unhandled=0" in capsys.readouterr().err
+
+
+def test_status_clean_state(ilk, capsys):
+    ilk.released()
+    admitted_clean_cycle(ilk, Y)
+    capsys.readouterr()
+    assert ilk.main(["--status"], {}) == 0
+    assert "record=CLEAN incidents=0 unhandled=0 residue=0" in capsys.readouterr().err
+
+
+def test_replay_refuses_unknown_or_malformed_ids(ilk, capsys):
+    assert ilk.main(["--replay", "xyz"], {}) == 1
+    assert ilk.main(["--replay", Y], {}) == 1
+    err = capsys.readouterr().err
+    assert err.count("JARVIS-INTERLOCK-CHECK-ERROR") == 2 and err.count("TERMINAL") == 2
+
+
+def test_leg_attempts_are_bounded(ilk):
+    monitor = abnormal_incident(ilk)
+    ilk.trip_result = ilk.child(rc=1)
+    ilk.main(["--alert"], ilk.alert_env(Y, **monitor))
+    for _ in range(12):
+        ilk.main(["--replay", Y], {})
+    incident = ilk.incident(Y)
+    assert incident["trip"]["attempts"] == ilk.ns["MAX_LEG_ATTEMPTS"] == len(ilk.trips())
+    assert incident["alert"]["attempts"] == ilk.ns["MAX_LEG_ATTEMPTS"]
+
+
+# ---------------------------------------------------------------- check errors / identity
+
+def test_every_check_error_is_logged_with_one_terminal_line(ilk, monkeypatch, capsys):
+    ilk.released()
+    assert ilk.main(["--bogus"], {}) == 1
+    err = capsys.readouterr().err
+    assert "JARVIS-INTERLOCK-CHECK-ERROR mode=- detail=usage" in err and "rc=1" in terminal(err)
+
+    def bad_identity(unit, environ):
+        raise ilk.ns["CheckError"]("execution identity: cgroup /system.slice/x.service is not "
+                                   "jarvis-platform.service")
+
+    monkeypatch.setitem(ilk.ns, "manager_identity", bad_identity)
+    for argv in ([], ["--post-stop"], ["--alert"]):
+        assert ilk.main(argv, ilk.env(Y)) == 1
+        err = capsys.readouterr().err
+        assert "JARVIS-INTERLOCK-CHECK-ERROR" in err and "execution identity" in err
+        assert "class=CHECK_ERROR rc=1" in terminal(err)
+    assert ilk.flags == [] and ilk.record()["state"] == "RELEASED"
+
+
+@pytest.mark.parametrize("environ", [
+    {"LD_PRELOAD": "/x.so"}, {"PYTHONPATH": "/tmp"}, {"GLIBC_TUNABLES": "x"},
+    {"JARVIS_CLEAN_EXIT_DIR": "/tmp/elsewhere"}, {"JARVIS_CLEAN_EXIT_DIR": None},
+])
+def test_injection_or_marker_setting_refuses_admission(ilk, environ, capsys):
+    ilk.released()
+    env = ilk.env(Y, **environ)
+    env = {key: value for key, value in env.items() if value is not None}
+    assert ilk.main([], env) == 1
+    assert "JARVIS-INTERLOCK-CHECK-ERROR mode=admit detail=execution environment" in (
+        capsys.readouterr().err)
+    assert ilk.record()["state"] == "RELEASED" and ilk.flags == []
+
+
+def test_manager_identity_binds_the_literal_unit(ilk, monkeypatch):
+    ns = runpy.run_path(str(DEATH))["main"].__globals__
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(os, "getuid", lambda: 0, raising=False)
+    monkeypatch.setitem(ns, "boot_id", lambda: BOOT)
+    cgroup = {"path": "/system.slice/jarvis-platform.service", "xattr": Y}
+    monkeypatch.setitem(ns, "read_cgroup", lambda: cgroup["path"])
+    monkeypatch.setitem(ns, "cgroup_invocation_id", lambda path: cgroup["xattr"])
+    identity = ns["manager_identity"]
+    assert identity("jarvis-platform.service", {"INVOCATION_ID": Y}) == (Y, BOOT)
+    with pytest.raises(ns["CheckError"], match="differs from the manager record"):
+        identity("jarvis-platform.service", {"INVOCATION_ID": Z})       # forged by an env file
+    with pytest.raises(ns["CheckError"], match="invalid INVOCATION_ID"):
+        identity("jarvis-platform.service", {})
+    cgroup["path"] = "/system.slice/jarvis-interlock-probe.service"
+    with pytest.raises(ns["CheckError"], match="is not jarvis-platform.service"):
+        identity("jarvis-platform.service", {"INVOCATION_ID": Y})
+    cgroup["path"] = ("/system.slice/system-jarvis\\x2dhalt\\x2dalert.slice/"
+                      "jarvis-halt-alert@jarvis-platform.service.service")
+    assert identity(ns["ALERT_UNIT"], {"INVOCATION_ID": Y}) == (Y, BOOT)
+    monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
+    with pytest.raises(ns["CheckError"], match="UID must be 0"):
+        identity(ns["ALERT_UNIT"], {"INVOCATION_ID": Y})
+
+
+def test_environment_file_scan(tmp_path, monkeypatch):
+    anchor = tmp_path / "anchor"
+    setup_enrollment(tmp_path / "safety/s.db", anchor / "HALT", monkeypatch, protocol=2)
+    ns = runpy.run_path(str(DEATH))["main"].__globals__
+    check = ns["check_environment_files"]
+    # Windows reports 0o666 for every file: emulate the Linux mode bits (exercised below).
+    monkeypatch.setitem(ns, "replaceable_mode", lambda mode: False)
+    with pytest.raises(ns["CheckError"], match="jarvis.env missing"):
+        check()
+    # The reviewed templates pass.
+    template = (ENGINE / "deploy/env/jarvis.env.template").read_bytes().replace(b"\r\n", b"\n")
+    example = (REPO / "deploy/env/jarvis-platform.env.example").read_bytes().replace(b"\r\n", b"\n")
+    (anchor / "jarvis.env").write_bytes(template)
+    check()
+    (anchor / "jarvis-platform.env").write_bytes(example)
+    check()
+    for line, match in ((b"INVOCATION_ID=" + Y.encode(), "assigns INVOCATION_ID"),
+                        (b"export SERVICE_RESULT=success", "assigns SERVICE_RESULT"),
+                        (b"MONITOR_UNIT=x", "assigns MONITOR_UNIT"),
+                        (b"EXIT_STATUS = 0", "assigns EXIT_STATUS"),
+                        (b"JARVIS_CLEAN_EXIT_DIR=/tmp/x", "assigns JARVIS_CLEAN_EXIT_DIR"),
+                        (b"LD_PRELOAD=/x.so", "assigns LD_PRELOAD"),
+                        (b"PYTHONPATH=/tmp", "assigns PYTHONPATH"),
+                        (b'A="x\\', "continues a line"),
+                        (b"not an assignment", "is not an assignment"),
+                        (b"TRIGGER_UNIT=x", "assigns TRIGGER_UNIT"),
+                        (b"LISTEN_FDS=3", "assigns LISTEN_FDS"),
+                        (b"NOTIFY_SOCKET=/run/x", "assigns NOTIFY_SOCKET"),
+                        (b"JARVIS_CLEAN_EXIT_OTHER=1", "assigns JARVIS_CLEAN_EXIT_OTHER")):
+        (anchor / "jarvis-platform.env").write_bytes(example + line + b"\n")
+        with pytest.raises(ns["CheckError"], match=match):
+            check()
+    (anchor / "jarvis-platform.env").write_bytes(example)
+    monkeypatch.setitem(ns, "replaceable_mode", lambda mode: True)
+    with pytest.raises(ns["CheckError"], match="group/other-writable"):
+        check()
+
+
+# ---------------------------------------------------------------- static (I2-T15, T18)
+
+def test_i2_t15_no_direct_safety_writes_or_flag_removal():
+    source = DEATH.read_text(encoding="utf-8")
+    for forbidden in ("/srv/jarvis/data", "_trip_database", "_trip_witness", "quarantine",
+                      "setuid(", "setgid(", "setgroups(", "KillSwitch", "os.remove", "shutil",
+                      "os.unlink", "rmdir", "maintenance[\"safety\"]", "F1", "F4"):
+        assert forbidden not in source, forbidden
+    tree = ast.parse(source)
+    unlinks = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+               and isinstance(node.func, ast.Attribute) and node.func.attr == "unlink"]
+    # Exactly one unlink: the accepted claimed marker, after the CLEAN receipt is durable.
+    assert len(unlinks) == 1 and ast.unparse(unlinks[0]) == "directory.unlink(claim)"
+    replaces = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute) and node.func.attr in ("replace", "rename")]
+    assert [ast.unparse(node.func) for node in replaces] == ["os.rename"]   # the marker claim
+    # Flags are written only through the maintenance helper's create-or-verify assert_flag.
+    assert "assert_flag(flag, fields)" in source
+
+
+def test_shared_marker_constants_agree():
+    ns = runpy.run_path(str(DEATH))["main"].__globals__
+    assert ns["MARKER_FIELDS"] == interlock_marker.MARKER_FIELDS
+    assert ns["MARKER_VERSION"] == interlock_marker.MARKER_VERSION
+    assert ns["MARKER_DIR"].as_posix() == interlock_marker.MARKER_DIR
+    assert ns["MARKER"] == interlock_marker.MARKER and ns["UNIT"] == interlock_marker.UNIT
+    assert ns["MARKER_ENV"] == interlock_marker.MARKER_DIR_ENV
+    assert ns["expected_marker"](Y, BOOT) == interlock_marker.marker_bytes(Y, BOOT)
+
+
+def test_trip_child_imports_are_the_declared_closure():
+    ns = runpy.run_path(str(DEATH))["main"].__globals__
+    child = ast.parse(ns["TRIP_CHILD"])
+    declared = next(node.value for node in ast.walk(child) if isinstance(node, ast.Assign)
+                    and getattr(node.targets[0], "id", None) == "MODULES")
+    assert ast.literal_eval(declared) == ns["CORE_MODULES"]
+    loaded = set(ns["CORE_MODULES"])
+    order = list(ns["CORE_MODULES"])
+    for name in ns["CORE_MODULES"]:
+        tree = ast.parse((ENGINE / "core" / f"{name}.py").read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            targets = []
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("core"):
+                targets = [node.module.split(".")[1]] if "." in node.module else [
+                    alias.name for alias in node.names]
+            elif isinstance(node, ast.Import):
+                targets = [alias.name.split(".")[1] for alias in node.names
+                           if alias.name.startswith("core.")]
+            for target in targets:
+                assert target in loaded, f"core/{name}.py imports core.{target}"
+                assert order.index(target) < order.index(name), (name, target)
+    assert "bytecode" in ns["TRIP_CHILD"] or "compile(" in ns["TRIP_CHILD"]
+    assert "sys.path" not in ns["TRIP_CHILD"]
+
+
+def test_i2_t18_dropin_exact_lines_and_order():
+    raw = DROPIN.read_bytes()
+    assert b"\r" not in raw and raw.endswith(b"\n")
+    directives = [line for line in raw.decode("ascii").splitlines()
+                  if line and not line.startswith("#")]
+    assert directives == [
+        "[Unit]",
+        "OnFailure=jarvis-halt-alert@%n.service",
+        "After=jarvis-state-writer.service",
+        "[Service]",
+        "Restart=no",
+        "Environment=JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-clean-exit",
+        "ReadWritePaths=/var/lib/jarvis-clean-exit",
+        "ExecStartPre=+/usr/local/libexec/jarvis-restart-block-check",
+        "ExecStartPre=+/usr/local/libexec/jarvis-death-check",
+        "ExecStopPost=+/usr/local/libexec/jarvis-death-check --post-stop",
+    ]
+    text = raw.decode("ascii")
+    assert "The cp0708 layout-v2 restart interlock guards jarvis-platform.service only." in text
+    assert not [line for line in directives if line.startswith(("RestartPreventExitStatus", "Wants",
+                                                                 "Requires", "EnvironmentFile"))]
+
+
+def test_alert_unit_confinement_and_no_writer_dependency():
+    raw = ALERT_UNIT_FILE.read_bytes()
+    assert b"\r" not in raw
+    directives = [line for line in raw.decode("ascii").splitlines()
+                  if line and not line.startswith("#")]
+    for required in ("Type=oneshot", "ExecStart=/usr/local/libexec/jarvis-death-check --alert",
+                     "NoNewPrivileges=yes", "RestrictAddressFamilies=AF_UNIX",
+                     "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes",
+                     "PrivateDevices=yes", "ReadWritePaths=/etc/jarvis /var/lib/jarvis-interlock",
+                     "WorkingDirectory=/"):
+        assert required in directives, required
+    assert not [line for line in directives if line.split("=")[0] in (
+        "Wants", "Requires", "BindsTo", "Requisite", "After", "Environment", "EnvironmentFile",
+        "User", "Group", "DynamicUser", "AmbientCapabilities")]
+    timeout = next(int(line.split("=")[1].rstrip("s")) for line in directives
+                   if line.startswith("TimeoutStartSec="))
+    ns = runpy.run_path(str(DEATH))["main"].__globals__
+    budget = (ns["TRIP_TIMEOUT"] + ns["LOCK_TIMEOUT"] * 2
+              + ns["ALERT_ATTEMPTS"] * ns["ALERT_TIMEOUT"]
+              + (ns["ALERT_ATTEMPTS"] - 1) * ns["ALERT_SPACING"])
+    assert timeout > budget
+
+
+def test_unit_of_record_is_unchanged_and_keeps_halt_first():
+    unit = (REPO / "deploy/systemd/jarvis-platform.service").read_text(encoding="utf-8")
+    pre = [line for line in unit.splitlines() if line.startswith("ExecStartPre=")]
+    assert len(pre) == 1 and "JARVIS-HALT-REFUSAL" in pre[0] and "exit 3" in pre[0]
+    assert "User=jarvis" in unit
+
+
+def test_helper_modes_and_shebangs():
+    for path in (DEATH, RBC):
+        raw = path.read_bytes()
+        assert raw.startswith(b"#!/usr/bin/python3 -I\n") and b"\r" not in raw
+
+
+# ---------------------------------------------------------------- marker module (I2-T16, W part)
+
+def test_i2_t16_marker_required(monkeypatch):
+    assert interlock_marker.marker_required({}) is False
+    assert interlock_marker.marker_required({"JARVIS_CLEAN_EXIT_DIR": "/var/lib/jarvis-clean-exit"})
+    for value in ("", "/var/lib/jarvis-clean-exit/", "/tmp/x", "/var/lib/jarvis-interlock"):
+        with pytest.raises(interlock_marker.MarkerError):
+            interlock_marker.marker_required({"JARVIS_CLEAN_EXIT_DIR": value})
+
+
+def test_marker_bytes_and_validation():
+    assert interlock_marker.marker_bytes(Y, BOOT) == (
+        b'{"marker_version":2,"unit":"jarvis-platform.service","invocation_id":"' + Y.encode()
+        + b'","boot_id":"' + BOOT.encode() + b'","halt_observed":false}\n')
+    for invocation, boot in ((Y.upper(), BOOT), ("a" * 31, BOOT), (Y, BOOT.upper()), (Y, "x"),
+                             (None, BOOT)):
+        with pytest.raises(interlock_marker.MarkerError):
+            interlock_marker.marker_bytes(invocation, boot)
+
+
+def test_marker_writer_refuses_without_the_setting(tmp_path):
+    with pytest.raises(interlock_marker.MarkerError, match="unset"):
+        interlock_marker.write_clean_exit_marker(environ={"INVOCATION_ID": Y})
+
+
+def test_marker_module_is_not_safety_code():
+    source = (ENGINE / "core" / "interlock_marker.py").read_text(encoding="utf-8")
+    assert "core.safety " not in source and "import safety\n" not in source
+    assert "KillSwitch" not in source and "SafetyReader" not in source
+    assert "/etc/jarvis" not in source and "/srv/jarvis" not in source
+    assert "os.replace" not in source and "os.rename" not in source   # never replaces an entry
+
+
+def test_readme_names_the_guarded_unit_only():
+    text = (CP0708 / "README.md").read_text(encoding="utf-8")
+    assert "The cp0708 layout-v2 restart interlock guards `jarvis-platform.service` only." in text
+    assert "`jarvis-daemon.service` is retired as an interlock target" in text
+    assert "Layout v2 incompatibility" not in text

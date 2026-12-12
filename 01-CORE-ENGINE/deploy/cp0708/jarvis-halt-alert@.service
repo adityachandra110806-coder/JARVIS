@@ -1,8 +1,31 @@
-# DRAFT. Review exact bytes and alert transport before installation.
+# JARVIS restart interlock v2 (layout v2): OnFailure incident handler. Council COUNCIL-b6r1-interlock-v2-r1.
+# Install path: /etc/systemd/system/jarvis-halt-alert@.service root:root 0644 (runbook Stage 9i). Never enable.
+# The helper acts only in the instance jarvis-halt-alert@jarvis-platform.service.service (G5); any other
+# instance is refused as a bad execution identity. It completes the unfinished legs of the incident of
+# the failed invocation: HALT and RESTART_BLOCK if still unconfirmed, one writer TRIP as the manifest
+# reader, then alert delivery (NO_TRANSPORT is a failed leg). A positively evidenced pre-main refusal
+# is journalled only.
+# Condition 4: no Wants= or Requires= on the state writer socket or service. A stopped, masked, inhibited
+# or unavailable writer socket leaves the TRIP leg UNCONFIRMED and the incident open for authorized
+# recovery; stopping the writer stays effective during maintenance.
 [Unit]
-Description=JARVIS protected halt and failure alert for %I
+Description=JARVIS restart interlock incident handler for %I
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/libexec/jarvis-death-check --alert
-TimeoutStartSec=180s
+TimeoutStartSec=240s
+WorkingDirectory=/
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/etc/jarvis /var/lib/jarvis-interlock
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes

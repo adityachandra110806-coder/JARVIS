@@ -3,9 +3,12 @@
 **DRAFT - not installed, not approved for installation.** The PR remains
 draft. Exact helper bytes, installation paths, ownership and modes need
 separate approval before privileged execution on a disposable Linux systemd VM.
-The runbook names `jarvis-platform.service` (Owner Decision 44, 2026-12-10;
-`jarvis.service` is the legacy name) and r5 names `jarvis-daemon.service`.
-G5 leaves the unit name and real daemon shutdown hook unresolved.
+The cp0708 layout-v2 restart interlock guards `jarvis-platform.service` only.
+(Council COUNCIL-b6r1-interlock-v2-r1, G5; the unit of record by Owner
+Decision 44.) `jarvis-daemon.service` is retired as an interlock target: no
+such unit exists and none is guarded. The legacy `jarvis.service` stays
+absent. The state writer, the reconciliation sweep, Night Shift and the
+Docker units are outside this interlock.
 
 ## Binding and draft layout
 
@@ -74,11 +77,10 @@ G5 leaves the unit name and real daemon shutdown hook unresolved.
   policy with the deployed SQLite build and mount layout.
   Runtime refuses a WAL without its SHM file. Offline maintenance
   can fold that combination on the working copy.
-- The service marker is `/srv/jarvis/data/jarvis-clean-exit` and the root
-  record is `/var/lib/jarvis-interlock/last-invocation`, mode 0600 in a
-  root:root 0700 directory. The design uses a separate marker directory
-  from the safety DB layout. The draft expects root ownership and group
-  access for the marker parent as for the store.
+- The interlock's root record is `/var/lib/jarvis-interlock/last-invocation`,
+  mode 0600 in a root:root 0700 directory; the clean-exit marker is
+  `/var/lib/jarvis-clean-exit/marker` (`jarvis:jarvis`, file 0600, directory
+  0700), non-safety state outside the safety layout (see "Interlock v2").
 - Root helpers expect protected Linux paths under `/usr/local/libexec` and
   root-controlled safety implementation source under `/srv/jarvis/app`.
   Review the Linux checkout bytes, including LF shebang lines, before
@@ -135,17 +137,97 @@ the sole halt source, so it exits 4 once the writer or any JARVIS unit
 is active, or after a HALT release. Council COUNCIL-b6r1-verify-a27-r1
 N-2: Run `verify` before Stage 5c, with verified HALT asserted and all C8 (B0) conditions satisfied. After writer activation, use this check only in the authorized offline Stage 12 restore procedure.
 
-**Layout v2 incompatibility.** The interlock files (`jarvis-death-check`,
-`jarvis-restart-block-check`, `10-cp0708-interlock.conf`,
-`jarvis-halt-alert@.service`) are unchanged drafts that assume the
-protocol-1 layout. `jarvis-death-check` pins `/srv/jarvis/data` as a
-`root:store_gid 0o1770` marker store (`:16`, `:58-59`, `:77-78`).
-Layout v2 makes that directory `jarvis:jarvis 0750`, so on a protocol-2
-host the marker pin raises `BindingError` and the check refuses every
-start (fail closed; `tests/test_cp0708_enroll.py` D-T27). Do not install
-the interlock on a layout-v2 host; `jarvis-safety-enroll` refuses while
-any interlock file or drop-in is installed. A redesign needs a separate
-authorization. Until then `RESTART_BLOCK` has no service effect.
+## Interlock v2 (layout v2)
+
+Council COUNCIL-b6r1-interlock-v2-r1; Owner Decisions 58 and 59. The
+interlock requires manifest protocol 2 (a protocol-1 manifest is refused).
+It is installed only after enrollment (runbook Stage 9i) under verified
+HALT and verified `RESTART_BLOCK`; `jarvis-safety-enroll` refuses while
+any interlock file or drop-in is installed (C8(d), unchanged), so Stage 12
+uninstalls it before an offline `verify` and reinstalls it afterwards with
+an empty marker directory and no release record. Service enforcement is
+UNVERIFIED until A27i and V9-3-interlock pass.
+
+| Path | Owner, mode | Role |
+|---|---|---|
+| `/usr/local/libexec/jarvis-restart-block-check` | root:root 0755 | `ExecStartPre=+`: exit 4 and `JARVIS-RESTART-BLOCK-REFUSAL: /etc/jarvis/RESTART_BLOCK present` for a verified block, 0 verified absence, 1 any check error (logged) |
+| `/usr/local/libexec/jarvis-death-check` | root:root 0755 | `ExecStartPre=+` admission, `ExecStopPost=+ --post-stop`, `--alert`, `--status`, `--replay ID` |
+| `/etc/systemd/system/jarvis-platform.service.d/10-cp0708-interlock.conf` | root:root 0644 | drop-in (exact reviewed bytes) |
+| `/etc/systemd/system/jarvis-halt-alert@.service` | root:root 0644 | OnFailure incident handler (never enabled) |
+| `/var/lib/jarvis-interlock/` | root:root 0700 | `last-invocation` record, `incident-<id>` records, `.lock`, `.handler.lock`, refused `claim-*` artifacts |
+| `/var/lib/jarvis-clean-exit/` | jarvis:jarvis 0700 | the daemon's `marker` (0600), non-safety state |
+
+Unit order: the unit of record's HALT `ExecStartPre` (status 3) stays
+first; the drop-in appends the restart-block check, then admission, and
+adds `ExecStopPost=+... --post-stop`, `OnFailure=jarvis-halt-alert@%n.service`,
+`Restart=no` (Decision 59, Q-12), `Environment=JARVIS_CLEAN_EXIT_DIR=...`,
+`ReadWritePaths=/var/lib/jarvis-clean-exit` and an ordering-only
+`After=jarvis-state-writer.service` (at shutdown the platform's final
+safety check runs before the writer stops).
+
+Record (`last-invocation`, canonical ASCII JSON, fields `record_version`
+(2), `state`, `unit`, `invocation_id`, `boot_id`): `RELEASED` (both IDs
+`null`; the HP-only release publishes it, exact bytes
+`{"record_version":2,"state":"RELEASED","unit":"jarvis-platform.service","invocation_id":null,"boot_id":null}`
+plus a newline), `PENDING` and `CLEAN` (both IDs set). All record and
+incident updates are serialized by `.lock` in the pinned directory.
+
+- Admission (root, bound to the literal unit by its cgroup and the
+  manager's `trusted.invocation_id` cgroup record): a verified HALT exits 3
+  and a verified `RESTART_BLOCK` exits 4, journal only. Otherwise it
+  requires a protocol-2 manifest, a valid `RELEASED` or `CLEAN` record, no
+  other entries in the record directory and an empty marker directory,
+  durably writes `PENDING` (unit, invocation, boot), rechecks both flags
+  at that final boundary (a late flag restores the previous record and
+  refuses with 3 or 4) and exits 0. A missing, invalid or unresolved
+  record (a `PENDING` of any boot), residue or a non-empty marker
+  directory refuses with 1 and opens an incident.
+- Post-stop (root, same invocation only): for this invocation's `PENDING`
+  it first claims the marker entry by an atomic rename into a unique
+  root-private `claim-*` name on the same verified mount, then publishes
+  `CLEAN` only with `SERVICE_RESULT=success`, `EXIT_CODE=exited`,
+  `EXIT_STATUS=0` and a claimed private regular `jarvis` file (nlink 1,
+  0600, no ACL, bounded, unchanged during the read) whose bytes are the
+  canonical marker of this unit, invocation and boot. Refused claims stay
+  in root custody, never followed or traversed. A crash before the
+  receipt leaves `PENDING`. A positively evidenced pre-main HALT or
+  `RESTART_BLOCK` refusal (no admission of this invocation, a start-step
+  failure, and the matching flag verified present) is `REFUSED_START`,
+  journal only. Everything else, including a missing or mismatched record
+  and malformed manager metadata, opens an incident.
+- Incident: root HALT first, root `RESTART_BLOCK` second (create if absent,
+  never replace or remove), each outcome persisted in
+  `incident-<invocation>` before optional work; each step continues after
+  a failed one. The incident blocks every later admission until the HP
+  archives it. The alert unit (`NoNewPrivileges`, `AF_UNIX` only,
+  `ProtectSystem=strict`, writes only to `/etc/jarvis` and
+  `/var/lib/jarvis-interlock`, no `Wants=` on the writer) then runs the
+  unfinished legs: one writer TRIP through a child as exactly the manifest
+  reader (`/usr/bin/python3 -I -B -S`, fixed environment and working
+  directory, closed descriptors, no supplementary groups, zero
+  capabilities, root-owned source of the transitive core imports compiled
+  without bytecode), confirmed only from a valid bounded child result after
+  `SafetyReader.trip`'s authenticated fresh status check; then alert
+  delivery. `NO_TRANSPORT` is a failed delivery leg. A duplicate or delayed
+  callback never reopens, clears or repeats a handled incident.
+  `--status` lists incidents without a handler terminal record;
+  `--replay ID` reruns only unfinished legs. There is no direct DB or
+  witness write and no quarantine (the protocol-1 F2-F4 fallbacks are
+  removed).
+- Daemon (`core/interlock_marker.py`, `jarvis_platform/__main__.py`): the
+  marker is written (link of a private temporary; never replacing an
+  entry) only after an orderly stop request, completed shutdown including
+  the API, a run that never observed a halt (tracked apart from the latch
+  `resume()` clears) and a final fail-closed safety check. A run that
+  observed a halt exits 1 (Decision 59, Q-6).
+
+Limits: the marker is a same-UID assertion (a compromised `jarvis` can exit
+0 with a matching marker); a flag published after the final admission
+boundary can race process creation; the interlock cannot stop a running
+daemon; writer unavailability leaves TRIP unconfirmed and alert failure
+leaves delivery unconfirmed, with the incident preserved for HP recovery.
+Proof variants for the inert probe change only the `UNIT` line of
+`jarvis-death-check` and record its hash.
 
 An authorized live ceremony beyond P1 still needs the stop adapter,
 continuous-custody corroboration, off-host authorization and
@@ -159,26 +241,23 @@ continues to apply, including F-093 writability.
 
 ## Failure and evidence
 
-A main-process exit 78 is configured to prevent automatic restart.
-The intended real caller stops work, keeps the latch and returns 78
-when trip durability fails. The isolated worker exercises that contract.
-On unknown trip state or service failure the helper tries protected HALT,
-then F1–F4 if needed, followed by RESTART_BLOCK and three alert attempts
-spaced 30 seconds apart. F4 requires parent-directory fsync and a
-no-follow absence check. If all refusal attempts fail, the helper
-reports `NO_REFUSAL_CONFIRMED`. A manual start can still pass with a
-verifiable, writable-store pair in that case. Coordinated rollback of
-both daemon-writable stores remains outside the static manifest's
-detection capability.
+With the interlock installed the guarded unit is never restarted
+automatically (`Restart=no`). On an admitted abnormal, unknown or markerless
+outcome the helper asserts root HALT, then root `RESTART_BLOCK`, records an
+incident, then requests one writer TRIP as the manifest reader and three
+alert attempts spaced 30 seconds apart (see "Interlock v2"). Coordinated
+rollback of DB and witness by a compromised `jarvis-state` remains outside
+the static manifest's detection capability (B6 F6).
 
 Collect exact candidate hashes and Windows/WSL functional and clean-clone
 trace evidence. On the disposable Linux systemd VM prove actual helper
 privileges, daemon permissions, mount and alias substitution resistance,
 SQLite open and sidecar behavior, B0–B3 custody and quiescence, migration
 and ceremony interruptions, backup/restore and post-failure inventory,
-exit 78 and invocation marker boundaries, F1–F4 including unsynced F4,
-persistent blocks, off-host delivery/outage and HP-only release. The
-G5 daemon path and B4 target-host evidence are separate gates.
+invocation record and marker boundaries (A27i), the production-unit
+restart-block refusal (V9-3-interlock), persistent blocks, off-host
+delivery/outage and HP-only release. The real platform's admitted
+lifecycle and B4 target-host evidence are separate gates.
 
 The disposable tests emulate directory and identity policy, including
 on Linux. For Claude M1, exercise the real `pin_directory`,

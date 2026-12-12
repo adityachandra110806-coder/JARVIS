@@ -8,7 +8,6 @@ import sys
 from contextlib import closing, contextmanager
 from pathlib import Path
 from runpy import run_path
-from unittest.mock import patch
 
 from core import safety, safety_binding as binding
 
@@ -215,69 +214,26 @@ def enroll_runtime(db, halt, monkeypatch):
     enroll_disposable(db, halt)
 
 
-def _clean_marker_writer():
-    helper = Path(__file__).resolve().parents[1] / "deploy/cp0708/jarvis-death-check"
-    return run_path(str(helper))["write_clean_marker"]
-
-
 def main():
+    """Fresh-process launcher: "emulated-refusal" reports KillSwitch status and
+    exits 78 when halted. (The protocol-1 clean-marker actions were retired with
+    interlock v2; the v2 marker writer is core.interlock_marker.)"""
     action = sys.argv[1]
-    if action.startswith("emulated-"):
+    if action == "emulated-refusal":
         from pytest import MonkeyPatch
 
         db, halt = sys.argv[2:4]
         with MonkeyPatch.context() as monkeypatch:
             emulate(Path(halt).parent, monkeypatch)
             switch = safety.KillSwitch(db, halt)
-            if action == "emulated-refusal":
-                status = switch.status()
-                print(json.dumps({"sources": status.sources, "detail": status.detail}))
-                try:
-                    switch.assert_running("fresh worker")
-                except safety.SystemHalted:
-                    return 78
-                return 0
-            if action in ("emulated-clean", "emulated-trip-failure"):
-                writer = _clean_marker_writer()
-                monkeypatch.setitem(writer.__globals__, "MARKER_DIR", Path(db).parent)
-                monkeypatch.setitem(writer.__globals__, "invocation", lambda: (
-                    os.environ["INVOCATION_ID"], sys.argv[4],
-                ))
-                if action == "emulated-clean":
-                    writer(switch)
-                    return 0
-                failure = safety.SinkResult("FAILED", "test", None)
-                with patch.object(safety, "_trip_witness", return_value=failure), \
-                        patch.object(safety, "_trip_database", return_value=failure):
-                    try:
-                        switch.trip("test durability failure")
-                    except safety.TripPersistenceError:
-                        pass
-                    else:
-                        return 1
-                # Both stores are still ARMED. Attempt the orderly-shutdown
-                # marker through a fresh instance anyway: only the
-                # process-wide latch can refuse it.
-                try:
-                    writer(safety.KillSwitch(db, halt))
-                except safety.SystemHalted:
-                    return 78
-                return 3
-    switch = safety.KillSwitch()
-    if action == "trip":
-        try:
-            switch.trip("disposable service test")
-        except safety.TripPersistenceError:
-            return 78
-        os._exit(137)
-    if action == "die":
-        os._exit(137)
-    if action == "clean":
-        switch.assert_running("disposable worker")
-        _clean_marker_writer()(switch)
-        return 0
+            status = switch.status()
+            print(json.dumps({"sources": status.sources, "detail": status.detail}))
+            try:
+                switch.assert_running("fresh worker")
+            except safety.SystemHalted:
+                return 78
+            return 0
     return 2
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

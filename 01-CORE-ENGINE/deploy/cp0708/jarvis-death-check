@@ -1,224 +1,1366 @@
 #!/usr/bin/python3 -I
-"""Draft root start observer and persistent halt alert."""
+"""cp0708 restart interlock v2 for layout v2 (manifest protocol 2).
 
+Council COUNCIL-b6r1-interlock-v2-r1 (G5: jarvis-platform.service only); Owner
+Decisions 58 and 59. Root helper at /usr/local/libexec/jarvis-death-check,
+installed by runbook Stage 9i after enrollment.
+
+Modes (each is exactly one argument form):
+  (none)          ExecStartPre=+ final admission. 0: admitted, a durable PENDING
+                  record for this invocation was written; 3: verified HALT;
+                  4: verified RESTART_BLOCK; 1: refused (an incident is opened
+                  for this invocation) or a check error (logged).
+  --post-stop     ExecStopPost=+ resolution of this invocation. 0: CLEAN receipt,
+                  or a positively evidenced pre-main refusal (REFUSED_START,
+                  journal only); 1: incident or check error.
+  --alert         OnFailure handler in jarvis-halt-alert@jarvis-platform.service.service:
+                  completes the incident of the failed invocation (writer TRIP as
+                  the manifest reader, then alert delivery).
+  --status        read-only census of the record directory (0 nothing unresolved,
+                  2 unresolved incident or residue, 1 check error).
+  --replay ID     operator replay of the unfinished legs of incident ID.
+
+Every run ends with exactly one JARVIS-INTERLOCK-TERMINAL line. No path of this
+helper removes or replaces HALT or RESTART_BLOCK, or writes the protected safety
+DB or witness: persistence goes only through the state writer's TRIP verb,
+requested by a child that runs exactly as the manifest reader. The daemon's
+clean-exit marker is a same-UID assertion; it is accepted only together with the
+manager's clean-exit evidence for the same invocation and boot.
+"""
+
+import errno
+import json
 import os
 import re
 import runpy
+import selectors
+import signal
 import stat
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+# G5: the only guarded unit. A proof-only variant may change this line alone (and records its hash).
+UNIT = "jarvis-platform.service"
+ALERT_UNIT = f"jarvis-halt-alert@{UNIT}.service"
+SELF = Path("/usr/local/libexec/jarvis-death-check")
+HELPER = Path("/usr/local/libexec/jarvis-safety-maintenance")
+PYTHON = "/usr/bin/python3"
+APP = Path("/srv/jarvis/app")
+CORE_MODULES = ("safety_binding", "safety", "state_protocol", "autonomy", "idempotency",
+                "state_client", "safety_reader")
 RECORD_DIR = Path("/var/lib/jarvis-interlock")
-MARKER_DIR = Path("/srv/jarvis/data")
-MARKER = "jarvis-clean-exit"
 RECORD = "last-invocation"
-MARKER_FIELDS = ("invocation_id", "boot_id", "trip_state")
-RECORD_FIELDS = ("invocation_id", "boot_id")
+LOCK, HANDLER_LOCK, ARCHIVE = ".lock", ".handler.lock", "archive"
+MARKER_PARENT = Path("/var/lib")
+MARKER_DIRNAME = "jarvis-clean-exit"
+MARKER_DIR = MARKER_PARENT / MARKER_DIRNAME
+MARKER = "marker"
+MARKER_ENV = "JARVIS_CLEAN_EXIT_DIR"
+ENV_FILES = ("jarvis.env", "jarvis-platform.env")
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+CGROUP_ROOT = "/sys/fs/cgroup"
+RECORD_VERSION, MARKER_VERSION, INCIDENT_VERSION = 2, 2, 1
+RECORD_FIELDS = ("record_version", "state", "unit", "invocation_id", "boot_id")
+MARKER_FIELDS = ("marker_version", "unit", "invocation_id", "boot_id", "halt_observed")
+LEG_FIELDS = ("state", "attempts", "detail")
+FLAG_LEGS = (("halt", "HALT"), ("restart_block", "RESTART_BLOCK"))
+LEGS = ("halt", "restart_block", "trip", "alert")
+FINAL = {"halt": "CONFIRMED", "restart_block": "CONFIRMED", "trip": "CONFIRMED",
+         "alert": "DELIVERED"}
+LEG_STATES = {"halt": {"PENDING", "CONFIRMED", "UNCONFIRMED"},
+              "restart_block": {"PENDING", "CONFIRMED", "UNCONFIRMED"},
+              "trip": {"PENDING", "ATTEMPTING", "CONFIRMED", "UNCONFIRMED"},
+              "alert": {"PENDING", "ATTEMPTING", "DELIVERED", "UNDELIVERED", "NO_TRANSPORT"}}
+INCIDENT_FIELDS = ("incident_version", "incident_id", "unit", "boot_id", "subject_invocation_id",
+                   "class", "detail", "service_result", "exit_code", "exit_status", "opened_by",
+                   "opened_at", *LEGS, "handler")
+HANDLER_FIELDS = ("mode", "invocation_id", "outcome", "at")
+INCIDENT_NAME = re.compile(r"incident-([0-9a-f]{32})")
+ID = re.compile(r"[0-9a-f]{32}")
 BOOT = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+RESULT = re.compile(r"[a-z][a-z-]{0,31}")
+STATUS = re.compile(r"[0-9]{1,3}|[A-Z][A-Z0-9]{0,15}")
+EXIT_CODES = ("exited", "killed", "dumped")
+RECORD_LIMIT, MARKER_LIMIT, INCIDENT_LIMIT, ENV_LIMIT = 512, 512, 16384, 65536
+DETAIL_LIMIT = 300
+MAX_LEG_ATTEMPTS = 10
+LOCK_TIMEOUT = 10.0
+TRIP_TIMEOUT, TRIP_OUTPUT_LIMIT = 30.0, 4096
+ALERT_TIMEOUT, ALERT_ATTEMPTS, ALERT_SPACING, ALERT_OUTPUT_LIMIT = 20.0, 3, 30.0, 65536
+TRIP_ENV = {"PATH": "/usr/bin:/bin"}
+REFUSAL_LINES = {"HALT": "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present",
+                 "RESTART_BLOCK": "JARVIS-RESTART-BLOCK-REFUSAL: /etc/jarvis/RESTART_BLOCK present"}
+REFUSAL_STATUS = {"HALT": 3, "RESTART_BLOCK": 4}
+# Manager identity/result variables and the marker setting: never assigned by an
+# environment file (EnvironmentFile= overrides Environment=, and both override
+# the manager's own values).
+RESERVED = frozenset({"INVOCATION_ID", "SERVICE_RESULT", "EXIT_CODE", "EXIT_STATUS", "MAINPID",
+                      "MANAGERPID", "JOURNAL_STREAM", "NOTIFY_SOCKET"})
+RESERVED_PREFIXES = ("MONITOR_", "LISTEN_", "TRIGGER_", "JARVIS_CLEAN_EXIT_")
+INJECTION_PREFIXES = ("LD_", "PYTHON", "MALLOC_")
+INJECTION_NAMES = frozenset({"GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "NLSPATH", "HOSTALIASES",
+                             "RESOLV_HOST_CONF", "BASH_ENV", "ENV"})
+INJECTION_ALLOWED = frozenset({"PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED"})
+ENV_LINE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+EXIT_OK, EXIT_ERROR, EXIT_UNRESOLVED = 0, 1, 2
+
+# The child that requests TRIP. It runs as exactly the manifest reader (no
+# supplementary groups, no capabilities), loads only root-owned source of the
+# listed core modules (no bytecode, no package __init__), and reports its
+# credentials with the result. TRIP is confirmed only after SafetyReader.trip's
+# authenticated fresh SAFETY_STATUS check.
+TRIP_CHILD = r'''
+import json, os, stat, sys, types
+APP = "/srv/jarvis/app"
+MODULES = ("safety_binding", "safety", "state_protocol", "autonomy", "idempotency",
+           "state_client", "safety_reader")
+def emit(result, code):
+    sys.stdout.write(json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+    raise SystemExit(code)
+caps = {}
+with open("/proc/self/status", encoding="ascii") as status:
+    for line in status:
+        key, _, value = line.partition(":")
+        if key in ("CapEff", "CapPrm", "CapAmb"):
+            caps[key] = value.strip()
+result = {"caps": caps, "code": "CHILD_ERROR", "confirmed": False, "correlation_id": None,
+          "groups": sorted(os.getgroups()), "pid": os.getpid(), "resgid": list(os.getresgid()),
+          "resuid": list(os.getresuid())}
+try:
+    extra = []
+    for name in os.listdir("/proc/self/fd"):
+        if int(name) > 2:
+            try:
+                os.fstat(int(name))
+            except OSError:
+                continue
+            extra.append(int(name))
+    if extra:
+        result["code"] = "DESCRIPTORS"
+        emit(result, 1)
+    for path in ("/", "/srv", "/srv/jarvis", APP, APP + "/core"):
+        info = os.lstat(path)
+        if info.st_uid != 0 or info.st_mode & 0o022 or not stat.S_ISDIR(info.st_mode):
+            result["code"] = "IMPORT_CUSTODY"
+            emit(result, 1)
+    package = types.ModuleType("core")
+    package.__path__ = []
+    sys.modules["core"] = package
+    for name in MODULES:
+        path = APP + "/core/" + name + ".py"
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if (info.st_uid != 0 or info.st_mode & 0o022 or info.st_nlink != 1
+                    or not stat.S_ISREG(info.st_mode)):
+                result["code"] = "IMPORT_CUSTODY"
+                emit(result, 1)
+            code = compile(handle.read(), path, "exec", dont_inherit=True)
+        module = types.ModuleType("core." + name)
+        module.__file__ = path
+        sys.modules[module.__name__] = module
+        setattr(package, name, module)
+        exec(code, module.__dict__)
+    raw = sys.stdin.buffer.read(4097)
+    request = json.loads(raw.decode("ascii")) if len(raw) <= 4096 else None
+    if type(request) is not dict or sorted(request) != ["by", "reason"]:
+        result["code"] = "REQUEST"
+        emit(result, 1)
+    from core.safety import TripPersistenceError
+    from core.safety_reader import SafetyReader
+    from core.state_client import StateClient
+    reader = SafetyReader(StateClient.from_environment(), _defer_status=True)
+    try:
+        trip = reader.trip(request["reason"], by=request["by"])
+        result["confirmed"] = True
+    except TripPersistenceError as exc:
+        trip = exc.result
+    result["code"] = trip.code
+    result["correlation_id"] = trip.correlation_id
+    emit(result, 0 if result["confirmed"] and trip.code == "TRIPPED" else 1)
+except SystemExit:
+    raise
+except BaseException as exc:
+    result["code"] = "CHILD_ERROR:" + type(exc).__name__
+    emit(result, 1)
+'''
+TRIP_RESULT_KEYS = ["caps", "code", "confirmed", "correlation_id", "groups", "pid", "resgid",
+                    "resuid"]
+
+
+class CheckError(RuntimeError):
+    """This run cannot trust its own execution identity, custody or environment."""
+
+
+class Refusal(RuntimeError):
+    """Admission or resolution evidence that opens an incident."""
+
+    def __init__(self, klass, detail):
+        super().__init__(detail)
+        self.klass = klass
+
+
+# ------------------------------------------------------------------ custody
+
+def protect(path):
+    for item in (*reversed(path.parents), path):
+        info = item.lstat()
+        expected = stat.S_ISREG if item == path else stat.S_ISDIR
+        if (info.st_uid != 0 or info.st_mode & 0o022 or not expected(info.st_mode)
+                or (item == path and info.st_nlink != 1)):
+            raise CheckError(f"helper custody: unprotected path {item}")
 
 
 def load_maintenance():
     if __name__ != "__main__":
         return runpy.run_path(str(Path(__file__).with_name("jarvis-safety-maintenance")))
-    helper = Path("/usr/local/libexec/jarvis-safety-maintenance")
-    for path in (*reversed(helper.parents), helper):
-        info = path.lstat()
-        expected = stat.S_ISREG if path == helper else stat.S_ISDIR
-        if (info.st_uid != 0 or info.st_mode & 0o022 or not expected(info.st_mode)
-                or (path == helper and info.st_nlink != 1)):
-            raise RuntimeError(f"unprotected helper path: {path}")
-    return runpy.run_path(str(helper), run_name="_cp0708_installed")
+    if Path(sys.argv[0]) != SELF:
+        raise CheckError(f"helper custody: not run from {SELF}")
+    protect(SELF)
+    protect(HELPER)
+    return runpy.run_path(str(HELPER), run_name="_cp0708_installed")
 
 
-maintenance = load_maintenance()
-binding = maintenance["binding"]
-safety = maintenance["safety"]
-assert_flag = maintenance["assert_flag"]
+binding = assert_flag = None
 
 
-def invocation():
-    current = os.environ.get("INVOCATION_ID", "")
-    boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
-    if not binding.ID_PATTERN.fullmatch(current) or not BOOT.fullmatch(boot):
-        raise binding.BindingError("invalid systemd invocation or kernel boot ID")
-    return current, boot
+def bind():
+    global binding, assert_flag
+    if binding is None:
+        maintenance = load_maintenance()
+        binding, assert_flag = maintenance["binding"], maintenance["assert_flag"]
 
 
-def write_clean_marker(switch):
-    """Called by the isolated worker after orderly, quiescent shutdown only."""
-    current = switch._current_binding()
-    invocation_id, boot_id = invocation()
-    with switch._lock:
-        switch.assert_running("clean exit marker")
-        raw = binding.canonical(dict(zip(MARKER_FIELDS, (invocation_id, boot_id, "NONE"))))
-        with binding.pin_directory(MARKER_DIR, writable_group=current.gid,
-                                   mount_policy=current.mount_policy) as directory:
-            def absent():
-                try:
-                    directory.stat(MARKER)
-                except FileNotFoundError:
-                    return
-                raise binding.BindingError("unexpected existing clean exit marker")
-
-            directory.publish(MARKER, raw, uid=current.uid, gid=current.gid, mode=0o640,
-                              before_replace=absent)
+if __name__ != "__main__":
+    bind()
 
 
-def consume_marker(current, invocation_id, boot_id):
-    if not binding.ID_PATTERN.fullmatch(invocation_id) or not BOOT.fullmatch(boot_id):
-        raise binding.BindingError("invalid current invocation identity")
-    with binding.pin_directory(RECORD_DIR, private=True,
-                               mount_policy=current.mount_policy) as records:
-        raw = records.read(RECORD, 256, uid=0, gid=0, mode=0o600)
-        with binding.pin_directory(MARKER_DIR, writable_group=current.gid,
-                                   mount_policy=current.mount_policy) as markers:
-            if raw == b"RELEASED\n":
-                try:
-                    markers.stat(MARKER)
-                except FileNotFoundError:
-                    pass
-                else:
-                    raise binding.BindingError("marker present at first released start")
-            else:
-                before = binding.read_record(raw, RECORD_FIELDS)
-                if (not binding.ID_PATTERN.fullmatch(before["invocation_id"])
-                        or not BOOT.fullmatch(before["boot_id"])
-                        or before["invocation_id"] == invocation_id):
-                    raise binding.BindingError("invalid or reused previous invocation")
-                start = markers.stat(MARKER)
-                marker = binding.read_record(
-                    markers.read(MARKER, 256, uid=current.uid, gid=current.gid, mode=0o640),
-                    MARKER_FIELDS,
-                )
-                if marker != {**before, "trip_state": "NONE"}:
-                    raise binding.BindingError("stale or invalid clean exit marker")
-                if binding.identity(markers.stat(MARKER)) != binding.identity(start):
-                    raise binding.BindingError("clean exit marker replaced")
-                markers.unlink(MARKER)
-                markers.sync()
-            record = binding.canonical(dict(zip(RECORD_FIELDS, (invocation_id, boot_id))))
+# ------------------------------------------------------------------ journal
 
-            def unchanged():
-                if records.read(RECORD, 256, uid=0, gid=0, mode=0o600) != raw:
-                    raise binding.BindingError("root invocation record changed")
-
-            records.publish(RECORD, record, uid=0, gid=0, mode=0o600, before_replace=unchanged)
+def text(value, limit=DETAIL_LIMIT):
+    value = value if isinstance(value, str) else repr(value)
+    return "".join(ch if 32 <= ord(ch) < 127 else "?" for ch in value)[:limit]
 
 
-def trip_database_as_daemon(current):
-    pid = os.fork()
-    if pid == 0:
+def journal(line):
+    print(line, file=sys.stderr, flush=True)
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# ------------------------------------------------------- execution identity
+
+def injected(name):
+    return name in INJECTION_NAMES or (name.startswith(INJECTION_PREFIXES)
+                                       and name not in INJECTION_ALLOWED)
+
+
+def check_process_environment(environ, *, marker):
+    bad = sorted(name for name in environ if injected(name))
+    if bad:
+        raise CheckError(f"execution environment: loader or interpreter variable {bad[0]}")
+    if marker and environ.get(MARKER_ENV) != str(MARKER_DIR):
+        raise CheckError(f"execution environment: {MARKER_ENV} is not the reviewed marker directory")
+
+
+def replaceable_mode(mode):
+    return bool(mode & 0o022)
+
+
+def check_environment_files():
+    """The platform unit's EnvironmentFile= sources: root:root regular single-link
+    files not writable by group or other, bounded, assigning no reserved
+    manager/marker name and no injection variable (runbook Stage 9i rule)."""
+    with binding.pin_directory(binding.ANCHOR) as anchor:
+        for name in ENV_FILES:
+            try:
+                mode = stat.S_IMODE(anchor.stat(name).st_mode)
+                if replaceable_mode(mode):
+                    raise CheckError(f"environment file custody: {name} is group/other-writable")
+                raw = anchor.read(name, ENV_LIMIT, uid=0, gid=0, mode=mode)
+            except FileNotFoundError:
+                if name == ENV_FILES[0]:
+                    raise CheckError("environment file custody: /etc/jarvis/jarvis.env missing")
+                continue
+            except binding.BindingError as exc:
+                raise CheckError(f"environment file custody: {exc}") from None
+            try:
+                lines = raw.decode("utf-8").split("\n")
+            except UnicodeDecodeError:
+                raise CheckError(f"environment file custody: {name} is not UTF-8") from None
+            for number, line in enumerate(lines, 1):
+                stripped = line.strip()
+                if not stripped or stripped[0] in "#;":
+                    continue
+                if stripped.endswith("\\"):
+                    raise CheckError(f"environment file custody: {name}:{number} continues a line")
+                match = ENV_LINE.match(line)
+                if match is None:
+                    raise CheckError(f"environment file custody: {name}:{number} is not an assignment")
+                key = match.group(1)
+                if key in RESERVED or key.startswith(RESERVED_PREFIXES) or injected(key):
+                    raise CheckError(f"environment file custody: {name}:{number} assigns {key}")
+
+
+def read_cgroup():
+    with open("/proc/self/cgroup", encoding="ascii") as handle:
+        content = handle.read(4097)
+    lines = [line for line in content.split("\n") if line.startswith("0::")]
+    if len(content) > 4096 or len(lines) != 1:
+        raise CheckError("execution identity: no unique cgroup v2 membership")
+    path = lines[0][3:]
+    if not path.startswith("/") or "/.." in path or "\x00" in path:
+        raise CheckError("execution identity: unexpected cgroup path")
+    return path
+
+
+def cgroup_invocation_id(path):
+    """The manager's own record of the unit invocation (cgroup xattr)."""
+    found = []
+    for name in ("trusted.invocation_id", "user.invocation_id"):
         try:
-            os.setgroups([current.gid])
-            os.setgid(current.gid)
-            os.setuid(current.uid)
-            result = safety._trip_database(current, "HP-interlock")
-            os._exit(0 if result.outcome == "CONFIRMED" else 1)
-        except BaseException:
-            os._exit(1)
-    _, status = os.waitpid(pid, 0)
-    return os.waitstatus_to_exitcode(status) == 0
+            value = os.getxattr(CGROUP_ROOT + path, name, follow_symlinks=False)
+        except OSError as exc:
+            if exc.errno in (errno.ENODATA, errno.EOPNOTSUPP):
+                continue
+            raise CheckError(f"execution identity: cannot read {name}: {exc.strerror}") from None
+        found.append(value.hex() if len(value) == 16 else value.decode("ascii", "replace"))
+    if not found or len(set(found)) != 1 or not ID.fullmatch(found[0]):
+        raise CheckError("execution identity: manager invocation ID unavailable or inconsistent")
+    return found[0]
 
 
-def quarantine(current, invocation_id):
-    quarantine_name = f"{current.witness.name}.quarantine.{invocation_id}"
-    with current.store() as directory:
-        directory.regular(current.witness.name, uid=current.uid, gid=current.gid, mode=0o640)
+def boot_id():
+    raw = BOOT_ID.read_text(encoding="ascii").strip()
+    if not BOOT.fullmatch(raw):
+        raise CheckError("execution identity: invalid kernel boot ID")
+    return raw
+
+
+def manager_identity(expected_unit, environ):
+    """(invocation, boot) of this run, bound to the literal unit by the manager."""
+    if os.geteuid() != 0 or os.getuid() != 0:
+        raise CheckError("execution identity: real and effective UID must be 0")
+    invocation = environ.get("INVOCATION_ID", "")
+    if not ID.fullmatch(invocation):
+        raise CheckError("execution identity: invalid INVOCATION_ID")
+    path = read_cgroup()
+    if path.rsplit("/", 1)[-1] != expected_unit:
+        raise CheckError(f"execution identity: cgroup {text(path)} is not {expected_unit}")
+    if cgroup_invocation_id(path) != invocation:
+        raise CheckError("execution identity: INVOCATION_ID differs from the manager record")
+    return invocation, boot_id()
+
+
+def operator_identity():
+    if os.geteuid() != 0 or os.getuid() != 0:
+        raise CheckError("execution identity: real and effective UID must be 0")
+
+
+def manager_result(environ, prefix):
+    """SERVICE_RESULT/EXIT_CODE/EXIT_STATUS (or MONITOR_*) as given; MALFORMED
+    when any present value is outside the manager's vocabulary."""
+    result = environ.get(f"{prefix}SERVICE_RESULT")
+    code = environ.get(f"{prefix}EXIT_CODE")
+    status = environ.get(f"{prefix}EXIT_STATUS")
+    if (result is None or not RESULT.fullmatch(result)
+            or (code is not None and code not in EXIT_CODES)
+            or (status is not None and not STATUS.fullmatch(status))
+            or ((code is None) != (status is None))):
+        return {"result": "MALFORMED", "code": text(code, 32) if code is not None else None,
+                "status": text(status, 32) if status is not None else None}
+    return {"result": result, "code": code, "status": status}
+
+
+def manager_clean(manager):
+    return (manager["result"], manager["code"], manager["status"]) == ("success", "exited", "0")
+
+
+def abnormal_class(manager):
+    result, code, status = manager["result"], manager["code"], manager["status"]
+    if result == "MALFORMED":
+        return "MALFORMED_MANAGER_METADATA"
+    if code is None:
+        return "LAUNCH_FAILURE"
+    if code in ("killed", "dumped"):
+        return "ABNORMAL_SIGNAL"
+    if status.isdigit() and 200 <= int(status) <= 243:
+        return "LAUNCH_FAILURE"
+    if status != "0":
+        return "ABNORMAL_EXIT"
+    return "ABNORMAL_RESULT"
+
+
+def describe(manager):
+    return (f"result={manager['result']} code={manager['code'] or '-'} "
+            f"status={manager['status'] or '-'}")
+
+
+# ------------------------------------------------------------ binding/reader
+
+class Reader:
+    def __init__(self, uid, gid, name):
+        self.uid, self.gid, self.name = uid, gid, name
+
+
+def load_current():
+    try:
+        current = binding.load_binding()
+    except Exception as exc:  # noqa: BLE001 - fail closed, reported
+        return None, binding.SAME_AS_ROOT, f"{type(exc).__name__}: {exc}"
+    return current, current.mount_policy, None
+
+
+def reader_identity(current):
+    if (type(current.protocol) is not int or current.protocol != 2
+            or type(current.reader_uid) is not int or current.reader_uid <= 0):
+        raise binding.BindingError("interlock v2 requires safety manifest protocol 2")
+    import pwd
+    entry = pwd.getpwuid(current.reader_uid)
+    if entry.pw_uid in (0, current.uid) or entry.pw_gid in (0, current.gid):
+        raise binding.BindingError("manifest reader identity is unsuitable for the interlock")
+    return Reader(entry.pw_uid, entry.pw_gid, entry.pw_name)
+
+
+# ------------------------------------------------------------ record store
+
+@contextmanager
+def pinned_records(policy):
+    with binding.pin_directory(RECORD_DIR, private=True, mount_policy=policy) as directory:
+        yield directory
+
+
+def _flock(fd, timeout):
+    import fcntl
+    deadline = time.monotonic() + timeout
+    while True:
         try:
-            directory.stat(quarantine_name)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise CheckError("record directory lock busy") from None
+            time.sleep(0.05)
+
+
+@contextmanager
+def locked(directory, name, timeout=LOCK_TIMEOUT):
+    fd = directory.open(name, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        info = os.fstat(fd)
+        directory.check_file(info, name, (0, 0, 0o600))
+        directory.check_acl(fd, name)
+        _flock(fd, timeout)
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def records(policy):
+    """The pinned root-private record directory, serialized by its lock."""
+    with pinned_records(policy) as directory, locked(directory, LOCK):
+        yield directory
+
+
+@contextmanager
+def handler_lock(policy):
+    """Serializes incident handlers (alert unit, operator replay)."""
+    with pinned_records(policy) as directory, locked(directory, HANDLER_LOCK,
+                                                     timeout=TRIP_TIMEOUT):
+        yield
+
+
+def directory_entries(directory):
+    if type(directory.fd) is not int:
+        raise binding.BindingError("record directory descriptor unavailable")
+    return sorted(os.listdir(directory.fd))
+
+
+def record_residue(directory):
+    """Entries other than the record, the two lock files and an archive directory."""
+    found = []
+    for name in directory_entries(directory):
+        if name in (RECORD, LOCK, HANDLER_LOCK):
+            continue
+        if name == ARCHIVE and stat.S_ISDIR(directory.stat(name).st_mode):
+            continue
+        found.append(name)
+    return found
+
+
+def record_bytes(state, invocation_id=None, boot=None):
+    return binding.canonical(dict(zip(RECORD_FIELDS, (RECORD_VERSION, state, UNIT,
+                                                      invocation_id, boot))))
+
+
+def parse_record(raw):
+    try:
+        record = binding.read_record(raw, RECORD_FIELDS)
+    except (ValueError, TypeError) as exc:
+        raise binding.BindingError(f"unparsable record: {type(exc).__name__}") from None
+    state, invocation_id, boot = record["state"], record["invocation_id"], record["boot_id"]
+    if (type(record["record_version"]) is not int or record["record_version"] != RECORD_VERSION
+            or record["unit"] != UNIT):
+        raise binding.BindingError("record is not a layout-v2 record for the guarded unit")
+    if state == "RELEASED":
+        if invocation_id is not None or boot is not None:
+            raise binding.BindingError("RELEASED record names an invocation")
+    elif state in ("PENDING", "CLEAN"):
+        if (type(invocation_id) is not str or not ID.fullmatch(invocation_id)
+                or type(boot) is not str or not BOOT.fullmatch(boot)):
+            raise binding.BindingError("record invocation or boot ID invalid")
+    else:
+        raise binding.BindingError("unknown record state")
+    return record
+
+
+def read_record_file(directory):
+    """(raw, record), (None, None) when absent; invalid records raise."""
+    try:
+        raw = directory.read(RECORD, RECORD_LIMIT, uid=0, gid=0, mode=0o600)
+    except FileNotFoundError:
+        return None, None
+    return raw, parse_record(raw)
+
+
+def publish_record(directory, previous, raw):
+    def unchanged():
+        try:
+            current = directory.read(RECORD, RECORD_LIMIT, uid=0, gid=0, mode=0o600)
         except FileNotFoundError:
-            pass
-        else:
-            raise binding.BindingError("quarantine destination already exists")
-        directory.replace(current.witness.name, quarantine_name)
-        directory.sync()
-        directory.verify()
+            current = None
+        if current != previous:
+            raise binding.BindingError("root invocation record changed")
+
+    directory.publish(RECORD, raw, uid=0, gid=0, mode=0o600, before_replace=unchanged)
+
+
+def pending_for(record, invocation_id, boot):
+    return (record is not None and record["state"] == "PENDING"
+            and record["invocation_id"] == invocation_id and record["boot_id"] == boot)
+
+
+# ----------------------------------------------------------------- markers
+
+class MarkerDirectory:
+    def __init__(self, fd):
+        self.fd = fd
+
+    def names(self):
+        return sorted(os.listdir(self.fd))
+
+    def claim(self, records_directory, target):
+        """Atomically move the marker entry (whatever it is) into the
+        root-private record directory; the entry is never followed."""
+        os.rename(MARKER, target, src_dir_fd=self.fd, dst_dir_fd=records_directory.fd)
+        os.fsync(self.fd)
+        records_directory.sync()
+
+
+@contextmanager
+def open_marker_dir(current, reader, records_directory):
+    with binding.pin_directory(MARKER_PARENT, mount_policy=current.mount_policy) as parent:
+        fd = parent.open(MARKER_DIRNAME, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            directory.stat(current.witness.name)
-        except FileNotFoundError:
-            return True
-        return False
-
-
-def assert_refusal(event):
-    invocation_id = event["invocation_id"]
-    for step in ("HALT", "F1", "F2", "F3", "F4"):
-        try:
-            if step in ("HALT", "F1"):
-                assert_flag("HALT", event)
-                return step
-            current = binding.load_binding()
-            if step == "F2" and safety._trip_witness(current).outcome == "CONFIRMED":
-                return step
-            if step == "F3" and trip_database_as_daemon(current):
-                return step
-            if step == "F4" and quarantine(current, invocation_id):
-                return step
-        except Exception as exc:
-            print(f"{step} unconfirmed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-    return "NO_REFUSAL_CONFIRMED"
-
-
-def deliver(event):
-    with binding.pin_directory(binding.ANCHOR) as directory:
-        fd = directory.checked_open("alert-transport", uid=0, gid=0, mode=0o700)
-        try:
-            completed = subprocess.run(
-                [f"/proc/self/fd/{fd}"], input=binding.canonical(event), check=False,
-                pass_fds=(fd,), timeout=20, env={"PATH": "/usr/bin:/bin"},
-            )
-            return completed.returncode == 0
+            info = os.fstat(fd)
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != reader.uid
+                    or info.st_gid != reader.gid or stat.S_IMODE(info.st_mode) != 0o700):
+                raise binding.BindingError("unexpected marker directory owner or mode")
+            binding.refuse_posix_acl(fd, MARKER_DIR)
+            if binding.mount_id(fd) != records_directory.mount:
+                raise binding.BindingError("marker directory is not on the record directory mount")
+            yield MarkerDirectory(fd)
         finally:
             os.close(fd)
 
 
-def block_and_alert(reason):
-    invocation_id = os.environ.get("MONITOR_INVOCATION_ID") or os.environ.get("INVOCATION_ID", "")
-    event = {
-        "time": datetime.now(timezone.utc).isoformat(),
-        "invocation_id": invocation_id if binding.ID_PATTERN.fullmatch(invocation_id) else uuid4().hex,
-        "reason": reason,
-        **{key.lower(): os.environ.get(key, "")[:160] for key in (
-            "MONITOR_UNIT", "MONITOR_SERVICE_RESULT", "MONITOR_EXIT_CODE", "MONITOR_EXIT_STATUS",
-        )},
-    }
-    event["refusal"] = assert_refusal(event)
-    event["halt"] = "HALT_CONFIRMED" if event["refusal"] in ("HALT", "F1") else "HALT_NOT_ASSERTED"
+def expected_marker(invocation_id, boot):
+    return binding.canonical(dict(zip(MARKER_FIELDS, (MARKER_VERSION, UNIT, invocation_id, boot,
+                                                      False))))
+
+
+def validate_claim(directory, claim, reader, invocation_id, boot):
+    """The claimed entry is untrusted (a writer FD may still be open on it)."""
+    info = directory.stat(claim)          # lstat: a symlink, FIFO or directory is never opened
+    directory.check_file(info, claim, (reader.uid, reader.gid, 0o600))   # regular, nlink 1, owner, mode
+    if info.st_size > MARKER_LIMIT:
+        raise binding.BindingError("claimed marker is oversized")
+    raw = directory.read(claim, MARKER_LIMIT, uid=reader.uid, gid=reader.gid, mode=0o600)
+    if raw != expected_marker(invocation_id, boot):
+        raise binding.BindingError("claimed marker is not the canonical marker of this invocation")
+    return raw
+
+
+# ------------------------------------------------------------------- flags
+
+def flag_states():
+    with binding.pin_directory(binding.ANCHOR) as anchor:
+        return {name: binding.verified_flag(anchor, name) for name in ("HALT", "RESTART_BLOCK")}
+
+
+def present_flag():
+    states = flag_states()
+    for name in ("HALT", "RESTART_BLOCK"):
+        if states[name]:
+            return name
+    return None
+
+
+def refusal_evidence(record_error, record, invocation_id, boot, manager):
+    """A pre-main HALT or RESTART_BLOCK refusal, positively evidenced: the
+    record never admitted this invocation, the manager reports a start-step
+    failure without (or with exactly the refusal's) main exit status, and the
+    matching flag is verified present now. Anything else is not benign."""
+    if record_error is not None or pending_for(record, invocation_id, boot):
+        return None
+    if manager["result"] != "exit-code":
+        return None
+    code, status = manager["code"], manager["status"]
+    if code is None and status is None:
+        allowed = ("HALT", "RESTART_BLOCK")
+    elif code == "exited" and status in ("3", "4"):
+        allowed = ("HALT",) if status == "3" else ("RESTART_BLOCK",)
+    else:
+        return None
     try:
-        assert_flag("RESTART_BLOCK", event)
-        event["restart_block"] = "CONFIRMED"
-    except Exception:
-        event["restart_block"] = "UNCONFIRMED"
-    print(binding.canonical(event).decode("ascii"), end="", file=sys.stderr, flush=True)
-    for attempt in range(3):
+        states = flag_states()
+    except Exception:  # noqa: BLE001 - unverifiable is not evidence
+        return None
+    for name in allowed:
+        if states[name] is True:
+            return name
+    return None
+
+
+# --------------------------------------------------------------- incidents
+
+def leg(state="PENDING", attempts=0, detail=""):
+    return {"state": state, "attempts": attempts, "detail": text(detail)}
+
+
+def incident_name(incident_id):
+    return f"incident-{incident_id}"
+
+
+def new_incident(incident_id, boot, subject, klass, detail, manager, opened_by):
+    return dict(zip(INCIDENT_FIELDS, (
+        INCIDENT_VERSION, incident_id, UNIT, boot, subject, klass, text(detail),
+        manager.get("result"), manager.get("code"), manager.get("status"), opened_by, now(),
+        leg(), leg(), leg(), leg(), None)))
+
+
+def validate_incident(incident, incident_id):
+    def optional_text(value):
+        return value is None or (type(value) is str and len(value) <= DETAIL_LIMIT)
+
+    if (type(incident["incident_version"]) is not int
+            or incident["incident_version"] != INCIDENT_VERSION
+            or incident["incident_id"] != incident_id or incident["unit"] != UNIT
+            or not (incident["boot_id"] is None or (type(incident["boot_id"]) is str
+                                                    and BOOT.fullmatch(incident["boot_id"])))
+            or not (incident["subject_invocation_id"] is None
+                    or (type(incident["subject_invocation_id"]) is str
+                        and ID.fullmatch(incident["subject_invocation_id"])))
+            or type(incident["class"]) is not str or not re.fullmatch(r"[A-Z_]{1,40}",
+                                                                      incident["class"])
+            or not all(optional_text(incident[key]) for key in (
+                "detail", "service_result", "exit_code", "exit_status", "opened_by",
+                "opened_at"))):
+        raise binding.BindingError("invalid incident record")
+    for key in LEGS:
+        value = incident[key]
+        if (type(value) is not dict or list(value) != list(LEG_FIELDS)
+                or value["state"] not in LEG_STATES[key]
+                or type(value["attempts"]) is not int
+                or not 0 <= value["attempts"] <= MAX_LEG_ATTEMPTS
+                or type(value["detail"]) is not str or len(value["detail"]) > DETAIL_LIMIT):
+            raise binding.BindingError(f"invalid incident leg: {key}")
+    handler = incident["handler"]
+    if handler is not None and (
+            type(handler) is not dict or list(handler) != list(HANDLER_FIELDS)
+            or handler["mode"] not in ("alert", "replay")
+            or not (handler["invocation_id"] is None or (type(handler["invocation_id"]) is str
+                                                         and ID.fullmatch(handler["invocation_id"])))
+            or handler["outcome"] not in ("COMPLETE", "INCOMPLETE")
+            or type(handler["at"]) is not str or len(handler["at"]) > 64):
+        raise binding.BindingError("invalid incident handler record")
+
+
+def load_incident(directory, incident_id):
+    """(incident, raw) or (None, None) when absent; invalid incidents raise."""
+    try:
+        raw = directory.read(incident_name(incident_id), INCIDENT_LIMIT, uid=0, gid=0, mode=0o600)
+    except FileNotFoundError:
+        return None, None
+    try:
+        incident = binding.read_record(raw, INCIDENT_FIELDS)
+    except (ValueError, TypeError) as exc:
+        raise binding.BindingError(f"unparsable incident: {type(exc).__name__}") from None
+    validate_incident(incident, incident_id)
+    return incident, raw
+
+
+def save_incident(directory, incident, previous):
+    validate_incident(incident, incident["incident_id"])
+    raw = binding.canonical(incident)
+    if len(raw) > INCIDENT_LIMIT:
+        raise binding.BindingError("incident record too large")
+    name = incident_name(incident["incident_id"])
+
+    def unchanged():
         try:
-            if deliver(event):
-                return event["restart_block"] == "CONFIRMED" and event["refusal"] != "NO_REFUSAL_CONFIRMED"
-        except (OSError, subprocess.SubprocessError, binding.BindingError):
-            pass
-        if attempt < 2:
-            time.sleep(30)
-    print("ALERT_UNDELIVERED", file=sys.stderr, flush=True)
-    return False
+            current = directory.read(name, INCIDENT_LIMIT, uid=0, gid=0, mode=0o600)
+        except FileNotFoundError:
+            current = None
+        if current != previous:
+            raise binding.BindingError("incident record changed concurrently")
+
+    directory.publish(name, raw, uid=0, gid=0, mode=0o600, before_replace=unchanged)
+    return raw
 
 
-def main():
-    if os.geteuid() != 0:
-        return 1
-    if sys.argv[1:] == ["--alert"]:
-        return 0 if block_and_alert("service failure") else 1
-    if sys.argv[1:]:
-        return 1
+def complete(incident):
+    return all(incident[key]["state"] == FINAL[key] for key in LEGS)
+
+
+def persist_incident(policy, fresh, change=None):
+    """Create the incident (keeping an existing one: the original event is
+    retained) or update it under the record lock; returns the stored incident."""
+    with records(policy) as directory:
+        stored, raw = load_incident(directory, fresh["incident_id"])
+        incident = fresh if stored is None else stored
+        if change is not None:
+            change(incident)
+        save_incident(directory, incident, raw)
+        return incident
+
+
+def set_leg(policy, incident, key, value):
+    def change(stored):
+        stored[key] = value
+
     try:
-        consume_marker(binding.load_binding(), *invocation())
-    except Exception as exc:
-        block_and_alert(f"unknown trip state ({type(exc).__name__}: {exc})"[:512])
-        return 1
-    return 0
+        return persist_incident(policy, incident, change)
+    except Exception as exc:  # noqa: BLE001 - continue after each failed step
+        journal(f"JARVIS-INTERLOCK-PERSIST UNCONFIRMED incident={incident['incident_id']} "
+                f"leg={key} detail={text(f'{type(exc).__name__}: {exc}')}")
+        incident[key] = value
+        return incident
+
+
+def run_flag_leg(flag, incident, current_leg):
+    attempts = current_leg["attempts"] + 1
+    fields = {"by": "jarvis-death-check", "incident_id": incident["incident_id"], "unit": UNIT,
+              "class": incident["class"]}
+    try:
+        assert_flag(flag, fields)
+        state, detail = "CONFIRMED", ""
+    except Exception as exc:  # noqa: BLE001 - recorded, never fatal
+        state, detail = "UNCONFIRMED", f"{type(exc).__name__}: {exc}"
+    label = "HALT" if flag == "HALT" else "RESTART-BLOCK"
+    journal(f"JARVIS-INTERLOCK-{label} {state} incident={incident['incident_id']}"
+            + (f" detail={text(detail)}" if detail else ""))
+    return leg(state, attempts, detail)
+
+
+def open_incident(policy, incident_id, boot, subject, klass, detail, manager, opened_by):
+    """Durable HALT first, RESTART_BLOCK second, each outcome recorded, and a
+    root-owned incident preserved before any optional work is dispatched.
+    Each step continues after a failed one. An existing incident for the same
+    ID is kept (original event retained); only unconfirmed flag legs run."""
+    incident = new_incident(incident_id, boot, subject, klass, detail, manager, opened_by)
+    journal(f"JARVIS-INTERLOCK-INCIDENT id={incident_id} class={klass} unit={UNIT} "
+            f"subject={subject or '-'} opened_by={opened_by} {describe(manager)} "
+            f"detail={text(detail)}")
+    for key, flag in FLAG_LEGS:
+        result = run_flag_leg(flag, incident, leg())
+
+        def change(stored, key=key, result=result, fresh=incident):
+            prior = stored[key]
+            if stored is fresh:
+                stored[key] = result
+            elif prior["state"] != "CONFIRMED":
+                stored[key] = leg(result["state"], min(prior["attempts"] + 1, MAX_LEG_ATTEMPTS),
+                                  result["detail"])
+
+        try:
+            incident = persist_incident(policy, incident, change)
+        except Exception as exc:  # noqa: BLE001 - continue after each failed step
+            journal(f"JARVIS-INTERLOCK-PERSIST UNCONFIRMED incident={incident_id} leg={key} "
+                    f"detail={text(f'{type(exc).__name__}: {exc}')}")
+            incident[key] = result
+    journal(binding.canonical(incident).decode("ascii").rstrip("\n"))
+    return incident
+
+
+# --------------------------------------------------------- bounded children
+
+class Completed:
+    def __init__(self, returncode, stdout, stderr, timed_out, oversized):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+        self.timed_out, self.oversized = timed_out, oversized
+
+
+def _kill_group(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run_bounded(argv, *, input, timeout, limit, **kwargs):
+    """Run argv in its own session with bounded output and lifetime; whatever
+    remains of its process group is killed before returning."""
+    process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, start_new_session=True, close_fds=True,
+                               **kwargs)
+    buffers = {process.stdout: bytearray(), process.stderr: bytearray()}
+    timed_out = oversized = False
+    deadline = time.monotonic() + timeout
+    try:
+        try:
+            process.stdin.write(input)
+            process.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+        with selectors.DefaultSelector() as selector:
+            for stream in buffers:
+                selector.register(stream, selectors.EVENT_READ)
+            while selector.get_map() and not (timed_out or oversized):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                for key, _ in selector.select(remaining):
+                    chunk = os.read(key.fd, 65536)
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        continue
+                    buffers[key.fileobj].extend(chunk)
+                    if len(buffers[key.fileobj]) > limit:
+                        oversized = True
+        if timed_out or oversized:
+            _kill_group(process.pid)
+        try:
+            returncode = process.wait(timeout=max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_group(process.pid)
+            returncode = process.wait()
+    finally:
+        _kill_group(process.pid)
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        for stream in buffers:
+            stream.close()
+    return Completed(returncode, bytes(buffers[process.stdout][:limit + 1]),
+                     bytes(buffers[process.stderr][:limit + 1]), timed_out, oversized)
+
+
+# --------------------------------------------------------------------- TRIP
+
+def check_import_custody():
+    """Root re-check, before the child runs, of the source it will load."""
+    core = APP / "core"
+    for item in (*reversed(core.parents), core):
+        info = item.lstat()
+        if info.st_uid != 0 or info.st_mode & 0o022 or not stat.S_ISDIR(info.st_mode):
+            raise CheckError(f"import custody: unprotected directory {item}")
+    for name in CORE_MODULES:
+        info = (core / f"{name}.py").lstat()
+        if (info.st_uid != 0 or info.st_mode & 0o022 or info.st_nlink != 1
+                or not stat.S_ISREG(info.st_mode)):
+            raise CheckError(f"import custody: unprotected source core/{name}.py")
+
+
+def parse_trip_result(completed, reader):
+    """(state, detail): CONFIRMED only from a valid bounded child result that
+    reports the reader's exact credentials and an authenticated, confirmed TRIP."""
+    if completed.timed_out:
+        return "UNCONFIRMED", "TRIP child timed out"
+    if completed.oversized:
+        return "UNCONFIRMED", "TRIP child output exceeded its bound"
+    lines = completed.stdout.split(b"\n")
+    if len(lines) != 2 or lines[1] != b"":
+        return "UNCONFIRMED", f"invalid TRIP child output (exit {completed.returncode})"
+    try:
+        result = json.loads(lines[0].decode("ascii"))
+    except (UnicodeDecodeError, ValueError):
+        return "UNCONFIRMED", f"non-JSON TRIP child output (exit {completed.returncode})"
+    if type(result) is not dict or sorted(result) != TRIP_RESULT_KEYS:
+        return "UNCONFIRMED", f"malformed TRIP child result (exit {completed.returncode})"
+    zero = "0" * 16
+    credentials = (result["resuid"] == [reader.uid] * 3 and result["resgid"] == [reader.gid] * 3
+                   and result["groups"] == []
+                   and result["caps"] == {"CapAmb": zero, "CapEff": zero, "CapPrm": zero})
+    code, correlation = result["code"], result["correlation_id"]
+    detail = (f"code={text(code, 64)} correlation_id={text(correlation, 40)} "
+              f"peer_pid={text(result['pid'], 12)} peer_uid={text(result['resuid'], 40)} "
+              f"exit={completed.returncode}")
+    if not credentials:
+        return "UNCONFIRMED", "TRIP child credentials differ from the manifest reader; " + detail
+    if (completed.returncode == 0 and code == "TRIPPED" and result["confirmed"] is True
+            and type(correlation) is str and ID.fullmatch(correlation)
+            and type(result["pid"]) is int and result["pid"] > 0):
+        return "CONFIRMED", detail
+    return "UNCONFIRMED", detail
+
+
+def trip_via_writer(current, incident):
+    if current is None:
+        return "UNCONFIRMED", "safety binding unavailable"
+    try:
+        reader = reader_identity(current)
+        check_import_custody()
+    except Exception as exc:  # noqa: BLE001
+        return "UNCONFIRMED", f"{type(exc).__name__}: {exc}"
+    request = json.dumps({"by": "jarvis-interlock",
+                          "reason": f"interlock incident {incident['incident_id']} "
+                                    f"({incident['class']})"}, sort_keys=True).encode("ascii")
+    try:
+        completed = run_bounded([PYTHON, "-I", "-B", "-S", "-c", TRIP_CHILD], input=request,
+                                timeout=TRIP_TIMEOUT, limit=TRIP_OUTPUT_LIMIT, user=reader.uid,
+                                group=reader.gid, extra_groups=[], umask=0o077,
+                                env=dict(TRIP_ENV), cwd="/")
+    except Exception as exc:  # noqa: BLE001
+        return "UNCONFIRMED", f"TRIP child not run: {type(exc).__name__}: {exc}"
+    return parse_trip_result(completed, reader)
+
+
+# ------------------------------------------------------------------- alert
+
+def deliver_once(event):
+    with binding.pin_directory(binding.ANCHOR) as directory:
+        fd = directory.checked_open("alert-transport", uid=0, gid=0, mode=0o700)
+        try:
+            completed = run_bounded([f"/proc/self/fd/{fd}"], input=binding.canonical(event),
+                                    timeout=ALERT_TIMEOUT, limit=ALERT_OUTPUT_LIMIT,
+                                    pass_fds=(fd,), env=dict(TRIP_ENV), cwd="/")
+            return completed.returncode == 0 and not completed.timed_out
+        finally:
+            os.close(fd)
+
+
+def transport_present():
+    with binding.pin_directory(binding.ANCHOR) as directory:
+        try:
+            directory.stat("alert-transport")
+        except FileNotFoundError:
+            return False
+    return True
+
+
+def run_alert_leg(incident, current_leg):
+    attempts = current_leg["attempts"]
+    try:
+        present = transport_present()
+    except Exception as exc:  # noqa: BLE001
+        return leg("UNDELIVERED", attempts + 1, f"transport check: {type(exc).__name__}: {exc}")
+    if not present:
+        return leg("NO_TRANSPORT", attempts + 1, "no /etc/jarvis/alert-transport")
+    detail = ""
+    for attempt in range(ALERT_ATTEMPTS):
+        attempts += 1
+        try:
+            if deliver_once(incident):
+                return leg("DELIVERED", attempts, "")
+            detail = "transport returned failure"
+        except Exception as exc:  # noqa: BLE001
+            detail = f"{type(exc).__name__}: {exc}"
+        if attempts >= MAX_LEG_ATTEMPTS:
+            break
+        if attempt < ALERT_ATTEMPTS - 1:
+            time.sleep(ALERT_SPACING)
+    return leg("UNDELIVERED", min(attempts, MAX_LEG_ATTEMPTS), detail)
+
+
+# ---------------------------------------------------------------- handlers
+
+def load_stored(policy, incident_id):
+    with records(policy) as directory:
+        incident, _ = load_incident(directory, incident_id)
+    if incident is None:
+        raise binding.BindingError(f"incident {incident_id} not found")
+    return incident
+
+
+def run_handler_legs(policy, current, incident_id, mode, handler_invocation):
+    """Only unfinished legs, in order; each outcome persisted as it completes."""
+    incident = load_stored(policy, incident_id)
+    for key, flag in FLAG_LEGS:
+        if incident[key]["state"] != FINAL[key] and incident[key]["attempts"] < MAX_LEG_ATTEMPTS:
+            incident = set_leg(policy, incident, key, run_flag_leg(flag, incident, incident[key]))
+    if incident["trip"]["state"] != FINAL["trip"]:
+        if incident["trip"]["attempts"] >= MAX_LEG_ATTEMPTS:
+            journal(f"JARVIS-INTERLOCK-LEG-EXHAUSTED incident={incident_id} leg=trip")
+        else:
+            attempts = incident["trip"]["attempts"] + 1
+            incident = set_leg(policy, incident, "trip", leg("ATTEMPTING", attempts, mode))
+            state, detail = trip_via_writer(current, incident)
+            journal(f"JARVIS-INTERLOCK-TRIP {state} incident={incident_id} {text(detail)}")
+            incident = set_leg(policy, incident, "trip", leg(state, attempts, detail))
+    if incident["alert"]["state"] != FINAL["alert"]:
+        if incident["alert"]["attempts"] >= MAX_LEG_ATTEMPTS:
+            journal(f"JARVIS-INTERLOCK-LEG-EXHAUSTED incident={incident_id} leg=alert")
+        else:
+            incident = set_leg(policy, incident, "alert",
+                               leg("ATTEMPTING", incident["alert"]["attempts"], mode))
+            value = run_alert_leg(incident, incident["alert"])
+            journal(f"JARVIS-INTERLOCK-ALERT {value['state']} incident={incident_id}"
+                    + (f" detail={value['detail']}" if value["detail"] else ""))
+            incident = set_leg(policy, incident, "alert", value)
+    outcome = "COMPLETE" if complete(incident) else "INCOMPLETE"
+    handler = dict(zip(HANDLER_FIELDS, (mode, handler_invocation, outcome, now())))
+    incident = set_leg(policy, incident, "handler", handler)
+    journal(f"JARVIS-INTERLOCK-HANDLED incident={incident_id} mode={mode} outcome={outcome} "
+            + " ".join(f"{key}={incident[key]['state']}" for key in LEGS))
+    return outcome == "COMPLETE"
+
+
+def refused_by_flag(flag, state):
+    journal(REFUSAL_LINES[flag])
+    state["class"] = f"REFUSED_{flag}"
+    return REFUSAL_STATUS[flag]
+
+
+def admit(argv, environ, state):
+    invocation, boot = manager_identity(UNIT, environ)
+    state["invocation"] = invocation
+    check_process_environment(environ, marker=True)
+    check_environment_files()
+    current, policy, binding_error = load_current()
+    no_manager = {"result": None, "code": None, "status": None}
+
+    def refuse(klass, detail, subject=None):
+        state["class"] = klass
+        journal(f"JARVIS-INTERLOCK-REFUSAL unit={UNIT} invocation={invocation} class={klass} "
+                f"detail={text(detail)}")
+        open_incident(policy, invocation, boot, subject, klass, detail, no_manager, "admission")
+        return EXIT_ERROR
+
+    try:
+        flag = present_flag()
+    except Exception as exc:  # noqa: BLE001
+        return refuse("FLAG_UNVERIFIED", f"{type(exc).__name__}: {exc}")
+    if flag:
+        return refused_by_flag(flag, state)
+    if binding_error is not None:
+        return refuse("BINDING_UNAVAILABLE", binding_error)
+    try:
+        reader = reader_identity(current)
+    except Exception as exc:  # noqa: BLE001
+        return refuse("READER_IDENTITY", f"{type(exc).__name__}: {exc}")
+    subject = None
+    try:
+        with records(policy) as directory:
+            residue = record_residue(directory)
+            if residue:
+                raise Refusal("RECORD_RESIDUE", "unresolved record directory entries: "
+                              + ", ".join(text(name, 60) for name in residue[:5]))
+            try:
+                raw, record = read_record_file(directory)
+            except binding.BindingError as exc:
+                raise Refusal("RECORD_INVALID", str(exc)) from None
+            if record is None:
+                raise Refusal("RECORD_MISSING", "no RELEASED or CLEAN record")
+            if record["state"] == "PENDING":
+                subject = record["invocation_id"]
+                raise Refusal("UNRESOLVED_INVOCATION", (
+                    f"invocation {subject} of boot {record['boot_id']} is unresolved"
+                    + (" (previous boot)" if record["boot_id"] != boot else "")))
+            if record["invocation_id"] == invocation:
+                raise Refusal("RECORD_INVALID", "the record already names this invocation")
+            with open_marker_dir(current, reader, directory) as markers:
+                names = markers.names()
+            if names:
+                raise Refusal("MARKER_RESIDUE", f"marker directory holds {len(names)} entries")
+            publish_record(directory, raw, record_bytes("PENDING", invocation, boot))
+            # Final privileged admission boundary, after record preparation.
+            try:
+                late = present_flag()
+                late_error = None
+            except Exception as exc:  # noqa: BLE001
+                late, late_error = None, exc
+            if late is not None or late_error is not None:
+                try:
+                    publish_record(directory, record_bytes("PENDING", invocation, boot), raw)
+                except Exception as exc:  # noqa: BLE001 - PENDING stays: post-stop opens an incident
+                    journal(f"JARVIS-INTERLOCK-RESTORE UNCONFIRMED invocation={invocation} "
+                            f"detail={text(f'{type(exc).__name__}: {exc}')}")
+                if late is not None:
+                    return refused_by_flag(late, state)
+                raise Refusal("FLAG_UNVERIFIED", f"{type(late_error).__name__}: {late_error}")
+    except Refusal as exc:
+        return refuse(exc.klass, str(exc), subject)
+    except CheckError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        return refuse("ADMISSION_ERROR", f"{type(exc).__name__}: {exc}", subject)
+    state["class"] = "ADMITTED"
+    journal(f"JARVIS-INTERLOCK-ADMITTED unit={UNIT} invocation={invocation} boot={boot} "
+            f"previous={record['state']}")
+    return EXIT_OK
+
+
+def post_stop(argv, environ, state):
+    invocation, boot = manager_identity(UNIT, environ)
+    state["invocation"] = invocation
+    check_process_environment(environ, marker=True)
+    check_environment_files()
+    manager = manager_result(environ, "")
+    current, policy, binding_error = load_current()
+    try:
+        with records(policy) as directory:
+            existing, _ = load_incident(directory, invocation)
+            if existing is not None:
+                state["class"] = existing["class"]
+                raise Refusal(existing["class"], "incident already open for this invocation")
+            record_error = None
+            try:
+                _, record = read_record_file(directory)
+            except binding.BindingError as exc:
+                record, record_error = None, exc
+            if pending_for(record, invocation, boot):
+                return resolve_admitted(directory, current, binding_error, invocation, boot,
+                                        manager, state)
+            flag = refusal_evidence(record_error, record, invocation, boot, manager)
+            if flag is not None:
+                state["class"] = "REFUSED_START"
+                journal(f"JARVIS-INTERLOCK-REFUSED-START unit={UNIT} invocation={invocation} "
+                        f"flag={flag} {describe(manager)}")
+                return EXIT_OK
+            raise Refusal("RECORD_INVALID" if record_error is not None else "UNCORRELATED_STOP",
+                          (f"record: {record_error}; " if record_error is not None else
+                           "the record does not admit this invocation; ") + describe(manager))
+    except Refusal as exc:
+        state["class"] = exc.klass
+        open_incident(policy, invocation, boot, invocation, exc.klass, str(exc), manager,
+                      "post-stop")
+        return EXIT_ERROR
+    except CheckError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        state["class"] = "POST_STOP_ERROR"
+        open_incident(policy, invocation, boot, invocation, "POST_STOP_ERROR",
+                      f"{type(exc).__name__}: {exc}", manager, "post-stop")
+        return EXIT_ERROR
+
+
+def resolve_admitted(directory, current, binding_error, invocation, boot, manager, state):
+    """PENDING for this invocation: CLEAN only with the manager's clean-exit
+    evidence and the canonical matching marker; anything else is an incident.
+    The marker entry, if any, is claimed first (evidence moves to root custody)."""
+    claim, claim_error, residue = None, None, []
+    reader = None
+    try:
+        if binding_error is not None:
+            raise binding.BindingError(f"safety binding unavailable: {binding_error}")
+        reader = reader_identity(current)
+        with open_marker_dir(current, reader, directory) as markers:
+            names = markers.names()
+            residue = [name for name in names if name != MARKER]
+            if MARKER in names:
+                claim = f"claim-{invocation}-{uuid4().hex}"
+                markers.claim(directory, claim)
+    except Exception as exc:  # noqa: BLE001
+        claim_error = f"{type(exc).__name__}: {exc}"
+    note = (f"; claimed marker as {claim}" if claim else "") + (
+        f"; marker claim failed: {claim_error}" if claim_error else "")
+    if not manager_clean(manager):
+        raise Refusal(abnormal_class(manager), describe(manager) + note)
+    if claim_error is not None:
+        raise Refusal("MARKER_REFUSED", describe(manager) + note)
+    if claim is None:
+        raise Refusal("MARKERLESS_EXIT", describe(manager) + "; no clean-exit marker")
+    if residue:
+        raise Refusal("MARKER_RESIDUE", f"marker directory holds {len(residue)} other entries"
+                      + note)
+    try:
+        marker = validate_claim(directory, claim, reader, invocation, boot)
+    except Exception as exc:  # noqa: BLE001 - the claimed artifact is preserved
+        raise Refusal("MARKER_REFUSED", f"{type(exc).__name__}: {exc}{note}") from None
+    publish_record(directory, record_bytes("PENDING", invocation, boot),
+                   record_bytes("CLEAN", invocation, boot))
+    directory.unlink(claim)
+    directory.sync()
+    import hashlib
+    state["class"] = "CLEAN"
+    journal(f"JARVIS-INTERLOCK-CLEAN unit={UNIT} invocation={invocation} boot={boot} "
+            f"marker_sha256={hashlib.sha256(marker).hexdigest()}")
+    return EXIT_OK
+
+
+def alert(argv, environ, state):
+    own, boot = manager_identity(ALERT_UNIT, environ)
+    check_process_environment(environ, marker=False)
+    manager = manager_result(environ, "MONITOR_")
+    monitored = environ.get("MONITOR_INVOCATION_ID", "")
+    current, policy, _ = load_current()
+    klass, detail, subject = None, "", None
+    if environ.get("MONITOR_UNIT") != UNIT or not ID.fullmatch(monitored):
+        incident_id, klass = own, "UNCORRELATED_CALLBACK"
+        detail = (f"MONITOR_UNIT={text(environ.get('MONITOR_UNIT', '-'), 80)} "
+                  f"MONITOR_INVOCATION_ID={text(monitored, 40)}")
+    else:
+        incident_id = subject = monitored
+    state["invocation"] = incident_id
+    try:
+        guard = handler_lock(policy)
+        guard.__enter__()
+    except Exception as exc:  # noqa: BLE001 - no durable incident: flags only, visibly failed
+        state["class"] = "HANDLER_UNAVAILABLE"
+        journal(f"JARVIS-INTERLOCK-HANDLER UNAVAILABLE incident={incident_id} "
+                f"detail={text(f'{type(exc).__name__}: {exc}')}")
+        fallback = new_incident(incident_id, boot, subject, "HANDLER_UNAVAILABLE", "", manager,
+                                "alert")
+        for _, flag in FLAG_LEGS:
+            run_flag_leg(flag, fallback, fallback["halt"])
+        return EXIT_ERROR
+    try:
+        existing = None
+        if klass is None:
+            try:
+                with records(policy) as directory:
+                    existing, _ = load_incident(directory, incident_id)
+                    if existing is None:
+                        record_error = None
+                        try:
+                            _, record = read_record_file(directory)
+                        except binding.BindingError as exc:
+                            record, record_error = None, exc
+                        if pending_for(record, incident_id, record and record["boot_id"]):
+                            klass = "UNRESOLVED_AT_CALLBACK"
+                            detail = "post-stop did not resolve this invocation; " + describe(manager)
+                        else:
+                            flag = refusal_evidence(record_error, record, incident_id, None,
+                                                    manager)
+                            if flag is not None:
+                                state["class"] = "REFUSED_START"
+                                journal(f"JARVIS-INTERLOCK-CALLBACK unit={UNIT} "
+                                        f"invocation={incident_id} class=REFUSED_START flag={flag} "
+                                        f"{describe(manager)}")
+                                return EXIT_OK
+                            klass = "RECORD_INVALID" if record_error else "UNCORRELATED_CALLBACK"
+                            detail = ((f"record: {record_error}; " if record_error else "")
+                                      + describe(manager))
+                    elif existing["handler"] is not None:
+                        state["class"] = existing["class"]
+                        journal(f"JARVIS-INTERLOCK-CALLBACK unit={UNIT} invocation={incident_id} "
+                                f"class=DUPLICATE incident_class={existing['class']} "
+                                f"outcome={existing['handler']['outcome']}")
+                        return EXIT_OK if complete(existing) else EXIT_ERROR
+            except Exception as exc:  # noqa: BLE001 - inconsistent evidence fails closed
+                if existing is None:
+                    klass, detail = "CALLBACK_ERROR", f"{type(exc).__name__}: {exc}"
+        if existing is None:
+            open_incident(policy, incident_id, boot, subject, klass, detail, manager, "alert")
+            state["class"] = klass
+        else:
+            state["class"] = existing["class"]
+        try:
+            done = run_handler_legs(policy, current, incident_id, "alert", own)
+        except Exception as exc:  # noqa: BLE001
+            journal(f"JARVIS-INTERLOCK-HANDLER FAILED incident={incident_id} "
+                    f"detail={text(f'{type(exc).__name__}: {exc}')}")
+            return EXIT_ERROR
+        return EXIT_OK if done else EXIT_ERROR
+    finally:
+        guard.__exit__(None, None, None)
+
+
+def replay(argv, environ, state):
+    operator_identity()
+    check_process_environment(environ, marker=False)
+    incident_id = argv[1]
+    if not ID.fullmatch(incident_id):
+        raise CheckError("usage: --replay takes a 32-hex incident ID")
+    state["invocation"] = incident_id
+    current, policy, _ = load_current()
+    handler = environ.get("INVOCATION_ID") if ID.fullmatch(environ.get("INVOCATION_ID", "")) else None
+    with handler_lock(policy):
+        incident = load_stored(policy, incident_id)
+        state["class"] = incident["class"]
+        done = run_handler_legs(policy, current, incident_id, "replay", handler)
+    return EXIT_OK if done else EXIT_ERROR
+
+
+def census(argv, environ, state):
+    """Read-only: the record, every incident (legs, handler terminal record)
+    and any residue. Detects incidents without a handler terminal record."""
+    operator_identity()
+    current, policy, _ = load_current()
+    state["class"] = "STATUS"
+    with pinned_records(policy) as directory:
+        try:
+            _, record = read_record_file(directory)
+            record_state = record["state"] if record else "ABSENT"
+        except binding.BindingError as exc:
+            record_state = f"INVALID({text(exc, 80)})"
+        incidents, residue = [], []
+        for name in directory_entries(directory):
+            match = INCIDENT_NAME.fullmatch(name)
+            if match:
+                try:
+                    incident, _ = load_incident(directory, match.group(1))
+                    incidents.append(incident)
+                except Exception as exc:  # noqa: BLE001
+                    residue.append(f"{name}(invalid: {text(exc, 60)})")
+            elif name not in (RECORD, LOCK, HANDLER_LOCK, ARCHIVE):
+                residue.append(name)
+    for incident in incidents:
+        journal(f"JARVIS-INTERLOCK-STATUS-INCIDENT id={incident['incident_id']} "
+                f"class={incident['class']} "
+                + " ".join(f"{key}={incident[key]['state']}" for key in LEGS)
+                + f" handler={incident['handler']['outcome'] if incident['handler'] else 'NONE'}")
+    unhandled = sum(1 for incident in incidents if incident["handler"] is None)
+    journal(f"JARVIS-INTERLOCK-STATUS record={record_state} incidents={len(incidents)} "
+            f"unhandled={unhandled} residue={len(residue)}"
+            + (f" residue_names={','.join(text(name, 60) for name in residue[:10])}" if residue else ""))
+    return EXIT_UNRESOLVED if incidents or residue or record_state not in ("RELEASED", "CLEAN") else EXIT_OK
+
+
+MODES = {"admit": admit, "post-stop": post_stop, "alert": alert, "status": census,
+         "replay": replay}
+
+
+def main(argv=None, environ=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    environ = os.environ if environ is None else environ
+    mode = {(): "admit", ("--post-stop",): "post-stop", ("--alert",): "alert",
+            ("--status",): "status"}.get(tuple(argv))
+    if mode is None and len(argv) == 2 and argv[0] == "--replay":
+        mode = "replay"
+    state = {"class": "-", "invocation": "-"}
+    rc = EXIT_ERROR
+    try:
+        if mode is None:
+            raise CheckError("usage: jarvis-death-check [--post-stop | --alert | --status | "
+                             "--replay INCIDENT_ID]")
+        bind()
+        rc = MODES[mode](argv, environ, state)
+    except CheckError as exc:
+        state["class"] = "CHECK_ERROR"
+        journal(f"JARVIS-INTERLOCK-CHECK-ERROR mode={mode or '-'} detail={text(str(exc))}")
+        rc = EXIT_ERROR
+    except Exception as exc:  # noqa: BLE001 - every return 1 is logged
+        state["class"] = "CHECK_ERROR"
+        journal(f"JARVIS-INTERLOCK-CHECK-ERROR mode={mode or '-'} "
+                f"detail={text(f'{type(exc).__name__}: {exc}')}")
+        rc = EXIT_ERROR
+    finally:
+        journal(f"JARVIS-INTERLOCK-TERMINAL mode={mode or '-'} unit={UNIT} "
+                f"invocation={state['invocation']} class={state['class']} rc={rc}")
+    return rc
 
 
 if __name__ == "__main__":

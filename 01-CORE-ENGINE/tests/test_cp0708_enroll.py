@@ -35,8 +35,9 @@ DEATH_CHECK = CP0708 / "jarvis-death-check"
 WORKER = ENGINE / "tests" / "_cp0708_service_worker.py"
 
 HELPER_LF_SHA256 = "c44a39ce63e60aa58ab564cbc1e1a49a7d50154730909457e2b9eadf1f784552"
-# jarvis-death-check LF bytes at the contract base 45430f1 (unchanged by WP-D).
-DEATH_CHECK_LF_SHA256 = "538425ce9abb3061b7af043ddfeb6132153d6866e2270d8e43a8f42d10994883"
+# jarvis-death-check LF bytes: interlock v2 (COUNCIL-b6r1-interlock-v2-r1, WP-I). The enrollment,
+# maintenance and kernel pins below are unchanged by WP-I.
+DEATH_CHECK_LF_SHA256 = "71bd52c23906c0c32634bcc77a303185a12454d300f329434dd5485fab2082b0"
 # D-T19 re-review trigger: the kernel files whose private semantics the enroll
 # command relies on, LF bytes at WP-A f2a1896. A change here means re-review.
 KERNEL_LF_SHA256 = {
@@ -1231,68 +1232,100 @@ def _death_check(monkeypatch):
     return namespace["main"].__globals__
 
 
-def test_d_t27_death_check_refuses_on_layout_v2(tmp_path, monkeypatch):
-    assert _lf_sha256(DEATH_CHECK) == DEATH_CHECK_LF_SHA256
+def _v2_interlock(tmp_path, monkeypatch, protocol):
+    """The reviewed v2 death-check against an emulated enrollment; only the
+    manager identity, the marker-directory descriptor and flock are emulated."""
     db, halt = setup_enrollment(tmp_path / "safety/s.db", tmp_path / "anchor/HALT", monkeypatch,
-                                protocol=2)
-    marker_dir, record_dir = tmp_path / "data", tmp_path / "interlock"
-    marker_dir.mkdir()
+                                protocol=protocol)
+    g = _death_check(monkeypatch)
+    record_dir, marker_dir = tmp_path / "interlock", tmp_path / "varlib/jarvis-clean-exit"
     record_dir.mkdir()
-    (record_dir / "last-invocation").write_bytes(b"RELEASED\n")
-    current = binding.load_binding()
-    assert current.protocol == 2
-    real_test_pin = binding.pin_directory
-    # Emulated owner/mode of the final components, applying pin_directory's
-    # own rules (safety_binding.py store / private branches).
-    meta = {marker_dir: (1001, 1001, 0o750), record_dir: (0, 0, 0o700),
-            db.parent: (0, current.gid, binding.STORE_MODE_V2)}
+    marker_dir.mkdir(parents=True)
+    flags = []
 
     @contextmanager
-    def rule_pin(path, *, writable_group=None, private=False, mount_policy=binding.SAME_AS_ROOT,
-                 store_mode=binding.STORE_MODE[1]):
-        uid, gid, mode = meta.get(Path(path), (0, 0, 0o755))
-        if uid != 0:
-            raise binding.BindingError(f"unexpected directory owner or mount: {path}")
-        if writable_group is not None:
-            if gid != writable_group or mode != store_mode:
-                raise binding.BindingError(f"expected root-owned sticky safety store: {path}")
-        elif private and (gid != 0 or mode != 0o700):
-            raise binding.BindingError(f"unverified or replaceable directory: {path}")
-        with real_test_pin(path) as directory:
-            yield directory
+    def marker_directory(current, reader, records_directory):
+        class Markers:
+            def names(self):
+                return sorted(os.listdir(marker_dir))
 
-    monkeypatch.setattr(binding, "pin_directory", rule_pin)
-    globals_ = _death_check(monkeypatch)
-    monkeypatch.setitem(globals_, "MARKER_DIR", marker_dir)
-    monkeypatch.setitem(globals_, "RECORD_DIR", record_dir)
-    ids = ("0123456789abcdef0123456789abcdef", "01234567-89ab-cdef-0123-456789abcdef")
-    monkeypatch.setitem(globals_, "invocation", lambda: ids)
-    # Start observer: the marker pin raises; never a pass.
-    with pytest.raises(binding.BindingError, match="unexpected directory owner"):
-        globals_["consume_marker"](current, *ids)
-    alerts = []
-    monkeypatch.setitem(globals_, "block_and_alert", lambda reason: alerts.append(reason) or False)
-    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
-    monkeypatch.setattr(sys, "argv", ["jarvis-death-check"])
-    assert globals_["main"]() == 1
-    assert len(alerts) == 1 and "BindingError" in alerts[0]
-    # Clean-exit marker writer: refuses the same way.
-    switch = safety.KillSwitch(db, halt)
-    with pytest.raises(binding.BindingError):
-        globals_["write_clean_marker"](switch)
-    assert not (marker_dir / "jarvis-clean-exit").exists()
-    # Control: the protocol-1 layout (root:store_gid 1770 marker dir) passes the pin.
-    meta[marker_dir] = (0, current.gid, 0o1770)
-    globals_["consume_marker"](current, *ids)
-    assert binding.read_record((record_dir / "last-invocation").read_bytes(),
-                               globals_["RECORD_FIELDS"])["invocation_id"] == ids[0]
+            def claim(self, directory, target):
+                os.rename(marker_dir / "marker", directory.path / target)
+        yield Markers()
+
+    def reader_identity(current):
+        if current.protocol != 2:
+            raise binding.BindingError("interlock v2 requires safety manifest protocol 2")
+        return g["Reader"](current.reader_uid, current.reader_uid, "jarvis")
+
+    for name, value in (("RECORD_DIR", record_dir), ("MARKER_DIR", marker_dir),
+                        ("manager_identity", lambda unit, env: (env["INVOCATION_ID"], BOOT_ID)),
+                        ("check_environment_files", lambda: None), ("_flock", lambda fd, t: None),
+                        ("directory_entries", lambda d: sorted(os.listdir(d.path))),
+                        ("open_marker_dir", marker_directory), ("reader_identity", reader_identity),
+                        ("assert_flag", lambda name, fields: flags.append(name))):
+        monkeypatch.setitem(g, name, value)
+    env = {"JARVIS_CLEAN_EXIT_DIR": str(marker_dir)}
+    return g, record_dir, marker_dir, env, flags
 
 
-def test_d_t27_readme_documents_incompatibility():
+BOOT_ID = "01234567-89ab-cdef-0123-456789abcdef"
+
+
+def test_d_t27_interlock_v2_accepts_protocol_2(tmp_path, monkeypatch):
+    """Rewritten D-T27 (COUNCIL-b6r1-interlock-v2-r1 Condition 7, S-8/BF-e): protocol-2
+    acceptance. The historical layout-v2 incompatibility no longer holds."""
+    assert _lf_sha256(DEATH_CHECK) == DEATH_CHECK_LF_SHA256
+    g, record_dir, marker_dir, env, flags = _v2_interlock(tmp_path, monkeypatch, 2)
+    first, second = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+    (record_dir / "last-invocation").write_bytes(g["record_bytes"]("RELEASED"))
+    assert g["main"]([], {**env, "INVOCATION_ID": first}) == 0
+    from core import interlock_marker
+    (marker_dir / "marker").write_bytes(interlock_marker.marker_bytes(first, BOOT_ID))
+    clean = {"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"}
+    assert g["main"](["--post-stop"], {**env, "INVOCATION_ID": first, **clean}) == 0
+    assert g["main"]([], {**env, "INVOCATION_ID": second}) == 0
+    record = binding.read_record((record_dir / "last-invocation").read_bytes(), g["RECORD_FIELDS"])
+    assert (record["state"], record["invocation_id"]) == ("PENDING", second)
+    assert flags == [] and os.listdir(marker_dir) == []
+
+
+def test_d_t27_interlock_v2_refuses_protocol_1(tmp_path, monkeypatch):
+    """Protocol-1 refusal control: a v1 manifest never admits and opens an incident."""
+    g, record_dir, _, env, flags = _v2_interlock(tmp_path, monkeypatch, 1)
+    (record_dir / "last-invocation").write_bytes(g["record_bytes"]("RELEASED"))
+    invocation = "0123456789abcdef0123456789abcdef"
+    assert g["main"]([], {**env, "INVOCATION_ID": invocation}) == 1
+    incident = json.loads((record_dir / f"incident-{invocation}").read_bytes())
+    assert incident["class"] == "READER_IDENTITY" and "protocol 2" in incident["detail"]
+    assert flags == ["HALT", "RESTART_BLOCK"]
+    # The obsolete protocol-1 marker writer is gone.
+    assert "write_clean_marker" not in g and "consume_marker" not in g
+
+
+def test_d_t27_readme_documents_interlock_v2():
     text = (CP0708 / "README.md").read_text(encoding="utf-8")
-    assert "Layout v2 incompatibility" in text
-    assert "jarvis-safety-enroll" in text and "refuses" in text
+    assert "The cp0708 layout-v2 restart interlock guards `jarvis-platform.service` only." in text
+    assert "Layout v2 incompatibility" not in text
+    assert "jarvis-safety-enroll" in text and "refuses while" in text
 
+
+def test_i2_t21_enroll_refuses_the_installed_v2_interlock(host, monkeypatch):
+    """Option U: C8(d) unchanged; the exact reviewed v2 drop-in, helpers and record are
+    each refused by prepare (the D-T9 cases cover empty placeholders)."""
+    _inventory_case(host, monkeypatch, "none")
+    root = host.tmp / "fsroot"
+    dropin = root / "etc/systemd/system/jarvis-platform.service.d/10-cp0708-interlock.conf"
+    dropin.parent.mkdir(parents=True)
+    dropin.write_bytes((CP0708 / "10-cp0708-interlock.conf").read_bytes())
+    libexec = root / "usr/local/libexec"
+    libexec.mkdir(parents=True)
+    for name in ("jarvis-death-check", "jarvis-restart-block-check"):
+        (libexec / name).write_bytes((CP0708 / name).read_bytes())
+    code, out, _ = host.prepare()
+    assert code == 1 and "REFUSED:" in out
+    for needle in ("10-cp0708-interlock.conf", "jarvis-death-check", "jarvis-restart-block-check"):
+        assert needle in out, needle
 
 # --------------------------------------------------------------------------- D-T28 (emulated)
 

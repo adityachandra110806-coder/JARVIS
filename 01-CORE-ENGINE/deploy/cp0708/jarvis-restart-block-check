@@ -1,5 +1,12 @@
 #!/usr/bin/python3 -I
-"""Draft root ExecStartPre restart-block check."""
+"""Root ExecStartPre restart-block check (cp0708 interlock v2, layout v2).
+
+Council COUNCIL-b6r1-interlock-v2-r1 Condition 1: exit 4 for a verified
+/etc/jarvis/RESTART_BLOCK (exact refusal line), 0 for verified absence, 1 for
+any check error. Every return 1 is logged, including a bad execution identity,
+helper custody or a loader/interpreter injection variable. Layout-neutral: it
+pins only the fixed anchor and never reads the manifest or the safety store.
+"""
 
 import os
 import runpy
@@ -7,25 +14,74 @@ import stat
 import sys
 from pathlib import Path
 
+HELPER = Path("/usr/local/libexec/jarvis-safety-maintenance")
+SELF = Path("/usr/local/libexec/jarvis-restart-block-check")
+REFUSAL = "JARVIS-RESTART-BLOCK-REFUSAL: /etc/jarvis/RESTART_BLOCK present"
+EXIT_ABSENT, EXIT_ERROR, EXIT_BLOCKED = 0, 1, 4
+INJECTION_PREFIXES = ("LD_", "PYTHON", "MALLOC_")
+INJECTION_NAMES = frozenset({"GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "NLSPATH", "HOSTALIASES",
+                             "RESOLV_HOST_CONF", "BASH_ENV", "ENV"})
+INJECTION_ALLOWED = frozenset({"PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED"})
 
-def main():
+
+class Custody(RuntimeError):
+    """The helper or its import source is not root-protected."""
+
+
+def refuse(detail):
+    print(f"restart-block check refused: {detail}", file=sys.stderr, flush=True)
+    return EXIT_ERROR
+
+
+def protect(path):
+    """Every component root-owned and not group/other-writable; the file nlink 1."""
+    for item in (*reversed(path.parents), path):
+        info = item.lstat()
+        expected = stat.S_ISREG if item == path else stat.S_ISDIR
+        if (info.st_uid != 0 or info.st_mode & 0o022 or not expected(info.st_mode)
+                or (item == path and info.st_nlink != 1)):
+            raise Custody(f"unprotected helper path: {item}")
+
+
+def injected(environ):
+    return sorted(name for name in environ if name in INJECTION_NAMES or (
+        name.startswith(INJECTION_PREFIXES) and name not in INJECTION_ALLOWED))
+
+
+def load_binding_module():
+    """The installed maintenance helper's validated loader (root-owned source only)."""
+    if __name__ == "__main__":
+        if Path(sys.argv[0]) != SELF:
+            raise Custody(f"not run from {SELF}")
+        protect(SELF)
+    protect(HELPER)
+    return runpy.run_path(str(HELPER), run_name="_cp0708_installed")["binding"]
+
+
+def main(environ=None):
+    environ = os.environ if environ is None else environ
     if os.geteuid() != 0:
-        return 1
-    helper = Path("/usr/local/libexec/jarvis-safety-maintenance")
+        return refuse("execution identity: effective UID is not 0")
+    bad = injected(environ)
+    if bad:
+        return refuse(f"execution environment: loader or interpreter variable {bad[0]}")
     try:
-        for path in (*reversed(helper.parents), helper):
-            info = path.lstat()
-            expected = stat.S_ISREG if path == helper else stat.S_ISDIR
-            if (info.st_uid != 0 or info.st_mode & 0o022 or not expected(info.st_mode)
-                    or (path == helper and info.st_nlink != 1)):
-                return 1
-        binding = runpy.run_path(str(helper), run_name="_cp0708_installed")["binding"]
+        binding = load_binding_module()
         with binding.pin_directory(binding.ANCHOR) as directory:
-            return int(binding.verified_flag(directory, "RESTART_BLOCK"))
+            blocked = binding.verified_flag(directory, "RESTART_BLOCK")
+    except Custody as exc:
+        return refuse(f"helper custody: {exc}")
     except Exception as exc:
-        print(f"restart-block check refused: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 1
+        return refuse(f"{type(exc).__name__}: {exc}")
+    if blocked is True:
+        print(REFUSAL, file=sys.stderr, flush=True)
+        return EXIT_BLOCKED
+    if blocked is False:
+        return EXIT_ABSENT
+    return refuse("unexpected flag check result")
 
 
 if __name__ == "__main__":
+    if sys.argv[1:]:
+        raise SystemExit(refuse("usage: jarvis-restart-block-check takes no arguments"))
     raise SystemExit(main())
