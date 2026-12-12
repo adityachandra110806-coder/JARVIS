@@ -1463,7 +1463,8 @@ env_unit=$(systemctl show -p Environment --value "$UNIT") || fail 'cannot read E
 import os, re, stat, sys
 reserved = re.compile(r"JARVIS_CLEAN_EXIT_[A-Z0-9_]*|INVOCATION_ID|SERVICE_RESULT|EXIT_CODE|EXIT_STATUS"
                       r"|MONITOR_[A-Z0-9_]*|MAINPID|MANAGERPID|JOURNAL_STREAM|NOTIFY_SOCKET|LISTEN_[A-Z0-9_]*"
-                      r"|TRIGGER_[A-Z0-9_]*|LD_[A-Z0-9_]*|GCONV_PATH|LOCPATH|PYTHON[A-Z0-9_]*")
+                      r"|TRIGGER_[A-Z0-9_]*|LD_[A-Z0-9_]*|MALLOC_[A-Z0-9_]*|PYTHON[A-Z0-9_]*|GLIBC_TUNABLES"
+                      r"|GCONV_PATH|LOCPATH|NLSPATH|HOSTALIASES|RESOLV_HOST_CONF|BASH_ENV|ENV")
 allowed = {"PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED"}   # Stage 5 template lines
 bad = []
 for path, required in (("/etc/jarvis/jarvis.env", True), ("/etc/jarvis/jarvis-platform.env", False)):
