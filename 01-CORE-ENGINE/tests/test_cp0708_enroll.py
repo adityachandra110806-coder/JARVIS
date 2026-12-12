@@ -330,7 +330,9 @@ def parse_prepare(out):
 
 
 def fresh_worker(host):
-    env = {**os.environ, "PYTHONPATH": str(ENGINE)}
+    # Keep any caller PYTHONPATH (the CQ-11 proof supplies pytest only that way), as d9d8215 does.
+    extra = os.environ.get("PYTHONPATH")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ENGINE)] + ([extra] if extra else []))}
     result = subprocess.run([sys.executable, str(WORKER), "emulated-refusal", str(host.db),
                              str(host.halt)], cwd=ENGINE, env=env, capture_output=True, timeout=30)
     status = json.loads(result.stdout) if result.stdout.strip() else {}

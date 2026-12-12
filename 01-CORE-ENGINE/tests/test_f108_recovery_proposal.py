@@ -33,7 +33,8 @@ def request():
 
 
 def child(script, *args):
-    env = dict(os.environ, PYTHONPATH=str(ROOT))
+    extra = os.environ.get("PYTHONPATH")   # keep the caller's (CQ-11 proof), as d9d8215 does
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT)] + ([extra] if extra else [])))
     return subprocess.run([sys.executable,"-c",script,*map(str,args)],
                           cwd=ROOT,env=env,timeout=5,capture_output=True)
 
@@ -180,7 +181,8 @@ def test_pre_release_cancel_prevents_real_worker_dispatch(tmp_path):
     attempt = admitted(rt, real_clock=True)
     with f108._connect(rt.data) as connection:
         connection.execute("UPDATE attempts SET state='launching' WHERE attempt_id=?",(attempt,))
-    env = dict(os.environ,PYTHONPATH=str(ROOT))
+    extra = os.environ.get("PYTHONPATH")   # keep the caller's (CQ-11 proof), as d9d8215 does
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT)] + ([extra] if extra else [])))
     proc = subprocess.Popen([sys.executable,"-m","core.f108_worker",rt.data,attempt],
                             cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
     try:
