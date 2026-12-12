@@ -1,0 +1,141 @@
+#!/usr/bin/python3 -IB
+"""PROOF-ONLY admission fixture (COUNCIL-b6r1-interlock-v2-r2 Condition 4). NOT a production file.
+
+Used only as the ExecStartPre=+ of the proof-only probe drop-in on the named disposable Clone A
+(jarvis-b6r1-a-<yymmdd>) and diag clones (jarvis-b6r1-diag-<yymmdd>[a-z]), for the admission-dependent A27i rows.
+Installed at /opt/b6r1proof (outside the production install set), root:root 0755, hash-pinned in the review record.
+
+It loads the INSTALLED candidate /usr/local/libexec/jarvis-death-check (bytes verified against the reviewed SHA-256
+pinned in the root-private fixture anchor) and runs the candidate's own admission (main with no arguments): manager
+identity, environment checks, record checks, locking, PENDING publication and the final boundary are the candidate's
+code. The only substitution is the source of the two admission flag observations (the candidate's flag_states(),
+called by present_flag() at the initial check and at the final boundary): they are read from the fixed root-private
+fixture anchor /var/lib/b6r1-proof-anchor (files HALT / RESTART_BLOCK: fixture flag present at both observations;
+HALT.final / RESTART_BLOCK.final: present only at the final-boundary observation - the deterministic late-flag test).
+Before EACH observation both REAL flags (/etc/jarvis/HALT and RESTART_BLOCK, verified by the candidate's own B6
+primitives) must be present: H0/R0 stay in force. Every custody, clone-identity, effective-command or flag-verification
+error fails closed (exit 1, nothing admitted). No environment switch, no proof mode exists in the production helper.
+LF, no BOM.
+"""
+import hashlib
+import os
+import re
+import stat
+import subprocess
+import sys
+import types
+
+SELF = "/opt/b6r1proof/jarvis-death-check-admit-fixture"
+CANDIDATE = "/usr/local/libexec/jarvis-death-check"
+MAINT = "/usr/local/libexec/jarvis-safety-maintenance"
+ANCHOR = "/var/lib/b6r1-proof-anchor"
+UNIT = "jarvis-platform.service"
+PROBE_EXEC = "/srv/jarvis/venv/bin/python -B /opt/b6r1proof/probe_daemon.py --mode-file /run/b6r1-probe-mode"
+CLONE = re.compile(r"jarvis-b6r1-(a|diag)-[0-9]{6}[a-z]?")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+FLAGS = ("HALT", "RESTART_BLOCK")
+
+
+def say(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def refuse(msg):
+    say(f"B6R1-ADMIT-FIXTURE-REFUSED: {msg}")
+    raise SystemExit(1)
+
+
+def protect(path):
+    """Every component root-owned and not group/other-writable; the file regular with one link."""
+    parts = [path]
+    while os.path.dirname(parts[-1]) != parts[-1]:
+        parts.append(os.path.dirname(parts[-1]))
+    for item in reversed(parts):
+        info = os.lstat(item)
+        want_reg = item == path
+        if (info.st_uid != 0 or info.st_mode & 0o022
+                or not (stat.S_ISREG(info.st_mode) if want_reg else stat.S_ISDIR(info.st_mode))
+                or (want_reg and info.st_nlink != 1)):
+            refuse(f"custody: unprotected path {item}")
+
+
+def anchor_file(name, required):
+    """A fixture file in the anchor: absent -> None (if not required); regular root:root 0600, one link -> bytes."""
+    p = os.path.join(ANCHOR, name)
+    try:
+        info = os.lstat(p)
+    except FileNotFoundError:
+        if required:
+            refuse(f"anchor: {name} missing")
+        return None
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or info.st_size > 256):
+        refuse(f"anchor: {name} is not a root:root 0600 single-link regular file")
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read(257)
+
+
+def effective(prop):
+    out = subprocess.run(["/usr/bin/systemctl", "show", "-p", prop, "--value", UNIT], capture_output=True,
+                         env={"PATH": "/usr/bin:/bin"}, timeout=20, check=False)
+    if out.returncode != 0:
+        refuse(f"effective command: systemctl show {prop} exit {out.returncode}")
+    return out.stdout.decode("utf-8", "replace")
+
+
+def main():
+    if os.geteuid() != 0 or os.getuid() != 0:
+        refuse("execution identity: real and effective UID must be 0")
+    if sys.argv[1:]:
+        refuse("usage: takes no arguments (admission only)")
+    for p in (SELF, CANDIDATE, MAINT):
+        protect(p)
+    info = os.lstat(ANCHOR) if os.path.lexists(ANCHOR) else None
+    if (info is None or not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        refuse("anchor: /var/lib/b6r1-proof-anchor is not a root:root 0700 directory")
+    allowed = {"CANDIDATE_SHA256", "CLONE_NAME", *FLAGS, *(f + ".final" for f in FLAGS)}
+    extra = sorted(set(os.listdir(ANCHOR)) - allowed)
+    if extra:
+        refuse(f"anchor: unexpected entries {extra}")
+    clone = anchor_file("CLONE_NAME", True).decode("ascii", "replace").strip()
+    if not CLONE.fullmatch(clone) or os.path.lexists("/var/lib/b6r1-v9"):
+        refuse(f"clone identity: '{clone}' is not a named Clone A / diag clone (or a V9 marker exists)")
+    want = anchor_file("CANDIDATE_SHA256", True).decode("ascii", "replace").strip()
+    if not HEX64.fullmatch(want):
+        refuse("anchor: CANDIDATE_SHA256 malformed")
+    fd = os.open(CANDIDATE, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as fh:
+        raw = fh.read()
+    got = hashlib.sha256(raw).hexdigest()
+    if got != want:
+        refuse(f"candidate bytes {got} != reviewed {want}")
+    pre, start = effective("ExecStartPre"), effective("ExecStart")
+    if f"path={SELF} " not in pre or f"argv[]={PROBE_EXEC} " not in start or "jarvis_platform" in start:
+        refuse("effective command: the unit's ExecStartPre is not this fixture or its ExecStart is not the inert probe")
+    module = types.ModuleType("b6r1_candidate")
+    module.__file__ = CANDIDATE   # the candidate binds the installed maintenance helper next to it
+    exec(compile(raw, CANDIDATE, "exec", dont_inherit=True), module.__dict__)
+    real_flag_states = getattr(module, "flag_states", None)
+    if not callable(real_flag_states) or not callable(getattr(module, "present_flag", None)) or not callable(getattr(module, "main", None)):
+        refuse("candidate does not expose flag_states/present_flag/main: fixture not aligned to these bytes")
+    calls = []
+
+    def fixture_flag_states():
+        real = real_flag_states()
+        if any(real.get(f) is not True for f in FLAGS):
+            raise RuntimeError(f"fixture: real flags not both verified present: {real}")
+        final = len(calls) >= 1
+        calls.append(1)
+        obs = {f: (anchor_file(f, False) is not None) or (final and anchor_file(f + ".final", False) is not None) for f in FLAGS}
+        say(f"B6R1-ADMIT-FIXTURE observation={'final' if final else 'initial'} real=HALT,RESTART_BLOCK fixture={obs}")
+        return obs
+
+    module.flag_states = fixture_flag_states
+    say(f"B6R1-ADMIT-FIXTURE clone={clone} candidate_sha256={got} anchor={ANCHOR}")
+    raise SystemExit(module.main([], os.environ))
+
+
+if __name__ == "__main__":
+    main()

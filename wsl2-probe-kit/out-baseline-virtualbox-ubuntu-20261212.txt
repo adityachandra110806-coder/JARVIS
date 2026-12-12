@@ -1,0 +1,236 @@
+SYNTAX-OK
+### probe-74 v1 (CONTRACT-B6-R1 7.4)
+=== RAW BEGIN header-date :: date -u +%Y-%m-%dT%H:%M:%SZ
+2026-12-12T05:12:42Z
+=== RAW END header-date rc=0
+=== RAW BEGIN header-id :: id
+uid=1000(jarvisadmin) gid=1000(jarvisadmin) groups=1000(jarvisadmin),4(adm),24(cdrom),27(sudo),30(dip),46(plugdev),101(lxd)
+=== RAW END header-id rc=0
+=== RAW BEGIN header-self :: sha256sum -- t/probe-74.sh
+83ff386431e233578944c4b9bf6d0cd73f2acfc1d4fcc51c2d9c35ba3ba831d1  t/probe-74.sh
+=== RAW END header-self rc=0
+=== RAW BEGIN header-os :: cat /etc/os-release
+PRETTY_NAME="Ubuntu 24.04.5 LTS"
+NAME="Ubuntu"
+VERSION_ID="24.04"
+VERSION="24.04.5 LTS (Noble Numbat)"
+VERSION_CODENAME=noble
+ID=ubuntu
+ID_LIKE=debian
+HOME_URL="https://www.ubuntu.com/"
+SUPPORT_URL="https://help.ubuntu.com/"
+BUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/"
+PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy"
+UBUNTU_CODENAME=noble
+LOGO=ubuntu-logo
+=== RAW END header-os rc=0
+=== RAW BEGIN header-virt :: systemd-detect-virt
+oracle
+=== RAW END header-virt rc=0
+=== RAW BEGIN header-wslinterop :: ls -d /proc/sys/fs/binfmt_misc/WSLInterop
+ls: cannot access '/proc/sys/fs/binfmt_misc/WSLInterop': No such file or directory
+=== RAW END header-wslinterop rc=2
+=== RAW BEGIN kernel-uname :: uname -r
+6.8.0-155-generic
+=== RAW END kernel-uname rc=0
+=== RAW BEGIN kernel-version :: cat /proc/version
+Linux version 6.8.0-155-generic (buildd@lcy02-amd64-014) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #155-Ubuntu SMP PREEMPT_DYNAMIC Wed Dec  2 12:32:28 UTC 2026
+=== RAW END kernel-version rc=0
+ITEM|KERNEL|PROVEN|uname -r=6.8.0-155-generic; >=6.5: yes
+=== RAW BEGIN lsm-list :: cat /sys/kernel/security/lsm
+lockdown,capability,landlock,yama,apparmor
+=== RAW END lsm-list rc=0
+=== RAW BEGIN apparmor-enabled :: cat /sys/module/apparmor/parameters/enabled
+Y
+=== RAW END apparmor-enabled rc=0
+=== RAW BEGIN apparmor-securityfs :: ls -la /sys/kernel/security/apparmor/
+total 0
+drwxr-xr-x  3 root root    0 Dec 12 05:12 .
+drwxr-xr-x  4 root root    0 Dec 12 05:12 ..
+-rw-rw-rw-  1 root root    0 Dec 12 05:12 .access
+-rw-rw-rw-  1 root root    0 Dec 12 05:12 .load
+-rw-rw-rw-  1 root root    0 Dec 12 05:12 .notify
+-r--r--r--  1 root root    0 Dec 12 05:12 .ns_level
+-r--r--r--  1 root root    0 Dec 12 05:12 .ns_name
+-r--r--r--  1 root root    0 Dec 12 05:12 .ns_stacked
+crw-rw-rw-  1 root root 1, 3 Dec 12 05:12 .null
+-rw-rw-rw-  1 root root    0 Dec 12 05:12 .remove
+-rw-rw-rw-  1 root root    0 Dec 12 05:12 .replace
+-r--r--r--  1 root root    0 Dec 12 05:12 .stacked
+drwxr-xr-x 17 root root    0 Dec 12 05:12 features
+lr--r--r--  1 root root    0 Dec 12 05:12 policy -> apparmorfs:[1264]
+-r--r--r--  1 root root    0 Dec 12 05:12 profiles
+-r--r--r--  1 root root    0 Dec 12 05:12 raw_data_compression_level_max
+-r--r--r--  1 root root    0 Dec 12 05:12 raw_data_compression_level_min
+-r--r--r--  1 root root    0 Dec 12 05:12 revision
+=== RAW END apparmor-securityfs rc=0
+=== RAW BEGIN aa-status-enabled :: aa-status --enabled
+
+=== RAW END aa-status-enabled rc=0
+ITEM|LSM_LIST|PROVEN|lsm=lockdown,capability,landlock,yama,apparmor
+ITEM|APPARMOR_PRESENT|PROVEN|enabled=Y; apparmor in lsm list; securityfs dir listable; aa-status --enabled rc=0
+ITEM|APPARMOR_ENFORCEMENT|UNVERIFIED|presence is not enforcement: no profile is loaded by this probe; needs A15/A23-style proof on this kernel
+=== RAW BEGIN so-peerpidfd :: python3 -I -B -c import socket,os
+a,b=socket.socketpair()
+try:
+    v=a.getsockopt(socket.SOL_SOCKET,77); print("SO_PEERPIDFD supported", v)
+    try:
+        os.close(v)
+    except OSError:
+        pass
+except OSError as e:
+    print("SO_PEERPIDFD unsupported", e.errno); raise SystemExit(1)
+SO_PEERPIDFD supported 5
+=== RAW END so-peerpidfd rc=0
+ITEM|SO_PEERPIDFD|PROVEN|getsockopt(SOL_SOCKET,77) on socketpair returned a pidfd; kernel 6.8.0-155-generic (>=6.5: yes)
+=== RAW BEGIN cgroup-fstype :: stat -f -c %T /sys/fs/cgroup
+cgroup2fs
+=== RAW END cgroup-fstype rc=0
+ITEM|CGROUP_V2|PROVEN|stat -f /sys/fs/cgroup = cgroup2fs
+=== RAW BEGIN cgroup-self :: cat /proc/self/cgroup
+0::/user.slice/user-1000.slice/session-6.scope
+=== RAW END cgroup-self rc=0
+=== RAW BEGIN cgroup-events-self :: cat /sys/fs/cgroup/user.slice/user-1000.slice/session-6.scope/cgroup.events
+populated 1
+frozen 0
+=== RAW END cgroup-events-self rc=0
+=== RAW BEGIN cgroup-events-unit :: cat /sys/fs/cgroup/system.slice/ModemManager.service/cgroup.events
+populated 1
+frozen 0
+=== RAW END cgroup-events-unit rc=0
+ITEM|CGROUP_EVENTS|PROVEN|readable with populated line: /sys/fs/cgroup/user.slice/user-1000.slice/session-6.scope/cgroup.events (own cgroup /user.slice/user-1000.slice/session-6.scope)
+=== RAW BEGIN kmsg-ls :: ls -l /dev/kmsg
+crw-r--r-- 1 root root 1, 11 Dec 12 05:12 /dev/kmsg
+=== RAW END kmsg-ls rc=0
+=== RAW BEGIN dmesg-restrict :: cat /proc/sys/kernel/dmesg_restrict
+1
+=== RAW END dmesg-restrict rc=0
+=== RAW kmsg-test-r :: test -r /dev/kmsg -> yes
+=== RAW BEGIN kmsg-read :: python3 -I -B -c import os,errno
+try:
+    fd=os.open("/dev/kmsg",os.O_RDONLY|os.O_NONBLOCK)
+except OSError as e:
+    print("open failed errno", e.errno, errno.errorcode.get(e.errno)); raise SystemExit(2)
+try:
+    r=os.read(fd,8192); print("read ok bytes", len(r))
+except BlockingIOError:
+    print("read ok (no record pending, EAGAIN)")
+except OSError as e:
+    print("read failed errno", e.errno, errno.errorcode.get(e.errno)); raise SystemExit(3)
+finally:
+    os.close(fd)
+open failed errno 1 EPERM
+=== RAW END kmsg-read rc=2
+ITEM|KMSG_READABLE|ABSENT|test -r=yes; actual read=rc2 (user cannot read kernel log; informational, the transport needed is kernel->journald)
+=== RAW BEGIN pid1-comm :: ps -p 1 -o comm=
+systemd
+=== RAW END pid1-comm rc=0
+=== RAW BEGIN journald-active :: timeout 15 systemctl is-active systemd-journald
+active
+=== RAW END journald-active rc=0
+ITEM|JOURNALD_RUNNING|PROVEN|systemctl is-active systemd-journald = active
+=== RAW BEGIN journal-kernel :: timeout 15 journalctl -k -n 5 --no-pager
+Dec 12 05:12:36 cleanbase kernel: RAPL PMU: API unit is 2^-32 Joules, 0 fixed counters, 335544320 ms ovfl timer
+Dec 12 05:12:37 cleanbase systemd-journald[380]: /var/log/journal/c56075cc82674d508de886b83842c54c/user-1000.journal: Journal file uses a different sequence number ID, rotating.
+Dec 12 05:12:37 cleanbase kernel: intel_rapl_msr: PL4 support detected.
+Dec 12 05:12:38 cleanbase kernel: kauditd_printk_skb: 108 callbacks suppressed
+Dec 12 05:12:38 cleanbase kernel: audit: type=1400 audit(1797052358.533:120): apparmor="STATUS" operation="profile_replace" info="same as current profile, skipping" profile="unconfined" name="/usr/lib/snapd/snap-confine" pid=948 comm="apparmor_parser"
+=== RAW END journal-kernel rc=0
+ITEM|KMSG_TO_JOURNAL|PROVEN|journalctl -k returned kernel entries (transport kernel->journald seen); AppArmor DENIED lines specifically still UNVERIFIED
+=== RAW BEGIN yama-ptrace-scope :: cat /proc/sys/kernel/yama/ptrace_scope
+1
+=== RAW END yama-ptrace-scope rc=0
+ITEM|YAMA_PTRACE_SCOPE|PROVEN|ptrace_scope=1 (>=1)
+=== RAW BEGIN systemd-version :: sh -c systemctl --version | head -n 1
+systemd 255 (255.4-1ubuntu8.18)
+=== RAW END systemd-version rc=0
+ITEM|SYSTEMD_PID1|PROVEN|ps -p 1 comm=systemd; systemd 255 (255.4-1ubuntu8.18)
+ITEM|SYSTEMD_VERSION|PROVEN|systemd 255 (255.4-1ubuntu8.18)
+=== RAW BEGIN python-vv :: python3 -VV
+Python 3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]
+=== RAW END python-vv rc=0
+=== RAW BEGIN sqlite-version :: python3 -I -B -c import sqlite3;print(sqlite3.sqlite_version)
+3.45.1
+=== RAW END sqlite-version rc=0
+ITEM|SQLITE_VERSION|PROVEN|sqlite 3.45.1; Python 3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]
+ITEM|PYTHON_VERSION|PROVEN|Python 3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]
+=== RAW BEGIN findmnt_ROOT :: findmnt -n -o TARGET,FSTYPE,OPTIONS --target /
+/      ext4   rw,relatime
+=== RAW END findmnt_ROOT rc=0
+ITEM|MOUNT_ROOT|PROVEN|/ -> /      ext4   rw,relatime
+=== RAW BEGIN findmnt_SRV :: findmnt -n -o TARGET,FSTYPE,OPTIONS --target /srv
+/      ext4   rw,relatime
+=== RAW END findmnt_SRV rc=0
+ITEM|MOUNT_SRV|PROVEN|/srv -> /      ext4   rw,relatime
+=== RAW findmnt_SRV_JARVIS :: /srv/jarvis does not exist (not created by this probe)
+ITEM|MOUNT_SRV_JARVIS|ABSENT|/srv/jarvis does not exist
+=== RAW findmnt_SRV_JARVIS_SAFETY :: /srv/jarvis/safety does not exist (not created by this probe)
+ITEM|MOUNT_SRV_JARVIS_SAFETY|ABSENT|/srv/jarvis/safety does not exist
+=== RAW BEGIN pidfd-poll :: python3 -I -B -c import os,select
+if not hasattr(os,"pidfd_open"):
+    print("os.pidfd_open missing"); raise SystemExit(4)
+ev=select.POLLIN|select.POLLHUP|select.POLLERR|select.POLLNVAL
+fd=os.pidfd_open(os.getpid())
+p=select.poll(); p.register(fd,select.POLLIN)
+alive=p.poll(0); print("self pidfd poll(0) events:", alive)
+pidline=[l for l in open("/proc/self/fdinfo/%d"%fd).read().splitlines() if l.startswith("Pid:")]
+print("fdinfo", pidline, "getpid", os.getpid())
+os.close(fd)
+c=os.fork()
+if c==0:
+    os._exit(0)
+cfd=os.pidfd_open(c)
+p2=select.poll(); p2.register(cfd,select.POLLIN)
+dead=p2.poll(2000); print("exited child pidfd poll events:", dead)
+os.waitpid(c,0)
+os.close(cfd)
+ok_alive = all((e & ev)==0 for _,e in alive)
+ok_dead = any((e & ev)!=0 for _,e in dead)
+ok_fdinfo = bool(pidline) and pidline[0].split()[1]==str(os.getpid())
+print("alive_no_events", ok_alive, "exited_signals", ok_dead, "fdinfo_pid_matches", ok_fdinfo)
+raise SystemExit(0 if (ok_alive and ok_dead and ok_fdinfo) else 5)
+self pidfd poll(0) events: []
+fdinfo ['Pid:\t1489'] getpid 1489
+exited child pidfd poll events: [(3, 1)]
+alive_no_events True exited_signals True fdinfo_pid_matches True
+=== RAW END pidfd-poll rc=0
+ITEM|PIDFD_POLL|PROVEN|pidfd_open+poll: live self no events, exited child POLLIN, fdinfo Pid matches (in-process; non-child cross-uid poll on the real writer still UNVERIFIED)
+=== RAW BEGIN scm-credentials :: python3 -I -B -c import socket,struct,os
+a,b=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+b.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1)
+me=(os.getpid(),os.getuid(),os.getgid())
+a.sendmsg([b"x"],[(socket.SOL_SOCKET,socket.SCM_CREDENTIALS,struct.pack("3i",*me))])
+msg,anc,flags,addr=b.recvmsg(16,socket.CMSG_SPACE(12))
+creds=[struct.unpack("3i",d[:12]) for (l,t,d) in anc if l==socket.SOL_SOCKET and t==socket.SCM_CREDENTIALS]
+print("explicit:", creds, "expected", me, "flags", flags)
+a.sendmsg([b"y"])
+msg2,anc2,flags2,addr2=b.recvmsg(16,socket.CMSG_SPACE(12))
+creds2=[struct.unpack("3i",d[:12]) for (l,t,d) in anc2 if l==socket.SOL_SOCKET and t==socket.SCM_CREDENTIALS]
+print("kernel-attached (no explicit cmsg):", creds2)
+spoof="not-tested"
+if os.getuid()!=0:
+    try:
+        a.sendmsg([b"z"],[(socket.SOL_SOCKET,socket.SCM_CREDENTIALS,struct.pack("3i",1,0,0))])
+        spoof="ACCEPTED (bad)"
+        b.recvmsg(16,socket.CMSG_SPACE(12))
+    except PermissionError as e:
+        spoof="refused EPERM (good)"
+    except OSError as e:
+        spoof="refused errno %d"%e.errno
+print("impostor pid=1 uid=0 send:", spoof)
+ok = creds==[me] and creds2==[me] and spoof.startswith("refused")
+raise SystemExit(0 if ok else 5)
+explicit: [(1495, 1000, 1000)] expected (1495, 1000, 1000) flags 0
+kernel-attached (no explicit cmsg): [(1495, 1000, 1000)]
+impostor pid=1 uid=0 send: refused EPERM (good)
+=== RAW END scm-credentials rc=0
+ITEM|SCM_CREDENTIALS_BASIC|PROVEN|SEQPACKET socketpair SO_PASSCRED: explicit and kernel-attached creds match (pid,uid,gid); forged pid=1/uid=0 refused (in-process only)
+ITEM|SAME_AS_ROOT_ETC_JARVIS|UNVERIFIED|needs write-side proof (owner: read-only only, Decision 58)
+ITEM|STORE_SELF_BIND|UNVERIFIED|needs write-side proof (owner: read-only only, Decision 58)
+ITEM|APPARMORPROFILE_DIRECTIVE_BEHAVIOUR|UNVERIFIED|needs write-side proof (owner: read-only only, Decision 58)
+ITEM|SQLITE_SIDECAR_MODE_OWNER|UNVERIFIED|needs write-side proof (owner: read-only only, Decision 58)
+ITEM|WRITER_AUTH_REAL_WRITER|UNVERIFIED|needs write-side proof (owner: read-only only, Decision 58)
+### SUMMARY proven=17 absent=3 unverified=6
+### END probe-74 v1 (CONTRACT-B6-R1 7.4)
+EXIT=0
+TMP-LEFTOVERS: 0
