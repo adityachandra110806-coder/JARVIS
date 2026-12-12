@@ -1373,6 +1373,152 @@ the TRIP leg `UNCONFIRMED`, and alert failure leaves delivery unconfirmed. Local
 `NO_TRANSPORT` is a failed delivery leg until a reviewed, separately confined transport exists,
 which Stage 15 requires.
 
+**Alert unit sandbox (COUNCIL-b6r1-interlock-v2-r2 Condition 1, exact text; second-person check pending):**
+The root alert service uses the service settings below. Its effective `ProtectSystem` is `no` and its effective `ReadWritePaths` is empty. Reject any additional namespace setting that introduces a mount boundary rejected by the protected binding or record pin. Preserve the existing writer dependency, TRIP child, incident recovery and transport requirements of Condition 4. Stage 15 requires a separately confined and reviewed transport.
+
+The reviewed `jarvis-halt-alert@.service` carries exactly this `[Service]` section (its bytes are pinned by
+`SHA_ALERT`, re-pinned from independent review), and the block below verifies the effective properties of
+`jarvis-halt-alert@jarvis-platform.service.service` and that it has no writer activation dependency:
+
+```ini
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/jarvis-death-check --alert
+TimeoutStartSec=240s
+WorkingDirectory=/
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+```
+
+**Stop ordering (COUNCIL-b6r1-interlock-v2-r2 Condition 3, exact text):** The platform orders after the writer service and, through the base unit, after the writer socket. When their stop jobs are queued together, systemd completes the platform stop, including `ExecStopPost`, before stopping the writer service or socket. For an operator stop, issue a blocking stop of `jarvis-platform.service` alone. Check the manager result and the correlated receipt or incident, and drain any alert or transport work while the writer remains available. Then follow the applicable runbook sequence, stopping the writer socket before the writer service. A multi-unit `systemctl stop` call supplies no transaction guarantee. An orderly admitted run with a verified final safety check, exit 0 and a matching marker must produce `CLEAN` with no incident. If the run observed HALT, lost the writer before completing its final check, or lacks a valid receipt, preserve the incident under Condition 3 and Decision 59.
+
+**After an incident (COUNCIL-b6r1-interlock-v2-r2 Condition 7, exact text):** After any interlock incident, run `jarvis-death-check --status` within the bounded handler window and after the handler becomes quiescent. Account for every incident ID, including one with no terminal handler record. Under authorized recovery, replay only unfinished legs by incident ID. Reconcile an indeterminate TRIP against authenticated writer evidence before retrying. A durably confirmed TRIP must never be replayed.
+
+**Record and marker inventory (COUNCIL-b6r1-interlock-v2-r2 Condition 2, exact text):** Stage 9i requires both directories empty before fresh installation or reinstall. On first use, the helpers may create `.lock` and `.handler.lock` in `/var/lib/jarvis-interlock`. For an unchanged-inventory proof, record both lock names separately. An absent lock may become a root:root `0600`, single-link regular file on the verified record mount with no extended ACL. A pre-existing lock must retain its identity and verified custody. Any other lock change fails. Compare every other record entry and every marker entry by no-follow inventory, including identity, custody and regular-file content. Verify both parent directories’ identity and custody. Exclude parent size and timestamps from the comparison because lock creation can change them. A failed scan, stat, mount check, ACL check or hash invalidates the observation. Preserve both captures and the lock census.
+
+The tool below implements that inventory for Stage 13 test 1 and for any unchanged-inventory check. Write it
+once as root; it is an operator tool outside the interlock install set. `snap OUT` writes a no-follow census of
+both directories (parent identity and custody, every entry's identity, custody and regular-file SHA-256);
+`compare BEFORE AFTER` applies the lock rules above, prints the lock census and exits 0 only when the inventory is
+unchanged. Any scan, stat, mount, ACL or hash error exits 2 (invalid observation). Keep both captures. Written
+2026-12-12; never run on a host (**UNVERIFIED**).
+
+```bash
+( set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo 'STOP: run as root' >&2; exit 1; }
+install -d -o root -g root -m 0700 /root/jarvis-il
+cat > /root/jarvis-il/inventory.py <<'PY'
+import hashlib, json, os, stat, sys
+
+DIRS = {"record": "/var/lib/jarvis-interlock", "marker": "/var/lib/jarvis-clean-exit"}
+LOCKS = (".lock", ".handler.lock")
+ACLS = ("system.posix_acl_access", "system.posix_acl_default")
+
+
+def acl(path):
+    return sorted(n for n in os.listxattr(path, follow_symlinks=False) if n in ACLS)
+
+
+def ident(st):
+    return {"type": stat.S_IFMT(st.st_mode), "dev": st.st_dev, "ino": st.st_ino, "uid": st.st_uid,
+            "gid": st.st_gid, "mode": stat.S_IMODE(st.st_mode), "nlink": st.st_nlink}
+
+
+def entry(path):
+    st = os.lstat(path)
+    e = ident(st)
+    e["acl"] = acl(path)
+    if stat.S_ISREG(st.st_mode):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as fh:
+            fst = os.fstat(fh.fileno())
+            if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+                raise RuntimeError(f"{path}: replaced during the scan")
+            h = hashlib.sha256()
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        e["size"] = fst.st_size
+        e["sha256"] = h.hexdigest()
+    return e
+
+
+def snap():
+    root_dev = os.lstat("/").st_dev
+    out = {}
+    for key, d in DIRS.items():
+        st = os.lstat(d)
+        if not stat.S_ISDIR(st.st_mode):
+            raise RuntimeError(f"{d}: not a real directory")
+        parent = ident(st)
+        parent["acl"] = acl(d)
+        parent["root_mount"] = st.st_dev == root_dev
+        out[key] = {"dir": parent, "entries": {n: entry(os.path.join(d, n)) for n in sorted(os.listdir(d))}}
+    return out
+
+
+def compare(a, b):
+    bad, census = [], []
+    for key in DIRS:
+        pa, pb = a[key]["dir"], b[key]["dir"]
+        if pa != pb or not pb["root_mount"] or pb["acl"]:
+            bad.append(f"{key} directory identity or custody changed: {pa} -> {pb}")
+        ea, eb = a[key]["entries"], b[key]["entries"]
+        for name in sorted(set(ea) | set(eb)):
+            x, y = ea.get(name), eb.get(name)
+            if key == "record" and name in LOCKS:
+                census.append(f"{name}: before={'absent' if x is None else 'present'} after={'absent' if y is None else 'present'}")
+                if x is None and y is None:
+                    continue
+                if x is None:
+                    ok = (y["type"] == stat.S_IFREG and y["uid"] == 0 and y["gid"] == 0 and y["mode"] == 0o600
+                          and y["nlink"] == 1 and y["dev"] == pb["dev"] and not y["acl"])
+                else:
+                    keep = ("type", "dev", "ino", "uid", "gid", "mode", "nlink", "acl")
+                    ok = y is not None and all(x[k] == y[k] for k in keep)
+                if not ok:
+                    bad.append(f"lock {name} changed outside the allowed rule: {x} -> {y}")
+            elif x != y:
+                bad.append(f"{key}/{name} changed: {x} -> {y}")
+    return bad, census
+
+
+try:
+    if sys.argv[1:2] == ["snap"] and len(sys.argv) == 3:
+        with open(sys.argv[2], "x", encoding="utf-8") as fh:
+            json.dump(snap(), fh, sort_keys=True, indent=1)
+        print(f"OK: inventory captured in {sys.argv[2]}")
+        sys.exit(0)
+    if sys.argv[1:2] == ["compare"] and len(sys.argv) == 4:
+        with open(sys.argv[2], encoding="utf-8") as f1, open(sys.argv[3], encoding="utf-8") as f2:
+            bad, census = compare(json.load(f1), json.load(f2))
+        print("lock census: " + "; ".join(census))
+        if bad:
+            sys.exit("FAIL: inventory changed:\n" + "\n".join(bad))
+        print("OK: record and marker inventory unchanged (Condition 2)")
+        sys.exit(0)
+    sys.exit("usage: inventory.py snap OUT | compare BEFORE AFTER")
+except SystemExit:
+    raise
+except Exception as exc:
+    print(f"INVALID OBSERVATION: {type(exc).__name__}: {exc}", file=sys.stderr)
+    sys.exit(2)
+PY
+chown root:root /root/jarvis-il/inventory.py
+chmod 0600 /root/jarvis-il/inventory.py
+/usr/bin/python3 -I -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' /root/jarvis-il/inventory.py
+echo 'OK: /root/jarvis-il/inventory.py written'
+)
+```
+
 **Install rule (COUNCIL-b6r1-interlock-v2-r1 Condition 5, Stage 5b / 9i, exact text):**
 Complete enrollment before installing the interlock. Under verified HALT and verified `RESTART_BLOCK`, and with the platform quiescent and no pending jobs, install only the exact reviewed bytes. Compare source and installed hashes to the review record and verify effective units, helper custody, mount policy, modes, and command order. Refuse symlinks, unexpected residue and partial installation. Reload and verify. Leave activation settings and both flags in force.
 
@@ -1578,6 +1724,23 @@ printf '%s\n' "$post" | grep -q 'flags=privileged' || fail 'ExecStopPost must be
 want_env=$(sed -n 's/^Environment=//p' "$DROPDIR/10-cp0708-interlock.conf" | tr '\n' ' ' | sed 's/ $//')
 [ "$(systemctl show -p Environment --value "$UNIT")" = "$want_env" ] || fail 'effective Environment differs from the reviewed drop-in'
 case " $(systemctl show -p ReadWritePaths --value "$UNIT") " in *" $MARKDIR "*) ;; *) fail 'marker write path not in ReadWritePaths';; esac
+# Alert unit (COUNCIL-b6r1-interlock-v2-r2 Condition 1): exact effective sandbox, no drop-ins, no extra namespace
+# path setting, no writer activation dependency.
+AL=jarvis-halt-alert@jarvis-platform.service.service
+[ -z "$(systemctl show -p DropInPaths --value "$AL")" ] || fail 'the alert unit has drop-ins'
+for kv in Type=oneshot ProtectSystem=no NoNewPrivileges=yes RestrictAddressFamilies=AF_UNIX ProtectHome=yes \
+          PrivateTmp=yes PrivateDevices=yes ProtectKernelTunables=yes ProtectKernelModules=yes \
+          ProtectControlGroups=yes LockPersonality=yes RestrictSUIDSGID=yes UMask=0077 WorkingDirectory=/ \
+          TimeoutStartUSec=4min; do
+  [ "$(systemctl show -p "${kv%%=*}" --value "$AL")" = "${kv#*=}" ] || fail "alert unit: ${kv%%=*} is not ${kv#*=}"
+done
+for prop in ReadWritePaths ReadOnlyPaths InaccessiblePaths ExecPaths NoExecPaths BindPaths BindReadOnlyPaths \
+            TemporaryFileSystem RootDirectory RootImage MountImages ExtensionImages; do
+  [ -z "$(systemctl show -p "$prop" --value "$AL")" ] || fail "alert unit sets $prop (mount boundary)"
+done
+for prop in Wants Requires Requisite BindsTo Upholds; do
+  case "$(systemctl show -p "$prop" --value "$AL")" in *jarvis-state-writer*) fail "alert unit $prop names the writer";; esac
+done
 
 # 10. Nothing activated; both flags still in force.
 [ "$(systemctl is-enabled "$UNIT" 2>&1 || true)" = "$enabled_before" ] || fail 'activation settings changed'
@@ -2012,7 +2175,10 @@ Install a persistent maintenance inhibit for daemon, sweep **and timer**, and (F
 and service, before stopping them. Drop-ins work with the locally installed unit files; retain the
 marker and drop-ins across failure, completion and reboot. Review existing
 unit/drop-in settings first. Do not overwrite an incompatible inhibit file.
-Stop order: timer, platform, sweep, writer socket, writer service. Capture the writer's `ControlGroup` **before**
+Stop order: timer, platform, sweep, writer socket, writer service. Each stop is a separate, blocking
+`systemctl stop` of one unit; with the Stage 9i interlock installed, follow its stop-ordering rule (COUNCIL-b6r1-interlock-v2-r2
+Condition 3, quoted in Stage 9i): check the platform's result and receipt or incident and let failure-handler and
+transport work drain while the writer is still available. Capture the writer's `ControlGroup` **before**
 stopping it and prove the stop with `jarvis-verify-stopped` (Stage 5c); never infer a stop from `Result=`.
 
 ```bash
@@ -2307,7 +2473,13 @@ force (it never touches them), requires drained platform, failure-handler and tr
 moves the root record directory's and the marker directory's entries (top level only; nothing is
 followed, read as a path or traversed) into a new collision-safe archive directory, removes the
 installed interlock files, reloads, and confirms absence by no-follow inspection of C8(d)'s exact
-paths and drop-in search locations. Run it as root (`sudo -i`). Setting `IN_STAGE12=no` in
+paths and drop-in search locations.
+
+**Q-6 incident during Stage 12 (COUNCIL-b6r1-interlock-v2-r2 Condition 7, exact text):** An admitted platform run that observes Stage 12 HALT exits 1 under Q-6 and opens an incident. Keep the writer available while the platform stops and the handler resolves or records its TRIP outcome. Capture and archive the correlated incident before offline restore. A platform already quiescent creates no new stop incident. Preserve the halt, inhibit, writer stop and offline verification requirements.
+
+**`IN_STAGE12=no` (COUNCIL-b6r1-interlock-v2-r2 Condition 4, exact text):** `IN_STAGE12=no` is permitted for partial Stage 9i rollback and the reviewed A27i-9 teardown on the named disposable Clone A. The teardown path requires verified H0/R0, drained jobs, removal of proof overrides, and the same custody, archive and C8 absence checks. A production restore requires the maintenance inhibit. Archive directory entries by top-level no-follow moves. Inventory and hash eligible top-level artifacts without descending into a refused claim that is itself a directory.
+
+Run it as root (`sudo -i`). Setting `IN_STAGE12=no` in
 that root shell before the block is only for removing a partial Stage 9i installation, where
 the maintenance inhibit is not in place; HALT is required either way. Written
 2026-12-12; never run on a host (**UNVERIFIED**).
@@ -2357,8 +2529,11 @@ for pair in "$RECDIR:record" "$MARKDIR:marker"; do
   left=$(ls -A -- "$d") || fail "cannot list $d"
   [ -z "$left" ] || fail "$d still holds entries after the archive move: $left"
 done
-inventory=$(find "$A" -printf '%y %u:%g %m %n %s %p\n') || fail 'archive inventory failed'
-hashes=$(find "$A" -type f -exec sha256sum -- {} +) || fail 'archive hashing failed'
+# Top-level artifacts only: a refused claim that is itself a directory is listed, never descended into.
+inventory=$(find "$A/record" "$A/marker" -mindepth 1 -maxdepth 1 -printf '%y %u:%g %m %n %s %i %p\n') ||
+  fail 'archive inventory failed'
+hashes=$(find "$A/record" "$A/marker" -mindepth 1 -maxdepth 1 -type f -exec sha256sum -- {} +) ||
+  fail 'archive hashing failed'
 printf '%s\n' "$inventory" > "$A.inventory"
 printf '%s\n' "$hashes" > "$A.sha256"
 chmod 0600 "$A.inventory" "$A.sha256"
@@ -2496,6 +2671,14 @@ sudo test -f /etc/jarvis/HALT || fail "HALT is not asserted"
 cursor=$(sudo journalctl -n 0 --show-cursor --no-pager | sed -n 's/^-- cursor: //p') ||
   fail "journal cursor query failed"
 [ -n "$cursor" ] || fail "no journal cursor"
+# Stage 9i interlock installed: record and marker inventory before the attempt (COUNCIL-b6r1-interlock-v2-r2 Condition 2).
+il=no
+dropins=$(sudo systemctl show -p DropInPaths --value jarvis-platform.service) || fail "drop-in query failed"
+case "$dropins" in *10-cp0708-interlock.conf*) il=yes ;; esac
+inv=/root/jarvis-il/test1-$(date -u +%Y%m%dT%H%M%SZ)
+if [ "$il" = yes ]; then
+  sudo /usr/bin/python3 -I -B /root/jarvis-il/inventory.py snap "$inv-before.json" || fail "inventory capture before"
+fi
 start_rc=0
 sudo systemctl start jarvis-platform.service || start_rc=$?
 # Capture this attempt's evidence BEFORE stopping (stop can unload the result).
@@ -2531,11 +2714,13 @@ jobs=$(sudo systemctl list-jobs --no-legend --no-pager --full jarvis-platform.se
 # With the Stage 9i interlock installed (Restart=no) the refused start leaves the unit failed and no
 # retry is queued. HALT precedence: no interlock precommand ran for this attempt. Then clear only the
 # failed state (records and flags are untouched).
-dropins=$(sudo systemctl show -p DropInPaths --value jarvis-platform.service) || fail "drop-in query failed"
-case "$dropins" in *10-cp0708-interlock.conf*)
+case "$il" in yes)
   if grep -q 'JARVIS-RESTART-BLOCK-REFUSAL' /tmp/jarvis-test1-journal.json; then
     fail "an interlock precommand ran although HALT was asserted"
   fi
+  sudo /usr/bin/python3 -I -B /root/jarvis-il/inventory.py snap "$inv-after.json" || fail "inventory capture after"
+  sudo /usr/bin/python3 -I -B /root/jarvis-il/inventory.py compare "$inv-before.json" "$inv-after.json" ||
+    fail "record or marker inventory changed or not observable (Condition 2)"
   sudo systemctl reset-failed jarvis-platform.service || fail "reset-failed failed" ;;
 esac
 active=$(sudo systemctl show -p ActiveState --value jarvis-platform.service) || fail "state query failed"
@@ -2562,8 +2747,10 @@ precedence on the production unit: the block above additionally requires that no
 `JARVIS-RESTART-BLOCK-REFUSAL` line was logged for the attempt. Also require, from the
 same captures and `journalctl -u 'jarvis-halt-alert@*' --after-cursor="$cursor"`, exactly
 one journal-only refusal record (`REFUSED_START`) of the failure handler for the same
-invocation, no death-check admission, no new writer `STATE-WRITER-TRIP` line, and the root
-record directory and both flags unchanged (as the reviewed A27i-1 kit check does).
+invocation, no death-check admission, no new writer `STATE-WRITER-TRIP` line, and both flags
+unchanged (as the reviewed A27i-1 kit check does). The block judges the record and marker
+inventory by the Stage 9i inventory tool (COUNCIL-b6r1-interlock-v2-r2 Condition 2); keep both captures and the
+printed lock census with the validation record.
 
 **Test 9 procedure (reboot with startup inhibited).** Before the reboot,
 re-install the Stage 12 maintenance inhibit with its own block (HALT,
