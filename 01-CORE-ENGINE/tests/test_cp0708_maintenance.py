@@ -30,8 +30,11 @@ def maintenance():
 
 def _fresh_process(db, halt):
     worker = ENGINE / "tests" / "_cp0708_service_worker.py"
-    env = {**os.environ, "PYTHONPATH": str(ENGINE)}
-    return subprocess.run([sys.executable, worker, "emulated-refusal", db, halt],
+    # Keep any caller PYTHONPATH (the clone A proof supplies pytest only via command-scoped PYTHONPATH,
+    # Council CQ-11) after the engine root; the worker imports pytest's MonkeyPatch.
+    extra = os.environ.get("PYTHONPATH")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ENGINE)] + ([extra] if extra else []))}
+    return subprocess.run([sys.executable, "-B", worker, "emulated-refusal", db, halt],
                           cwd=ENGINE, env=env, capture_output=True, timeout=15)
 
 

@@ -10,7 +10,8 @@
 # --- END OF EXTRACTION HEADER; runbook text follows verbatim ---
 [Unit]
 Description=JARVIS reconciliation sweep (RecoveryGuard leg heartbeat)
-After=network-online.target
+Wants=jarvis-state-writer.socket
+After=network-online.target jarvis-state-writer.socket
 
 [Service]
 Type=oneshot
@@ -27,8 +28,8 @@ ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REF
 ExecStart=/srv/jarvis/venv/bin/python -m core.reconciliation_sweep
 
 # --- OS-level confinement, matching jarvis-platform.service (Stage 9). Only
-# State writes fit JARVIS_DATA, but shared preflight also requires writable
-# workspace: unresolved F-094. Preserve these restrictions. ---
+# State writes fit JARVIS_DATA; the sweep preflight role (F-094/P1, Decision 48) does not require a
+# writable workspace. Preserve these restrictions. ---
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

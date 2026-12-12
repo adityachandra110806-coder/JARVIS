@@ -1,0 +1,1731 @@
+#!/usr/bin/python3 -I
+"""B6 first-time safety enrollment: P1 on a fresh host at manifest protocol 2.
+
+CONTRACT-B6-R1 revision 2.4, section 4 (work package D). Root only. Three
+subcommands, no others:
+
+    prepare --daemon-user jarvis-state --reader-user jarvis
+    commit  --daemon-user jarvis-state --reader-user jarvis --manifest-sha256 H
+            --intent-utc T --intent-sha256 H --custody-sha256 H
+            --continuous-custody-confirmed --no-prior-install
+            --custodian-confirmation-sha256 H --authorization "<decision ref>"
+    verify  --daemon-user jarvis-state --reader-user jarvis
+
+What it never does: create, remove, rename or move the protected HALT flag;
+delete, rename or repair anything; read an environment variable; write an
+on-host evidence file (run it from the off-host controller and capture its
+output there, Council Q2 / CQ-10). Every on-disk write is a reviewed helper or
+kernel primitive: the helper's assert_flag (RESTART_BLOCK), record_intent
+(INSTALLED), stage_armed_witness and _transition, the kernel's
+Directory.publish (manifest) and Directory.open/set_policy (the empty DB file).
+The manifest bytes come only from core.safety_binding.manifest_bytes.
+
+Before anything outside the standard library is imported: root identity, the
+interpreter and systemctl paths, this file, the sibling helper and the app
+tree are checked, the helper bytes are hashed against HELPER_SHA256, and
+exactly those bytes are executed (the helper then loads core.safety_binding
+and core.safety from /srv/jarvis/app).
+
+Exit codes: 0 done; 1 REFUSED (nothing written) or NOT ENROLLED (verify);
+2 usage; 3 INTERRUPTED (a recognized resumable state; re-run the same
+command); 4 STOP (unrecognized or unsafe state; HP recovery decision).
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import stat
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+# LF git-blob SHA-256 of deploy/cp0708/jarvis-safety-maintenance (reviewed,
+# byte-identical since 2be407b; CONTRACT-B6-R1 header and 4.1).
+HELPER_SHA256 = "c44a39ce63e60aa58ab564cbc1e1a49a7d50154730909457e2b9eadf1f784552"
+SCRIPT_NAME = "jarvis-safety-enroll"
+HELPER_NAME = "jarvis-safety-maintenance"
+APP = Path("/srv/jarvis/app")
+SYSTEMCTL = "/usr/bin/systemctl"
+DB_PATH = Path("/srv/jarvis/safety/jarvis_safety.db")
+DATA_DIR = Path("/srv/jarvis/data")
+STATE_DIR = Path("/srv/jarvis/state")
+DEFAULT_DATA = "/srv/jarvis/data"
+DEFAULT_STATE = "/srv/jarvis/state"
+ENV_FILE = Path("/etc/jarvis/jarvis.env")
+MACHINE_ID = Path("/etc/machine-id")
+PASSWD = Path("/etc/passwd")
+GROUP = Path("/etc/group")
+PROC_ROOT = Path("/proc")
+PROC_SYS = Path("/proc/sys")
+FS_ROOT = Path("/")
+STATEREAD_GROUP = "jarvis-stateread"
+RESTART_BLOCK = "RESTART_BLOCK"
+INSTALLED = "INSTALLED"
+HALT_READ_LIMIT = 1 << 16
+ENV_READ_LIMIT = 1 << 20
+CHILD_OUTPUT_LIMIT = 1 << 20
+DB_SUFFIXES = ("", ".witness", "-wal", "-shm", "-journal")
+UNITS = (
+    "jarvis-platform.service", "jarvis.service",
+    "jarvis-reconciliation-sweep.service", "jarvis-reconciliation-sweep.timer",
+    "jarvis-state-writer.socket", "jarvis-state-writer.service",
+    "jarvis-nightshift.service", "jarvis-nightshift.timer",
+    "jarvis-rootless-docker.service", "jarvis-interlock.service",
+    "jarvis-state-tripwire.service", "jarvis-state-tripwire.timer",
+)
+# Units with an [Install] section: "static" is not an acceptable file state.
+INSTALL_UNITS = frozenset({
+    "jarvis-platform.service", "jarvis.service",
+    "jarvis-reconciliation-sweep.timer", "jarvis-nightshift.timer",
+    "jarvis-state-tripwire.timer", "jarvis-state-writer.socket",
+    "jarvis-rootless-docker.service", "jarvis-interlock.service",
+})
+INTERLOCK_FILES = (
+    "usr/local/libexec/jarvis-death-check",
+    "usr/local/libexec/jarvis-restart-block-check",
+    "var/lib/jarvis-interlock/last-invocation",
+)
+INTERLOCK_DROPIN = "10-cp0708-interlock.conf"
+UNIT_DIRS = ("etc/systemd/system", "usr/local/lib/systemd/system", "run/systemd/system")
+INTENT_FIELDS = ("event", "operation", "installation_id", "host_key", "utc", "manifest_sha256")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+MACHINE_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
+UTC_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+ACCOUNT_PATTERN = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+RECOGNIZED = ("S0", "S1", "S2", "S3", "S4", "S5")
+# A child reporting a failure in one of these stages is a post-commit
+# verification failure (4.6 steps 10 and 12; review F-2): STOP, never
+# "interrupted". A child killed or losing its result reports no stage and is
+# mapped by a fresh state read (4.7 child-interruption rule; D-T23).
+FATAL_CHILD_STAGES = frozenset({"post_commit_check", "post_commit_read_back", "halt_recheck"})
+_CHILDREN = set()
+
+
+class Outcome(Exception):
+    code = 4
+
+    def line(self):
+        return str(self)
+
+
+class Refused(Outcome):
+    code = 1
+
+    def line(self):
+        return f"REFUSED: {self}"
+
+
+class NotEnrolled(Outcome):
+    code = 1
+
+    def line(self):
+        return f"NOT ENROLLED ({self})"
+
+
+class UsageError(Outcome):
+    code = 2
+
+    def line(self):
+        return f"USAGE: {self}"
+
+
+class Interrupted(Outcome):
+    code = 3
+
+    def __init__(self, step, state, detail):
+        super().__init__(f"{step}; state {state}")
+        self.detail = detail
+
+    def line(self):
+        return f"INTERRUPTED at {self}"
+
+
+class Stop(Outcome):
+    code = 4
+
+    def line(self):
+        return f"STOP: {self}"
+
+
+class ChildFailed(RuntimeError):
+    """A forked child exited non-zero, was signalled, or returned bad JSON."""
+
+    def __init__(self, stage, detail):
+        super().__init__(f"child failed at {stage}: {detail}")
+        self.stage = stage
+
+
+def _why(exc):
+    return f"{type(exc).__name__}: {exc}"[:500]
+
+
+def _json_line(record):
+    """One compact ASCII JSON line (evidence and child results)."""
+    return json.dumps(record, separators=(",", ":"), ensure_ascii=True) + "\n"
+
+
+def _out(line):
+    sys.stdout.write(line if line.endswith("\n") else line + "\n")
+    sys.stdout.flush()
+
+
+def _err(line):
+    sys.stderr.write(line + "\n")
+    sys.stderr.flush()
+
+
+def _utc_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _sha256(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _interruption_point(point):
+    """Named crash point (no-op in production). Tests raise or SIGKILL here."""
+
+
+# ---------------------------------------------------------------------------
+# C1/C2: identity and loading checks (standard library only)
+
+
+def _require_root():
+    try:
+        ids = (os.getresuid(), os.getresgid())
+    except AttributeError:
+        raise Refused("must run as root") from None
+    if ids != ((0, 0, 0), (0, 0, 0)):
+        raise Refused("must run as root")
+    if sys.platform != "linux":
+        raise Refused("Linux only")
+
+
+def _cp0708():
+    return APP / "deploy" / "cp0708"
+
+
+def _require_protected(info, path, *, directory, single_link=False):
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if (info.st_uid != 0 or info.st_mode & 0o022 or not kind(info.st_mode)
+            or (single_link and info.st_nlink != 1)):
+        raise Refused(f"unprotected execution path: {path}")
+
+
+def _check_load_paths():
+    """4.1 (2)-(3): interpreter, systemctl, this file, the helper, the app tree."""
+    if sys.flags.isolated != 1:
+        raise Refused("must run as /usr/bin/python3 -I")
+    for target in (os.path.realpath(sys.executable), os.path.realpath(SYSTEMCTL)):
+        path = Path(target)
+        for parent in reversed(path.parents):
+            _require_protected(os.lstat(parent), parent, directory=True)
+        _require_protected(os.lstat(path), path, directory=False)
+    cp0708 = _cp0708()
+    script = Path(os.path.abspath(__file__))
+    if script != cp0708 / SCRIPT_NAME:
+        raise Refused(f"must run from {cp0708 / SCRIPT_NAME}")
+    for parent in (*reversed(cp0708.parents), cp0708):
+        _require_protected(os.lstat(parent), parent, directory=True)
+    for path in (script, cp0708 / HELPER_NAME):
+        _require_protected(os.lstat(path), path, directory=False, single_link=True)
+
+
+def _read_helper(path):
+    """Read the helper through one no-follow descriptor (4.1 (4))."""
+    before = os.lstat(path)
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+    with os.fdopen(fd, "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        _require_protected(opened, path, directory=False, single_link=True)
+        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            raise Refused(f"helper replaced while loading: {path}")
+        return handle.read()
+
+
+def _exec_helper(raw, path):
+    """4.1 (5): execute exactly the hashed bytes as the installed helper."""
+    namespace = {"__name__": "_cp0708_installed", "__file__": str(path)}
+    exec(compile(raw, str(path), "exec"), namespace)
+    return namespace
+
+
+def _load_helper():
+    _check_load_paths()
+    path = _cp0708() / HELPER_NAME
+    raw = _read_helper(path)
+    if _sha256(raw) != HELPER_SHA256:
+        raise Refused(f"helper bytes differ from the reviewed SHA-256: {path}")
+    return _exec_helper(raw, path)
+
+
+def _require_app_acl_free(binding):
+    """4.1 (6): no POSIX ACL on the app tree, the kernel sources, helper, script."""
+    cp0708 = _cp0708()
+    targets = ((APP, True), (APP / "core", True), (APP / "deploy", True), (cp0708, True),
+               (APP / "core" / "safety.py", False), (APP / "core" / "safety_binding.py", False),
+               (cp0708 / HELPER_NAME, False), (cp0708 / SCRIPT_NAME, False))
+    for path, directory in targets:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+        flags |= os.O_DIRECTORY if directory else os.O_NONBLOCK
+        fd = os.open(path, flags)
+        try:
+            binding.refuse_posix_acl(fd, path)
+        finally:
+            os.close(fd)
+
+
+def _lock_anchor(binding):
+    """Exclusive non-blocking flock on a descriptor of the pinned anchor."""
+    import fcntl
+
+    with binding.pin_directory(binding.ANCHOR) as directory:
+        fd = os.dup(directory.fd)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise Refused("another enrollment run holds the anchor lock") from None
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+# ---------------------------------------------------------------------------
+# C3: accounts, parsed from /etc/passwd and /etc/group and cross-checked
+
+
+class _Nss:
+    @staticmethod
+    def getpwnam(name):
+        import pwd
+        entry = pwd.getpwnam(name)
+        return entry.pw_uid, entry.pw_gid
+
+    @staticmethod
+    def getgrgid(gid):
+        import grp
+        entry = grp.getgrgid(gid)
+        return entry.gr_name, list(entry.gr_mem)
+
+    @staticmethod
+    def getgrnam(name):
+        import grp
+        entry = grp.getgrnam(name)
+        return entry.gr_gid, list(entry.gr_mem)
+
+
+def _table(text, width, label):
+    rows = []
+    for number, line in enumerate(text.split("\n"), 1):
+        if not line:
+            continue
+        fields = line.split(":")
+        if line[0] in "+-#" or len(fields) != width:
+            raise Refused(f"{label} line {number}: unsupported or malformed entry")
+        rows.append(fields)
+    return rows
+
+
+def _number(value, label):
+    if not value.isdigit() or not value.isascii():
+        raise Refused(f"{label}: malformed numeric id")
+    return int(value)
+
+
+def _parse_accounts(passwd_text, group_text, daemon, reader, nss):
+    users, groups = {}, {}
+    for fields in _table(passwd_text, 7, "/etc/passwd"):
+        if fields[0] in users:
+            raise Refused(f"duplicate /etc/passwd entry: {fields[0]}")
+        users[fields[0]] = (_number(fields[2], "/etc/passwd"), _number(fields[3], "/etc/passwd"))
+    for fields in _table(group_text, 4, "/etc/group"):
+        if fields[0] in groups:
+            raise Refused(f"duplicate /etc/group entry: {fields[0]}")
+        groups[fields[0]] = (_number(fields[2], "/etc/group"),
+                             [member for member in fields[3].split(",") if member])
+    if daemon not in users:
+        raise Refused(f"daemon-user {daemon} not in /etc/passwd")
+    if reader not in users:
+        raise Refused(f"reader-user {reader} not in /etc/passwd")
+    daemon_uid, store_gid = users[daemon]
+    reader_uid, reader_gid = users[reader]
+    if daemon_uid <= 0 or store_gid <= 0:
+        raise Refused("daemon-user uid and primary gid must be > 0")
+    store_groups = [name for name, (gid, _) in groups.items() if gid == store_gid]
+    if len(store_groups) != 1:
+        raise Refused(f"store gid {store_gid} must name exactly one group")
+    store_group = store_groups[0]
+    if groups[store_group][1]:
+        raise Refused(f"store group {store_group} has members: {groups[store_group][1]}")
+    others = sorted(name for name, (_, gid) in users.items() if gid == store_gid and name != daemon)
+    if others:
+        raise Refused(f"other accounts have the store gid as primary group: {others}")
+    for uid, name in ((daemon_uid, daemon), (reader_uid, reader)):
+        aliases = sorted(other for other, (u, _) in users.items() if u == uid and other != name)
+        if aliases:
+            raise Refused(f"accounts share uid {uid} with {name}: {aliases}")
+    if reader_uid <= 0 or reader_uid == daemon_uid:
+        raise Refused("reader-user uid must be > 0 and differ from the daemon-user uid")
+    if reader_gid == store_gid or reader in groups[store_group][1]:
+        raise Refused("reader-user must not hold the store gid")
+    if STATEREAD_GROUP not in groups:
+        raise Refused(f"group {STATEREAD_GROUP} missing")
+    stateread_gid, stateread_members = groups[STATEREAD_GROUP]
+    if stateread_members != [reader] or stateread_gid == store_gid:
+        raise Refused(f"group {STATEREAD_GROUP} members must be exactly [{reader}]")
+    supplementary = sorted(name for name, (_, members) in groups.items() if daemon in members)
+    if supplementary:
+        raise Refused(f"daemon-user has supplementary groups: {supplementary}")
+    try:
+        consistent = (nss.getpwnam(daemon) == (daemon_uid, store_gid)
+                      and nss.getpwnam(reader) == (reader_uid, reader_gid)
+                      and nss.getgrgid(store_gid) == (store_group, [])
+                      and nss.getgrnam(STATEREAD_GROUP) == (stateread_gid, [reader]))
+    except (KeyError, OSError):
+        consistent = False
+    if not consistent:
+        raise Refused("/etc/passwd and /etc/group disagree with NSS (pwd/grp)")
+    return {"daemon_user": daemon, "daemon_uid": daemon_uid, "store_gid": store_gid,
+            "store_group": store_group, "reader_user": reader, "reader_uid": reader_uid,
+            "reader_gid": reader_gid, "stateread_gid": stateread_gid}
+
+
+def _accounts(daemon, reader):
+    passwd = PASSWD.read_bytes().decode("utf-8")
+    group = GROUP.read_bytes().decode("utf-8")
+    return _parse_accounts(passwd, group, daemon, reader, _Nss)
+
+
+# ---------------------------------------------------------------------------
+# C5-C10 host checks
+
+
+def _check_state_dir(accounts):
+    for parent in reversed(STATE_DIR.parents):
+        info = os.lstat(parent)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise Refused(f"unprotected ancestor of {STATE_DIR}: {parent}")
+    info = os.lstat(STATE_DIR)
+    if (not stat.S_ISDIR(info.st_mode)
+            or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode))
+            != (accounts["daemon_uid"], accounts["stateread_gid"], 0o710)):
+        raise Refused(f"{STATE_DIR} must be a directory "
+                      f"{accounts['daemon_user']}:{STATEREAD_GROUP} 0710")
+
+
+def _env_file():
+    """The root-owned env file bytes, or None when absent (C6)."""
+    try:
+        before = os.lstat(ENV_FILE)
+    except FileNotFoundError:
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(ENV_FILE, flags | getattr(os, "O_CLOEXEC", 0))
+    with os.fdopen(fd, "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        for info in (before, opened):
+            if (not stat.S_ISREG(info.st_mode)
+                    or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (0, 0, 0o644)):
+                raise Refused(f"{ENV_FILE} must be a root:root 0644 regular file")
+        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            raise Refused(f"{ENV_FILE} replaced while reading")
+        raw = handle.read(ENV_READ_LIMIT + 1)
+    if len(raw) > ENV_READ_LIMIT:
+        raise Refused(f"{ENV_FILE} is oversized")
+    return raw
+
+
+def _check_env(raw):
+    """JARVIS_DATA / JARVIS_STATE absent or exactly the defaults (strict lines)."""
+    if raw is None:
+        return
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused(f"{ENV_FILE} is not UTF-8") from None
+    allowed = {f"JARVIS_DATA={DEFAULT_DATA}", f"JARVIS_STATE={DEFAULT_STATE}"}
+    for number, line in enumerate(text.split("\n"), 1):
+        stripped = line.lstrip()
+        if stripped.startswith(("#", ";")) or not stripped:
+            continue
+        if line.endswith("\\"):
+            raise Refused(f"{ENV_FILE} line {number}: line continuation is not accepted")
+        if ("JARVIS_DATA" in line or "JARVIS_STATE" in line) and line not in allowed:
+            raise Refused(f"{ENV_FILE} line {number}: JARVIS_DATA/JARVIS_STATE must be absent "
+                          f"or exactly {DEFAULT_DATA} / {DEFAULT_STATE}")
+
+
+def _legacy_paths():
+    return [Path(f"{directory / 'jarvis_safety.db'}{suffix}")
+            for directory in (DATA_DIR, STATE_DIR) for suffix in DB_SUFFIXES]
+
+
+def _check_legacy_absent():
+    """C7 (O-2a, R-12): no default-name safety artifact of any type."""
+    for path in _legacy_paths():
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise Refused(f"cannot prove absence of {path}: {_why(exc)}") from None
+        raise Refused(f"default-name safety artifact present: {path}")
+
+
+def _read_sysctl(relative):
+    return (PROC_SYS / relative).read_bytes().decode("ascii").strip()
+
+
+def _sysctl_checks():
+    """C9: fs.suid_dumpable must not be 1; kernel.yama.ptrace_scope must be >= 1."""
+    try:
+        dumpable = _read_sysctl("fs/suid_dumpable")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Refused(f"cannot read fs.suid_dumpable: {_why(exc)}") from None
+    if not re.fullmatch(r"[0-9]+", dumpable) or dumpable == "1":
+        raise Refused(f"fs.suid_dumpable is {dumpable!r} (must not be 1)")
+    try:
+        ptrace = _read_sysctl("kernel/yama/ptrace_scope")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Refused(f"kernel.yama.ptrace_scope unavailable: {_why(exc)}") from None
+    if not re.fullmatch(r"[0-9]+", ptrace) or int(ptrace) < 1:
+        raise Refused(f"kernel.yama.ptrace_scope is {ptrace!r} (must be >= 1)")
+    return {"suid_dumpable": int(dumpable), "ptrace_scope": int(ptrace)}
+
+
+def _machine_id():
+    raw = MACHINE_ID.read_bytes()
+    text = raw[:-1] if raw.endswith(b"\n") else raw
+    try:
+        value = text.decode("ascii")
+    except UnicodeDecodeError:
+        value = ""
+    if not MACHINE_ID_PATTERN.fullmatch(value):
+        raise Refused(f"{MACHINE_ID} is not 32 lowercase hex characters")
+    return value
+
+
+# ---------------------------------------------------------------------------
+# C8: B0 writer and activation-route inventory (refuses; never stops anything)
+
+
+def _systemctl(args):
+    completed = subprocess.run([SYSTEMCTL, *args], capture_output=True, timeout=60, check=False,
+                               stdin=subprocess.DEVNULL, env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"})
+    return completed.returncode, completed.stdout.decode("utf-8", "replace")
+
+
+def _absent_finding(path, lstat):
+    try:
+        lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"cannot prove absence of {path}: {type(exc).__name__}"
+    return f"present: {path}"
+
+
+def _writer_inventory(proc_root, systemctl, spool_root, *, accounts, exclude=frozenset(),
+                      lstat=os.lstat):
+    """Return the list of B0 findings (empty means none)."""
+    findings = []
+    uids = {accounts["daemon_uid"], accounts["reader_uid"]}
+    store_gid = accounts["store_gid"]
+    proc_root, root = Path(proc_root), Path(spool_root)
+    try:
+        pids = sorted(int(name) for name in os.listdir(proc_root) if name.isdigit())
+    except OSError as exc:
+        return [f"cannot list {proc_root}: {type(exc).__name__}"]
+    for pid in pids:
+        if pid in exclude:
+            continue
+        try:
+            text = (proc_root / str(pid) / "status").read_bytes().decode("utf-8", "replace")
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except OSError as exc:
+            findings.append(f"process {pid}: cannot read status ({type(exc).__name__})")
+            continue
+        fields = {}
+        for line in text.split("\n"):
+            key, separator, value = line.partition(":")
+            if separator:
+                fields[key] = value.split()
+        try:
+            uid4 = [int(value) for value in fields["Uid"]]
+            gid4 = [int(value) for value in fields["Gid"]]
+            supplementary = [int(value) for value in fields.get("Groups", [])]
+        except (KeyError, ValueError):
+            findings.append(f"process {pid}: unparsable status")
+            continue
+        if len(uid4) != 4 or len(gid4) != 4:
+            findings.append(f"process {pid}: unparsable status")
+            continue
+        matched = sorted(set(uid4) & uids)
+        if matched:
+            findings.append(f"process {pid}: real/effective/saved/fs uid {matched}")
+        if store_gid in gid4 or store_gid in supplementary:
+            findings.append(f"process {pid}: holds store gid {store_gid}")
+    for unit in UNITS:
+        try:
+            code, output = systemctl(["show", "--property=LoadState,ActiveState,UnitFileState",
+                                      "--", unit])
+        except Exception as exc:  # noqa: BLE001 - any failure is a finding
+            findings.append(f"unit {unit}: systemctl show failed ({type(exc).__name__})")
+            continue
+        properties, malformed = {}, code != 0
+        for line in output.split("\n"):
+            if not line:
+                continue
+            key, separator, value = line.partition("=")
+            if not separator or key in properties:
+                malformed = True
+            properties[key] = value
+        if malformed or set(properties) != {"LoadState", "ActiveState", "UnitFileState"}:
+            findings.append(f"unit {unit}: unreadable systemctl show output (exit {code})")
+            continue
+        if properties["ActiveState"] not in ("inactive", "failed"):
+            findings.append(f"unit {unit}: ActiveState={properties['ActiveState']}")
+        allowed = {"", "disabled", "masked"} | (set() if unit in INSTALL_UNITS else {"static"})
+        if properties["LoadState"] != "not-found" and properties["UnitFileState"] not in allowed:
+            findings.append(f"unit {unit}: UnitFileState={properties['UnitFileState']}")
+    try:
+        code, output = systemctl(["list-units", "--all", "--plain", "--no-legend", "--full",
+                                  "--", "jarvis-halt-alert@*"])
+    except Exception as exc:  # noqa: BLE001
+        code, output = None, ""
+        findings.append(f"jarvis-halt-alert@*: systemctl list-units failed ({type(exc).__name__})")
+    if code not in (0, None):
+        findings.append(f"jarvis-halt-alert@*: systemctl list-units exit {code}")
+    for line in output.split("\n"):
+        parts = line.split()
+        if not parts:
+            continue
+        if len(parts) < 4:
+            findings.append(f"jarvis-halt-alert@*: unparsable line {line!r}")
+        elif parts[2] not in ("inactive", "failed"):
+            findings.append(f"unit {parts[0]}: ActiveState={parts[2]}")
+    names = (accounts["daemon_user"], accounts["reader_user"])
+    for relative in (*(f"var/spool/cron/crontabs/{name}" for name in names),
+                     *(f"var/lib/systemd/linger/{name}" for name in names), *INTERLOCK_FILES):
+        finding = _absent_finding(root / relative, lstat)
+        if finding:
+            findings.append(finding)
+    atjobs = root / "var/spool/cron/atjobs"
+    try:
+        jobs = sorted(os.listdir(atjobs))
+    except FileNotFoundError:
+        jobs = []
+    except OSError as exc:
+        jobs = []
+        findings.append(f"cannot list {atjobs}: {type(exc).__name__}")
+    for job in jobs:
+        try:
+            owner = lstat(atjobs / job).st_uid
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            findings.append(f"at job {job}: cannot stat ({type(exc).__name__})")
+            continue
+        if owner in uids:
+            findings.append(f"at job {atjobs / job} owned by uid {owner}")
+    for base in UNIT_DIRS:
+        try:
+            entries = sorted(os.listdir(root / base))
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            findings.append(f"cannot list {root / base}: {type(exc).__name__}")
+            continue
+        for entry in entries:
+            if entry.endswith(".d"):
+                finding = _absent_finding(root / base / entry / INTERLOCK_DROPIN, lstat)
+                if finding:
+                    findings.append(f"cp0708 interlock drop-in {finding}")
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# Context, store listing, flags
+
+
+class Context:
+    def __init__(self, helper, args):
+        self.H = helper
+        self.B = helper["binding"]
+        self.S = helper["safety"]
+        self.args = args
+        self.accounts = None
+        self.halt = None
+        self.host_key = None
+        self.sysctl = None
+        self.current = None
+        self.intent = None
+        self.evidence = {"b0": [], "steps": [], "children": {}}
+
+    def step_time(self, name):
+        self.evidence["steps"].append({"step": name, "utc": _utc_now()})
+
+
+def _list_store(directory):
+    """Entries of a pinned directory, listed through its descriptor."""
+    return os.listdir(directory.fd)
+
+
+def _pin_store(ctx):
+    B = ctx.B
+    return B.pin_directory(DB_PATH.parent, writable_group=ctx.accounts["store_gid"],
+                           mount_policy=B.SELF_BIND, store_mode=B.STORE_MODE_V2)
+
+
+def _present(directory, name):
+    try:
+        directory.stat(name)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _manifest_temp(name, manifest):
+    return name.startswith(f".{manifest}.") and name.endswith(".tmp")
+
+
+def _restart_block_fields(host_key):
+    return {"event": "RESTART_BLOCK", "reason": "B6-P1-enrollment", "host_key": host_key}
+
+
+def _restart_block_state(ctx, anchor):
+    """'absent', 'own' (exactly the deterministic B6 flag) or 'other'."""
+    B = ctx.B
+    if not _present(anchor, RESTART_BLOCK):
+        return "absent"
+    try:
+        if not B.verified_flag(anchor, RESTART_BLOCK):
+            return "other"
+        raw = anchor.read(RESTART_BLOCK, 4096, uid=0, gid=0, mode=0o644)
+    except (OSError, B.BindingError):
+        return "other"
+    return "own" if raw == B.canonical(_restart_block_fields(ctx.host_key)) else "other"
+
+
+def _intent_bytes(ctx, installation_id, utc, digest):
+    """The canonical INTENT, in the dict order of the helper's record_intent."""
+    return ctx.B.canonical({"event": "INTENT", "operation": "P1", "installation_id": installation_id,
+                            "host_key": ctx.host_key, "utc": utc, "manifest_sha256": digest})
+
+
+def _identity(info):
+    return [info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid, info.st_nlink,
+            info.st_size, info.st_mtime_ns]
+
+
+def _halt_snapshot(ctx):
+    """C4: the protected HALT is a verified flag; record identity and SHA-256."""
+    B = ctx.B
+    try:
+        with B.pin_directory(B.ANCHOR) as anchor:
+            if not B.verified_flag(anchor, B.HALT):
+                raise Refused("HALT absent or unverifiable")
+            info = anchor.stat(B.HALT)
+            raw = anchor.read(B.HALT, HALT_READ_LIMIT, uid=0, gid=0, mode=0o644)
+    except Refused:
+        raise
+    except Exception as exc:
+        raise Refused(f"HALT absent or unverifiable ({_why(exc)})") from None
+    return {"identity": _identity(info), "sha256": _sha256(raw)}
+
+
+def _b0(ctx, label):
+    findings = _writer_inventory(PROC_ROOT, _systemctl, FS_ROOT, accounts=ctx.accounts,
+                                 exclude=frozenset(_CHILDREN))
+    ctx.evidence["b0"].append({"when": label, "utc": _utc_now(), "findings": findings})
+    return findings
+
+
+def _common_checks(ctx, *, verify=False):
+    """C3-C10 (verify: C3, C4, C6, C7 and the host key only)."""
+    ctx.accounts = _accounts(ctx.args.daemon_user, ctx.args.reader_user)
+    ctx.halt = _halt_snapshot(ctx)
+    if not verify:
+        _check_state_dir(ctx.accounts)
+    _check_env(_env_file())
+    _check_legacy_absent()
+    if not verify:
+        findings = _b0(ctx, "initial")
+        if findings:
+            raise Refused("B0 writer/activation-route inventory: " + "; ".join(findings))
+        ctx.sysctl = _sysctl_checks()
+    ctx.host_key = _machine_id()
+
+
+# ---------------------------------------------------------------------------
+# The two new SQLite opens (4.7)
+
+
+def _connect_verified(ctx, current, directory):
+    """Open #1: identity-verified rw connection ({} sidecars at the open boundary)."""
+    S = ctx.S
+    info, _sidecars = current.db_inventory(directory)
+    before = S._sqlite_descriptor_identities()
+    conn = sqlite3.connect(f"{current.db.as_uri()}?mode=rw", uri=True, timeout=2,
+                           isolation_level=None)
+    try:
+        S._verify_open(current, directory, info, {}, before)
+        conn.execute("PRAGMA trusted_schema=OFF")
+        return conn, info, before
+    except BaseException:
+        conn.close()
+        raise
+
+
+def _probe_empty(ctx, current, directory):
+    """Open #2: True for an empty schema with user_version 0, False for a schema."""
+    S, B = ctx.S, ctx.B
+    info, sidecars = current.db_inventory(directory)
+    before = S._sqlite_descriptor_identities()
+    mode = "ro" if sidecars else "ro&immutable=1"
+    conn = sqlite3.connect(f"{current.db.as_uri()}?mode={mode}", uri=True, timeout=2,
+                           isolation_level=None)
+    try:
+        S._verify_open(current, directory, info, {}, before)
+        conn.execute("PRAGMA trusted_schema=OFF")
+        conn.execute("PRAGMA query_only=ON")
+        count = conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+    finally:
+        conn.close()
+    after, observed = current.db_inventory(directory)
+    if B.identity(after) != B.identity(info) or observed != sidecars:
+        raise B.BindingError("DB or sidecars changed during the empty-store probe")
+    if count == 0 and version == 0:
+        return True
+    if count == 0:
+        raise B.BindingError("empty schema with a nonzero user_version")
+    return False
+
+
+def _open_wal(ctx, conn, *, expect_empty, point=None):
+    """4.6 steps 10/12 (r2.2, Council D-1): require PRAGMA journal_mode=WAL to
+    return ("wal",), then execute SELECT count(*) FROM sqlite_master once and
+    fetch it (zero required for P1; no predicate for ACTIVE). On a new store
+    SQLite creates -wal/-shm at this read, before the pre-transaction check.
+    """
+    if conn.execute("PRAGMA journal_mode=WAL").fetchone() != ("wal",):
+        raise ctx.B.BindingError("safety DB did not switch to WAL")
+    if point:
+        _interruption_point(point)
+    count = conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
+    if expect_empty and count != 0:
+        raise ctx.B.BindingError("P1 requires a new SQLite store")
+
+
+# ---------------------------------------------------------------------------
+# Child runner (4.7)
+
+
+def _max_fd():
+    try:
+        value = os.sysconf("SC_OPEN_MAX")
+    except (AttributeError, OSError, ValueError):
+        value = -1
+    return value if value > 0 else 65536
+
+
+def _require_no_inheritable_caps():
+    with open("/proc/self/status", encoding="ascii") as status:
+        for line in status:
+            key, _, value = line.partition(":")
+            if key == "CapInh":
+                if int(value, 16):
+                    raise PermissionError("child has inheritable capabilities")
+                return
+    raise PermissionError("CapInh could not be verified")
+
+
+def _child_main(ctx, role, ids, fn, write_fd):
+    uid, gid, groups = ids
+    stage = {"name": "privilege_drop"}
+    code, payload = 1, None
+    try:
+        os.closerange(3, write_fd)
+        os.closerange(write_fd + 1, _max_fd())
+        os.setgroups(groups)
+        os.setresgid(gid, gid, gid)
+        os.setresuid(uid, uid, uid)
+        os.chdir("/")
+        _require_no_inheritable_caps()
+        stage["name"] = "identity"
+        if role == "daemon":
+            ctx.current.require_daemon()
+        else:
+            ctx.current.require_reader()
+        stage["name"] = "run"
+        payload = _json_line({"ok": True, "result": fn(stage)})
+        code = 0
+    except BaseException as exc:  # noqa: BLE001 - reported to the parent, never raised
+        payload = _json_line({"ok": False, "error": type(exc).__name__, "stage": stage["name"],
+                              "detail": str(exc)[:300]})
+    try:
+        data = payload.encode("ascii")
+        while data:
+            data = data[os.write(write_fd, data):]
+    finally:
+        os._exit(code)
+
+
+def _as_daemon(ctx, role, fn, label):
+    """Run fn(stage) in a fork that dropped to the daemon or reader identity."""
+    accounts = ctx.accounts
+    if role == "daemon":
+        ids = (accounts["daemon_uid"], accounts["store_gid"], [accounts["store_gid"]])
+    elif role == "reader":
+        ids = (accounts["reader_uid"], accounts["reader_gid"],
+               [accounts["reader_gid"], accounts["stateread_gid"]])
+    else:
+        raise ValueError(role)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        _child_main(ctx, role, ids, fn, write_fd)
+    os.close(write_fd)
+    _CHILDREN.add(pid)
+    chunks, total = [], 0
+    try:
+        while True:
+            chunk = os.read(read_fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total <= CHILD_OUTPUT_LIMIT:
+                chunks.append(chunk)
+    finally:
+        os.close(read_fd)
+        _, status = os.waitpid(pid, 0)
+        _CHILDREN.discard(pid)
+    code = os.waitstatus_to_exitcode(status)
+    try:
+        record = json.loads(b"".join(chunks).decode("ascii")) if total <= CHILD_OUTPUT_LIMIT else None
+    except (UnicodeDecodeError, ValueError):
+        record = None
+    if code == 0 and type(record) is dict and record.get("ok") is True and "result" in record:
+        return record["result"]
+    stage = record.get("stage", "unknown") if type(record) is dict else "unknown"
+    detail = record.get("detail", "") if type(record) is dict else "no valid result"
+    raise ChildFailed(stage, f"{label}: exit {code}; {detail}")
+
+
+def _child_binding(ctx):
+    current = ctx.B.load_binding()
+    if current != ctx.current:
+        raise ctx.B.BindingError("fixed manifest changed during enrollment")
+    return current
+
+
+def _child_state(ctx, stage, witness_present):
+    S = ctx.S
+    current = _child_binding(ctx)
+    result = {}
+    if witness_present:
+        stage["name"] = "read_witness"
+        with current.store() as directory:
+            witness = current.read_witness(directory)
+        result["witness"] = [witness["epoch"], witness["state"]]
+        stage["name"] = "read_db"
+        result["db"] = list(S._read_db(current))
+    else:
+        stage["name"] = "probe_empty"
+        with current.store() as directory:
+            result["empty"] = _probe_empty(ctx, current, directory)
+        if not result["empty"]:
+            stage["name"] = "read_db"
+            result["db"] = list(S._read_db(current))
+    return result
+
+
+def _child_p1(ctx, stage):
+    S, H, B = ctx.S, ctx.H, ctx.B
+    current = _child_binding(ctx)
+    with current.store() as directory:
+        stage["name"] = "connect"
+        conn, info, before = _connect_verified(ctx, current, directory)
+        try:
+            _interruption_point("p1_before_wal")
+            stage["name"] = "wal"
+            _open_wal(ctx, conn, expect_empty=True, point="p1_after_wal_pragma")
+            _interruption_point("p1_after_wal")
+            stage["name"] = "pre_transaction_check"
+            sidecars = S._trip_sidecars(current, directory, {})
+            S._verify_open(current, directory, info, sidecars, before)
+            _interruption_point("p1_before_commit")
+            stage["name"] = "transaction"
+            if H["_transition"](conn, current, "P1", epoch=1) != (1, "PENDING", S.TRIPPED):
+                stage["name"] = "post_commit_check"
+                raise B.BindingError("P1 transaction returned an unexpected state")
+            stage["name"] = "after_commit"
+            _interruption_point("p1_after_commit")
+            stage["name"] = "post_commit_check"
+            sidecars = S._trip_sidecars(current, directory, sidecars)
+            S._verify_open(current, directory, info, sidecars, before)
+        finally:
+            conn.close()
+    stage["name"] = "post_commit_read_back"
+    if tuple(S._read_db(current)) != (1, "PENDING", S.TRIPPED):
+        raise B.BindingError("P1 read-back disagrees")
+    return {"db": [1, "PENDING", S.TRIPPED]}
+
+
+def _child_witness(ctx, stage):
+    S, B = ctx.S, ctx.B
+    current = _child_binding(ctx)
+    stage["name"] = "stage_witness"
+    ctx.H["stage_armed_witness"](current, 1)
+    _interruption_point("witness_after_stage")
+    stage["name"] = "read_back"
+    with current.store() as directory:
+        witness = current.read_witness(directory)
+    if (witness["epoch"], witness["state"]) != (1, S.ARMED):
+        raise B.BindingError("witness read-back disagrees")
+    return {"witness": [1, S.ARMED]}
+
+
+def _halt_and_block(ctx, current):
+    if not current.halt_present():
+        return False
+    with current.anchor() as anchor:
+        return ctx.B.verified_flag(anchor, RESTART_BLOCK)
+
+
+def _child_active(ctx, stage):
+    S, H, B = ctx.S, ctx.H, ctx.B
+    current = _child_binding(ctx)
+    stage["name"] = "halt_precheck"
+    if not _halt_and_block(ctx, current):
+        raise B.BindingError("HALT or RESTART_BLOCK not verified before activation")
+    with current.store() as directory:
+        stage["name"] = "connect"
+        conn, info, before = _connect_verified(ctx, current, directory)
+        try:
+            stage["name"] = "wal"
+            _open_wal(ctx, conn, expect_empty=False, point="active_after_wal_pragma")
+            stage["name"] = "pre_transaction_check"
+            sidecars = S._trip_sidecars(current, directory, {})
+            S._verify_open(current, directory, info, sidecars, before)
+            _interruption_point("active_before_commit")
+            stage["name"] = "transaction"
+            if H["_transition"](conn, current, "ACTIVE", epoch=1) != (1, "ACTIVE", S.ARMED):
+                stage["name"] = "post_commit_check"
+                raise B.BindingError("ACTIVE transaction returned an unexpected state")
+            stage["name"] = "after_commit"
+            _interruption_point("active_after_commit")
+            stage["name"] = "post_commit_check"
+            sidecars = S._trip_sidecars(current, directory, sidecars)
+            S._verify_open(current, directory, info, sidecars, before)
+            stage["name"] = "halt_recheck"
+            if not _halt_and_block(ctx, current):
+                raise B.BindingError("HALT changed during enrollment")
+        finally:
+            conn.close()
+    stage["name"] = "post_commit_read_back"
+    if tuple(S._read_db(current)) != (1, "ACTIVE", S.ARMED):
+        raise B.BindingError("ACTIVE read-back disagrees")
+    return {"db": [1, "ACTIVE", S.ARMED]}
+
+
+def _sidecar_paths(current):
+    return {suffix: Path(f"{current.db}{suffix}") for suffix in ("-wal", "-shm")}
+
+
+def _child_verify_daemon(ctx, stage):
+    """Verify child #1 (daemon-user): fresh KillSwitch, intended store writes kept."""
+    S, B = ctx.S, ctx.B
+    current = _child_binding(ctx)
+    stage["name"] = "killswitch"
+    switch = S.KillSwitch(_defer_status=True)
+    status = switch.status()
+    report = switch.binding_report()
+    enforcement = switch.enforcement_report()
+    stage["name"] = "store_writes"
+    writable = {"store": B.writable(current.db.parent), "db": B.writable(current.db),
+                "witness": B.writable(current.witness)}
+    for suffix, path in _sidecar_paths(current).items():
+        if os.path.lexists(path):
+            writable[suffix] = B.writable(path)
+    return {"sources": [source.value for source in status.sources], "halted": status.halted,
+            "binding_verified": report.get("verified"), "restart_block": report.get("restart_block"),
+            "os_enforced": enforcement.get("os_enforced"), "writable": writable}
+
+
+def _denied(open_call):
+    try:
+        fd = open_call()
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    os.close(fd)
+    return False
+
+
+def _child_verify_reader(ctx, stage, sidecars):
+    """Verify child #2 (reader-user): stat only; listing, reads and writes denied."""
+    B = ctx.B
+    stage["name"] = "binding"
+    current = B.load_binding()
+    if current != ctx.current:
+        raise B.BindingError("fixed manifest changed during enrollment")
+    current.require_reader()
+    stage["name"] = "access"
+    paths = {"db": current.db, "witness": current.witness,
+             **{suffix: _sidecar_paths(current)[suffix] for suffix in sidecars}}
+    stats = {}
+    for name, path in paths.items():
+        try:
+            os.stat(path)
+            stats[name] = True
+        except OSError:
+            stats[name] = False
+    directory_flag = getattr(os, "O_DIRECTORY", 0)
+    return {
+        "stat": stats,
+        "store_open_denied": _denied(lambda: os.open(current.db.parent, os.O_RDONLY | directory_flag)),
+        "db_open_denied": _denied(lambda: os.open(current.db, os.O_RDONLY)),
+        "witness_open_denied": _denied(lambda: os.open(current.witness, os.O_RDONLY)),
+        "writable": {"store": B.writable(current.db.parent), "db": B.writable(current.db),
+                     "witness": B.writable(current.witness)},
+        "halt_present": current.halt_present(),
+        "anchor_writable": B.writable(B.ANCHOR),
+    }
+
+
+# ---------------------------------------------------------------------------
+# State detection
+
+
+def _read_installed(ctx, anchor):
+    """None when INSTALLED is absent, else its bytes (verified 0644 flag only)."""
+    B = ctx.B
+    if not _present(anchor, INSTALLED):
+        return None
+    if not B.verified_flag(anchor, INSTALLED):
+        raise B.BindingError("INSTALLED vanished during the state read")
+    return anchor.read(INSTALLED, 4096, uid=0, gid=0, mode=0o644)
+
+
+def _detect(ctx):
+    """('S0'..'S5', detail) or ('X', reason). Reads the disk only."""
+    try:
+        return _detect_unchecked(ctx)
+    except Exception as exc:  # noqa: BLE001 - an unreadable state is unrecognized
+        return "X", f"state read failed: {_why(exc)}"
+
+
+def _detect_unchecked(ctx):
+    B, current = ctx.B, ctx.current
+    if B.load_binding() != current:
+        return "X", "fixed manifest changed"
+    with current.anchor() as anchor:
+        if not B.verified_flag(anchor, B.HALT):
+            return "X", "HALT is not a verified flag"
+        if _restart_block_state(ctx, anchor) != "own":
+            return "X", "RESTART_BLOCK is not exactly the deterministic B6 flag"
+        if any(_manifest_temp(name, B.MANIFEST) for name in _list_store(anchor)):
+            return "X", "hidden manifest temp file in the anchor"
+        try:
+            installed = _read_installed(ctx, anchor)
+        except (OSError, B.BindingError) as exc:
+            return "X", f"INSTALLED is not a verified 0644 flag ({_why(exc)})"
+    if installed is not None and (ctx.intent is None or installed != ctx.intent):
+        return "X", "INSTALLED differs from the INTENT"
+    db, witness = current.db.name, current.witness.name
+    wal, shm = f"{db}-wal", f"{db}-shm"
+    with current.store() as store:
+        entries = set(_list_store(store))
+        if installed is None:
+            return ("S0", "fresh") if not entries else ("X", "store entries without INSTALLED")
+        if not entries:
+            return "S1", "INSTALLED recorded"
+        extra = entries - {db, wal, shm, witness}
+        if extra:
+            return "X", f"foreign store entries: {sorted(extra)}"
+        if db not in entries:
+            return "X", "store entries without the DB"
+        if shm in entries and wal not in entries:
+            return "X", "-shm without -wal"
+        try:
+            store.regular(db, uid=0, gid=current.gid, mode=0o660)
+            for name in (wal, shm):
+                if name in entries:
+                    store.regular(name, uid=current.uid, gid=current.gid, mode=0o660)
+        except (OSError, B.BindingError) as exc:
+            return "X", f"DB or sidecar policy ({_why(exc)})"
+    witness_present = witness in entries
+    try:
+        result = _as_daemon(ctx, "daemon",
+                            lambda stage: _child_state(ctx, stage, witness_present), "state read")
+    except ChildFailed as exc:
+        return "X", f"state read: {exc}"
+    pending, active = [1, "PENDING", ctx.S.TRIPPED], [1, "ACTIVE", ctx.S.ARMED]
+    if not witness_present:
+        if result.get("empty") is True:
+            return "S2", "empty DB"
+        if result.get("db") == pending:
+            return "S3", "DB PENDING/TRIPPED"
+        return "X", f"DB state {result.get('db')} without a witness"
+    if result.get("witness") != [1, ctx.S.ARMED]:
+        return "X", f"witness {result.get('witness')}"
+    if result.get("db") == pending:
+        return "S4", "DB PENDING, witness ARMED"
+    if result.get("db") == active:
+        return "S5", "DB ACTIVE, witness ARMED"
+    return "X", f"DB state {result.get('db')}"
+
+
+# ---------------------------------------------------------------------------
+# prepare (4.5)
+
+
+def _prepare_state(ctx):
+    B = ctx.B
+    with B.pin_directory(B.ANCHOR) as anchor:
+        if _present(anchor, B.MANIFEST):
+            return "Pb", "manifest present"
+        if any(_manifest_temp(name, B.MANIFEST) for name in _list_store(anchor)):
+            return "X", "hidden manifest temp file in the anchor"
+        if _present(anchor, INSTALLED):
+            return "X", "INSTALLED present"
+        block = _restart_block_state(ctx, anchor)
+    with _pin_store(ctx) as store:
+        entries = sorted(_list_store(store))
+    if entries:
+        return "X", f"store is not empty: {entries}"
+    if block == "absent":
+        return "P0", "fresh"
+    if block == "own":
+        return "Pa", "own RESTART_BLOCK"
+    return "X", "RESTART_BLOCK is foreign or partial"
+
+
+def _prepare_interrupted(ctx, step, exc):
+    try:
+        state, reason = _prepare_state(ctx)
+    except Exception as read_error:  # noqa: BLE001
+        raise Stop(f"step {step} failed ({_why(exc)}); state unreadable ({_why(read_error)})") from None
+    if state in ("P0", "Pa", "Pb"):
+        raise Interrupted(f"step {step}", state, _why(exc)) from None
+    raise Stop(f"step {step} failed ({_why(exc)}); unrecognized state: {reason}") from None
+
+
+def cmd_prepare(ctx):
+    B, H = ctx.B, ctx.H
+    try:
+        _common_checks(ctx)
+        state, reason = _prepare_state(ctx)
+    except Outcome:
+        raise
+    except Exception as exc:  # noqa: BLE001 - nothing written yet
+        raise Refused(f"check failed: {_why(exc)}") from None
+    if state == "Pb":
+        raise Refused("manifest exists (state Pb); run commit with the printed hashes, or escalate")
+    if state not in ("P0", "Pa"):
+        raise Stop(f"unrecognized prepare state: {reason}")
+    accounts, step = ctx.accounts, "1"
+    try:
+        if state == "P0":
+            H["assert_flag"](RESTART_BLOCK, _restart_block_fields(ctx.host_key))
+            _interruption_point("prepare_after_restart_block")
+        step = "2"
+        raw = B.manifest_bytes(protocol=2, db=str(DB_PATH), daemon_uid=accounts["daemon_uid"],
+                               store_gid=accounts["store_gid"], reader_uid=accounts["reader_uid"])
+        installation_id = B.read_record(raw, B.MANIFEST_FIELDS_V2)["installation_id"]
+        digest, utc = _sha256(raw), _utc_now()
+        intent = _intent_bytes(ctx, installation_id, utc, digest)
+        step = "3"
+        _out("manifest_bytes=" + raw.decode("ascii"))
+        _out(f"manifest_sha256={digest}")
+        _out(f"installation_id={installation_id}")
+        _out(f"host_key={ctx.host_key}")
+        _out(f"utc={utc}")
+        _out("intent=" + intent.decode("ascii"))
+        _out(f"intent_sha256={_sha256(intent)}")
+        step = "4"
+        with B.pin_directory(B.ANCHOR) as anchor:
+            def still_absent():
+                if _present(anchor, B.MANIFEST):
+                    raise B.BindingError("manifest appeared during prepare")
+
+            anchor.publish(B.MANIFEST, raw, uid=0, gid=0, mode=0o644, before_replace=still_absent)
+    except Exception as exc:  # noqa: BLE001
+        _prepare_interrupted(ctx, step, exc)
+    try:
+        current = B.load_binding()
+        matches = (current.protocol == 2 and current.db == DB_PATH and current.digest == digest
+                   and (current.uid, current.gid, current.reader_uid)
+                   == (accounts["daemon_uid"], accounts["store_gid"], accounts["reader_uid"])
+                   and current.mount_policy == B.SELF_BIND
+                   and current.installation_id == installation_id)
+    except Exception as exc:  # noqa: BLE001
+        raise Stop(f"published manifest does not load: {_why(exc)}") from None
+    if not matches:
+        raise Stop("published manifest differs from the intended values")
+    _out("PREPARED")
+    _out("next: this output must already be captured on the off-host controller. Archive it, "
+         "have the custodian record a dated confirmation of it, then run commit with:")
+    _out(f"  --daemon-user {accounts['daemon_user']} --reader-user {accounts['reader_user']} "
+         f"--manifest-sha256 {digest} --intent-utc {utc} --intent-sha256 {_sha256(intent)} "
+         "--custody-sha256 <sha256 of the custody sheet> --continuous-custody-confirmed "
+         "--no-prior-install --custodian-confirmation-sha256 <sha256 of the custodian "
+         "confirmation record> --authorization \"<decision ref>\"")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# commit (4.6) and verify (4.8)
+
+
+def _manifest_checks(ctx, expected_digest):
+    B, accounts = ctx.B, ctx.accounts
+    with B.pin_directory(B.ANCHOR) as anchor:
+        present = _present(anchor, B.MANIFEST)
+    if not present:
+        return None
+    try:
+        current = B.load_binding()
+    except Exception as exc:  # noqa: BLE001
+        raise Refused(f"manifest does not load: {_why(exc)}") from None
+    if current.protocol != 2:
+        raise Refused("manifest is not protocol 2")
+    if expected_digest is not None and current.digest != expected_digest:
+        raise Refused("manifest SHA-256 differs from --manifest-sha256")
+    if ((current.uid, current.gid, current.reader_uid)
+            != (accounts["daemon_uid"], accounts["store_gid"], accounts["reader_uid"])):
+        raise Refused("manifest daemon_uid/store_gid/reader_uid differ from the accounts")
+    if current.mount_policy != B.SELF_BIND:
+        raise Refused("manifest mount_policy is not the identity-self-bind policy")
+    if current.db != DB_PATH:
+        raise Refused(f"manifest db is not {DB_PATH}")
+    with current.anchor() as anchor:
+        if _restart_block_state(ctx, anchor) != "own":
+            raise Refused("RESTART_BLOCK is not exactly the deterministic B6 flag")
+    return current
+
+
+def _attestation_checks(args):
+    if args.custody_sha256 is None or not HEX64.fullmatch(args.custody_sha256):
+        raise Refused("--custody-sha256 <64 lowercase hex> is required")
+    if args.continuous_custody_confirmed is not True:
+        raise Refused("--continuous-custody-confirmed is required (HP custody confirmation)")
+    if args.no_prior_install is not True:
+        raise Refused("--no-prior-install is required (HP quiescence confirmation)")
+    if (args.custodian_confirmation_sha256 is None
+            or not HEX64.fullmatch(args.custodian_confirmation_sha256)):
+        raise Refused("--custodian-confirmation-sha256 <64 lowercase hex> is required")
+    text = args.authorization
+    if text is None or not 1 <= len(text) <= 200 or any(not " " <= ch <= "~" for ch in text):
+        raise Refused("--authorization must be 1-200 printable ASCII characters")
+
+
+def _interrupted(ctx, step, exc):
+    if isinstance(exc, ChildFailed) and exc.stage in FATAL_CHILD_STAGES:
+        if exc.stage == "halt_recheck":
+            raise Stop(f"HALT changed during enrollment ({exc})") from None
+        raise Stop(f"post-commit live check failed at step {step} ({exc})") from None
+    state, reason = _detect(ctx)
+    if state in RECOGNIZED:
+        raise Interrupted(f"step {step}", state, _why(exc)) from None
+    raise Stop(f"step {step} failed ({_why(exc)}); unrecognized state: {reason}") from None
+
+
+def _run_step(ctx, step, fn):
+    ctx.step_time(step)
+    try:
+        return fn(ctx)
+    except Outcome:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        _interrupted(ctx, step, exc)
+
+
+def _b0_gate(ctx, step):
+    findings = _b0(ctx, f"before step {step}")
+    if not findings:
+        return
+    state, reason = _detect(ctx)
+    detail = "; ".join(findings)
+    if state in RECOGNIZED:
+        raise Interrupted(f"step {step} (B0 finding: {detail})", state, detail)
+    raise Stop(f"B0 finding before step {step}: {detail}; unrecognized state: {reason}")
+
+
+def _step8_intent(ctx):
+    expected = ctx.args.intent_sha256
+    ctx.H["record_intent"](
+        ctx.current, "P1", ctx.host_key, ctx.args.intent_utc,
+        acknowledge=lambda entry: hashlib.sha256(ctx.B.canonical(entry)).hexdigest() == expected,
+    )
+    _interruption_point("after_intent")
+
+
+def _step9_create_db(ctx):
+    current = ctx.current
+    with current.store() as store:
+        fd = store.open(current.db.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            store.set_policy(fd, 0, current.gid, 0o660)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        store.sync()
+        if store.regular(current.db.name, uid=0, gid=current.gid, mode=0o660).st_size != 0:
+            raise ctx.B.BindingError("new safety DB is not empty")
+    _interruption_point("after_db_create")
+
+
+def _child_step(name, child):
+    def run(ctx):
+        result = _as_daemon(ctx, "daemon", lambda stage: child(ctx, stage), name)
+        ctx.evidence["children"][name] = result
+        if name == "12 active":
+            _interruption_point("after_active")
+    return run
+
+
+STEPS = {
+    "S0": ("8 intent", _step8_intent, False, "S1"),
+    "S1": ("9 create db", _step9_create_db, False, "S2"),
+    "S2": ("10 p1", _child_step("10 p1", _child_p1), True, "S3"),
+    "S3": ("11 witness", _child_step("11 witness", _child_witness), True, "S4"),
+    "S4": ("12 active", _child_step("12 active", _child_active), True, "S5"),
+}
+
+
+def _verify_children(ctx):
+    """Step 13: verify child #1 (daemon-user) and #2 (reader-user)."""
+    daemon = _as_daemon(ctx, "daemon", lambda stage: _child_verify_daemon(ctx, stage),
+                        "13 verify daemon")
+    sidecars = [suffix for suffix in ("-wal", "-shm") if suffix in daemon.get("writable", {})]
+    reader = _as_daemon(ctx, "reader", lambda stage: _child_verify_reader(ctx, stage, sidecars),
+                        "13 verify reader")
+    ctx.evidence["children"]["13 verify daemon"] = daemon
+    ctx.evidence["children"]["13 verify reader"] = reader
+    problems = []
+    if daemon.get("sources") != ["halt_file"] or daemon.get("halted") is not True:
+        problems.append(f"daemon status sources {daemon.get('sources')} (expected [halt_file])")
+    if daemon.get("binding_verified") is not True or daemon.get("restart_block") != "PRESENT":
+        problems.append("daemon binding report not verified with RESTART_BLOCK PRESENT")
+    if daemon.get("os_enforced") is not True:
+        problems.append("daemon enforcement report os_enforced is not True")
+    if not daemon.get("writable") or not all(value is True for value in daemon["writable"].values()):
+        problems.append(f"daemon store writes {daemon.get('writable')}")
+    expected_stats = {"db", "witness", *sidecars}
+    if (set(reader.get("stat", {})) != expected_stats
+            or not all(value is True for value in reader["stat"].values())):
+        problems.append(f"reader stat {reader.get('stat')}")
+    for key in ("store_open_denied", "db_open_denied", "witness_open_denied"):
+        if reader.get(key) is not True:
+            problems.append(f"reader {key} is not True")
+    if not reader.get("writable") or any(value is not False for value in reader["writable"].values()):
+        problems.append(f"reader writable {reader.get('writable')}")
+    if reader.get("halt_present") is not True or reader.get("anchor_writable") is not False:
+        problems.append("reader HALT/anchor check")
+    if problems:
+        raise Stop("post-commit live verification failed: " + "; ".join(problems))
+
+
+def _final_inventory(ctx):
+    """Step 14 (read-only): exact store set, hashes, HALT/flags unchanged, B0."""
+    B, H, current = ctx.B, ctx.H, ctx.current
+    db, witness = current.db.name, current.witness.name
+    try:
+        if B.load_binding() != current:
+            raise Stop("fixed manifest changed during enrollment")
+        with current.store() as store:
+            entries = set(_list_store(store))
+        if not {db, witness} <= entries or entries - {db, witness, f"{db}-wal", f"{db}-shm"}:
+            raise Stop(f"final store entries {sorted(entries)}")
+        if f"{db}-shm" in entries and f"{db}-wal" not in entries:
+            raise Stop("final store has -shm without -wal")
+        inventory = H["inventory"](current)
+        try:
+            halt_now = _halt_snapshot(ctx)
+        except Refused as exc:
+            raise Stop(f"HALT changed during the run ({exc})") from None
+        if halt_now != ctx.halt:
+            raise Stop("HALT changed during the run")
+        with current.anchor() as anchor:
+            installed = anchor.read(INSTALLED, 4096, uid=0, gid=0, mode=0o644)
+            block = anchor.read(RESTART_BLOCK, 4096, uid=0, gid=0, mode=0o644)
+            manifest = anchor.read(B.MANIFEST, 4096, uid=0, gid=0, mode=0o644)
+        if installed != ctx.intent:
+            raise Stop("INSTALLED differs from the INTENT")
+        if block != B.canonical(_restart_block_fields(ctx.host_key)):
+            raise Stop("RESTART_BLOCK changed during the run")
+        if _sha256(manifest) != current.digest:
+            raise Stop("manifest bytes changed during the run")
+    except Outcome:
+        raise
+    except Exception as exc:  # noqa: BLE001 - post-commit verification failure
+        raise Stop(f"final inventory failed: {_why(exc)}") from None
+    findings = _b0(ctx, "final")
+    if findings:
+        raise Stop("B0 finding at the final inventory: " + "; ".join(findings))
+    return {"inventory": {name: list(entry) for name, entry in inventory.items()},
+            "hashes": {"manifest": current.digest, "installed": _sha256(installed),
+                       "restart_block": _sha256(block),
+                       **{name: entry[-1] for name, entry in inventory.items()}}}
+
+
+def _source_hashes():
+    cp0708 = _cp0708()
+    hashes = {}
+    for label, path in (("jarvis-safety-enroll", Path(os.path.abspath(__file__))),
+                        ("jarvis-safety-maintenance", cp0708 / HELPER_NAME),
+                        ("core/safety.py", APP / "core" / "safety.py"),
+                        ("core/safety_binding.py", APP / "core" / "safety_binding.py")):
+        try:
+            hashes[label] = _sha256(path.read_bytes())
+        except OSError as exc:
+            hashes[label] = f"unreadable: {type(exc).__name__}"
+    return hashes
+
+
+def _evidence(ctx, kind, final):
+    args, current = ctx.args, ctx.current
+    record = {
+        "record": f"jarvis-safety-enroll {kind}",
+        "contract": "CONTRACT-B6-R1 r2.4 section 4",
+        "protocol": 2,
+        "installation_id": current.installation_id,
+        "host_key": ctx.host_key,
+        "accounts": ctx.accounts,
+        "acknowledgement": "operator-attested",
+        "custody": "attested-not-verified",
+    }
+    if kind == "commit":
+        record["inputs"] = {
+            "daemon_user": args.daemon_user, "reader_user": args.reader_user,
+            "manifest_sha256": args.manifest_sha256, "intent_utc": args.intent_utc,
+            "intent_sha256": args.intent_sha256, "custody_sha256": args.custody_sha256,
+            "continuous_custody_confirmed": args.continuous_custody_confirmed,
+            "no_prior_install": args.no_prior_install,
+            "custodian_confirmation_sha256": args.custodian_confirmation_sha256,
+            "authorization": args.authorization,
+        }
+        record["suid_dumpable"] = ctx.sysctl["suid_dumpable"]
+        record["ptrace_scope"] = ctx.sysctl["ptrace_scope"]
+    record.update({
+        "entry_state": ctx.evidence.get("entry_state"),
+        "hashes": final["hashes"],
+        "inventory": final["inventory"],
+        "halt": ctx.halt,
+        "b0": ctx.evidence["b0"],
+        "steps": ctx.evidence["steps"],
+        "children": ctx.evidence["children"],
+        "python": sys.version,
+        "sqlite_version": sqlite3.sqlite_version,
+        "sources_sha256": _source_hashes(),
+        "utc": _utc_now(),
+    })
+    return _json_line(record)
+
+
+def cmd_commit(ctx):
+    args, B, H = ctx.args, ctx.B, ctx.H
+    try:
+        _common_checks(ctx)
+        current = _manifest_checks(ctx, args.manifest_sha256)
+        if current is None:
+            raise Refused("no manifest; run prepare first")
+        _attestation_checks(args)
+        intent = _intent_bytes(ctx, current.installation_id, args.intent_utc, current.digest)
+        if _sha256(intent) != args.intent_sha256:
+            raise Refused("--intent-sha256 does not match the rebuilt INTENT")
+        ctx.current, ctx.intent = current, intent
+    except Outcome:
+        raise
+    except Exception as exc:  # noqa: BLE001 - nothing written yet
+        raise Refused(f"check failed: {_why(exc)}") from None
+    state, reason = _detect(ctx)
+    if state not in RECOGNIZED:
+        raise Stop(f"unrecognized or unsafe state: {reason}")
+    entry = state
+    ctx.evidence["entry_state"] = entry
+    if state == "S0":
+        try:
+            verdict = H["classify"](current, H["inventory"](current), custody_confirmed=True,
+                                    prior_install=False)
+        except Exception as exc:  # noqa: BLE001
+            raise Refused(f"classification failed: {_why(exc)}") from None
+        if verdict != ("N", None):
+            raise Refused(f"classification is {verdict[0]}, not N (fresh store)")
+    while state != "S5":
+        step, fn, child, expected = STEPS[state]
+        if child:
+            _b0_gate(ctx, step)
+        _run_step(ctx, step, fn)
+        state, reason = _detect(ctx)
+        if state != expected:
+            raise Stop(f"after step {step} the state is {state} ({reason}); expected {expected}")
+    _b0_gate(ctx, "13 verify")
+    # A crash before the verify children start is an interruption (D-T12
+    # before_verify: exit 3 at S5); any failure inside step 13 is STOP.
+    _run_step(ctx, "13 verify", lambda _ctx: _interruption_point("before_verify"))
+    try:
+        _verify_children(ctx)
+    except Outcome:
+        raise
+    except Exception as exc:  # noqa: BLE001 - review F-1: post-commit verification
+        raise Stop(f"post-commit live verification failed at step 13 ({_why(exc)})") from None
+    ctx.step_time("14 final inventory")
+    final = _final_inventory(ctx)
+    ctx.step_time("15 evidence")
+    _out(_evidence(ctx, "commit", final))
+    _out(f"ENROLLED installation_id={current.installation_id} protocol=2 epoch=1 "
+         "state=ACTIVE/ARMED witness=ARMED halted_by=HALT restart_block=PRESENT")
+    if entry == "S5":
+        _out("ALREADY ENROLLED (verified)")
+    return 0
+
+
+def _installed_intent(ctx, current):
+    """verify has no --intent-utc: validate INSTALLED as this host's P1 INTENT."""
+    B = ctx.B
+    with current.anchor() as anchor:
+        raw = _read_installed(ctx, anchor)
+    if raw is None:
+        return None
+    try:
+        record = B.read_record(raw, INTENT_FIELDS)
+    except (ValueError, B.BindingError):
+        return None
+    if (record["event"] == "INTENT" and record["operation"] == "P1"
+            and record["installation_id"] == current.installation_id
+            and record["host_key"] == ctx.host_key and record["manifest_sha256"] == current.digest
+            and type(record["utc"]) is str and UTC_PATTERN.fullmatch(record["utc"])):
+        return raw
+    return None
+
+
+def cmd_verify(ctx):
+    try:
+        _common_checks(ctx, verify=True)
+        current = _manifest_checks(ctx, None)
+        if current is None:
+            raise NotEnrolled("no manifest")
+        ctx.current = current
+        ctx.intent = _installed_intent(ctx, current)
+    except Outcome:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise Refused(f"check failed: {_why(exc)}") from None
+    state, reason = _detect(ctx)
+    if state not in RECOGNIZED:
+        raise Stop(f"unrecognized or unsafe state: {reason}")
+    if state != "S5":
+        raise NotEnrolled(f"state {state}")
+    ctx.evidence["entry_state"] = state
+    try:
+        _verify_children(ctx)
+    except ChildFailed as exc:
+        raise Stop(f"verification child failed: {exc}") from None
+    final = _final_inventory(ctx)
+    _out(_evidence(ctx, "verify", final))
+    _out("VERIFIED")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Usage and entry point
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise UsageError(message)
+
+    def exit(self, status=0, message=None):
+        raise UsageError(message or "usage")
+
+
+def _hex64(value):
+    if not HEX64.fullmatch(value):
+        raise argparse.ArgumentTypeError("expected 64 lowercase hex characters")
+    return value
+
+
+def _utc(value):
+    if not UTC_PATTERN.fullmatch(value):
+        raise argparse.ArgumentTypeError("expected YYYY-MM-DDTHH:MM:SSZ")
+    return value
+
+
+def _account_name(value):
+    if not ACCOUNT_PATTERN.fullmatch(value):
+        raise argparse.ArgumentTypeError("invalid account name")
+    return value
+
+
+def _parse_args(argv):
+    options = [item.split("=", 1)[0] for item in argv if item.startswith("--")]
+    if len(options) != len(set(options)):
+        raise UsageError("an option is given more than once")
+    parser = _Parser(prog=SCRIPT_NAME, add_help=False, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
+    for name in ("prepare", "commit", "verify"):
+        command = commands.add_parser(name, add_help=False, allow_abbrev=False)
+        command.add_argument("--daemon-user", required=True, type=_account_name)
+        command.add_argument("--reader-user", required=True, type=_account_name)
+        if name == "commit":
+            command.add_argument("--manifest-sha256", required=True, type=_hex64)
+            command.add_argument("--intent-utc", required=True, type=_utc)
+            command.add_argument("--intent-sha256", required=True, type=_hex64)
+            command.add_argument("--custody-sha256")
+            command.add_argument("--continuous-custody-confirmed", action="store_true")
+            command.add_argument("--no-prior-install", action="store_true")
+            command.add_argument("--custodian-confirmation-sha256")
+            command.add_argument("--authorization")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    lock = None
+    try:
+        _require_root()
+        args = _parse_args(argv)
+        try:
+            helper = _load_helper()
+        except Outcome:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise Refused(f"loading checks failed: {_why(exc)}") from None
+        ctx = Context(helper, args)
+        try:
+            _require_app_acl_free(ctx.B)
+            lock = _lock_anchor(ctx.B)
+        except Outcome:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise Refused(f"loading checks failed: {_why(exc)}") from None
+        return {"prepare": cmd_prepare, "commit": cmd_commit, "verify": cmd_verify}[args.command](ctx)
+    except Outcome as outcome:
+        if isinstance(outcome, Interrupted):
+            _err(f"detail: {outcome.detail}")
+        _out(outcome.line())
+        return outcome.code
+    except Exception as exc:  # noqa: BLE001 - an unexpected failure is never a success
+        _out(f"STOP: unexpected failure: {_why(exc)}")
+        return 4
+    finally:
+        if isinstance(lock, int):
+            os.close(lock)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

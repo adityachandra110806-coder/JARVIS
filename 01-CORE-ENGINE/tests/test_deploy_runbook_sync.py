@@ -45,8 +45,24 @@ MIRRORS = {
     "deploy/env/jarvis.env.template": "5",
     "deploy/systemd/jarvis-reconciliation-sweep.service": "9b",
     "deploy/systemd/jarvis-reconciliation-sweep.timer": "9b",
+    # F-093 R1 (CONTRACT-B6-R1 WP-E): the state writer units (created by WP-B, mirrored here,
+    # not edited) and the tripwire units. These four files ARE the install sources (Stage 5c
+    # installs them from /srv/jarvis/app/deploy/state), so they carry no extraction header:
+    # the whole file equals the runbook block byte for byte.
+    "deploy/state/jarvis-state-writer.socket": "5c",
+    "deploy/state/jarvis-state-writer.service": "5c",
+    "deploy/state/jarvis-state-tripwire.service": "5c",
+    "deploy/state/jarvis-state-tripwire.timer": "5c",
 }
+WHOLE_FILE_MIRRORS = frozenset(rel for rel in MIRRORS if rel.startswith("deploy/state/"))
 MIRROR_DIRS = ("deploy/env", "deploy/systemd")
+# deploy/state holds exactly these files: the four mirrored units, the two root scripts
+# (tested by tests/test_verify_stopped.py and tests/test_tripwire.py) and the LF attributes file.
+STATE_DIR_FILES = sorted(WHOLE_FILE_MIRRORS | {
+    "deploy/state/.gitattributes",
+    "deploy/state/jarvis-verify-stopped",
+    "deploy/state/jarvis-state-tripwire",
+})
 
 HEADER_END = "# --- END OF EXTRACTION HEADER; runbook text follows verbatim ---\n"
 
@@ -78,6 +94,8 @@ _B6_MIRRORS = ("deploy/env/jarvis.env.template",)
 
 
 def expected_header(rel: str) -> str:
+    if rel in WHOLE_FILE_MIRRORS:
+        return ""
     stage = MIRRORS[rel]
     return (
         "# EXTRACTED COPY - NOT THE AUTHORITY. Do not install, enable or start.\n"
@@ -189,7 +207,13 @@ def test_no_unmirrored_files_in_deploy_dirs():
         for p in (ENGINE / d).rglob("*")
         if p.is_file()
     )
-    assert present == sorted(MIRRORS)
+    assert present == sorted(rel for rel in MIRRORS if rel not in WHOLE_FILE_MIRRORS)
+
+
+def test_state_dir_holds_exactly_the_expected_files():
+    present = sorted(p.relative_to(ENGINE).as_posix()
+                     for p in (ENGINE / "deploy" / "state").rglob("*") if p.is_file())
+    assert present == STATE_DIR_FILES
 
 
 @_NEEDS_83
@@ -264,7 +288,7 @@ def _platform_unit() -> str:
 
 def test_every_unit_runs_a_module_that_exists():
     units = {rel: _lf((ENGINE / rel).read_bytes()) for rel in sorted(MIRRORS)
-             if rel.endswith(".service")}
+             if rel.endswith(".service") and rel not in WHOLE_FILE_MIRRORS}
     units[PLATFORM_UNIT_REL] = _platform_unit()
     seen = {}
     for rel, text in units.items():
@@ -327,7 +351,7 @@ def test_unit_of_record_keeps_the_retired_units_confinement_and_does_not_loop():
                 "EnvironmentFile=/etc/jarvis/jarvis.env", "WorkingDirectory=/srv/jarvis/app",
                 # Decision 44 change, COUNCIL-m1-hostfix-r1 B1: the Night Shift clone root.
                 "ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
-                " /srv/jarvis/safety /var/lib/jarvis-interlock /srv/jarvis-repos",
+                " /var/lib/jarvis-interlock /srv/jarvis-repos",
                 "ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "
                 "\"JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present\" >&2; exit 3; fi'",
                 "Restart=on-failure", "RestartPreventExitStatus=2 3 64 78"):
@@ -360,7 +384,8 @@ def test_legacy_jarvis_service_is_retired_everywhere():
         "for u in jarvis-platform.service jarvis-reconciliation-sweep.service"
         " jarvis-reconciliation-sweep.timer; do",
         "for unit in jarvis-platform.service jarvis-reconciliation-sweep.service"
-        " jarvis-reconciliation-sweep.timer; do",
+        " jarvis-reconciliation-sweep.timer \\\n"
+        "            jarvis-state-writer.socket jarvis-state-writer.service; do",
         "sudo systemctl start jarvis-platform.service || start_rc=$?",
         "sudo journalctl -b -u jarvis-platform.service --no-pager",
     ):
@@ -408,6 +433,162 @@ def test_check_detects_missing_marker_and_altered_header():
             assert line in runbook
             problems = sync_problems(runbook.replace(line, "", 1), files)
             assert any(rel in p and "marker" in p for p in problems), (rel, kind)
+        if rel in WHOLE_FILE_MIRRORS:
+            # no header: a prepended line is a body difference
+            altered = dict(files)
+            altered[rel] = "# x\n" + files[rel]
+            assert any("body differs" in p for p in sync_problems(runbook, altered)), rel
+            continue
         altered = dict(files)
         altered[rel] = files[rel].replace("Do not install", "Do install", 1)
         assert any("header" in p for p in sync_problems(runbook, altered)), rel
+
+
+# --- CONTRACT-B6-R1 WP-E: R1 unit and runbook gates (E-T1..E-T3, E-T7, E-T8, E-T11). -------------
+
+STATE_UNITS = sorted(WHOLE_FILE_MIRRORS)
+NIGHTSHIFT_UNIT = REPO / "deploy" / "nightshift" / "jarvis-nightshift.service"
+
+
+def _directives(text: str) -> list[str]:
+    return [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
+
+
+def test_e_t1_state_units_equal_their_runbook_blocks_whole_file():
+    blocks, problems = runbook_blocks(_runbook())
+    assert problems == []
+    for rel in STATE_UNITS:
+        text = _lf((ENGINE / rel).read_bytes())
+        assert expected_header(rel) == ""
+        assert text == blocks[rel], rel
+        assert "NOT AUTHORIZED for deployment" in text, rel
+    # the writer units are WP-B's files, mirrored unchanged: the B-T23 fixture (when present on
+    # this branch) must be byte-identical too.
+    fixtures = ENGINE / "tests" / "fixtures" / "state_units"
+    for name in ("jarvis-state-writer.socket", "jarvis-state-writer.service"):
+        fixture = fixtures / name
+        if fixture.is_file():
+            assert _lf(fixture.read_bytes()) == _lf((ENGINE / "deploy" / "state" / name).read_bytes())
+
+
+def test_e_t1_state_units_run_the_intended_programs():
+    svc = _directives(_lf((ENGINE / "deploy/state/jarvis-state-writer.service").read_bytes()))
+    assert ("ExecStart=/usr/bin/python3 -I -B -S -c \"import sys; sys.path.insert(0, '/srv/jarvis/app'); "
+            "from core.state_writer import main; raise SystemExit(main())\"") in svc
+    assert "User=jarvis-state" in svc and "ReadWritePaths=/srv/jarvis/state /srv/jarvis/safety" in svc
+    assert not any(ln.startswith("ExecStartPre=") for ln in svc)   # serves SAFETY_STATUS/TRIP while halted
+    if not (ENGINE / "core" / "state_writer.py").is_file():
+        pytest.skip("core/state_writer.py (WP-B) is not on this branch; present after stacking")
+    assert (ENGINE / "core" / "state_writer.py").is_file()
+
+
+def test_e_t1_tripwire_units_shape():
+    trip = _directives(_lf((ENGINE / "deploy/state/jarvis-state-tripwire.service").read_bytes()))
+    assert "Type=oneshot" in trip and "[Install]" not in trip
+    assert "ExecStart=/usr/bin/python3 -I -B /srv/jarvis/app/deploy/state/jarvis-state-tripwire" in trip
+    assert not any(ln.startswith("User=") and ln != "User=root" for ln in trip)
+    assert "StateDirectory=jarvis-tripwire" in trip and "StateDirectoryMode=0700" in trip
+    assert (ENGINE / "deploy/state/jarvis-state-tripwire").is_file()
+    timer = _directives(_lf((ENGINE / "deploy/state/jarvis-state-tripwire.timer").read_bytes()))
+    assert "OnUnitActiveSec=60" in timer and "Unit=jarvis-state-tripwire.service" in timer
+
+
+def test_e_t2_unit_of_record_is_r1_narrowed_and_ordered_after_the_writer_socket():
+    lines = _platform_unit().splitlines()
+    rwp = [ln for ln in lines if ln.startswith("ReadWritePaths=")]
+    assert rwp == ["ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
+                   " /var/lib/jarvis-interlock /srv/jarvis-repos"]          # COUNCIL-m1-hostfix-r1 B1 (R1 form)
+    assert "/srv/jarvis/safety" not in rwp[0] and "/srv/jarvis/state" not in rwp[0]
+    assert lines.count("After=network-online.target jarvis-state-writer.socket") == 1
+    assert lines.count("Wants=network-online.target jarvis-state-writer.socket") == 1
+    assert "# NOT AUTHORIZED for deployment (F-093/F-094): do not install, enable or start." in lines
+
+
+_SWEEP_DIRECTIVES = [
+    "[Unit]",
+    "Description=JARVIS reconciliation sweep (RecoveryGuard leg heartbeat)",
+    "Wants=jarvis-state-writer.socket",
+    "After=network-online.target jarvis-state-writer.socket",
+    "[Service]", "Type=oneshot", "User=jarvis", "Group=jarvis",
+    "EnvironmentFile=/etc/jarvis/jarvis.env", "WorkingDirectory=/srv/jarvis/app",
+    "ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo \"JARVIS-HALT-REFUSAL: "
+    "/etc/jarvis/HALT present\" >&2; exit 3; fi'",
+    "ExecStart=/srv/jarvis/venv/bin/python -m core.reconciliation_sweep",
+    "NoNewPrivileges=true", "PrivateTmp=true", "ProtectSystem=strict", "ProtectHome=true",
+    "ReadWritePaths=/srv/jarvis/data", "ProtectKernelTunables=true", "ProtectKernelModules=true",
+    "ProtectControlGroups=true", "RestrictSUIDSGID=true", "LockPersonality=true",
+    "CapabilityBoundingSet=", "MemoryMax=512M", "CPUQuota=50%", "TasksMax=32",
+]
+
+
+def test_e_t3_sweep_unit_changes_only_the_ordering_lines():
+    # Every directive is pinned: the base unit plus exactly Wants= and the extended After=
+    # (contract 8.7). The only other change is the stale F-094 comment (REVIEW-P1 note 4).
+    text = _lf((ENGINE / "deploy/systemd/jarvis-reconciliation-sweep.service").read_bytes())
+    body = text[len(expected_header("deploy/systemd/jarvis-reconciliation-sweep.service")):]
+    assert _directives(body) == _SWEEP_DIRECTIVES
+    assert "shared preflight also requires writable" not in body
+    assert "the sweep preflight role (F-094/P1, Decision 48) does not require a" in body
+
+
+def test_e_t7_e_t11_nightshift_unit_has_no_protected_state_writable():
+    lines = _directives(_lf(NIGHTSHIFT_UNIT.read_bytes()))
+    rwp = [ln for ln in lines if ln.startswith("ReadWritePaths=")]
+    assert rwp == ["ReadWritePaths=/var/lib/jarvis-nightshift /srv/jarvis/app/workspace /srv/jarvis/data"
+                   " /srv/jarvis/backups /var/lib/jarvis-interlock"]
+    paths = rwp[0].split("=", 1)[1].split()
+    assert not any(p.startswith(("/srv/jarvis/safety", "/srv/jarvis/state", "/srv/jarvis-repos", "/etc"))
+                   for p in paths)
+    assert "ProtectSystem=strict" in lines and "ReadOnlyPaths=/etc/jarvis" in lines
+
+
+def _stage(runbook: str, title_prefix: str) -> str:
+    start = runbook.index(title_prefix)
+    nxt = runbook.find("\n## STAGE ", start + 1)
+    return runbook[start:nxt if nxt != -1 else len(runbook)]
+
+
+def test_e_t8_runbook_text_gates():
+    rb = _runbook()
+    s2 = _stage(rb, "## STAGE 2 ")
+    s5b = _stage(rb, "## STAGE 5b ")
+    s5c = _stage(rb, "## STAGE 5c ")
+    s6 = _stage(rb, "## STAGE 6 ")
+    s9b = _stage(rb, "## STAGE 9b ")
+    s12 = _stage(rb, "## STAGE 12 ")
+    s15 = _stage(rb, "## STAGE 15 ")
+    # Stage 5b STOP box (owner lift) still present; Stage 6 and 9b STOP boxes with the remedy pointer
+    assert "> **STOP: deployment use needs a recorded owner lift" in s5b
+    assert "> **STOP — [F-093](../04-reports-and-reviews/FINDINGS.md) remains OPEN until the R1 remedy" in s6
+    assert "(CONTRACT-B6-R1: account split, state writer, K-2 safety status)" in s6
+    assert "> **STOP — [F-094](../04-reports-and-reviews/FINDINGS.md) remains OPEN." in s9b
+    assert "The remedy is built on branches: role-scoped preflight" in s9b
+    assert "NOT AUTHORIZED for deployment until F-093/F-094 are reviewed, merged and verified." in s5c
+    # REVIEW-E M-3: the exact writer journal formats replace the WP-B placeholder
+    assert "STATE-WRITER-TRIP peer_uid=" in s5c and "STATE-WRITER-SWEEP peer_uid=" in s5c
+    assert "WP-B-CONFIRM" not in rb
+    # no HALT removal and no deletion loop in Stage 2 / 5b; the write checks are non-mutating
+    for text in (s2, s5b, s5c, s6, s12):
+        assert "rm -f /etc/jarvis/HALT" not in text
+        assert not re.search(r"\brm\b[^\n]*HALT", text)
+    assert 'if sudo -u "$a" test -w "$p"; then echo "STOP: $a can write $p"' in s2
+    assert "PASS: neither jarvis nor jarvis-state can write /etc/jarvis or HALT" in s2
+    # Stage 5b commands are the off-host streaming form (no tee)
+    assert "| tee" not in s5b and "tee " not in s5b
+    assert "> prepare.out 2> prepare.err" in s5b and "> commit.out 2> commit.err" in s5b
+    assert "> verify.out 2> verify.err" in s5b
+    assert ("PASS: jarvis cannot read or write the protected store; jarvis and jarvis-state are both denied "
+            "writes to the protected anchor and flags; jarvis-state keeps its intended store writes") in s5b
+    # Council COUNCIL-b6r1-verify-a27-r1 N-2 exact sentence after Step 4
+    assert ("Run `verify` before Stage 5c, with verified HALT asserted and all C8 (B0) conditions satisfied. "
+            "After writer activation, use this check only in the authorized offline Stage 12 restore "
+            "procedure.") in s5b
+    assert "(4) Restore requires the applicable HP authorization." in s12
+    assert "jarvis-verify-stopped jarvis-state-writer.service" in s12
+    # Stage 2 R1 layout and the ptrace gate
+    assert "sudo install -d -o root -g jarvis-state -m 1771 /srv/jarvis/safety" in s2
+    assert "sudo install -d -o jarvis-state -g jarvis-stateread -m 0710 /srv/jarvis/state" in s2
+    assert 'case "$ps_scope" in 1|2|3) ;;' in s2
+    # Stage 15: the owner removes HALT himself; the runbook never does it for him
+    assert "The owner removes HALT himself" in s15
+    assert "Enable `jarvis-state-writer.socket` and the tripwire timer before enabling any JARVIS service." in s15

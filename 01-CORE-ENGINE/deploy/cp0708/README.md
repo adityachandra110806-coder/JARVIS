@@ -104,11 +104,53 @@ restoration, and hold any old code in halt-only service configuration.
 The draft maintenance CLI provides offline manifest prepublication only.
 Its internal primitives cover inventory, backup, WAL folding and
 classification, recording an acknowledged INTENT and tombstone, and
-P1/M1/C1, witness staging and activation. An authorized live ceremony
-still needs the B0 writer inventory and stop adapter, continuous-custody
-corroboration, off-host authorization and acknowledgment, re-inventory and
-post-failure orchestration, and the HP-only P4/C4 release. The draft
-provides no release command. Under r5, release requires a verified pair
+P1/M1/C1, witness staging and activation.
+
+The enroll CLI `jarvis-safety-enroll` (CONTRACT-B6-R1 r2.4 section 4,
+work package D; root only; `prepare`, `commit`, `verify`) implements P1
+at manifest protocol 2 (`daemon_uid` = jarvis-state, `store_gid` =
+jarvis-state's group, `reader_uid` = jarvis; store `root:store_gid
+1771`) on a fresh host only. It uses an operator-attested INTENT
+acknowledgement (the operator re-types the SHA-256 of the canonical
+INTENT after archiving it off the host; not a cryptographic receipt),
+custody and quiescence attestation (`--custody-sha256`,
+`--continuous-custody-confirmed`, `--no-prior-install`,
+`--custodian-confirmation-sha256`; attested, not verified) and a
+fresh-host B0 inventory (processes, the JARVIS units and timers, cron,
+at, linger and the cp0708 interlock files; it refuses and never stops or
+disables anything). It refuses on any existing manifest, INSTALLED,
+store entry, foreign RESTART_BLOCK or default-name safety artifact; it
+never creates, moves or removes HALT; it writes no on-host evidence
+file (capture its output on the off-host controller). It checks the
+helper's LF SHA-256 at run time and executes exactly those bytes; the
+helper stays byte-identical. M1, C1, release, backup/restore and the
+signed off-host adapter remain unimplemented, and the HP-only P4/C4
+release has no command. The exact LF SHA-256 of `jarvis-safety-enroll`
+is recorded in the review record after independent review (Stage 5b
+Step 0 compares it).
+
+`verify` (CONTRACT-B6-R1 r2.4 section 4.8) is a read-only enrollment
+check; at S5 it re-runs the full C8 (B0) inventory and requires HALT as
+the sole halt source, so it exits 4 once the writer or any JARVIS unit
+is active, or after a HALT release. Council COUNCIL-b6r1-verify-a27-r1
+N-2: Run `verify` before Stage 5c, with verified HALT asserted and all C8 (B0) conditions satisfied. After writer activation, use this check only in the authorized offline Stage 12 restore procedure.
+
+**Layout v2 incompatibility.** The interlock files (`jarvis-death-check`,
+`jarvis-restart-block-check`, `10-cp0708-interlock.conf`,
+`jarvis-halt-alert@.service`) are unchanged drafts that assume the
+protocol-1 layout. `jarvis-death-check` pins `/srv/jarvis/data` as a
+`root:store_gid 0o1770` marker store (`:16`, `:58-59`, `:77-78`).
+Layout v2 makes that directory `jarvis:jarvis 0750`, so on a protocol-2
+host the marker pin raises `BindingError` and the check refuses every
+start (fail closed; `tests/test_cp0708_enroll.py` D-T27). Do not install
+the interlock on a layout-v2 host; `jarvis-safety-enroll` refuses while
+any interlock file or drop-in is installed. A redesign needs a separate
+authorization. Until then `RESTART_BLOCK` has no service effect.
+
+An authorized live ceremony beyond P1 still needs the stop adapter,
+continuous-custody corroboration, off-host authorization and
+acknowledgment, re-inventory and post-failure orchestration, and the
+HP-only P4/C4 release. The draft provides no release command. Under r5, release requires a verified pair
 and distinct HP decisions, with HALT removal followed by fresh
 preflight, marker removal, root `RELEASED` record publication and block
 removal. Record each act. Preflight reports the block separately so it

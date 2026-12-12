@@ -1,0 +1,14 @@
+# JARVIS state-writer AppArmor tripwire timer (F-093 R1, CONTRACT-B6-R1). Install under /usr/local/lib/systemd/system.
+# NOT AUTHORIZED for deployment until F-093/F-094 are reviewed, merged and verified. Do not enable
+# (Stage 15 step 7 enables it, after the owner lift, before any JARVIS service).
+[Unit]
+Description=Run the JARVIS state-writer AppArmor tripwire every 60 s (F-093 R1)
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=60
+AccuracySec=5
+Unit=jarvis-state-tripwire.service
+
+[Install]
+WantedBy=timers.target

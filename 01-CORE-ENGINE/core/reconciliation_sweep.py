@@ -8,8 +8,9 @@ PASS_WITH_DISCLOSED_GAPS) and authorized for implementation by Council
 Decision `JARVIS-A5-CAMPAIGN-CR-006-DEC-1`. Does not modify
 `core/route_entrypoint.py`, `core/mission_runner.py`,
 `core/campaign_state.py`, `infrastructure/guards.py`,
-`infrastructure/persistent_guards.py`, `core/recovery_authorization.py`,
-or `core/bootstrap.py` -- all are used exactly as they already exist.
+`infrastructure/persistent_guards.py`, or `core/recovery_authorization.py`
+-- all are used exactly as they already exist. (`core/bootstrap.py` was
+later given a role-scoped preflight for this sweep: F-094 / P1.)
 
 Why this exists
 ----------------
@@ -33,9 +34,16 @@ deployment wires up when it runs" pattern.
 
 What this script does, each pass
 -----------------------------------
-1. `rt.preflight()` -- refuses to run at all if the kill switch is
-   tripped or autonomy/scope preconditions are not met, matching every
-   other entry point in this repository.
+1. `rt.preflight(role="reconciliation_sweep")` -- refuses to run at all
+   (before any store is opened or heartbeat written) on any preflight
+   blocker: HALT / kill switch, safety binding, advisory kill switch or
+   scope guard, broken audit chain, root, state paths, executable binding,
+   workspace topology, or unwritable data. The sweep role differs from
+   the default full profile in exactly one way (F-094 / P1): a read-only
+   workspace is reported but not a blocker, matching the Stage 9b unit's
+   confinement (only /srv/jarvis/data writable). Autonomy level is
+   reported by preflight but, as for every entry point, is not itself a
+   preflight blocker.
 2. Scans `CampaignStateStore` directly for every service with at least
    one real, non-terminal claim (`_scan_all_pending_claim_services()`) --
    complete by construction, regardless of whether that claim came from
@@ -66,6 +74,7 @@ tick regardless of the previous invocation's outcome.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -125,11 +134,50 @@ def run_one_sweep(rt: Any) -> Dict[str, Any]:
     """The testable core, mirroring `core/route_entrypoint.py`'s own
     `run_one_step(payload, rt=None)` convention: `rt` is normally
     constructed fresh in production; tests inject a pre-built `rt`
-    pointed at a throwaway environment."""
-    preflight = rt.preflight()
+    pointed at a throwaway environment.
+
+    F-094 / P1: the role literal below is the ONLY place in the repository
+    that selects the reconciliation-sweep preflight profile. It is fixed
+    here on purpose -- not a parameter of this function, not read from the
+    environment, CLI or any stored state -- so no caller input can choose
+    the weaker workspace requirement."""
+    preflight = rt.preflight(role="reconciliation_sweep")
     if not preflight["go"]:
         return {"preflight": preflight, "swept": False}
+    # F-093 R1 (CONTRACT-B6-R1 3.8, WP-C; Council COUNCIL-b6r1-trip-sweeprole-r1
+    # Q2): in R1 mode the writer performs the pass. SWEEP_PASS is sent only
+    # here, only after the literal-role preflight above returned GO; the
+    # report hash is diagnostic. The writer never calls run_one_sweep (it
+    # would re-run preflight as jarvis-state, REVIEW-P1 finding 3).
+    if _r1_mode(rt):
+        from core.state_protocol import StateWriterError
+        refused = {"preflight": preflight, "swept": False, "results": {},
+                   "persistent_failures": [], "heartbeat_at": None}
+        if getattr(rt, "state_client", None) is None:
+            return {**refused, "refused": "STATE_WRITER:UNAVAILABLE"}
+        try:
+            result = rt.state_client.sweep_pass(report_sha256=_report_sha256(preflight))
+        except StateWriterError as exc:
+            return {**refused, "refused": f"STATE_WRITER:{exc.code}"}
+        return {"preflight": preflight, **result}
+    return _sweep_pass_body(rt, preflight)
 
+
+def _r1_mode(rt: Any) -> bool:
+    state = getattr(rt, "state", None)
+    return isinstance(state, str) and bool(state)
+
+
+def _report_sha256(preflight: Dict[str, Any]) -> str:
+    from core.safety_binding import canonical
+    normalized = json.loads(json.dumps(preflight, sort_keys=True, default=str))
+    return hashlib.sha256(canonical(normalized)).hexdigest()
+
+
+def _sweep_pass_body(rt: Any, preflight: Dict[str, Any]) -> Dict[str, Any]:
+    """The pass body of ``run_one_sweep`` (legacy mode), with no preflight
+    call of its own (REVIEW-P1 finding 3): the caller has already obtained
+    the literal-role preflight GO and passes its report through."""
     # cs's connection lifetime is protected from immediately after a
     # successful acquisition through every exit path below -- including a
     # subsequent initialization failure (e.g. RecoveryReservationStore's own
