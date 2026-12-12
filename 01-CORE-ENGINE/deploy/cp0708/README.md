@@ -174,7 +174,11 @@ incident updates are serialized by `.lock` in the pinned directory.
 
 - Admission (root, bound to the literal unit by its cgroup and the
   manager's `trusted.invocation_id` cgroup record): a verified HALT exits 3
-  and a verified `RESTART_BLOCK` exits 4, journal only. Otherwise it
+  and a verified `RESTART_BLOCK` exits 4, journal only, with its own line
+  `JARVIS-INTERLOCK-ADMISSION-FLAG phase=<initial|final> unit=... invocation=...
+  flag=...` (the exact `JARVIS-HALT-REFUSAL` and `JARVIS-RESTART-BLOCK-REFUSAL`
+  lines stay exclusive to the unit's HALT command and the restart-block check,
+  which requires real and effective UID 0). Otherwise it
   requires a protocol-2 manifest, a valid `RELEASED` or `CLEAN` record, no
   other entries in the record directory and an empty marker directory,
   durably writes `PENDING` (unit, invocation, boot), rechecks both flags
@@ -191,17 +195,25 @@ incident updates are serialized by `.lock` in the pinned directory.
   canonical marker of this unit, invocation and boot. Refused claims stay
   in root custody, never followed or traversed. A crash before the
   receipt leaves `PENDING`. A positively evidenced pre-main HALT or
-  `RESTART_BLOCK` refusal (no admission of this invocation, a start-step
-  failure, and the matching flag verified present) is `REFUSED_START`,
-  journal only. Everything else, including a missing or mismatched record
-  and malformed manager metadata, opens an incident.
+  `RESTART_BLOCK` refusal is `REFUSED_START`, journal only: no admission of
+  this invocation, a start-step failure, the manager's own per-command record
+  (`systemctl show -p InvocationID -p ExecStartPreEx`, same invocation, the
+  exact reviewed precommand list) attributing it to the refusing precommand
+  (HALT line 3, restart-block check 4, or admission 3/4), and the matching
+  flag verified present. A present flag without that attribution is not
+  enough. A precommand check error is a distinct incident class
+  (`PRECOMMAND_CHECK_ERROR`, `PRECOMMAND_FAILURE`, `ADMISSION_REFUSED`).
+  Everything else, including a missing or mismatched record and malformed
+  manager metadata, opens an incident.
 - Incident: root HALT first, root `RESTART_BLOCK` second (create if absent,
   never replace or remove), each outcome persisted in
   `incident-<invocation>` before optional work; each step continues after
   a failed one. The incident blocks every later admission until the HP
-  archives it. The alert unit (`NoNewPrivileges`, `AF_UNIX` only,
-  `ProtectSystem=strict`, writes only to `/etc/jarvis` and
-  `/var/lib/jarvis-interlock`, no `Wants=` on the writer) then runs the
+  archives it. The alert unit (`NoNewPrivileges`, `AF_UNIX` only, private
+  /tmp and devices, protected home, kernel tunables/modules/cgroups; council
+  r2 Condition 1: effective `ProtectSystem=no` and empty `ReadWritePaths`,
+  because the mount boundaries those create are rejected by the protected
+  `/etc/jarvis` and record pins; no `Wants=` on the writer) then runs the
   unfinished legs: one writer TRIP through a child as exactly the manifest
   reader (`/usr/bin/python3 -I -B -S`, fixed environment and working
   directory, closed descriptors, no supplementary groups, zero
@@ -211,7 +223,14 @@ incident updates are serialized by `.lock` in the pinned directory.
   delivery. `NO_TRANSPORT` is a failed delivery leg. A duplicate or delayed
   callback never reopens, clears or repeats a handled incident.
   `--status` lists incidents without a handler terminal record;
-  `--replay ID` reruns only unfinished legs. There is no direct DB or
+  `--replay ID` reruns only unfinished legs. A confirmed TRIP is never
+  replayed; a TRIP that may have reached the writer (interrupted handler,
+  timeout, invalid child output, unconfirmed after delivery) is
+  `INDETERMINATE` and is left for authorized recovery to reconcile against
+  authenticated writer evidence; only a TRIP that certainly had no effect
+  (`UNCONFIRMED`) is retried. All incidents share the alert instance name,
+  so a callback arriving while another runs is coalesced: run `--status`
+  after any interlock event. There is no direct DB or
   witness write and no quarantine (the protocol-1 F2-F4 fallbacks are
   removed).
 - Daemon (`core/interlock_marker.py`, `jarvis_platform/__main__.py`): the
@@ -226,6 +245,9 @@ Limits: the marker is a same-UID assertion (a compromised `jarvis` can exit
 boundary can race process creation; the interlock cannot stop a running
 daemon; writer unavailability leaves TRIP unconfirmed and alert failure
 leaves delivery unconfirmed, with the incident preserved for HP recovery.
+The helpers' runtime refusal of loader variables (`LD_*`) is detection, not
+prevention: the loader has already run; Stage 9i's effective-environment check
+is the barrier.
 Proof variants for the inert probe change only the `UNIT` line of
 `jarvis-death-check` and record its hash.
 

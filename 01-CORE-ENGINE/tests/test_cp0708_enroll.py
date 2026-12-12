@@ -37,7 +37,7 @@ WORKER = ENGINE / "tests" / "_cp0708_service_worker.py"
 HELPER_LF_SHA256 = "c44a39ce63e60aa58ab564cbc1e1a49a7d50154730909457e2b9eadf1f784552"
 # jarvis-death-check LF bytes: interlock v2 (COUNCIL-b6r1-interlock-v2-r1, WP-I). The enrollment,
 # maintenance and kernel pins below are unchanged by WP-I.
-DEATH_CHECK_LF_SHA256 = "71bd52c23906c0c32634bcc77a303185a12454d300f329434dd5485fab2082b0"
+DEATH_CHECK_LF_SHA256 = "f2a3429ab789b4c1760d964737a44a50729678792c84f2c255ab0abf50ac4fed"
 # D-T19 re-review trigger: the kernel files whose private semantics the enroll
 # command relies on, LF bytes at WP-A f2a1896. A change here means re-review.
 KERNEL_LF_SHA256 = {

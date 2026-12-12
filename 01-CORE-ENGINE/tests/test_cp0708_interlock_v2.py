@@ -37,6 +37,13 @@ OLD_BOOT = "b18d8a38-6a4a-4961-91a0-dee9762e48e2"
 ZERO = "0" * 16
 CLEAN = {"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"}
 PRE_MAIN = {"SERVICE_RESULT": "exit-code"}
+# Manager per-command outcomes of the three start precommands (HALT line, restart-block
+# check, admission): None = never ran, else (code, status).
+BY_HALT_LINE = [("exited", 3), None, None]
+BY_RBC = [("exited", 0), ("exited", 4), None]
+BY_ADMISSION_HALT = [("exited", 0), ("exited", 0), ("exited", 3)]
+BY_ADMISSION_RB = [("exited", 0), ("exited", 0), ("exited", 4)]
+RBC_CHECK_ERROR = [("exited", 0), ("exited", 1), None]
 
 
 class FakeMarkerDir:
@@ -65,6 +72,8 @@ class Ilk:
         self.identities, self.env_file_checks = [], 0
         self.trip_result = self.child()
         self.transport_rc = 0
+        self.precommands = None
+        self.precommand_queries = []
         ns, mp = self.ns, monkeypatch
         mp.setitem(ns, "RECORD_DIR", self.record_dir)
         mp.setitem(ns, "MARKER_PARENT", self.marker_dir.parent)
@@ -79,6 +88,7 @@ class Ilk:
         mp.setitem(ns, "open_marker_dir", self.open_marker_dir)
         mp.setitem(ns, "reader_identity", self.reader_identity)
         mp.setitem(ns, "run_bounded", self.run_bounded)
+        mp.setitem(ns, "precommand_evidence", self.precommand_evidence)
         mp.setattr(ns["time"], "sleep", self.sleeps.append)
 
     # --- doubles
@@ -106,9 +116,21 @@ class Ilk:
             raise binding.BindingError("interlock v2 requires safety manifest protocol 2")
         return self.ns["Reader"](current.reader_uid, current.reader_uid, "jarvis")
 
+    def precommand_evidence(self, invocation_id):
+        self.precommand_queries.append(invocation_id)
+        if self.precommands is None:
+            raise self.ns["InsufficientEvidence"]("no manager evidence in this test")
+        commands = []
+        for (path, flags), spec in zip(self.ns["PRECOMMANDS"], self.precommands):
+            code, status = spec if spec else ("(null)", 0)
+            commands.append({"path": path, "flags": flags, "pid": 100 if spec else 0,
+                             "code": code, "status": status, "ran": spec is not None})
+        return commands
+
     def child(self, rc=0, **over):
         result = {"caps": {"CapAmb": ZERO, "CapEff": ZERO, "CapPrm": ZERO}, "code": "TRIPPED",
-                  "confirmed": True, "correlation_id": "e" * 32, "groups": [], "pid": 4242,
+                  "confirmed": True, "correlation_id": "e" * 32, "delivered": "YES", "fds": [],
+                  "groups": [], "nonewprivs": 1, "pid": 4242,
                   "resgid": [READER_UID] * 3, "resuid": [READER_UID] * 3}
         result.update(over)
         out = (json.dumps(result, sort_keys=True) + "\n").encode("ascii")
@@ -191,6 +213,7 @@ def rbc(tmp_path, monkeypatch):
     namespace = runpy.run_path(str(RBC))["main"].__globals__
     monkeypatch.setitem(namespace, "load_binding_module", lambda: binding)
     monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(os, "getuid", lambda: 0, raising=False)
     return namespace, anchor
 
 
@@ -210,13 +233,19 @@ def test_i2_t1_restart_block_check_absent_present_and_errors(rbc, monkeypatch, c
     assert namespace["main"]({"LD_PRELOAD": "/tmp/x.so"}) == 1
     assert "loader or interpreter variable LD_PRELOAD" in capsys.readouterr().err
     assert namespace["main"]({"PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}) == 0
-    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
-    assert namespace["main"]({}) == 1
-    assert "execution identity: effective UID is not 0" in capsys.readouterr().err
+    (anchor / "RESTART_BLOCK").write_bytes(b"{}\n")
+    for uid, euid in ((1000, 0), (0, 1000), (1000, 1000)):
+        monkeypatch.setattr(os, "getuid", lambda: uid, raising=False)
+        monkeypatch.setattr(os, "geteuid", lambda: euid, raising=False)
+        assert namespace["main"]({}) == 1          # before any flag inspection
+        err = capsys.readouterr().err
+        assert "execution identity: real and effective UID must be 0" in err
+        assert "JARVIS-RESTART-BLOCK-REFUSAL" not in err
 
 
 def test_restart_block_check_logs_helper_custody(monkeypatch, capsys):
     monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(os, "getuid", lambda: 0, raising=False)
     namespace = runpy.run_path(str(RBC))["main"].__globals__
     real_lstat = Path.lstat
 
@@ -266,7 +295,10 @@ def test_admission_flag_refusal_is_journal_only(ilk, capsys, flag, status):
     (ilk.anchor / flag).write_bytes(b"{}\n")
     assert ilk.main([], ilk.env(Y)) == status
     err = capsys.readouterr().err
-    assert ilk.ns["REFUSAL_LINES"][flag] in err
+    assert (f"JARVIS-INTERLOCK-ADMISSION-FLAG phase=initial unit=jarvis-platform.service "
+            f"invocation={Y} flag={flag}") in err
+    # The exact refusal lines stay exclusive to the unit's HALT command and the restart-block check.
+    assert "JARVIS-HALT-REFUSAL" not in err and "JARVIS-RESTART-BLOCK-REFUSAL" not in err
     assert "JARVIS-INTERLOCK-INCIDENT" not in err
     assert ilk.record()["state"] == "RELEASED" and ilk.flags == [] and ilk.trips() == []
     assert ilk.record_entries() == ["last-invocation"]
@@ -278,7 +310,10 @@ def test_final_boundary_flag_restores_the_record(ilk, monkeypatch, capsys):
     monkeypatch.setitem(ilk.ns, "present_flag", lambda: next(answers))
     assert ilk.main([], ilk.env(Y)) == 4
     assert ilk.record()["state"] == "RELEASED"
-    assert "JARVIS-RESTART-BLOCK-REFUSAL" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert (f"JARVIS-INTERLOCK-ADMISSION-FLAG phase=final unit=jarvis-platform.service "
+            f"invocation={Y} flag=RESTART_BLOCK") in err
+    assert "JARVIS-RESTART-BLOCK-REFUSAL" not in err
     assert ilk.flags == []
 
 
@@ -590,13 +625,18 @@ def test_power_loss_pending_is_found_at_the_next_start(ilk):
 
 # ---------------------------------------------------------------- REFUSED_START (I2-T9)
 
-@pytest.mark.parametrize("flag,manager", [
-    ("HALT", PRE_MAIN), ("RESTART_BLOCK", PRE_MAIN),
-    ("HALT", {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "3"}),
-    ("RESTART_BLOCK", {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "4"}),
+@pytest.mark.parametrize("flag,precommands,manager", [
+    ("HALT", BY_HALT_LINE, PRE_MAIN),
+    ("RESTART_BLOCK", BY_RBC, PRE_MAIN),
+    ("HALT", BY_ADMISSION_HALT, PRE_MAIN),
+    ("RESTART_BLOCK", BY_ADMISSION_RB, PRE_MAIN),
+    ("HALT", BY_HALT_LINE, {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "3"}),
+    ("RESTART_BLOCK", BY_RBC,
+     {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "4"}),
 ])
 @pytest.mark.parametrize("record", ["absent", "released", "clean", "pending-other"])
-def test_i2_t9_positively_evidenced_refusal_is_journal_only(ilk, capsys, flag, manager, record):
+def test_i2_t9_positively_evidenced_refusal_is_journal_only(ilk, capsys, flag, precommands,
+                                                            manager, record):
     if record == "released":
         ilk.released()
     elif record == "clean":
@@ -604,23 +644,46 @@ def test_i2_t9_positively_evidenced_refusal_is_journal_only(ilk, capsys, flag, m
     elif record == "pending-other":
         ilk.set_record("PENDING", X, BOOT)
     (ilk.anchor / flag).write_bytes(b"{}\n")
+    ilk.precommands = precommands
     before = ilk.record_entries()
     assert ilk.main(["--post-stop"], ilk.env(Y, **manager)) == 0
     err = capsys.readouterr().err
     assert len(re.findall(r"^JARVIS-INTERLOCK-REFUSED-START ", err, re.M)) == 1
-    assert f"invocation={Y} flag={flag}" in err
+    precommand = {id(BY_HALT_LINE): "unit-halt-line", id(BY_RBC): "restart-block-check"}.get(
+        id(precommands), "admission")
+    assert f"invocation={Y} flag={flag} precommand={precommand}" in err
     assert ilk.main(["--alert"], ilk.alert_env(Y, **{f"MONITOR_{k}": v for k, v in manager.items()})) == 0
     err = capsys.readouterr().err
     assert "JARVIS-INTERLOCK-CALLBACK" in err and "class=REFUSED_START" in err
     assert ilk.flags == [] and ilk.trips() == [] and ilk.record_entries() == before
+    assert ilk.precommand_queries == [Y, Y]
 
 
-@pytest.mark.parametrize("case", ["no-flag", "wrong-status", "status-flag-mismatch", "timeout",
-                                  "invalid-record", "pending-this"])
-def test_insufficient_refusal_evidence_is_not_benign(ilk, case):
+@pytest.mark.parametrize("case,klass", [
+    ("no-flag", "UNCORRELATED_STOP"), ("wrong-status", "UNCORRELATED_STOP"),
+    ("status-flag-mismatch", "UNCORRELATED_STOP"), ("timeout", "UNCORRELATED_STOP"),
+    ("invalid-record", "RECORD_INVALID"), ("pending-this", "LAUNCH_FAILURE"),
+    # r2 Condition 7: a present flag plus missing main-exit metadata is insufficient on its own.
+    ("flag-without-precommand-evidence", "UNCORRELATED_STOP"),
+    ("precommand-flag-mismatch", "UNCORRELATED_STOP"),
+    # The check-error control, exercised while the flag is present: a distinct outcome.
+    ("rbc-check-error-with-flag", "PRECOMMAND_CHECK_ERROR"),
+    ("halt-line-launch-failure", "PRECOMMAND_FAILURE"),
+    ("admission-refused", "ADMISSION_REFUSED"),
+])
+def test_insufficient_refusal_evidence_is_not_benign(ilk, case, klass):
     manager = dict(PRE_MAIN)
+    ilk.precommands = {"status-flag-mismatch": BY_HALT_LINE, "wrong-status": BY_HALT_LINE,
+                       "timeout": BY_HALT_LINE, "no-flag": BY_HALT_LINE,
+                       "precommand-flag-mismatch": BY_RBC,
+                       "rbc-check-error-with-flag": RBC_CHECK_ERROR,
+                       "halt-line-launch-failure": [("exited", 226), None, None],
+                       "admission-refused": [("exited", 0), ("exited", 0), ("exited", 1)],
+                       }.get(case)
+    flag = "RESTART_BLOCK" if case in ("status-flag-mismatch", "rbc-check-error-with-flag",
+                                       "admission-refused") else "HALT"
     if case != "no-flag":
-        (ilk.anchor / ("RESTART_BLOCK" if case == "status-flag-mismatch" else "HALT")).write_bytes(b"{}\n")
+        (ilk.anchor / flag).write_bytes(b"{}\n")
     if case == "wrong-status":
         manager.update(EXIT_CODE="exited", EXIT_STATUS="1")
     if case == "status-flag-mismatch":
@@ -632,7 +695,7 @@ def test_insufficient_refusal_evidence_is_not_benign(ilk, case):
     if case == "pending-this":
         ilk.set_record("PENDING", Y, BOOT)
     assert ilk.main(["--post-stop"], ilk.env(Y, **manager)) == 1
-    assert ilk.incident(Y) is not None
+    assert ilk.incident(Y)["class"] == klass
 
 
 # ---------------------------------------------------------------- alert handler (I2-T10..T14)
@@ -703,13 +766,26 @@ def test_i2_t13_failing_transport_is_bounded(ilk):
     assert ilk.flag_present("HALT") and ilk.flag_present("RESTART_BLOCK")
 
 
-@pytest.mark.parametrize("fault", ["exit-1", "timeout", "non-json", "two-lines", "oversized",
-                                   "wrong-uid", "supplementary-group", "capability",
-                                   "unconfirmed", "bad-correlation", "missing-key"])
-def test_i2_t12_trip_child_failures_are_unconfirmed(ilk, fault):
+@pytest.mark.parametrize("fault,expected", [
+    # Definitely no effect (delivered=NO in a valid result): UNCONFIRMED, retryable.
+    ("not-delivered", "UNCONFIRMED"), ("wrong-uid-refused", "UNCONFIRMED"),
+    # May have reached the writer, or no valid result: INDETERMINATE, never auto-retried.
+    ("exit-1", "INDETERMINATE"), ("timeout", "INDETERMINATE"), ("non-json", "INDETERMINATE"),
+    ("two-lines", "INDETERMINATE"), ("oversized", "INDETERMINATE"),
+    ("wrong-uid", "INDETERMINATE"), ("supplementary-group", "INDETERMINATE"),
+    ("capability", "INDETERMINATE"), ("inherited-fd", "INDETERMINATE"),
+    ("unconfirmed", "INDETERMINATE"), ("bad-correlation", "INDETERMINATE"),
+    ("missing-key", "INDETERMINATE"), ("yes-but-unconfirmed", "INDETERMINATE"),
+])
+def test_i2_t12_trip_child_failures_are_never_confirmed(ilk, fault, expected):
     monitor = abnormal_incident(ilk)
     Completed = ilk.ns["Completed"]
     ilk.trip_result = {
+        "not-delivered": ilk.child(rc=1, confirmed=False, delivered="NO",
+                                   code="NO_DURABLE_HALT_CONFIRMED"),
+        "wrong-uid-refused": ilk.child(rc=1, confirmed=False, delivered="NO", resuid=[0, 0, 0]),
+        "inherited-fd": ilk.child(fds=[5]),
+        "yes-but-unconfirmed": ilk.child(confirmed=False),
         "exit-1": ilk.child(rc=1),
         "timeout": Completed(-9, b"", b"", True, False),
         "non-json": Completed(0, b"TRIPPED\n", b"", False, False),
@@ -718,14 +794,70 @@ def test_i2_t12_trip_child_failures_are_unconfirmed(ilk, fault):
         "wrong-uid": ilk.child(resuid=[0, 0, 0]),
         "supplementary-group": ilk.child(groups=[1000]),
         "capability": ilk.child(caps={"CapAmb": ZERO, "CapEff": "0000000000200000", "CapPrm": ZERO}),
-        "unconfirmed": ilk.child(rc=1, confirmed=False, code="NO_DURABLE_HALT_CONFIRMED"),
+        "unconfirmed": ilk.child(rc=1, confirmed=False, delivered="UNKNOWN",
+                                 code="NO_DURABLE_HALT_CONFIRMED"),
         "bad-correlation": ilk.child(correlation_id=None),
         "missing-key": Completed(0, b'{"code":"TRIPPED"}\n', b"", False, False),
     }[fault]
     assert ilk.main(["--alert"], ilk.alert_env(Y, **monitor)) == 1
     incident = ilk.incident(Y)
-    assert incident["trip"]["state"] == "UNCONFIRMED"
+    assert incident["trip"]["state"] == expected
     assert incident["halt"]["state"] == incident["restart_block"]["state"] == "CONFIRMED"
+    # Replay retries only a TRIP that certainly had no effect.
+    ilk.trip_result = ilk.child()
+    ilk.main(["--replay", Y], {})
+    assert len(ilk.trips()) == (2 if expected == "UNCONFIRMED" else 1)
+    assert ilk.incident(Y)["trip"]["state"] == ("CONFIRMED" if expected == "UNCONFIRMED"
+                                                else "INDETERMINATE")
+
+
+def test_trip_detail_records_the_child_credential_census(ilk):
+    monitor = abnormal_incident(ilk)
+    ilk.main(["--alert"], ilk.alert_env(Y, **monitor))
+    detail = ilk.incident(Y)["trip"]["detail"]
+    for needle in ("peer_pid=4242", f"peer_uid=[{READER_UID}, {READER_UID}, {READER_UID}]",
+                   f"peer_gid=[{READER_UID}, {READER_UID}, {READER_UID}]", "groups=[]", "fds=[]",
+                   "nonewprivs=1", "delivered=YES", "correlation_id=" + "e" * 32):
+        assert needle in detail, needle
+
+
+@pytest.mark.parametrize("state", ["ATTEMPTING", "INDETERMINATE", "CONFIRMED"])
+def test_replay_never_repeats_a_confirmed_or_ambiguous_trip(ilk, capsys, state):
+    """r2 Condition 7: a durably confirmed TRIP is never replayed; an interrupted or ambiguous
+    one is reconciled against writer evidence under authorized recovery, not retried."""
+    abnormal_incident(ilk)
+    path = ilk.record_dir / f"incident-{Y}"
+    incident = json.loads(path.read_bytes())
+    incident["trip"] = {"state": state, "attempts": 1, "detail": "earlier handler"}
+    path.write_bytes(binding.canonical(incident))
+    capsys.readouterr()
+    ilk.main(["--replay", Y], {})
+    assert ilk.trips() == [] and ilk.incident(Y)["trip"]["state"] == state
+    err = capsys.readouterr().err
+    assert ("JARVIS-INTERLOCK-TRIP-INDETERMINATE" in err) == (state != "CONFIRMED")
+
+
+def test_overlapping_failures_keep_distinct_incidents(ilk, capsys):
+    """Shared alert instance: a second failure while the first callback is active is
+    coalesced by the manager; its incident stays distinct, is found by --status as
+    unhandled, and replay completes it without repeating the first incident's TRIP."""
+    first = abnormal_incident(ilk, Y)
+    assert ilk.main(["--alert"], ilk.alert_env(Y, **first)) == 1
+    for flag in ("HALT", "RESTART_BLOCK"):
+        (ilk.anchor / flag).unlink()
+    # Second failure: post-stop of Z opens its own incident; its callback never runs.
+    ilk.set_record("PENDING", Z, BOOT)
+    (ilk.record_dir / f"incident-{Y}").rename(ilk.record_dir / f"held-{Y}")
+    assert ilk.main(["--post-stop"], ilk.env(Z, SERVICE_RESULT="signal", EXIT_CODE="killed",
+                                             EXIT_STATUS="KILL")) == 1
+    (ilk.record_dir / f"held-{Y}").rename(ilk.record_dir / f"incident-{Y}")
+    capsys.readouterr()
+    assert ilk.main(["--status"], {}) == 2
+    err = capsys.readouterr().err
+    assert f"id={Z} class=ABNORMAL_SIGNAL" in err and "incidents=2 unhandled=1" in err
+    assert ilk.main(["--replay", Z], {}) == 1          # NO_TRANSPORT still a failed leg
+    assert len(ilk.trips()) == 2                       # one per incident, Y's not repeated
+    assert ilk.incident(Y)["trip"]["state"] == ilk.incident(Z)["trip"]["state"] == "CONFIRMED"
 
 
 def test_i2_t14_flag_failure_continues_to_every_later_step(ilk):
@@ -832,7 +964,7 @@ def test_replay_refuses_unknown_or_malformed_ids(ilk, capsys):
 
 def test_leg_attempts_are_bounded(ilk):
     monitor = abnormal_incident(ilk)
-    ilk.trip_result = ilk.child(rc=1)
+    ilk.trip_result = ilk.child(rc=1, confirmed=False, delivered="NO")
     ilk.main(["--alert"], ilk.alert_env(Y, **monitor))
     for _ in range(12):
         ilk.main(["--replay", Y], {})
@@ -1017,27 +1149,115 @@ def test_i2_t18_dropin_exact_lines_and_order():
                                                                  "Requires", "EnvironmentFile"))]
 
 
+ALERT_SERVICE_SECTION = [
+    # COUNCIL-b6r1-interlock-v2-r2 Condition 1, verbatim.
+    "[Service]",
+    "Type=oneshot",
+    "ExecStart=/usr/local/libexec/jarvis-death-check --alert",
+    "TimeoutStartSec=240s",
+    "WorkingDirectory=/",
+    "UMask=0077",
+    "NoNewPrivileges=yes",
+    "RestrictAddressFamilies=AF_UNIX",
+    "ProtectHome=yes",
+    "PrivateTmp=yes",
+    "PrivateDevices=yes",
+    "ProtectKernelTunables=yes",
+    "ProtectKernelModules=yes",
+    "ProtectControlGroups=yes",
+    "LockPersonality=yes",
+    "RestrictSUIDSGID=yes",
+]
+
+
 def test_alert_unit_confinement_and_no_writer_dependency():
     raw = ALERT_UNIT_FILE.read_bytes()
     assert b"\r" not in raw
     directives = [line for line in raw.decode("ascii").splitlines()
                   if line and not line.startswith("#")]
-    for required in ("Type=oneshot", "ExecStart=/usr/local/libexec/jarvis-death-check --alert",
-                     "NoNewPrivileges=yes", "RestrictAddressFamilies=AF_UNIX",
-                     "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes",
-                     "PrivateDevices=yes", "ReadWritePaths=/etc/jarvis /var/lib/jarvis-interlock",
-                     "WorkingDirectory=/"):
-        assert required in directives, required
+    assert directives == ["[Unit]", "Description=JARVIS restart interlock incident handler for %I",
+                          *ALERT_SERVICE_SECTION]
+    # r2 Condition 1 / B1: ProtectSystem and ReadWritePaths create mount boundaries that the
+    # protected /etc/jarvis (same-as-root) and record-directory pins reject.
     assert not [line for line in directives if line.split("=")[0] in (
+        "ProtectSystem", "ReadWritePaths", "ReadOnlyPaths", "InaccessiblePaths", "BindPaths",
+        "BindReadOnlyPaths", "TemporaryFileSystem", "RootDirectory", "RootImage",
         "Wants", "Requires", "BindsTo", "Requisite", "After", "Environment", "EnvironmentFile",
         "User", "Group", "DynamicUser", "AmbientCapabilities")]
     timeout = next(int(line.split("=")[1].rstrip("s")) for line in directives
                    if line.startswith("TimeoutStartSec="))
     ns = runpy.run_path(str(DEATH))["main"].__globals__
-    budget = (ns["TRIP_TIMEOUT"] + ns["LOCK_TIMEOUT"] * 2
+    budget = (ns["TRIP_TIMEOUT"] * 2 + ns["MANAGER_TIMEOUT"] + ns["LOCK_TIMEOUT"] * 2
               + ns["ALERT_ATTEMPTS"] * ns["ALERT_TIMEOUT"]
               + (ns["ALERT_ATTEMPTS"] - 1) * ns["ALERT_SPACING"])
     assert timeout > budget
+
+
+def test_dropin_stop_ordering_section_is_the_ruled_text():
+    raw = DROPIN.read_text(encoding="ascii")
+    unit = raw[raw.index("[Unit]"):raw.index("[Service]")].strip().splitlines()
+    assert unit == ["[Unit]", "OnFailure=jarvis-halt-alert@%n.service",
+                    "After=jarvis-state-writer.service"]
+    assert "A multi-unit `systemctl stop` call supplies no transaction guarantee" in raw
+
+
+SYSTEMCTL_SHOW = (
+    "InvocationID={inv}\n"
+    "ExecStartPreEx={{ path=/bin/sh ; argv[]=/bin/sh -c if test -f /etc/jarvis/HALT; then echo "
+    "\"JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present\" >&2; exit 3; fi ; flags= ; "
+    "start_time=[Sat 2026-12-12 10:00:00 UTC] ; stop_time=[Sat 2026-12-12 10:00:00 UTC] ; "
+    "pid=101 ; code=exited ; status=0/SUCCESS }}\n"
+    "ExecStartPreEx={{ path=/usr/local/libexec/jarvis-restart-block-check ; "
+    "argv[]=/usr/local/libexec/jarvis-restart-block-check ; flags=privileged ; "
+    "start_time=[Sat 2026-12-12 10:00:00 UTC] ; stop_time=[Sat 2026-12-12 10:00:00 UTC] ; "
+    "pid=102 ; code=exited ; status=4 }}\n"
+    "ExecStartPreEx={{ path=/usr/local/libexec/jarvis-death-check ; "
+    "argv[]=/usr/local/libexec/jarvis-death-check ; flags=privileged ; start_time=[n/a] ; "
+    "stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }}\n")
+
+
+@pytest.mark.parametrize("case", ["ok", "other-invocation", "no-invocation", "missing-command",
+                                  "extra-command", "unprivileged", "rc", "timeout", "non-ascii"])
+def test_precommand_evidence_parses_the_manager_record(monkeypatch, case):
+    ns = runpy.run_path(str(DEATH))["main"].__globals__
+    text = SYSTEMCTL_SHOW.format(inv=Y)
+    rc, timed_out = 0, False
+    if case == "other-invocation":
+        text = SYSTEMCTL_SHOW.format(inv=Z)
+    if case == "no-invocation":
+        text = text.split("\n", 1)[1]
+    if case == "missing-command":
+        text = text.rsplit("ExecStartPreEx=", 1)[0]
+    if case == "extra-command":
+        text += text.splitlines()[-1] + "\n"
+    if case == "unprivileged":
+        text = text.replace("flags=privileged", "flags=", 1)
+    if case == "rc":
+        rc = 1
+    if case == "timeout":
+        timed_out = True
+    raw = text.encode("ascii") if case != "non-ascii" else text.encode("ascii") + b"\xff"
+    calls = []
+
+    def run_bounded(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return ns["Completed"](rc, raw, b"", timed_out, False)
+
+    monkeypatch.setitem(ns, "run_bounded", run_bounded)
+    if case != "ok":
+        with pytest.raises(ns["InsufficientEvidence"]):
+            ns["precommand_evidence"](Y)
+        return
+    commands = ns["precommand_evidence"](Y)
+    assert [(c["path"], c["ran"], c["code"], c["status"]) for c in commands] == [
+        ("/bin/sh", True, "exited", 0),
+        ("/usr/local/libexec/jarvis-restart-block-check", True, "exited", 4),
+        ("/usr/local/libexec/jarvis-death-check", False, "(null)", 0)]
+    assert ns["classify_precommands"](commands).refusal == ("RESTART_BLOCK", "restart-block-check", 4)
+    (argv, kwargs), = calls
+    assert argv == ["/usr/bin/systemctl", "show", "--property=InvocationID",
+                    "--property=ExecStartPreEx", "--", "jarvis-platform.service"]
+    assert kwargs["env"] == {"PATH": "/usr/bin:/bin"} and kwargs["timeout"] == 15.0
 
 
 def test_unit_of_record_is_unchanged_and_keeps_halt_first():

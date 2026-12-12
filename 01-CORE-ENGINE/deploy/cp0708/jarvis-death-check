@@ -18,7 +18,9 @@ Modes (each is exactly one argument form):
                   the manifest reader, then alert delivery).
   --status        read-only census of the record directory (0 nothing unresolved,
                   2 unresolved incident or residue, 1 check error).
-  --replay ID     operator replay of the unfinished legs of incident ID.
+  --replay ID     operator replay of the unfinished legs of incident ID. A
+                  confirmed TRIP is never replayed; an interrupted or ambiguous
+                  (INDETERMINATE) TRIP is left for authorized reconciliation.
 
 Every run ends with exactly one JARVIS-INTERLOCK-TERMINAL line. No path of this
 helper removes or replaces HALT or RESTART_BLOCK, or writes the protected safety
@@ -74,7 +76,7 @@ FINAL = {"halt": "CONFIRMED", "restart_block": "CONFIRMED", "trip": "CONFIRMED",
          "alert": "DELIVERED"}
 LEG_STATES = {"halt": {"PENDING", "CONFIRMED", "UNCONFIRMED"},
               "restart_block": {"PENDING", "CONFIRMED", "UNCONFIRMED"},
-              "trip": {"PENDING", "ATTEMPTING", "CONFIRMED", "UNCONFIRMED"},
+              "trip": {"PENDING", "ATTEMPTING", "CONFIRMED", "UNCONFIRMED", "INDETERMINATE"},
               "alert": {"PENDING", "ATTEMPTING", "DELIVERED", "UNDELIVERED", "NO_TRANSPORT"}}
 INCIDENT_FIELDS = ("incident_version", "incident_id", "unit", "boot_id", "subject_invocation_id",
                    "class", "detail", "service_result", "exit_code", "exit_status", "opened_by",
@@ -93,9 +95,19 @@ LOCK_TIMEOUT = 10.0
 TRIP_TIMEOUT, TRIP_OUTPUT_LIMIT = 30.0, 4096
 ALERT_TIMEOUT, ALERT_ATTEMPTS, ALERT_SPACING, ALERT_OUTPUT_LIMIT = 20.0, 3, 30.0, 65536
 TRIP_ENV = {"PATH": "/usr/bin:/bin"}
-REFUSAL_LINES = {"HALT": "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present",
-                 "RESTART_BLOCK": "JARVIS-RESTART-BLOCK-REFUSAL: /etc/jarvis/RESTART_BLOCK present"}
+# Admission flag refusals use their own wording (r2 Condition 7); the exact
+# JARVIS-HALT-REFUSAL and JARVIS-RESTART-BLOCK-REFUSAL lines stay exclusive to
+# the unit's HALT command and the restart-block check.
 REFUSAL_STATUS = {"HALT": 3, "RESTART_BLOCK": 4}
+SYSTEMCTL = "/usr/bin/systemctl"
+RBC = "/usr/local/libexec/jarvis-restart-block-check"
+# The reviewed start precommands, in order: the unit of record's HALT line, then the drop-in's two.
+PRECOMMANDS = (("/bin/sh", ""), (RBC, "privileged"), (SELF.as_posix(), "privileged"))
+EXEC_STATUS = re.compile(
+    r"ExecStartPreEx=\{ path=(?P<path>[^ ;]+) ; argv\[\]=[^\n]*? ; flags=(?P<flags>[a-z-]*) ; "
+    r"start_time=\[[^\]\n]*\] ; stop_time=\[[^\]\n]*\] ; pid=(?P<pid>[0-9]+) ; "
+    r"code=(?P<code>\(null\)|exited|killed|dumped) ; status=(?P<status>[0-9]+)(?:/[A-Za-z0-9_]+)? \}")
+MANAGER_TIMEOUT, MANAGER_OUTPUT_LIMIT = 15.0, 65536
 # Manager identity/result variables and the marker setting: never assigned by an
 # environment file (EnvironmentFile= overrides Environment=, and both override
 # the manager's own values).
@@ -123,14 +135,19 @@ def emit(result, code):
     sys.stdout.write(json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n")
     sys.stdout.flush()
     raise SystemExit(code)
-caps = {}
+caps, nonewprivs = {}, None
 with open("/proc/self/status", encoding="ascii") as status:
     for line in status:
         key, _, value = line.partition(":")
         if key in ("CapEff", "CapPrm", "CapAmb"):
             caps[key] = value.strip()
+        elif key == "NoNewPrivs":
+            nonewprivs = int(value)
+# delivered: NO = the TRIP request certainly had no effect; YES = confirmed by an
+# authenticated fresh status; UNKNOWN = it may have reached the writer.
 result = {"caps": caps, "code": "CHILD_ERROR", "confirmed": False, "correlation_id": None,
-          "groups": sorted(os.getgroups()), "pid": os.getpid(), "resgid": list(os.getresgid()),
+          "delivered": "NO", "fds": [], "groups": sorted(os.getgroups()),
+          "nonewprivs": nonewprivs, "pid": os.getpid(), "resgid": list(os.getresgid()),
           "resuid": list(os.getresuid())}
 try:
     extra = []
@@ -141,6 +158,7 @@ try:
             except OSError:
                 continue
             extra.append(int(name))
+    result["fds"] = sorted(extra)
     if extra:
         result["code"] = "DESCRIPTORS"
         emit(result, 1)
@@ -176,11 +194,16 @@ try:
     from core.safety_reader import SafetyReader
     from core.state_client import StateClient
     reader = SafetyReader(StateClient.from_environment(), _defer_status=True)
+    result["delivered"] = "UNKNOWN"
     try:
         trip = reader.trip(request["reason"], by=request["by"])
         result["confirmed"] = True
+        result["delivered"] = "YES"
     except TripPersistenceError as exc:
         trip = exc.result
+        sink = trip.witness
+        if sink.outcome == "FAILED" and sink.stage in ("binding", "writer"):
+            result["delivered"] = "NO"
     result["code"] = trip.code
     result["correlation_id"] = trip.correlation_id
     emit(result, 0 if result["confirmed"] and trip.code == "TRIPPED" else 1)
@@ -190,8 +213,12 @@ except BaseException as exc:
     result["code"] = "CHILD_ERROR:" + type(exc).__name__
     emit(result, 1)
 '''
-TRIP_RESULT_KEYS = ["caps", "code", "confirmed", "correlation_id", "groups", "pid", "resgid",
-                    "resuid"]
+TRIP_RESULT_KEYS = ["caps", "code", "confirmed", "correlation_id", "delivered", "fds", "groups",
+                    "nonewprivs", "pid", "resgid", "resuid"]
+
+
+class InsufficientEvidence(RuntimeError):
+    """The manager's evidence cannot positively attribute a pre-main refusal."""
 
 
 class CheckError(RuntimeError):
@@ -615,31 +642,95 @@ def present_flag():
     return None
 
 
+class Evidence:
+    """The manager's per-command record of this invocation's start precommands."""
+
+    def __init__(self, refusal=None, check_error=None, detail=""):
+        self.refusal, self.check_error, self.detail = refusal, check_error, detail
+
+
+def precommand_evidence(invocation_id):
+    """Query the manager (systemctl show, read-only) for the guarded unit's
+    InvocationID and ExecStartPreEx outcomes. Raises InsufficientEvidence when
+    the answer is missing, malformed, for another invocation, or the command
+    list is not exactly the reviewed one (HALT line, restart-block check,
+    admission)."""
+    completed = run_bounded([SYSTEMCTL, "show", "--property=InvocationID",
+                             "--property=ExecStartPreEx", "--", UNIT], input=b"",
+                            timeout=MANAGER_TIMEOUT, limit=MANAGER_OUTPUT_LIMIT,
+                            env=dict(TRIP_ENV), cwd="/")
+    if completed.timed_out or completed.oversized or completed.returncode != 0:
+        raise InsufficientEvidence(f"manager query failed (exit {completed.returncode})")
+    try:
+        output = completed.stdout.decode("ascii")
+    except UnicodeDecodeError:
+        raise InsufficientEvidence("manager query output is not ASCII") from None
+    invocations = [line[len("InvocationID="):] for line in output.split("\n")
+                   if line.startswith("InvocationID=")]
+    if invocations != [invocation_id]:
+        raise InsufficientEvidence("manager InvocationID does not name this invocation")
+    commands = [match.groupdict() for match in EXEC_STATUS.finditer(output)]
+    if (output.count("ExecStartPreEx=") != len(commands)
+            or [(c["path"], c["flags"]) for c in commands] != list(PRECOMMANDS)):
+        raise InsufficientEvidence("unexpected start precommand list")
+    for command in commands:
+        command["pid"], command["status"] = int(command["pid"]), int(command["status"])
+        command["ran"] = command["pid"] > 0 and command["code"] != "(null)"
+    return commands
+
+
+def classify_precommands(commands):
+    """Positive attribution of a pre-main refusal to the refusing precommand."""
+    halt, rbc, admission = commands
+    exited = lambda command, status: command["ran"] and command["code"] == "exited" and (
+        command["status"] == status)
+    if exited(halt, 3) and not rbc["ran"] and not admission["ran"]:
+        return Evidence(refusal=("HALT", "unit-halt-line", 3))
+    if not exited(halt, 0):
+        return Evidence(check_error="PRECOMMAND_FAILURE",
+                        detail=f"HALT line {halt['code']}/{halt['status']}")
+    if exited(rbc, 4) and not admission["ran"]:
+        return Evidence(refusal=("RESTART_BLOCK", "restart-block-check", 4))
+    if not exited(rbc, 0):
+        return Evidence(check_error="PRECOMMAND_CHECK_ERROR",
+                        detail=f"restart-block-check {rbc['code']}/{rbc['status']}")
+    if exited(admission, 3):
+        return Evidence(refusal=("HALT", "admission", 3))
+    if exited(admission, 4):
+        return Evidence(refusal=("RESTART_BLOCK", "admission", 4))
+    return Evidence(check_error="ADMISSION_REFUSED",
+                    detail=f"admission {admission['code']}/{admission['status']}")
+
+
 def refusal_evidence(record_error, record, invocation_id, boot, manager):
-    """A pre-main HALT or RESTART_BLOCK refusal, positively evidenced: the
-    record never admitted this invocation, the manager reports a start-step
-    failure without (or with exactly the refusal's) main exit status, and the
-    matching flag is verified present now. Anything else is not benign."""
+    """(refusal, klass, detail). `refusal` = (flag, precommand, status) only for a
+    positively evidenced pre-main refusal: the record never admitted this
+    invocation; the manager reports a start-step failure with no main exit (or
+    exactly the refusing precommand's status); the manager attributes the failure
+    to the refusing precommand for this very invocation; and the matching flag is
+    verified present now. A present flag with missing main-exit metadata alone is
+    insufficient (r2 Condition 7). Otherwise refusal is None and `klass` names a
+    distinct non-benign outcome when one is known (a precommand check error)."""
     if record_error is not None or pending_for(record, invocation_id, boot):
-        return None
+        return None, None, "the record admits or cannot exclude this invocation"
     if manager["result"] != "exit-code":
-        return None
-    code, status = manager["code"], manager["status"]
-    if code is None and status is None:
-        allowed = ("HALT", "RESTART_BLOCK")
-    elif code == "exited" and status in ("3", "4"):
-        allowed = ("HALT",) if status == "3" else ("RESTART_BLOCK",)
-    else:
-        return None
+        return None, None, f"manager result {manager['result']}"
+    try:
+        evidence = classify_precommands(precommand_evidence(invocation_id))
+    except Exception as exc:  # noqa: BLE001 - unavailable evidence is never benign
+        return None, None, f"precommand evidence unavailable: {type(exc).__name__}: {exc}"
+    if evidence.refusal is None:
+        return None, evidence.check_error, evidence.detail
+    flag, precommand, status = evidence.refusal
+    if (manager["code"], manager["status"]) not in ((None, None), ("exited", str(status))):
+        return None, None, f"main exit metadata disagrees with {precommand}"
     try:
         states = flag_states()
-    except Exception:  # noqa: BLE001 - unverifiable is not evidence
-        return None
-    for name in allowed:
-        if states[name] is True:
-            return name
-    return None
-
+    except Exception as exc:  # noqa: BLE001 - unverifiable is not evidence
+        return None, None, f"flags unverifiable: {type(exc).__name__}"
+    if states[flag] is not True:
+        return None, None, f"{flag} not verified present after a {precommand} refusal"
+    return evidence.refusal, None, ""
 
 # --------------------------------------------------------------- incidents
 
@@ -884,36 +975,47 @@ def check_import_custody():
 
 
 def parse_trip_result(completed, reader):
-    """(state, detail): CONFIRMED only from a valid bounded child result that
-    reports the reader's exact credentials and an authenticated, confirmed TRIP."""
+    """(state, detail). CONFIRMED only from a valid bounded child result that
+    reports the reader's exact credentials and an authenticated, confirmed
+    TRIP. UNCONFIRMED only when the child's valid result shows the request
+    certainly had no effect (delivered=NO). Anything else (timeout, oversize,
+    invalid output, a request that may have reached the writer) is
+    INDETERMINATE: never retried automatically; authorized recovery reconciles
+    it against authenticated writer evidence (r2 Condition 7)."""
     if completed.timed_out:
-        return "UNCONFIRMED", "TRIP child timed out"
+        return "INDETERMINATE", "TRIP child timed out"
     if completed.oversized:
-        return "UNCONFIRMED", "TRIP child output exceeded its bound"
+        return "INDETERMINATE", "TRIP child output exceeded its bound"
     lines = completed.stdout.split(b"\n")
     if len(lines) != 2 or lines[1] != b"":
-        return "UNCONFIRMED", f"invalid TRIP child output (exit {completed.returncode})"
+        return "INDETERMINATE", f"invalid TRIP child output (exit {completed.returncode})"
     try:
         result = json.loads(lines[0].decode("ascii"))
     except (UnicodeDecodeError, ValueError):
-        return "UNCONFIRMED", f"non-JSON TRIP child output (exit {completed.returncode})"
+        return "INDETERMINATE", f"non-JSON TRIP child output (exit {completed.returncode})"
     if type(result) is not dict or sorted(result) != TRIP_RESULT_KEYS:
-        return "UNCONFIRMED", f"malformed TRIP child result (exit {completed.returncode})"
+        return "INDETERMINATE", f"malformed TRIP child result (exit {completed.returncode})"
     zero = "0" * 16
     credentials = (result["resuid"] == [reader.uid] * 3 and result["resgid"] == [reader.gid] * 3
-                   and result["groups"] == []
+                   and result["groups"] == [] and result["fds"] == []
                    and result["caps"] == {"CapAmb": zero, "CapEff": zero, "CapPrm": zero})
     code, correlation = result["code"], result["correlation_id"]
     detail = (f"code={text(code, 64)} correlation_id={text(correlation, 40)} "
               f"peer_pid={text(result['pid'], 12)} peer_uid={text(result['resuid'], 40)} "
+              f"peer_gid={text(result['resgid'], 40)} groups={text(result['groups'], 40)} "
+              f"caps={text(result['caps'], 120)} fds={text(result['fds'], 40)} "
+              f"nonewprivs={text(result['nonewprivs'], 8)} delivered={text(result['delivered'], 8)} "
               f"exit={completed.returncode}")
+    definite = result["delivered"] == "NO"
     if not credentials:
-        return "UNCONFIRMED", "TRIP child credentials differ from the manifest reader; " + detail
+        return ("UNCONFIRMED" if definite else "INDETERMINATE",
+                "TRIP child credentials differ from the manifest reader; " + detail)
     if (completed.returncode == 0 and code == "TRIPPED" and result["confirmed"] is True
+            and result["delivered"] == "YES"
             and type(correlation) is str and ID.fullmatch(correlation)
             and type(result["pid"]) is int and result["pid"] > 0):
         return "CONFIRMED", detail
-    return "UNCONFIRMED", detail
+    return ("UNCONFIRMED" if definite else "INDETERMINATE"), detail
 
 
 def trip_via_writer(current, incident):
@@ -1000,7 +1102,12 @@ def run_handler_legs(policy, current, incident_id, mode, handler_invocation):
     for key, flag in FLAG_LEGS:
         if incident[key]["state"] != FINAL[key] and incident[key]["attempts"] < MAX_LEG_ATTEMPTS:
             incident = set_leg(policy, incident, key, run_flag_leg(flag, incident, incident[key]))
-    if incident["trip"]["state"] != FINAL["trip"]:
+    if incident["trip"]["state"] in ("ATTEMPTING", "INDETERMINATE"):
+        # An interrupted or ambiguous TRIP may have committed: never retried here.
+        journal(f"JARVIS-INTERLOCK-TRIP-INDETERMINATE incident={incident_id} "
+                f"state={incident['trip']['state']} action=reconcile against authenticated "
+                f"writer evidence under authorized recovery")
+    elif incident["trip"]["state"] != FINAL["trip"]:
         if incident["trip"]["attempts"] >= MAX_LEG_ATTEMPTS:
             journal(f"JARVIS-INTERLOCK-LEG-EXHAUSTED incident={incident_id} leg=trip")
         else:
@@ -1027,8 +1134,9 @@ def run_handler_legs(policy, current, incident_id, mode, handler_invocation):
     return outcome == "COMPLETE"
 
 
-def refused_by_flag(flag, state):
-    journal(REFUSAL_LINES[flag])
+def refused_by_flag(flag, state, phase, invocation):
+    journal(f"JARVIS-INTERLOCK-ADMISSION-FLAG phase={phase} unit={UNIT} invocation={invocation} "
+            f"flag={flag}")
     state["class"] = f"REFUSED_{flag}"
     return REFUSAL_STATUS[flag]
 
@@ -1053,7 +1161,7 @@ def admit(argv, environ, state):
     except Exception as exc:  # noqa: BLE001
         return refuse("FLAG_UNVERIFIED", f"{type(exc).__name__}: {exc}")
     if flag:
-        return refused_by_flag(flag, state)
+        return refused_by_flag(flag, state, "initial", invocation)
     if binding_error is not None:
         return refuse("BINDING_UNAVAILABLE", binding_error)
     try:
@@ -1098,7 +1206,7 @@ def admit(argv, environ, state):
                     journal(f"JARVIS-INTERLOCK-RESTORE UNCONFIRMED invocation={invocation} "
                             f"detail={text(f'{type(exc).__name__}: {exc}')}")
                 if late is not None:
-                    return refused_by_flag(late, state)
+                    return refused_by_flag(late, state, "final", invocation)
                 raise Refusal("FLAG_UNVERIFIED", f"{type(late_error).__name__}: {late_error}")
     except Refusal as exc:
         return refuse(exc.klass, str(exc), subject)
@@ -1133,15 +1241,19 @@ def post_stop(argv, environ, state):
             if pending_for(record, invocation, boot):
                 return resolve_admitted(directory, current, binding_error, invocation, boot,
                                         manager, state)
-            flag = refusal_evidence(record_error, record, invocation, boot, manager)
-            if flag is not None:
+            refusal, klass, why = refusal_evidence(record_error, record, invocation, boot, manager)
+            if refusal is not None:
                 state["class"] = "REFUSED_START"
                 journal(f"JARVIS-INTERLOCK-REFUSED-START unit={UNIT} invocation={invocation} "
-                        f"flag={flag} {describe(manager)}")
+                        f"flag={refusal[0]} precommand={refusal[1]} status={refusal[2]} "
+                        f"{describe(manager)}")
                 return EXIT_OK
-            raise Refusal("RECORD_INVALID" if record_error is not None else "UNCORRELATED_STOP",
+            if record_error is not None:
+                klass = "RECORD_INVALID"
+            raise Refusal(klass or "UNCORRELATED_STOP",
                           (f"record: {record_error}; " if record_error is not None else
-                           "the record does not admit this invocation; ") + describe(manager))
+                           "the record does not admit this invocation; ") + describe(manager)
+                          + f"; {why}")
     except Refusal as exc:
         state["class"] = exc.klass
         open_incident(policy, invocation, boot, invocation, exc.klass, str(exc), manager,
@@ -1242,17 +1354,19 @@ def alert(argv, environ, state):
                             klass = "UNRESOLVED_AT_CALLBACK"
                             detail = "post-stop did not resolve this invocation; " + describe(manager)
                         else:
-                            flag = refusal_evidence(record_error, record, incident_id, None,
-                                                    manager)
-                            if flag is not None:
+                            refusal, known, why = refusal_evidence(
+                                record_error, record, incident_id, None, manager)
+                            if refusal is not None:
                                 state["class"] = "REFUSED_START"
                                 journal(f"JARVIS-INTERLOCK-CALLBACK unit={UNIT} "
-                                        f"invocation={incident_id} class=REFUSED_START flag={flag} "
-                                        f"{describe(manager)}")
+                                        f"invocation={incident_id} class=REFUSED_START "
+                                        f"flag={refusal[0]} precommand={refusal[1]} "
+                                        f"status={refusal[2]} {describe(manager)}")
                                 return EXIT_OK
-                            klass = "RECORD_INVALID" if record_error else "UNCORRELATED_CALLBACK"
+                            klass = ("RECORD_INVALID" if record_error else
+                                     known or "UNCORRELATED_CALLBACK")
                             detail = ((f"record: {record_error}; " if record_error else "")
-                                      + describe(manager))
+                                      + describe(manager) + f"; {why}")
                     elif existing["handler"] is not None:
                         state["class"] = existing["class"]
                         journal(f"JARVIS-INTERLOCK-CALLBACK unit={UNIT} invocation={incident_id} "

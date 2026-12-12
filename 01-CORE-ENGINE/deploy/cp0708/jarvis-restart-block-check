@@ -2,8 +2,10 @@
 """Root ExecStartPre restart-block check (cp0708 interlock v2, layout v2).
 
 Council COUNCIL-b6r1-interlock-v2-r1 Condition 1: exit 4 for a verified
-/etc/jarvis/RESTART_BLOCK (exact refusal line), 0 for verified absence, 1 for
-any check error. Every return 1 is logged, including a bad execution identity,
+/etc/jarvis/RESTART_BLOCK (exact refusal line, emitted by this helper only), 0
+for verified absence, 1 for any check error. r2 Condition 7: real and effective
+UID 0 are required before any flag inspection. Every return 1 is logged,
+including a bad execution identity,
 helper custody or a loader/interpreter injection variable. Layout-neutral: it
 pins only the fixed anchor and never reads the manifest or the safety store.
 """
@@ -60,8 +62,9 @@ def load_binding_module():
 
 def main(environ=None):
     environ = os.environ if environ is None else environ
-    if os.geteuid() != 0:
-        return refuse("execution identity: effective UID is not 0")
+    if os.getuid() != 0 or os.geteuid() != 0:
+        return refuse(f"execution identity: real and effective UID must be 0 "
+                      f"(uid={os.getuid()} euid={os.geteuid()})")
     bad = injected(environ)
     if bad:
         return refuse(f"execution environment: loader or interpreter variable {bad[0]}")
