@@ -77,6 +77,9 @@ class JarvisDaemon:
         self.snapshot_path, self.source = snapshot_path, source
         self._stop = threading.Event()
         self._latched = False   # set on first observed halt; cleared only by resume(operator=True)
+        # Interlock v2 (COUNCIL-b6r1-interlock-v2-r1 Condition 2): whether this run EVER observed a
+        # halt, kept apart from _latched (which resume() clears). Never cleared.
+        self._halt_seen = False
         self._latch_lock = threading.Lock()
         self._started = False
         self._authorized = False   # set only by authorize_missions() (standalone API: preflight, no loop)
@@ -127,11 +130,27 @@ class JarvisDaemon:
     def _halted(self) -> bool:
         """Fail closed: any error reading the kill switch counts as halted."""
         try:
-            return bool(self.rt.kill_switch.status().halted)
+            halted = bool(self.rt.kill_switch.status().halted)
         except Exception:
-            return True
+            halted = True
+        if halted:
+            self._halt_seen = True
+        return halted
+
+    @property
+    def halt_observed(self) -> bool:
+        """True once this run observed a halt (here or in the halt watcher); never cleared,
+        not even by resume(). The interlock's clean-exit marker is withheld after such a run."""
+        hw_halts = getattr(self.halt_watcher, "halts", 0)
+        return self._halt_seen or (type(hw_halts) is int and hw_halts > 0)
+
+    def final_safety_check(self) -> bool:
+        """Final fail-closed safety check at exit: True only when the kill switch reads clear now
+        and this run never observed a halt."""
+        return not self._halted() and not self.halt_observed
 
     def _latch(self, interrupt_queue: bool = True) -> None:
+        self._halt_seen = True
         with self._latch_lock:
             if self._latched:
                 return

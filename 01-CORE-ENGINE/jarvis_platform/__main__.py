@@ -289,6 +289,14 @@ def main(argv=None) -> int:
     if cmd == "api":
         from jarvis_platform.api.server import run_from_env
         return run_from_env([])
+    marker_on = False
+    if cmd == "daemon":
+        from core import interlock_marker
+        try:
+            marker_on = interlock_marker.marker_required()
+        except interlock_marker.MarkerError as exc:
+            print(f"refused: {exc}. Not started; exit code {EXIT_CONFIG}.")
+            return EXIT_CONFIG
     from jarvis_platform.daemon import DaemonRefused
     from jarvis_platform.daemon.daemon import DaemonHaltedAtStart
     srv = None
@@ -317,7 +325,46 @@ def main(argv=None) -> int:
         if srv is not None:
             srv.shutdown()
             srv.server_close()
+    # Reached only when d.run() returned and the API (if any) was shut down without raising.
+    if marker_on:
+        return interlock_clean_exit(d)
     return 0
+
+
+MARKER_LINE = "JARVIS-CLEAN-EXIT-MARKER"
+
+
+def interlock_clean_exit(d: Any) -> int:
+    """cp0708 interlock v2 (COUNCIL-b6r1-interlock-v2-r1 Condition 2; Owner Decision 59, Q-6).
+
+    Called only after d.run() returned and the API shut down. The clean-exit marker is written
+    only after an orderly stop request, completed daemon shutdown, a run that never observed a
+    halt, and a final fail-closed safety check. Otherwise, or when the write or its verification
+    fails, the exit is 1: no clean receipt, and the root post-stop path opens the incident (both
+    flags asserted or verified, one correlated writer TRIP attempt, fresh HP release required)."""
+    from core import interlock_marker
+    if not getattr(d, "stopping", False):
+        reason = "no orderly stop request"
+    elif getattr(d, "_stopped", False) is not True:
+        reason = "daemon shutdown incomplete"
+    elif getattr(d, "halt_observed", True) is not False:
+        reason = "this run observed a halt"
+    else:
+        try:
+            ok = d.final_safety_check() is True
+        except Exception:
+            ok = False
+        reason = None if ok else "final safety check: halted or unverifiable"
+    if reason is not None:
+        print(f"{MARKER_LINE}: not written ({reason})")
+        return EXIT_FAILED
+    try:
+        interlock_marker.write_clean_exit_marker()
+    except Exception as exc:
+        print(f"{MARKER_LINE}: write failed: {type(exc).__name__}: {exc}")
+        return EXIT_FAILED
+    print(f"{MARKER_LINE}: written")
+    return EXIT_OK
 
 
 if __name__ == "__main__":
