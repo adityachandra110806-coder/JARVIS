@@ -166,7 +166,10 @@ UNVERIFIED until A27i and V9-3-interlock pass.
 
 Council COUNCIL-b6r1-interlock-v2-r6: with `ProtectSystem=strict`, each
 `ReadWritePaths=` entry becomes its own self-bind mount in the unit's
-namespace, which the `+` helpers share. Separate record and marker entries
+namespace. The `+` helpers may share that mount layout (DIAG2 observed it on
+systemd 255); the pre- and post-commands may also have separate mount
+namespaces, so mount IDs are compared only within one process. Separate
+record and marker entries
 made the marker directory a separate mount (admission refused it) and the
 claim rename would cross mounts (`EXDEV`). The helper therefore pins the
 shared parent under the manifest mount policy (exact root:root 0755, exactly

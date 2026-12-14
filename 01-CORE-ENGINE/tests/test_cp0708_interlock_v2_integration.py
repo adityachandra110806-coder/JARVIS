@@ -309,7 +309,7 @@ def mnt(fd):
     raise SystemExit("no mnt_id")
 def mounts(prefix=""):
     out = {}
-    for name, path in (("parent", "/var/lib/jarvis-interlock-v2"),
+    for name, path in (("varlib", "/var/lib"), ("parent", "/var/lib/jarvis-interlock-v2"),
                        ("records", "/var/lib/jarvis-interlock-v2/records"),
                        ("clean-exit", "/var/lib/jarvis-interlock-v2/clean-exit")):
         fd = os.open(prefix + path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -541,7 +541,8 @@ def r6_derivative(path_var, sha_var, unit):
         assert (stat.S_ISREG(info.st_mode) and info.st_nlink == 1) if item == path else (
             stat.S_ISDIR(info.st_mode)), item
     raw = path.read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == os.environ[sha_var], f"{path_var} is not the pinned derivative"
+    # Council r7 item 3: the reviewed sums are LF SHA-256 values.
+    assert lf_sha256(path) == os.environ[sha_var], f"{path_var} is not the pinned derivative"
     assert unit.encode("ascii") in raw, f"{path_var} does not name the test unit {unit}"
     return str(path)
 
@@ -727,7 +728,9 @@ def test_r6_platform_namespace_admission_and_clean_exit(tmp_path):
         assert main["resuid"] == [jarvis.pw_uid] * 3 and main["groups"] == main["main"]["groups"]
         view = main["view"]
         assert view["records"]["mnt_id"] == view["parent"]["mnt_id"] == view["clean-exit"]["mnt_id"]
-        assert view["parent"]["mnt_id"] != entry_mounts["parent"], "no unit write exception mount"
+        # Within the main's own namespace view: the write exception is its own mount, distinct
+        # from /var/lib there (mount IDs from different namespaces are never compared).
+        assert view["parent"]["mnt_id"] != view["varlib"]["mnt_id"], "no unit write exception mount"
         assert main["create_in_parent"] == "EACCES" and main["mkdir_in_parent"] == "EACCES", main
         assert main["list_records"] == "EACCES" and main["stat_in_records"] == "EACCES", main
         assert main["marker_dir_writable"] is True, main
@@ -770,7 +773,8 @@ def test_r6_platform_namespace_admission_and_clean_exit(tmp_path):
         assert wait_for(lambda: show(unit, ["ActiveState"]).get("ActiveState") in (
             "inactive", "failed", ""), 120)
         watch.close()
-        watch = None
+        errors, watch = watch.errors, None
+        assert not errors, errors
         claim = seen["claim"]
         assert claim["event_ino"] == marker_info["ino"] and claim["event_dev"] == marker_info["dev"]
         assert claim["claimed"] == (marker_info["ino"], marker_info["dev"], jarvis.pw_uid,

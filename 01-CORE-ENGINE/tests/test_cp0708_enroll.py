@@ -711,7 +711,169 @@ def test_d_t9_b0_findings_refuse(host, monkeypatch, case, command):
         assert "process 4242" in out
     elif case.startswith("unit_active["):
         assert case[len("unit_active["):-1] in out
+    elif case in C8D_FINDING:
+        # Council r6 C8(d): the refusal names the intended path. The specific inspection branch
+        # (entries) is visible only where the test directories can carry the reviewed custody
+        # (root on Linux); otherwise owner/mode (non-root Linux) or the failed descriptor
+        # observation (Windows) fires first. The branches are tested directly below.
+        needle, root_detail = C8D_FINDING[case]
+        assert needle in out, out
+        if root_detail and sys.platform == "linux" and os.geteuid() == 0:
+            assert root_detail in out, out
     assert host.snapshot() == before
+
+
+C8D_FINDING = {
+    "interlock_v2_record_present": ("records" + os.sep + "last-invocation", None),
+    "legacy_marker_dir_present": ("present: ", None),
+    "alert_unit_present": ("jarvis-halt-alert@.service", None),
+    "legacy_record_dir_residue": ("cp0708 interlock directory ", "unexpected entries '.lock'"),
+    "interlock_v2_unexpected_entry": ("cp0708 interlock directory ", "unexpected entries 'stray'"),
+    "interlock_v2_marker_residue": ("cp0708 interlock directory ", None),
+}
+
+
+def test_c8d_present_directories_are_inspected_with_the_reviewed_policy(tmp_path, monkeypatch):
+    """Platform-independent wiring: each present C8(d) directory is inspected exactly once with
+    its reviewed owner, mode and permitted entries; absent ones are skipped; an inspection
+    finding refuses."""
+    E = load_enroll()
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    root = tmp_path / "fsroot"
+    for relative in ("var/lib/jarvis-interlock", "var/lib/jarvis-interlock-v2/records",
+                     "var/lib/jarvis-interlock-v2/clean-exit"):
+        (root / relative).mkdir(parents=True)
+    accounts = {"daemon_uid": 1000, "reader_uid": 1001, "reader_gid": 1002, "store_gid": 1000,
+                "daemon_user": DAEMON, "reader_user": READER}
+    calls = []
+
+    def inspect_dir(root_, relative, owner, mode, permitted):
+        calls.append((relative, owner, mode, tuple(permitted)))
+        return [f"inspected {relative}"]
+
+    monkeypatch.setattr(E, "_interlock_dir_findings", inspect_dir)
+    show = lambda a: (0, "LoadState=not-found\nActiveState=inactive\nUnitFileState=\n") if (
+        a[0] == "show") else (0, "")
+    findings = E._writer_inventory(proc, show, root, accounts=accounts)
+    assert calls == [
+        ("var/lib/jarvis-interlock", (0, 0), 0o700, ()),
+        ("var/lib/jarvis-interlock-v2", (0, 0), 0o755, ("clean-exit", "records")),
+        ("var/lib/jarvis-interlock-v2/records", (0, 0), 0o700, ()),
+        ("var/lib/jarvis-interlock-v2/clean-exit", (1001, 1002), 0o700, ()),
+    ]
+    assert findings == [f"inspected {relative}" for relative, *_ in calls]
+    (root / "var/lib/jarvis-interlock").rmdir()
+    calls.clear()
+    E._writer_inventory(proc, show, root, accounts=accounts)
+    assert [relative for relative, *_ in calls] == [
+        "var/lib/jarvis-interlock-v2", "var/lib/jarvis-interlock-v2/records",
+        "var/lib/jarvis-interlock-v2/clean-exit"]
+
+
+LINUX_FD = pytest.mark.skipif(sys.platform != "linux",
+                              reason="directory descriptors (O_DIRECTORY, dir_fd, fdinfo) are Linux")
+
+
+@pytest.fixture
+def c8d_tree(tmp_path, monkeypatch):
+    """A verified-empty r6 layout owned by the test user (the owner policy is a parameter of
+    the inspection), on a filesystem whose xattr layer is emulated as ACL-free."""
+    import errno as errno_module
+    E = load_enroll()
+    root = tmp_path / "fsroot"
+    ilroot = root / "var/lib/jarvis-interlock-v2"
+    for path, mode in ((ilroot, 0o755), (ilroot / "records", 0o700), (ilroot / "clean-exit", 0o700)):
+        path.mkdir(parents=True, exist_ok=True)
+        os.chmod(path, mode)
+
+    def getxattr(fd, name):
+        raise OSError(errno_module.ENODATA, "no such attribute")
+
+    monkeypatch.setattr(os, "listxattr", lambda fd: [], raising=False)
+    monkeypatch.setattr(os, "getxattr", getxattr, raising=False)
+    owner = (os.getuid(), os.getgid()) if hasattr(os, "getuid") else (0, 0)
+    specs = {"parent": ("var/lib/jarvis-interlock-v2", 0o755, ("clean-exit", "records")),
+             "records": ("var/lib/jarvis-interlock-v2/records", 0o700, ()),
+             "clean-exit": ("var/lib/jarvis-interlock-v2/clean-exit", 0o700, ())}
+
+    def inspect_dir(name, mode=None):
+        relative, reviewed_mode, permitted = specs[name]
+        return E._interlock_dir_findings(root, relative, owner, reviewed_mode if mode is None
+                                         else mode, permitted)
+
+    return types.SimpleNamespace(E=E, root=root, ilroot=ilroot, inspect=inspect_dir)
+
+
+@LINUX_FD
+def test_c8d_a_verified_empty_layout_has_no_finding(c8d_tree):
+    for name in ("parent", "records", "clean-exit"):
+        assert c8d_tree.inspect(name) == [], name
+
+
+@LINUX_FD
+def test_c8d_b_stray_entry_in_the_parent(c8d_tree):
+    (c8d_tree.ilroot / "stray").mkdir()
+    findings = c8d_tree.inspect("parent")
+    assert len(findings) == 1 and "unexpected entries 'stray'" in findings[0], findings
+
+
+@LINUX_FD
+def test_c8d_c_file_in_records(c8d_tree):
+    (c8d_tree.ilroot / "records" / "last-invocation").write_bytes(b"")
+    findings = c8d_tree.inspect("records")
+    assert len(findings) == 1 and "unexpected entries 'last-invocation'" in findings[0], findings
+
+
+@LINUX_FD
+def test_c8d_d_symlinked_child_is_an_unsafe_path(c8d_tree, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    os.rmdir(c8d_tree.ilroot / "records")
+    os.symlink(elsewhere, c8d_tree.ilroot / "records")
+    findings = c8d_tree.inspect("records")
+    assert len(findings) == 1 and "unsafe path or failed observation" in findings[0], findings
+
+
+@LINUX_FD
+def test_c8d_e_wrong_mode(c8d_tree):
+    os.chmod(c8d_tree.ilroot / "clean-exit", 0o750)
+    findings = c8d_tree.inspect("clean-exit")
+    assert len(findings) == 1 and "unexpected owner, group or mode" in findings[0], findings
+    os.chmod(c8d_tree.ilroot / "clean-exit", 0o700)
+    findings = c8d_tree.inspect("parent", mode=0o700)       # the parent is 0755, not 0700
+    assert len(findings) == 1 and "unexpected owner, group or mode" in findings[0], findings
+
+
+@LINUX_FD
+def test_c8d_f_separate_leaf_mount(c8d_tree, monkeypatch):
+    E = c8d_tree.E
+    real = E._fd_mount_id
+    leaf = os.stat(c8d_tree.ilroot / "records").st_ino
+    monkeypatch.setattr(E, "_fd_mount_id",
+                        lambda fd: "999999" if os.fstat(fd).st_ino == leaf else real(fd))
+    findings = c8d_tree.inspect("records")
+    assert len(findings) == 1 and "not on its parent directory's mount" in findings[0], findings
+    assert c8d_tree.inspect("parent") == []                  # only the leaf moved
+
+
+@LINUX_FD
+@pytest.mark.parametrize("fault", ["listed", "getxattr-present", "getxattr-error"])
+def test_c8d_g_posix_acl(c8d_tree, monkeypatch, fault):
+    import errno as errno_module
+    if fault == "listed":
+        monkeypatch.setattr(os, "listxattr", lambda fd: ["system.posix_acl_access"])
+        expected = "POSIX ACL present"
+    elif fault == "getxattr-present":
+        monkeypatch.setattr(os, "getxattr", lambda fd, name: b"\x02\x00\x00\x00")
+        expected = "POSIX ACL present"
+    else:
+        def getxattr(fd, name):
+            raise OSError(errno_module.EOPNOTSUPP, "not supported")
+        monkeypatch.setattr(os, "getxattr", getxattr)
+        expected = "cannot verify ACL absence"
+    findings = c8d_tree.inspect("clean-exit")
+    assert len(findings) == 1 and expected in findings[0], findings
 
 
 def test_d_t9_clean_inventory_passes(host, monkeypatch):
