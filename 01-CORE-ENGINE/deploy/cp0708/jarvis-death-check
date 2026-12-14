@@ -55,12 +55,19 @@ PYTHON = "/usr/bin/python3"
 APP = Path("/srv/jarvis/app")
 CORE_MODULES = ("safety_binding", "safety", "state_protocol", "autonomy", "idempotency",
                 "state_client", "safety_reader")
-RECORD_DIR = Path("/var/lib/jarvis-interlock")
+# Council COUNCIL-b6r1-interlock-v2-r6 layout: one root-owned shared parent (the platform
+# unit's sole interlock write exception) holding exactly the root-private record directory
+# and the daemon's marker directory, so both children sit on the parent's mount and the
+# marker claim rename stays within one mount.
+ILROOT = Path("/var/lib/jarvis-interlock-v2")
+ILROOT_POLICY = (0, 0, 0o755)
+RECORD_DIRNAME = "records"
+RECORD_DIR = ILROOT / RECORD_DIRNAME
 RECORD = "last-invocation"
 LOCK, HANDLER_LOCK, ARCHIVE = ".lock", ".handler.lock", "archive"
-MARKER_PARENT = Path("/var/lib")
-MARKER_DIRNAME = "jarvis-clean-exit"
-MARKER_DIR = MARKER_PARENT / MARKER_DIRNAME
+MARKER_DIRNAME = "clean-exit"
+MARKER_DIR = ILROOT / MARKER_DIRNAME
+ILROOT_CHILDREN = (MARKER_DIRNAME, RECORD_DIRNAME)
 MARKER = "marker"
 MARKER_ENV = "JARVIS_CLEAN_EXIT_DIR"
 ENV_FILES = ("jarvis.env", "jarvis-platform.env")
@@ -290,12 +297,32 @@ def injected(name):
                                        and name not in INJECTION_ALLOWED)
 
 
+def raw_assignments(name):
+    """How many entries of this process's execve environment assign `name`
+    (os.environ keeps only one of competing assignments)."""
+    with open("/proc/self/environ", "rb") as handle:
+        raw = handle.read(ENV_LIMIT + 1)
+    if len(raw) > ENV_LIMIT:
+        raise CheckError("execution environment: oversized process environment")
+    prefix = name.encode("ascii") + b"="
+    return sum(1 for entry in raw.split(b"\0") if entry.startswith(prefix))
+
+
 def check_process_environment(environ, *, marker):
     bad = sorted(name for name in environ if injected(name))
     if bad:
         raise CheckError(f"execution environment: loader or interpreter variable {bad[0]}")
-    if marker and environ.get(MARKER_ENV) != str(MARKER_DIR):
-        raise CheckError(f"execution environment: {MARKER_ENV} is not the reviewed marker directory")
+    # JARVIS_CLEAN_EXIT_DIR is the sole marker setting (r6): an alias is refused in every mode.
+    aliases = sorted(name for name in environ
+                     if name.startswith("JARVIS_CLEAN_EXIT") and name != MARKER_ENV)
+    if aliases:
+        raise CheckError(f"execution environment: marker setting alias {aliases[0]}")
+    if marker:
+        if environ.get(MARKER_ENV) != str(MARKER_DIR):
+            raise CheckError(f"execution environment: {MARKER_ENV} is not the reviewed marker "
+                             f"directory")
+        if environ is os.environ and raw_assignments(MARKER_ENV) != 1:
+            raise CheckError(f"execution environment: competing {MARKER_ENV} assignments")
 
 
 def replaceable_mode(mode):
@@ -460,9 +487,53 @@ def reader_identity(current):
 # ------------------------------------------------------------ record store
 
 @contextmanager
+def pinned_interlock(policy):
+    """The shared parent, pinned under the manifest mount policy, with exact
+    root:root 0755 custody and exactly its two reviewed children."""
+    with binding.pin_directory(ILROOT, mount_policy=policy) as parent:
+        info = os.fstat(parent.fd)
+        if (not stat.S_ISDIR(info.st_mode)
+                or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != ILROOT_POLICY):
+            raise binding.BindingError(f"unexpected interlock directory owner or mode: {ILROOT}")
+        if sorted(os.listdir(parent.fd)) != sorted(ILROOT_CHILDREN):
+            raise binding.BindingError(f"unexpected interlock directory entries: {ILROOT}")
+        yield parent
+
+
+def open_child(parent, name, uid, gid):
+    """A child directory opened relative to the pinned parent descriptor: no
+    symlink (O_NOFOLLOW), on the parent's own mount (a separate child mount,
+    even an identity self-bind the generic walker admits, refuses), exact
+    owner, group and 0700, no extended POSIX ACL."""
+    fd = parent.open(name, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_gid != gid
+                or stat.S_IMODE(info.st_mode) != 0o700):
+            raise binding.BindingError(f"unexpected {name} directory owner or mode")
+        binding.refuse_posix_acl(fd, parent.path / name)
+        if binding.mount_id(fd) != parent.mount:
+            raise binding.BindingError(f"{name} directory is not on the interlock directory mount")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextmanager
 def pinned_records(policy):
-    with binding.pin_directory(RECORD_DIR, private=True, mount_policy=policy) as directory:
-        yield directory
+    """The root-private record directory, opened relative to the pinned shared
+    parent and kept on the parent's mount (claimed evidence stays on it)."""
+    with pinned_interlock(policy) as parent:
+        fd = open_child(parent, RECORD_DIRNAME, 0, 0)
+        try:
+            directory = binding.Directory(RECORD_DIR, fd, parent.mount)
+            directory.interlock = parent
+            directory.verify()
+            yield directory
+            directory.verify()
+        finally:
+            os.close(fd)
 
 
 def _flock(fd, timeout):
@@ -595,19 +666,19 @@ class MarkerDirectory:
 
 @contextmanager
 def open_marker_dir(current, reader, records_directory):
-    with binding.pin_directory(MARKER_PARENT, mount_policy=current.mount_policy) as parent:
-        fd = parent.open(MARKER_DIRNAME, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            info = os.fstat(fd)
-            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != reader.uid
-                    or info.st_gid != reader.gid or stat.S_IMODE(info.st_mode) != 0o700):
-                raise binding.BindingError("unexpected marker directory owner or mode")
-            binding.refuse_posix_acl(fd, MARKER_DIR)
-            if binding.mount_id(fd) != records_directory.mount:
-                raise binding.BindingError("marker directory is not on the record directory mount")
-            yield MarkerDirectory(fd)
-        finally:
-            os.close(fd)
+    """The marker directory, opened relative to the same pinned shared parent as
+    the record directory (`current` is kept for the call signature; the parent
+    pin already carries the manifest mount policy)."""
+    parent = getattr(records_directory, "interlock", None)
+    if parent is None:
+        raise binding.BindingError("record directory is not pinned under the interlock directory")
+    fd = open_child(parent, MARKER_DIRNAME, reader.uid, reader.gid)
+    try:
+        if binding.mount_id(fd) != records_directory.mount:
+            raise binding.BindingError("marker directory is not on the record directory mount")
+        yield MarkerDirectory(fd)
+    finally:
+        os.close(fd)
 
 
 def expected_marker(invocation_id, boot):

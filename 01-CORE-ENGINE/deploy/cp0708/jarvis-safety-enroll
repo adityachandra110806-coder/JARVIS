@@ -32,6 +32,7 @@ command); 4 STOP (unrecognized or unsafe state; HP recovery decision).
 """
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -84,11 +85,26 @@ INSTALL_UNITS = frozenset({
     "jarvis-state-tripwire.timer", "jarvis-state-writer.socket",
     "jarvis-rootless-docker.service", "jarvis-interlock.service",
 })
+# C8(d), Council COUNCIL-b6r1-interlock-v2-r6 section 4: no-follow absence of these paths.
 INTERLOCK_FILES = (
     "usr/local/libexec/jarvis-death-check",
     "usr/local/libexec/jarvis-restart-block-check",
+    "etc/systemd/system/jarvis-halt-alert@.service",
     "var/lib/jarvis-interlock/last-invocation",
+    "var/lib/jarvis-interlock-v2/records/last-invocation",
+    "var/lib/jarvis-clean-exit",
 )
+# C8(d): where present, these directories must pass no-follow descriptor inspection with exact
+# custody (owner "root" or "reader", mode), the parent directory's mount and no POSIX ACL, and
+# hold no entry other than the permitted ones (the legacy W8 record directory and both new
+# children empty; the shared parent only its two children).
+INTERLOCK_DIRS = (
+    ("var/lib/jarvis-interlock", "root", 0o700, ()),
+    ("var/lib/jarvis-interlock-v2", "root", 0o755, ("clean-exit", "records")),
+    ("var/lib/jarvis-interlock-v2/records", "root", 0o700, ()),
+    ("var/lib/jarvis-interlock-v2/clean-exit", "reader", 0o700, ()),
+)
+POSIX_ACL_XATTRS = ("system.posix_acl_access", "system.posix_acl_default")
 INTERLOCK_DROPIN = "10-cp0708-interlock.conf"
 UNIT_DIRS = ("etc/systemd/system", "usr/local/lib/systemd/system", "run/systemd/system")
 INTENT_FIELDS = ("event", "operation", "installation_id", "host_key", "utc", "manifest_sha256")
@@ -531,6 +547,76 @@ def _absent_finding(path, lstat):
     return f"present: {path}"
 
 
+def _fd_mount_id(fd):
+    with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as info:
+        for line in info:
+            if line.startswith("mnt_id:"):
+                return line.split()[1]
+    raise OSError("no mnt_id in fdinfo")
+
+
+def _acl_finding(fd, path):
+    listxattr, getxattr = getattr(os, "listxattr", None), getattr(os, "getxattr", None)
+    if listxattr is None or getxattr is None:
+        return f"cp0708 interlock directory {path}: POSIX ACL check unavailable"
+    try:
+        names = listxattr(fd)
+    except OSError as exc:
+        return f"cp0708 interlock directory {path}: cannot list xattrs ({type(exc).__name__})"
+    if any(name in POSIX_ACL_XATTRS for name in names):
+        return f"cp0708 interlock directory {path}: POSIX ACL present"
+    for name in POSIX_ACL_XATTRS:
+        try:
+            getxattr(fd, name)
+        except OSError as exc:
+            if exc.errno == errno.ENODATA:
+                continue
+            return f"cp0708 interlock directory {path}: cannot verify ACL absence"
+        return f"cp0708 interlock directory {path}: POSIX ACL present"
+    return None
+
+
+def _interlock_dir_findings(root, relative, owner, mode, permitted):
+    """No-follow descriptor inspection of one present C8(d) directory, walked
+    from `root` one component at a time (O_NOFOLLOW, O_DIRECTORY): exact
+    owner, group and mode, the parent's mount, no POSIX ACL and no entry
+    outside `permitted`. A symlink, failed observation or unexpected entry is
+    a finding."""
+    path = root / relative
+    flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_CLOEXEC", 0))
+    fds = []
+    try:
+        fds.append(os.open(root, flags))
+        for part in Path(relative).parts:
+            try:
+                fds.append(os.open(part, flags, dir_fd=fds[-1]))
+            except FileNotFoundError:
+                return []
+        fd = fds[-1]
+        info = os.fstat(fd)
+        if (not stat.S_ISDIR(info.st_mode) or (info.st_uid, info.st_gid) != owner
+                or stat.S_IMODE(info.st_mode) != mode):
+            return [f"cp0708 interlock directory {path}: unexpected owner, group or mode"]
+        if _fd_mount_id(fd) != _fd_mount_id(fds[-2]):
+            return [f"cp0708 interlock directory {path}: not on its parent directory's mount"]
+        acl = _acl_finding(fd, path)
+        if acl:
+            return [acl]
+        names = sorted(os.listdir(fd))
+    except Exception as exc:  # noqa: BLE001 - an unsafe path or failed observation refuses
+        return [f"cp0708 interlock directory {path}: unsafe path or failed observation "
+                f"({type(exc).__name__})"]
+    finally:
+        for fd in fds:
+            os.close(fd)
+    unexpected = [name for name in names if name not in permitted]
+    if unexpected:
+        return [f"cp0708 interlock directory {path}: unexpected entries "
+                + ", ".join(repr(name) for name in unexpected[:5])]
+    return []
+
+
 def _writer_inventory(proc_root, systemctl, spool_root, *, accounts, exclude=frozenset(),
                       lstat=os.lstat):
     """Return the list of B0 findings (empty means none)."""
@@ -617,6 +703,15 @@ def _writer_inventory(proc_root, systemctl, spool_root, *, accounts, exclude=fro
         finding = _absent_finding(root / relative, lstat)
         if finding:
             findings.append(finding)
+    owners = {"root": (0, 0), "reader": (accounts.get("reader_uid"), accounts.get("reader_gid"))}
+    for relative, owner, mode, permitted in INTERLOCK_DIRS:
+        presence = _absent_finding(root / relative, lstat)
+        if presence is None:
+            continue
+        if not presence.startswith("present: "):
+            findings.append(f"cp0708 interlock directory {presence}")
+            continue
+        findings.extend(_interlock_dir_findings(root, relative, owners[owner], mode, permitted))
     atjobs = root / "var/spool/cron/atjobs"
     try:
         jobs = sorted(os.listdir(atjobs))

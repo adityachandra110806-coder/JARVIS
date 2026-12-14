@@ -77,10 +77,14 @@ Docker units are outside this interlock.
   policy with the deployed SQLite build and mount layout.
   Runtime refuses a WAL without its SHM file. Offline maintenance
   can fold that combination on the working copy.
-- The interlock's root record is `/var/lib/jarvis-interlock/last-invocation`,
-  mode 0600 in a root:root 0700 directory; the clean-exit marker is
-  `/var/lib/jarvis-clean-exit/marker` (`jarvis:jarvis`, file 0600, directory
-  0700), non-safety state outside the safety layout (see "Interlock v2").
+- The interlock's root record is
+  `/var/lib/jarvis-interlock-v2/records/last-invocation`, mode 0600 in a
+  root:root 0700 directory; the clean-exit marker is
+  `/var/lib/jarvis-interlock-v2/clean-exit/marker` (`jarvis:jarvis`, file
+  0600, directory 0700), non-safety state outside the safety layout. Both
+  directories are children of the root:root 0755 shared parent
+  `/var/lib/jarvis-interlock-v2` (Council COUNCIL-b6r1-interlock-v2-r6; see
+  "Interlock v2").
 - Root helpers expect protected Linux paths under `/usr/local/libexec` and
   root-controlled safety implementation source under `/srv/jarvis/app`.
   Review the Linux checkout bytes, including LF shebang lines, before
@@ -143,7 +147,8 @@ Council COUNCIL-b6r1-interlock-v2-r1; Owner Decisions 58 and 59. The
 interlock requires manifest protocol 2 (a protocol-1 manifest is refused).
 It is installed only after enrollment (runbook Stage 9i) under verified
 HALT and verified `RESTART_BLOCK`; `jarvis-safety-enroll` refuses while
-any interlock file or drop-in is installed (C8(d), unchanged), so Stage 12
+any interlock file or drop-in is installed (C8(d), extended by Council r6
+for the new layout), so Stage 12
 uninstalls it before an offline `verify` and reinstalls it afterwards with
 an empty marker directory and no release record. Service enforcement is
 UNVERIFIED until A27i and V9-3-interlock pass.
@@ -154,14 +159,37 @@ UNVERIFIED until A27i and V9-3-interlock pass.
 | `/usr/local/libexec/jarvis-death-check` | root:root 0755 | `ExecStartPre=+` admission, `ExecStopPost=+ --post-stop`, `--alert`, `--status`, `--replay ID` |
 | `/etc/systemd/system/jarvis-platform.service.d/10-cp0708-interlock.conf` | root:root 0644 | drop-in (exact reviewed bytes) |
 | `/etc/systemd/system/jarvis-halt-alert@.service` | root:root 0644 | OnFailure incident handler (never enabled) |
-| `/var/lib/jarvis-interlock/` | root:root 0700 | `last-invocation` record, `incident-<id>` records, `.lock`, `.handler.lock`, refused `claim-*` artifacts |
-| `/var/lib/jarvis-clean-exit/` | jarvis:jarvis 0700 | the daemon's `marker` (0600), non-safety state |
+| `/var/lib/jarvis-interlock-v2/` | root:root 0755 | shared parent with exactly the two children below; the platform unit's sole interlock write exception |
+| `/var/lib/jarvis-interlock-v2/records/` | root:root 0700 | `last-invocation` record, `incident-<id>` records, `.lock`, `.handler.lock`, refused `claim-*` artifacts |
+| `/var/lib/jarvis-interlock-v2/clean-exit/` | jarvis:jarvis 0700 | the daemon's `marker` (0600), non-safety state |
+| `/var/lib/jarvis-interlock-archive/` | root:root 0700 | Stage 12 evidence archive |
+
+Council COUNCIL-b6r1-interlock-v2-r6: with `ProtectSystem=strict`, each
+`ReadWritePaths=` entry becomes its own self-bind mount in the unit's
+namespace, which the `+` helpers share. Separate record and marker entries
+made the marker directory a separate mount (admission refused it) and the
+claim rename would cross mounts (`EXDEV`). The helper therefore pins the
+shared parent under the manifest mount policy (exact root:root 0755, exactly
+its two children) and opens both children relative to that descriptor: each
+must be on the parent's mount (a separate child mount, even an identity
+self-bind, refuses), with exact owner, group and mode, no symlink and no
+POSIX ACL. `JARVIS_CLEAN_EXIT_DIR` is the sole marker setting and must be
+exactly `/var/lib/jarvis-interlock-v2/clean-exit` where it is required; the
+legacy value, an alias (`JARVIS_CLEAN_EXIT*`) or competing assignments
+refuse. `/var/lib/jarvis-interlock` may remain as an empty, verified
+root:root 0700 W8 directory for its other consumers;
+`/var/lib/jarvis-clean-exit` must be absent at install. Legacy records,
+markers, locks, claims or incidents are residue, resolved under the Stage 12
+custody procedure and never carried into the new tree. `jarvis-safety-enroll`
+C8(d) checks both `last-invocation` paths, the alert unit file and the legacy
+marker directory for absence and inspects each present interlock directory
+(r6 section 4.4).
 
 Unit order: the unit of record's HALT `ExecStartPre` (status 3) stays
 first; the drop-in appends the restart-block check, then admission, and
 adds `ExecStopPost=+... --post-stop`, `OnFailure=jarvis-halt-alert@%n.service`,
 `Restart=no` (Decision 59, Q-12), `Environment=JARVIS_CLEAN_EXIT_DIR=...`,
-`ReadWritePaths=/var/lib/jarvis-clean-exit` and an ordering-only
+`ReadWritePaths=/var/lib/jarvis-interlock-v2` and an ordering-only
 `After=jarvis-state-writer.service` (at shutdown the platform's final
 safety check runs before the writer stops).
 
