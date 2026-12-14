@@ -99,8 +99,11 @@ The intended layout is:
 | `/srv/jarvis/safety/jarvis_safety.db-wal`, `-shm` | `jarvis-state:jarvis-state` | `0660` | SQLite sidecars created by the state writer; a `-journal` sidecar is refused |
 | `/srv/jarvis/state` | `jarvis-state:jarvis-stateread` | `0710` | Protected runtime state (audit, autonomy, ledger, recovery stores), written only by the state writer (Stage 5c); `jarvis` may only traverse |
 | `/srv/jarvis/backups-protected` | `root:root` | `0700` | Root-only backups of protected state (Stage 12) |
-| `/var/lib/jarvis-interlock` | `root:root` | `0700` | Restart interlock root record directory (Stage 9 F-A18; Stage 9i): admission and incident records, root only |
-| `/var/lib/jarvis-clean-exit` | `jarvis:jarvis` | `0700` | Restart interlock clean-exit marker directory (Stage 9i only): non-safety state the daemon writes after an orderly stop |
+| `/var/lib/jarvis-interlock-v2` | `root:root` | `0755` | Restart interlock shared parent (Stage 9i only; COUNCIL-b6r1-interlock-v2-r6): exactly the two children below, the platform's sole interlock write path |
+| `/var/lib/jarvis-interlock-v2/records` | `root:root` | `0700` | Restart interlock record directory: `last-invocation`, incident records, locks and claimed evidence, root only |
+| `/var/lib/jarvis-interlock-v2/clean-exit` | `jarvis:jarvis` | `0700` | Restart interlock clean-exit marker directory: non-safety state the daemon writes after an orderly stop (`marker` is reader-owned `0600`) |
+| `/var/lib/jarvis-interlock` (legacy, optional) | `root:root` | `0700` | Decision 34/W8 directory for its existing consumers (Night Shift, WSL W8); no longer a platform prerequisite. May remain only empty; any entry is residue (Stage 9i refuses, Stage 12 archives) |
+| `/var/lib/jarvis-clean-exit` (legacy) | — | — | Must be absent at fresh install or reinstall (Stage 12 archives its entries and removes it) |
 | `/usr/local/libexec` interlock helpers | `root:root` | `0755` | Stage 9i root helpers; the directory and its `/`, `/usr`, `/usr/local` ancestors must be root-owned and not group- or other-writable |
 | `/var/lib/jarvis-interlock-archive` | `root:root` | `0700` | Stage 12 archive of interlock records and markers (collision-safe names) |
 | `/usr/local/bin/jarvis-backup` | `root:root` | `0755` | Operator-installed script; its `/`, `/usr`, `/usr/local`, `/usr/local/bin` ancestors must also be root-owned and not jarvis-writable |
@@ -1130,13 +1133,12 @@ ProtectSystem=strict
 ProtectHome=true
 # The kernel preflight requires the workspace to be writable. Protected runtime state and the B6 store are written only
 # by jarvis-state-writer (F-093 R1; Council O-6 amends Decision 24's reason), so neither is writable here.
-# /var/lib/jarvis-interlock (cp0708 record dir, Decision 34/W8) must exist.
 # /srv/jarvis-repos holds the Night Shift approved clones (/srv/jarvis-repos/<name>, jarvis:jarvis
 # 0750; Decision 44 change, COUNCIL-m1-hostfix-r1 B1): the daemon writes objects and the
 # jarvis/night/<id> branch into the clone's .git. It lies outside /srv/jarvis because the
 # approved-repo deny list refuses JARVIS_HOME and JARVIS_DATA. It must exist before this unit
 # is verified or started (deploy/nightshift/OWNER-CHECKLIST.md step 7).
-ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /var/lib/jarvis-interlock /srv/jarvis-repos
+ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /srv/jarvis-repos
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
@@ -1181,43 +1183,44 @@ Then register the exact clone path as
 nightly and state-writer units' writable paths. The sandbox keeps its single
 writable worktree mount and its read-only `.git` overlay.
 
-**Interlock directory and HALT refusal (F-A18, COUNCIL-b6r1-a14-apparmor-r2
-condition 4; second-person check pending).** Do this before starting any unit
-that requires the directory (`jarvis-platform.service` lists both
-`/var/lib/jarvis-interlock` and `/srv/jarvis-repos` in `ReadWritePaths`; a
+**Interlock write path removed from the base unit (Decision 44 unit change,
+COUNCIL-b6r1-interlock-v2-r6 §1, 2026-12-15; second-person check pending).**
+The unit of record no longer lists `/var/lib/jarvis-interlock` in
+`ReadWritePaths` and no longer requires it to exist. Its base configuration needs
+no interlock write exception: the reviewed Stage 9i drop-in adds the sole
+interlock write path `/var/lib/jarvis-interlock-v2` (see Stage 9i). The
+Council's replacement line, exact:
+
+```ini
+ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /srv/jarvis-repos
+```
+
+**Clone root and HALT refusal (F-A18, COUNCIL-b6r1-a14-apparmor-r2
+condition 4; amended by COUNCIL-b6r1-interlock-v2-r6 §4; second-person check
+pending).** Do this before starting any unit that requires the directory
+(`jarvis-platform.service` lists `/srv/jarvis-repos` in `ReadWritePaths`; a
 missing entry fails the unit with `226/NAMESPACE` before `ExecStartPre` runs).
 With HALT asserted, provision `/srv/jarvis-repos` as `jarvis:jarvis 0750` per
-Stage 9. If `/var/lib/jarvis-interlock` is absent, create it with
-`sudo install -d -o root -g root -m 0700 /var/lib/jarvis-interlock`. Require a
-real, non-symlink directory with `root:root 0700`. Stop setup on a mismatch and
-preserve any existing invocation record. Require each real unit to emit
-`JARVIS-HALT-REFUSAL` from `ExecStartPre` and return status 3. Capture that
-status before cleanup, then stop and reset any failed state. Require
-`ActiveState=inactive` and unit-file state `disabled` or `static` as
-applicable. Retain the required `ReadWritePaths` entries.
+Stage 9. The legacy `/var/lib/jarvis-interlock` is no longer a prerequisite of
+the platform unit: do not create it here. Where an existing consumer (the
+Night Shift unit, the WSL W8 provision) keeps it, it may remain only as an
+empty, verified `root:root 0700` W8 directory; Stage 9i refuses any entry in
+it as legacy residue. Require each real unit to emit `JARVIS-HALT-REFUSAL` from
+`ExecStartPre` and return status 3. Capture that status before cleanup, then
+stop and reset any failed state. Require `ActiveState=inactive` and unit-file
+state `disabled` or `static` as applicable. Retain the required
+`ReadWritePaths` entries.
 
 ```bash
 ( set -euo pipefail
-D=/var/lib/jarvis-interlock
 if ! test -f /etc/jarvis/HALT; then
   echo 'STOP: /etc/jarvis/HALT is not asserted' >&2; exit 1
-fi
-if [ ! -e "$D" ] && [ ! -L "$D" ]; then
-  sudo install -d -o root -g root -m 0700 "$D"
-fi
-# A real, non-symlink directory, root:root 0700; STOP on any mismatch and never
-# touch an existing invocation record inside it.
-if [ -L "$D" ] || [ ! -d "$D" ]; then
-  echo "STOP: $D is not a real directory (symlink, missing or other type)" >&2; exit 1
-fi
-if [ "$(stat -c '%U:%G %a' "$D")" != "root:root 700" ]; then
-  echo "STOP: $D is $(stat -c '%U:%G %a' "$D"), expected root:root 700" >&2; exit 1
 fi
 if [ -L /srv/jarvis-repos ] || [ ! -d /srv/jarvis-repos ] \
    || [ "$(stat -c '%U:%G %a' /srv/jarvis-repos)" != "jarvis:jarvis 750" ]; then
   echo 'STOP: /srv/jarvis-repos is not a real jarvis:jarvis 0750 directory' >&2; exit 1
 fi
-echo 'OK: interlock directory and /srv/jarvis-repos match Stage 9'
+echo 'OK: HALT asserted and /srv/jarvis-repos matches Stage 9'
 )
 ```
 
@@ -1350,8 +1353,17 @@ ExecStartPre=+/usr/local/libexec/jarvis-death-check
 ExecStopPost=+/usr/local/libexec/jarvis-death-check --post-stop
 ```
 
-It also sets `OnFailure=jarvis-halt-alert@%n.service`, the marker write path
-(`/var/lib/jarvis-clean-exit`) and `Restart=no` (Owner Decision 59, Stage 9 note). The
+It also sets `OnFailure=jarvis-halt-alert@%n.service`, the sole interlock write path
+`/var/lib/jarvis-interlock-v2`, the marker setting
+`JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit` and `Restart=no` (Owner
+Decision 59, Stage 9 note). The Council r6 replacement lines, exact:
+
+```ini
+Environment=JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit
+ReadWritePaths=/var/lib/jarvis-interlock-v2
+```
+
+The
 restart-block check exits 4 for a verified `RESTART_BLOCK` and then logs exactly
 `JARVIS-RESTART-BLOCK-REFUSAL: /etc/jarvis/RESTART_BLOCK present`; it exits 0 for verified absence and 1 for any check error,
 which it also logs. HALT still wins: the unit's HALT line exits 3 before any interlock command
@@ -1403,29 +1415,63 @@ RestrictSUIDSGID=yes
 
 **After an incident (COUNCIL-b6r1-interlock-v2-r2 Condition 7, exact text):** After any interlock incident, run `jarvis-death-check --status` within the bounded handler window and after the handler becomes quiescent. Account for every incident ID, including one with no terminal handler record. Under authorized recovery, replay only unfinished legs by incident ID. Reconcile an indeterminate TRIP against authenticated writer evidence before retrying. A durably confirmed TRIP must never be replayed.
 
-**Record and marker inventory (COUNCIL-b6r1-interlock-v2-r2 Condition 2, exact text):** Stage 9i requires both directories empty before fresh installation or reinstall. On first use, the helpers may create `.lock` and `.handler.lock` in `/var/lib/jarvis-interlock`. For an unchanged-inventory proof, record both lock names separately. An absent lock may become a root:root `0600`, single-link regular file on the verified record mount with no extended ACL. A pre-existing lock must retain its identity and verified custody. Any other lock change fails. Compare every other record entry and every marker entry by no-follow inventory, including identity, custody and regular-file content. Verify both parent directories’ identity and custody. Exclude parent size and timestamps from the comparison because lock creation can change them. A failed scan, stat, mount check, ACL check or hash invalidates the observation. Preserve both captures and the lock census.
+**Layout (COUNCIL-b6r1-interlock-v2-r6 §1; Decisions 58 and 65; second-person check pending).** One
+root-owned parent with two child directories and one platform write exception:
+
+| Path | Custody | Purpose |
+|---|---|---|
+| `/var/lib/jarvis-interlock-v2` | `root:root 0755` | Shared parent with exactly the two children below |
+| `/var/lib/jarvis-interlock-v2/records` | `root:root 0700` | `last-invocation`, incident records, locks, and claimed evidence |
+| `/var/lib/jarvis-interlock-v2/clean-exit` | `jarvis:jarvis 0700` | Daemon marker directory. `marker` remains reader-owned `0600` |
+| `/var/lib/jarvis-interlock-archive` | `root:root 0700` | Stage 12 evidence archive |
+
+The legacy `/var/lib/jarvis-interlock` may remain only as an empty, verified `root:root 0700` W8 directory
+for its existing consumers; `/var/lib/jarvis-clean-exit` must be absent at fresh install or reinstall. Every
+legacy record, marker, lock, claim, incident or unexpected entry is residue: Stage 9i refuses installation
+until it has been resolved under the Stage 12 custody procedure, and a legacy `RELEASED`, `CLEAN` or `PENDING`
+record is never carried into the new live tree.
+
+**Record and marker inventory (COUNCIL-b6r1-interlock-v2-r6 §4, contract §§6 WP-I and 8.9, exact text;
+supersedes the r2 Condition 2 paths; second-person check pending):**
+
+> Capture `/var/lib/jarvis-interlock-v2` and both children by no-follow inventory. Record directory identity, owner, group, mode, ACL and actual mount ID. Verify the shared parent has exactly its reviewed children and exclude directory size and timestamps from comparison. Compare every record and marker entry by identity, custody and regular-file content. Census `.lock` and `.handler.lock` separately in `records/`. An absent lock may become a root:root `0600`, single-link regular file on the verified record mount with no extended ACL. An existing lock must retain its identity and verified custody. Any other lock change fails. Verify legacy absence or permitted empty W8 custody at both boundaries. A failed scan, stat, mount, ACL or hash check invalidates the observation. Preserve both captures and the lock census.
 
 The tool below implements that inventory for Stage 13 test 1 and for any unchanged-inventory check. Write it
 once as root; it is an operator tool outside the interlock install set. `snap OUT` writes a no-follow census of
-both directories (parent identity and custody, every entry's identity, custody and regular-file SHA-256);
-`compare BEFORE AFTER` applies the lock rules above, prints the lock census and exits 0 only when the inventory is
-unchanged. Any scan, stat, mount, ACL or hash error exits 2 (invalid observation). Keep both captures. Written
-2026-12-12; never run on a host (**UNVERIFIED**).
+the shared parent and both children (identity, owner, group, mode, ACL and actual mount ID of each directory,
+the parent's child names, every entry's identity, custody, mount ID and regular-file SHA-256) and of the two
+legacy paths; `compare BEFORE AFTER` requires exact custody, the reviewed children on the parent's mount, the
+permitted legacy state in both captures, applies the lock rules above, prints the lock census and exits 0 only
+when the inventory is unchanged. Any scan, stat, mount, ACL or hash error exits 2 (invalid observation). Keep
+both captures. Written 2026-12-12, revised for the r6 layout 2026-12-15; never run on a host (**UNVERIFIED**).
 
 ```bash
 ( set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo 'STOP: run as root' >&2; exit 1; }
 install -d -o root -g root -m 0700 /root/jarvis-il
 cat > /root/jarvis-il/inventory.py <<'PY'
-import hashlib, json, os, stat, sys
+import hashlib, json, os, pwd, stat, sys
 
-DIRS = {"record": "/var/lib/jarvis-interlock", "marker": "/var/lib/jarvis-clean-exit"}
+ILROOT = "/var/lib/jarvis-interlock-v2"
+CHILDREN = (("records", "record"), ("clean-exit", "marker"))
+LEGACY_RECORD = "/var/lib/jarvis-interlock"      # may remain only as an empty root:root 0700 W8 directory
+LEGACY_MARKER = "/var/lib/jarvis-clean-exit"     # must be absent
 LOCKS = (".lock", ".handler.lock")
 ACLS = ("system.posix_acl_access", "system.posix_acl_default")
+RDFLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
 
-def acl(path):
-    return sorted(n for n in os.listxattr(path, follow_symlinks=False) if n in ACLS)
+def mount_id(fd):
+    # The actual mount ID of an open descriptor (st_dev alone cannot tell a same-filesystem bind).
+    with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as fh:
+        for line in fh:
+            if line.startswith("mnt_id:"):
+                return int(line.split()[1])
+    raise RuntimeError(f"no mnt_id for descriptor {fd}")
+
+
+def acl_names(names):
+    return sorted(n for n in names if n in ACLS)
 
 
 def ident(st):
@@ -1433,12 +1479,33 @@ def ident(st):
             "gid": st.st_gid, "mode": stat.S_IMODE(st.st_mode), "nlink": st.st_nlink}
 
 
-def entry(path):
-    st = os.lstat(path)
+def open_dir(path, dir_fd=None):
+    # No-follow directory descriptor; its identity, custody, ACL and mount ID come from the descriptor.
+    fd = os.open(path, RDFLAGS | os.O_DIRECTORY, dir_fd=dir_fd)
+    try:
+        d = ident(os.fstat(fd))
+        d["acl"] = acl_names(os.listxattr(fd))
+        d["mnt"] = mount_id(fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, d
+
+
+def entry(dfd, name, path):
+    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
     e = ident(st)
-    e["acl"] = acl(path)
+    e["acl"] = acl_names(os.listxattr(path, follow_symlinks=False))
+    pfd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+    try:
+        pst = os.fstat(pfd)
+        if (pst.st_dev, pst.st_ino) != (st.st_dev, st.st_ino):
+            raise RuntimeError(f"{path}: replaced during the scan")
+        e["mnt"] = mount_id(pfd)
+    finally:
+        os.close(pfd)
     if stat.S_ISREG(st.st_mode):
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(name, RDFLAGS, dir_fd=dfd)
         with os.fdopen(fd, "rb") as fh:
             fst = os.fstat(fh.fileno())
             if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
@@ -1451,41 +1518,109 @@ def entry(path):
     return e
 
 
-def snap():
-    root_dev = os.lstat("/").st_dev
+def legacy():
     out = {}
-    for key, d in DIRS.items():
-        st = os.lstat(d)
+    for path in (LEGACY_RECORD, LEGACY_MARKER):
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            out[path] = None
+            continue
         if not stat.S_ISDIR(st.st_mode):
-            raise RuntimeError(f"{d}: not a real directory")
-        parent = ident(st)
-        parent["acl"] = acl(d)
-        parent["root_mount"] = st.st_dev == root_dev
-        out[key] = {"dir": parent, "entries": {n: entry(os.path.join(d, n)) for n in sorted(os.listdir(d))}}
+            out[path] = {"type": stat.S_IFMT(st.st_mode)}
+            continue
+        fd, d = open_dir(path)
+        try:
+            d["entries"] = sorted(os.listdir(fd))
+        finally:
+            os.close(fd)
+        out[path] = d
     return out
+
+
+def snap():
+    rfd, rootd = open_dir("/")
+    os.close(rfd)
+    out = {"host": {"root_dev": rootd["dev"], "root_mnt": rootd["mnt"]}, "legacy": legacy()}
+    pfd, parent = open_dir(ILROOT)
+    try:
+        parent["children"] = sorted(os.listdir(pfd))
+        out["parent"] = parent
+        for child, key in CHILDREN:
+            if child not in parent["children"]:
+                out[key] = None
+                continue
+            cfd, cdir = open_dir(child, pfd)
+            try:
+                base = f"{ILROOT}/{child}"
+                out[key] = {"dir": cdir,
+                            "entries": {n: entry(cfd, n, f"{base}/{n}") for n in sorted(os.listdir(cfd))}}
+            finally:
+                os.close(cfd)
+    finally:
+        os.close(pfd)
+    return out
+
+
+def custody(c):
+    bad = []
+    jarvis = pwd.getpwnam("jarvis")
+    p = c["parent"]
+    if (p["type"], p["uid"], p["gid"], p["mode"]) != (stat.S_IFDIR, 0, 0, 0o755) or p["acl"]:
+        bad.append(f"{ILROOT}: not a root:root 0755 directory without ACL: {p}")
+    if (p["dev"], p["mnt"]) != (c["host"]["root_dev"], c["host"]["root_mnt"]):
+        bad.append(f"{ILROOT}: not on the host / mount: {p}")
+    if p["children"] != sorted(n for n, _ in CHILDREN):
+        bad.append(f"{ILROOT}: holds {p['children']}, expected exactly clean-exit and records")
+    for (child, key), (uid, gid) in zip(CHILDREN, ((0, 0), (jarvis.pw_uid, jarvis.pw_gid))):
+        if c[key] is None:
+            bad.append(f"{ILROOT}/{child}: missing")
+            continue
+        d = c[key]["dir"]
+        if (d["type"], d["uid"], d["gid"], d["mode"]) != (stat.S_IFDIR, uid, gid, 0o700) or d["acl"]:
+            bad.append(f"{ILROOT}/{child}: custody or ACL: {d}")
+        if (d["dev"], d["mnt"]) != (p["dev"], p["mnt"]):
+            bad.append(f"{ILROOT}/{child}: mount ID {d['mnt']} differs from the parent's {p['mnt']}")
+    lr = c["legacy"][LEGACY_RECORD]
+    if lr is not None and (lr["type"] != stat.S_IFDIR or (lr["uid"], lr["gid"], lr["mode"]) != (0, 0, 0o700)
+                           or lr["acl"] or lr["entries"]):
+        bad.append(f"{LEGACY_RECORD}: neither absent nor an empty root:root 0700 W8 directory: {lr}")
+    if c["legacy"][LEGACY_MARKER] is not None:
+        bad.append(f"{LEGACY_MARKER}: present (must be absent)")
+    return bad
 
 
 def compare(a, b):
     bad, census = [], []
-    for key in DIRS:
+    for tag, c in (("before", a), ("after", b)):
+        bad += [f"{tag}: {m}" for m in custody(c)]
+    if a["host"] != b["host"]:
+        bad.append(f"host / mount changed: {a['host']} -> {b['host']}")
+    if a["legacy"] != b["legacy"]:
+        bad.append(f"legacy state changed: {a['legacy']} -> {b['legacy']}")
+    if a["parent"] != b["parent"]:
+        bad.append(f"shared parent identity or custody changed: {a['parent']} -> {b['parent']}")
+    for _, key in CHILDREN:
+        if a[key] is None or b[key] is None:
+            continue                       # reported by custody()
         pa, pb = a[key]["dir"], b[key]["dir"]
-        if pa != pb or not pb["root_mount"] or pb["acl"]:
+        if pa != pb:
             bad.append(f"{key} directory identity or custody changed: {pa} -> {pb}")
         ea, eb = a[key]["entries"], b[key]["entries"]
         for name in sorted(set(ea) | set(eb)):
             x, y = ea.get(name), eb.get(name)
             if key == "record" and name in LOCKS:
-                census.append(f"{name}: before={'absent' if x is None else 'present'} after={'absent' if y is None else 'present'}")
+                census.append(f"records/{name}: before={'absent' if x is None else 'present'} after={'absent' if y is None else 'present'}")
                 if x is None and y is None:
                     continue
                 if x is None:
                     ok = (y["type"] == stat.S_IFREG and y["uid"] == 0 and y["gid"] == 0 and y["mode"] == 0o600
-                          and y["nlink"] == 1 and y["dev"] == pb["dev"] and not y["acl"])
+                          and y["nlink"] == 1 and y["dev"] == pb["dev"] and y["mnt"] == pb["mnt"] and not y["acl"])
                 else:
-                    keep = ("type", "dev", "ino", "uid", "gid", "mode", "nlink", "acl")
+                    keep = ("type", "dev", "mnt", "ino", "uid", "gid", "mode", "nlink", "acl")
                     ok = y is not None and all(x[k] == y[k] for k in keep)
                 if not ok:
-                    bad.append(f"lock {name} changed outside the allowed rule: {x} -> {y}")
+                    bad.append(f"lock records/{name} changed outside the allowed rule: {x} -> {y}")
             elif x != y:
                 bad.append(f"{key}/{name} changed: {x} -> {y}")
     return bad, census
@@ -1503,7 +1638,7 @@ try:
         print("lock census: " + "; ".join(census))
         if bad:
             sys.exit("FAIL: inventory changed:\n" + "\n".join(bad))
-        print("OK: record and marker inventory unchanged (Condition 2)")
+        print("OK: shared parent, record and marker inventory unchanged; legacy state permitted (Council r6)")
         sys.exit(0)
     sys.exit("usage: inventory.py snap OUT | compare BEFORE AFTER")
 except SystemExit:
@@ -1522,9 +1657,23 @@ echo 'OK: /root/jarvis-il/inventory.py written'
 **Install rule (COUNCIL-b6r1-interlock-v2-r1 Condition 5, Stage 5b / 9i, exact text):**
 Complete enrollment before installing the interlock. Under verified HALT and verified `RESTART_BLOCK`, and with the platform quiescent and no pending jobs, install only the exact reviewed bytes. Compare source and installed hashes to the review record and verify effective units, helper custody, mount policy, modes, and command order. Refuse symlinks, unexpected residue and partial installation. Reload and verify. Leave activation settings and both flags in force.
 
+**Install and provisioning (COUNCIL-b6r1-interlock-v2-r6 §4, contract §§8.6–8.6a, runbook Stages 9 and
+9i, exact text; second-person check pending):**
+
+> Install the revised platform unit of record at Stage 9. Its base configuration needs no interlock write exception. Stage 9i provisions `/var/lib/jarvis-interlock-v2` as `root:root 0755`, `records` as `root:root 0700`, and `clean-exit` as `jarvis:jarvis 0700`, under verified HALT and `RESTART_BLOCK` with the platform and callbacks quiescent. Verify existing objects before reuse and create only missing directories. Require both children empty, exact custody, no symlinks, no extended POSIX ACLs, and the expected host mount IDs. Reject legacy residue under C8(d). Verify the base fragment against its independent review pin and verify exact reviewed source and installed interlock bytes. After reload, require the full reviewed platform write-path list, the sole interlock write exception `/var/lib/jarvis-interlock-v2`, and the exact drop-in assignment `JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit`. Preserve the existing environment, command-order, alert-property, flag, and activation checks. On any mismatch, STOP with both flags held and preserve the evidence.
+
+The block implements it: step 3 rejects legacy residue under C8(d) (`/var/lib/jarvis-clean-exit` absent,
+`/var/lib/jarvis-interlock` absent or an empty `root:root 0700` W8 directory, neither `last-invocation`
+present) and verifies any existing shared parent and children before reuse; step 6 creates only the
+missing directories; step 8 requires the host `/` mount ID for the parent and both children and no
+extended ACL; step 9 requires, after reload, exactly the five reviewed write paths and the single
+`JARVIS_CLEAN_EXIT_DIR` assignment. Step 1 verifies the installed base fragment against its
+independent review pin `SHA_UNIT` (the revised unit of record's LF SHA-256 from the review record;
+its placeholder is `REPLACE_WITH_REVIEWED_UNIT_SHA256`, filled like the four interlock values).
+
 Prerequisites: Stage 5b complete, Stage 5c writer units installed, Stage 9 unit installed (not
-enabled) and the Stage 9 F-A18 block passed, so `/var/lib/jarvis-interlock` is a real, empty
-`root:root 0700` directory. Fill the four interlock SHA-256 values from the interlock review
+enabled) and the Stage 9 F-A18 block passed. The legacy `/var/lib/jarvis-interlock` need not exist;
+if it does, it must be an empty `root:root 0700` directory. Fill the four interlock SHA-256 values from the interlock review
 record `<REVIEW-ID>` only, never from a builder's result file; the maintenance helper keeps its
 Stage 5b pin. Run the block as root (`sudo -i`). It installs nothing until every precondition
 passes, installs the maintenance helper first (the B6 flag verification uses it), then the
@@ -1542,21 +1691,28 @@ UNIT=jarvis-platform.service
 SRC=/srv/jarvis/app/deploy/cp0708
 LX=/usr/local/libexec
 DROPDIR=/etc/systemd/system/$UNIT.d
-RECDIR=/var/lib/jarvis-interlock
-MARKDIR=/var/lib/jarvis-clean-exit
+ILROOT=/var/lib/jarvis-interlock-v2
+RECDIR=$ILROOT/records
+MARKDIR=$ILROOT/clean-exit
+LEGREC=/var/lib/jarvis-interlock      # legacy W8 directory: absent or empty root:root 0700 only
+LEGMARK=/var/lib/jarvis-clean-exit    # legacy marker directory: must be absent
+RWP_WANT='/srv/jarvis-repos /srv/jarvis/app/workspace /srv/jarvis/backups /srv/jarvis/data /var/lib/jarvis-interlock-v2'  # LC_ALL=C order
+ENV_WANT=JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit
 # Reviewed LF SHA-256 values (interlock review record <REVIEW-ID>; the helper pin is Stage 5b's).
 SHA_MAINT=c44a39ce63e60aa58ab564cbc1e1a49a7d50154730909457e2b9eadf1f784552
 SHA_RBC=REPLACE_WITH_REVIEWED_SHA256
 SHA_DC=REPLACE_WITH_REVIEWED_SHA256
 SHA_ALERT=REPLACE_WITH_REVIEWED_SHA256
 SHA_DROPIN=REPLACE_WITH_REVIEWED_SHA256
+# The revised base unit of record's independent review pin (Council r6 §5).
+SHA_UNIT=REPLACE_WITH_REVIEWED_UNIT_SHA256
 src=(jarvis-safety-maintenance jarvis-restart-block-check jarvis-death-check
      jarvis-halt-alert@.service 10-cp0708-interlock.conf)
 dst=("$LX/jarvis-safety-maintenance" "$LX/jarvis-restart-block-check" "$LX/jarvis-death-check"
      /etc/systemd/system/jarvis-halt-alert@.service "$DROPDIR/10-cp0708-interlock.conf")
 mode=(755 755 755 644 644)
 sha=("$SHA_MAINT" "$SHA_RBC" "$SHA_DC" "$SHA_ALERT" "$SHA_DROPIN")
-for h in "${sha[@]}"; do
+for h in "${sha[@]}" "$SHA_UNIT"; do
   [[ "$h" =~ ^[0-9a-f]{64}$ ]] || fail 'fill every reviewed SHA-256 from the review record'
 done
 
@@ -1567,6 +1723,9 @@ for f in /etc/jarvis/HALT /etc/jarvis/RESTART_BLOCK; do
 done
 if [ -L /etc/jarvis/INSTALLED ] || [ ! -f /etc/jarvis/INSTALLED ]; then fail 'enrollment (Stage 5b) is not complete'; fi
 if [ -L "/etc/systemd/system/$UNIT" ] || [ ! -f "/etc/systemd/system/$UNIT" ]; then fail 'Stage 9 unit is not installed'; fi
+[ "$(stat -c '%U:%G %a %h' "/etc/systemd/system/$UNIT")" = "root:root 644 1" ] || fail 'Stage 9 unit is not root:root 0644 with one link'
+[ "$(sha256sum < "/etc/systemd/system/$UNIT" | cut -d' ' -f1)" = "$SHA_UNIT" ] ||
+  fail 'the installed base unit differs from its independent review pin (revised unit of record, Council r6)'
 
 # 2. Quiescent: platform not running, no queued job, no failure-handler instance loaded.
 case "$(systemctl show -p ActiveState --value "$UNIT")" in inactive|failed) ;; *) fail "$UNIT is not stopped";; esac
@@ -1578,8 +1737,9 @@ enabled_before=$(systemctl is-enabled "$UNIT" 2>&1 || true)
 flags_before=$(stat -c '%U:%G %a %h %i %s %Y %n' /etc/jarvis/HALT /etc/jarvis/RESTART_BLOCK && sha256sum /etc/jarvis/HALT /etc/jarvis/RESTART_BLOCK) ||
   fail 'cannot record the flags'
 
-# 3. No residue: nothing of an earlier or partial installation (C8(d) paths and drop-in search locations).
-for p in "${dst[@]}" "$RECDIR/last-invocation"; do
+# 3. No residue: nothing of an earlier or partial installation (C8(d) paths and drop-in search locations),
+#    no legacy residue, and any existing shared parent and children verified before reuse.
+for p in "${dst[@]}" "$RECDIR/last-invocation" "$LEGREC/last-invocation" "$LEGMARK"; do
   if [ -e "$p" ] || [ -L "$p" ]; then fail "residue: $p exists (see the Stage 12 uninstall block)"; fi
 done
 for d in /etc/systemd/system /usr/local/lib/systemd/system /run/systemd/system; do
@@ -1587,15 +1747,28 @@ for d in /etc/systemd/system /usr/local/lib/systemd/system /run/systemd/system; 
   found=$(find "$d" -mindepth 2 -maxdepth 2 -name 10-cp0708-interlock.conf) || fail "drop-in search failed in $d"
   [ -z "$found" ] || fail "residue: $found"
 done
-if [ -L "$RECDIR" ] || [ ! -d "$RECDIR" ]; then fail "$RECDIR is not a real directory (run the Stage 9 F-A18 block)"; fi
-[ "$(stat -c '%U:%G %a' "$RECDIR")" = "root:root 700" ] || fail "$RECDIR is not root:root 0700"
-entries=$(ls -A -- "$RECDIR") || fail "cannot list $RECDIR"
-[ -z "$entries" ] || fail "$RECDIR is not empty (a record or incident exists; preserve it, see Stage 12)"
-if [ -e "$MARKDIR" ] || [ -L "$MARKDIR" ]; then
-  if [ -L "$MARKDIR" ] || [ ! -d "$MARKDIR" ]; then fail "$MARKDIR is not a real directory"; fi
-  [ "$(stat -c '%U:%G %a' "$MARKDIR")" = "jarvis:jarvis 700" ] || fail "$MARKDIR is not jarvis:jarvis 0700"
-  entries=$(ls -A -- "$MARKDIR") || fail "cannot list $MARKDIR"
-  [ -z "$entries" ] || fail "$MARKDIR is not empty (preserve it as evidence, see Stage 12)"
+# Legacy W8 directory: absent, or a real, empty root:root 0700 directory (any entry is legacy residue).
+if [ -e "$LEGREC" ] || [ -L "$LEGREC" ]; then
+  if [ -L "$LEGREC" ] || [ ! -d "$LEGREC" ]; then fail "$LEGREC is not a real directory (HP decision)"; fi
+  [ "$(stat -c '%U:%G %a' "$LEGREC")" = "root:root 700" ] || fail "$LEGREC is not root:root 0700"
+  entries=$(ls -A -- "$LEGREC") || fail "cannot list $LEGREC"
+  [ -z "$entries" ] || fail "legacy residue in $LEGREC: $entries (preserve it, see Stage 12)"
+fi
+# Shared parent and children: verify what exists before reuse; Step 6 creates only what is missing.
+if [ -e "$ILROOT" ] || [ -L "$ILROOT" ]; then
+  if [ -L "$ILROOT" ] || [ ! -d "$ILROOT" ]; then fail "$ILROOT is not a real directory"; fi
+  [ "$(stat -c '%U:%G %a' "$ILROOT")" = "root:root 755" ] || fail "$ILROOT is not root:root 0755"
+  while IFS= read -r -d '' p; do
+    case "$p" in "$RECDIR"|"$MARKDIR") ;; *) fail "unexpected entry in $ILROOT: $p";; esac
+  done < <(find "$ILROOT" -mindepth 1 -maxdepth 1 -print0 || printf 'FIND-FAILED\0')
+  for pair in "$RECDIR:root:root" "$MARKDIR:jarvis:jarvis"; do
+    d=${pair%%:*}; own=${pair#*:}
+    if [ ! -e "$d" ] && [ ! -L "$d" ]; then continue; fi
+    if [ -L "$d" ] || [ ! -d "$d" ]; then fail "$d is not a real directory"; fi
+    [ "$(stat -c '%U:%G %a' "$d")" = "$own 700" ] || fail "$d is not $own 0700"
+    entries=$(ls -A -- "$d") || fail "cannot list $d"
+    [ -z "$entries" ] || fail "$d is not empty (a record, incident or marker exists; preserve it, see Stage 12)"
+  done
 fi
 dropins=$(systemctl show -p DropInPaths --value "$UNIT") || fail 'cannot read drop-ins'
 for p in $dropins; do
@@ -1657,6 +1830,22 @@ for p in / /usr /usr/local "$LX" /etc /etc/systemd /etc/systemd/system "$DROPDIR
   [ "$(stat -c '%u' "$p")" = 0 ] || fail "$p is not root-owned"
   [ $(( 0$(stat -c '%a' "$p") & 022 )) -eq 0 ] || fail "$p is group- or other-writable"
 done
+# Shared interlock parent and its two children (Council r6 §1): create only what is missing (Step 3
+# verified whatever already existed), then require exact custody and empty children.
+[ -e "$ILROOT" ] || [ -L "$ILROOT" ] || install -d -o root -g root -m 0755 "$ILROOT"
+[ -e "$RECDIR" ] || [ -L "$RECDIR" ] || install -d -o root -g root -m 0700 "$RECDIR"
+[ -e "$MARKDIR" ] || [ -L "$MARKDIR" ] || install -d -o jarvis -g jarvis -m 0700 "$MARKDIR"
+for want in "$ILROOT root:root 755" "$RECDIR root:root 700" "$MARKDIR jarvis:jarvis 700"; do
+  p=${want%% *}
+  if [ -L "$p" ] || [ ! -d "$p" ]; then fail "$p is not a real directory"; fi
+  [ "$p $(stat -c '%U:%G %a' "$p")" = "$want" ] || fail "$p custody: $(stat -c '%U:%G %a' "$p"), expected ${want#* }"
+done
+[ "$(find "$ILROOT" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')" = "clean-exit records " ] ||
+  fail "$ILROOT does not hold exactly records and clean-exit"
+for d in "$RECDIR" "$MARKDIR"; do
+  entries=$(ls -A -- "$d") || fail "cannot list $d"
+  [ -z "$entries" ] || fail "$d is not empty"
+done
 
 # 7. Install exactly the reviewed bytes; the maintenance helper first, then verify both flags with it.
 put() {  # $1 index
@@ -1677,14 +1866,31 @@ put 1
 rc=0; "$LX/jarvis-restart-block-check" || rc=$?
 [ "$rc" = 4 ] || fail "restart-block check returned $rc, expected 4 (verified RESTART_BLOCK)"
 put 2
-[ -e "$MARKDIR" ] || [ -L "$MARKDIR" ] || install -d -o jarvis -g jarvis -m 0700 "$MARKDIR"
 [ "$(stat -c '%U:%G %a %F' "$MARKDIR")" = "jarvis:jarvis 700 directory" ] || fail "$MARKDIR custody"
 put 3
 put 4
 
-# 8. Mount and ACL policy: every installed path and its directories on the / mount, no POSIX ACL.
-/usr/bin/python3 -I -B - "${dst[@]}" "$LX" "$DROPDIR" "$RECDIR" "$MARKDIR" /usr/local /var/lib <<'PY' || fail 'mount or ACL policy'
+# 8. Mount and ACL policy: every installed path and its directories on the / mount, no POSIX ACL; the shared
+#    parent and both children on the host / mount ID (a same-filesystem bind has its own mount ID).
+legacy_arg=()
+if [ -d "$LEGREC" ] && [ ! -L "$LEGREC" ]; then legacy_arg=("$LEGREC"); fi
+/usr/bin/python3 -I -B - "${dst[@]}" "$LX" "$DROPDIR" "$ILROOT" "$RECDIR" "$MARKDIR" /usr/local /var/lib \
+  "${legacy_arg[@]}" <<'PY' || fail 'mount or ACL policy'
 import os, sys
+
+
+def mount_id(path):
+    fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("mnt_id:"):
+                    return int(line.split()[1])
+    finally:
+        os.close(fd)
+    raise RuntimeError(f"{path}: no mnt_id")
+
+
 root_dev = os.lstat("/").st_dev
 bad = []
 for p in sys.argv[1:]:
@@ -1696,6 +1902,14 @@ for p in sys.argv[1:]:
         bad.append(f"{p}: xattr read failed: {exc}")
         continue
     bad += [f"{p}: carries {n}" for n in ("system.posix_acl_access", "system.posix_acl_default") if n in names]
+try:
+    root_mnt = mount_id("/")
+    for p in ("/var/lib/jarvis-interlock-v2", "/var/lib/jarvis-interlock-v2/records",
+              "/var/lib/jarvis-interlock-v2/clean-exit"):
+        if mount_id(p) != root_mnt:
+            bad.append(f"{p}: mount ID {mount_id(p)} is not the host / mount ID {root_mnt}")
+except (OSError, RuntimeError) as exc:
+    bad.append(f"mount ID observation failed: {exc}")
 if bad:
     sys.exit("STOP:\n" + "\n".join(bad))
 print("OK: mount and ACL policy")
@@ -1723,7 +1937,21 @@ printf '%s\n' "$post" | grep -q -- '--post-stop' || fail 'ExecStopPost lacks --p
 printf '%s\n' "$post" | grep -q 'flags=privileged' || fail 'ExecStopPost must be privileged (+)'
 want_env=$(sed -n 's/^Environment=//p' "$DROPDIR/10-cp0708-interlock.conf" | tr '\n' ' ' | sed 's/ $//')
 [ "$(systemctl show -p Environment --value "$UNIT")" = "$want_env" ] || fail 'effective Environment differs from the reviewed drop-in'
-case " $(systemctl show -p ReadWritePaths --value "$UNIT") " in *" $MARKDIR "*) ;; *) fail 'marker write path not in ReadWritePaths';; esac
+# Exact drop-in assignment: one JARVIS_CLEAN_EXIT_* setting, the reviewed value (Council r6 §1).
+clean_env=$(systemctl show -p Environment --value "$UNIT" | tr ' ' '\n' | grep '^JARVIS_CLEAN_EXIT_' || true)
+[ "$clean_env" = "$ENV_WANT" ] || fail "JARVIS_CLEAN_EXIT_* assignments are '$clean_env', expected exactly $ENV_WANT"
+# Full reviewed write-path list: the four base paths plus the sole interlock write exception, nothing else
+# (no child, no legacy interlock directory, no duplicate).
+rwp=$(systemctl show -p ReadWritePaths --value "$UNIT") || fail 'cannot read ReadWritePaths'
+rwp_sorted=$(printf '%s\n' $rwp | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
+[ "$rwp_sorted" = "$RWP_WANT" ] || fail "effective ReadWritePaths '$rwp', expected exactly: $RWP_WANT"
+# No additional mount override affecting the shared tree; the base sandbox keys stay in force.
+for prop in ReadOnlyPaths InaccessiblePaths ExecPaths NoExecPaths BindPaths BindReadOnlyPaths \
+            TemporaryFileSystem RootDirectory RootImage MountImages ExtensionImages; do
+  [ -z "$(systemctl show -p "$prop" --value "$UNIT")" ] || fail "$UNIT sets $prop (mount override)"
+done
+[ "$(systemctl show -p ProtectSystem --value "$UNIT")" = strict ] || fail 'ProtectSystem is not strict'
+[ "$(systemctl show -p PrivateTmp --value "$UNIT")" = yes ] || fail 'PrivateTmp is not yes'
 # Alert unit (COUNCIL-b6r1-interlock-v2-r2 Condition 1): exact effective sandbox, no drop-ins, no extra namespace
 # path setting, no writer activation dependency.
 AL=jarvis-halt-alert@jarvis-platform.service.service
@@ -1750,7 +1978,7 @@ flags_after=$(stat -c '%U:%G %a %h %i %s %Y %n' /etc/jarvis/HALT /etc/jarvis/RES
 [ "$flags_after" = "$flags_before" ] || fail 'HALT or RESTART_BLOCK changed during the install'
 systemctl cat "$UNIT" jarvis-halt-alert@jarvis-platform.service.service
 sha256sum -- "${dst[@]}"
-stat -c '%U:%G %a %h %n' -- "${dst[@]}" "$RECDIR" "$MARKDIR"
+stat -c '%U:%G %a %h %n' -- "${dst[@]}" "$ILROOT" "$RECDIR" "$MARKDIR"
 echo 'OK: Stage 9i interlock installed under HALT and RESTART_BLOCK; nothing enabled or started'
 )
 ```
@@ -2463,26 +2691,40 @@ Run Stage 6 only after the offline checks pass and the operator explicitly autho
 
 Here (1)–(2) are the inhibit, stop-order and stopped-writer checks of the quiescence block above.
 
-**Restart interlock during a restore (COUNCIL-b6r1-interlock-v2-r1 Condition 5, Stage 12,
-exact text; Owner Decision 58; second-person check pending):** Keep verified HALT and the maintenance inhibit in force. Drain platform, alert, and transport jobs, preserve the existing stop order and writer cgroup checks, and verify C8 quiescence before invoking `verify`. Archive the root record and marker evidence with collision-safe names. Remove the installed interlock files and reload. Confirm absence by no-follow inspection, including C8(d)’s exact paths and drop-in search locations. Require the authorized restored enrollment’s exact `RESTART_BLOCK`, exit 0 with `VERIFIED`, and Stage 5b Step 5. Reinstall the same reviewed interlock under HALT with an empty, verified marker directory and no release record. Keep the maintenance inhibit in force. Stop on any mismatch or unfinished job and preserve evidence.
+**Restart interlock during a restore (COUNCIL-b6r1-interlock-v2-r6 §4, contract §8.8, exact text;
+supersedes the r1 Condition 5 Stage 12 text; Owner Decisions 58 and 65; second-person check pending):**
 
-The enrollment `verify` refuses while any interlock file, record or drop-in is installed (C8(d)),
-so with the interlock installed (Stage 9i) do this after the C8 quiescence of (4) above and
-before Stage 5b Step 4. The block keeps HALT, `RESTART_BLOCK` and the maintenance inhibit in
-force (it never touches them), requires drained platform, failure-handler and transport jobs,
-moves the root record directory's and the marker directory's entries (top level only; nothing is
-followed, read as a path or traversed) into a new collision-safe archive directory, removes the
-installed interlock files, reloads, and confirms absence by no-follow inspection of C8(d)'s exact
-paths and drop-in search locations.
+> Keep verified HALT and the maintenance inhibit in force. Drain platform, alert and transport work, preserve the writer stop order and cgroup checks, and establish full B0 quiescence. Archive the top-level entries of `/var/lib/jarvis-interlock-v2/records`, `/var/lib/jarvis-interlock-v2/clean-exit`, `/var/lib/jarvis-interlock`, and `/var/lib/jarvis-clean-exit` into distinct source-labelled directories under a fresh collision-safe `root:root 0700` archive in `/var/lib/jarvis-interlock-archive`. Verify source and destination custody before moving entries. Move entries as objects without following links or falling back to copying across mounts. Inventory and hash eligible top-level artifacts, preserve unexpected directories without descending into them, and stop on any failed move or scan. Remove the emptied legacy marker directory. A verified empty legacy W8 record directory may remain. Remove the interlock install artifacts, reload, and prove the expanded C8(d) absence and empty-directory checks before offline `verify`. Require the restored enrollment’s exact `RESTART_BLOCK`, exit 0 with `VERIFIED`, and Stage 5b Step 5. Reinstall the same reviewed bytes through Stage 9i with empty live children and no release record. Keep the maintenance inhibit in force.
+
+**C8(d) as amended (COUNCIL-b6r1-interlock-v2-r6 §4, contract §4.4 C8(d), exact text):**
+
+> (d) The cp0708 interlock is absent. Require no-follow absence of `/usr/local/libexec/jarvis-death-check`, `/usr/local/libexec/jarvis-restart-block-check`, `/etc/systemd/system/jarvis-halt-alert@.service`, and `10-cp0708-interlock.conf` under `/etc/systemd/system/*.d/`, `/usr/local/lib/systemd/system/*.d/`, and `/run/systemd/system/*.d/`. Check both `/var/lib/jarvis-interlock/last-invocation` and `/var/lib/jarvis-interlock-v2/records/last-invocation` for absence. Require `/var/lib/jarvis-clean-exit` absent. Where present, require the legacy record directory empty and the new record and marker directories empty. The new shared parent may be absent or contain only its verified children. Check present directories by no-follow descriptor inspection with exact custody, mount and ACL checks. Refuse an unsafe path, unexpected entry, or failed observation. Apply these checks at every existing C8(d) call site. Stage 9i installs after enrollment. Stage 12 establishes uninstall and full B0 quiescence before offline `verify`.
+
+The enrollment `verify` exits 4 (`STOP: B0 finding at the final inventory: present: <path>`) while
+any interlock file, record or drop-in is installed (C8(d)), so with the interlock installed
+(Stage 9i) do this after the C8 quiescence of (4) above and before Stage 5b Step 4. The block keeps
+HALT, `RESTART_BLOCK` and the maintenance inhibit in force (it never touches them), requires
+drained platform, failure-handler and transport work, verifies source and destination custody,
+moves the top-level entries of the two live children and of both legacy directories (nothing is
+followed, read as a path or traversed) by same-mount `rename` into the source-labelled
+directories `v2-records`, `v2-clean-exit`, `legacy-interlock` and `legacy-clean-exit` of a new
+collision-safe archive directory, never copying across mounts, removes the emptied legacy marker
+directory, removes the installed interlock files, reloads, and proves the expanded C8(d) absence
+and empty-directory checks by no-follow descriptor inspection. The verified empty shared parent,
+its two empty children and an empty legacy W8 record directory remain.
 
 **Q-6 incident during Stage 12 (COUNCIL-b6r1-interlock-v2-r2 Condition 7, exact text):** An admitted platform run that observes Stage 12 HALT exits 1 under Q-6 and opens an incident. Keep the writer available while the platform stops and the handler resolves or records its TRIP outcome. Capture and archive the correlated incident before offline restore. A platform already quiescent creates no new stop incident. Preserve the halt, inhibit, writer stop and offline verification requirements.
 
 **`IN_STAGE12=no` (COUNCIL-b6r1-interlock-v2-r2 Condition 4, exact text):** `IN_STAGE12=no` is permitted for partial Stage 9i rollback and the reviewed A27i-9 teardown on the named disposable Clone A. The teardown path requires verified H0/R0, drained jobs, removal of proof overrides, and the same custody, archive and C8 absence checks. A production restore requires the maintenance inhibit. Archive directory entries by top-level no-follow moves. Inventory and hash eligible top-level artifacts without descending into a refused claim that is itself a directory.
 
+Council r6 retains these `IN_STAGE12=no` exceptions (partial Stage 9i rollback and the reviewed
+disposable A27i-9 teardown) and A27i-9's **post-A27 `verify` exit 4** expectation.
+
 Run it as root (`sudo -i`). Setting `IN_STAGE12=no` in
 that root shell before the block is only for removing a partial Stage 9i installation, where
-the maintenance inhibit is not in place; HALT is required either way. Written
-2026-12-12; never run on a host (**UNVERIFIED**).
+the maintenance inhibit is not in place, or for the reviewed A27i-9 teardown on the named
+disposable Clone A; HALT is required either way. Written 2026-12-12, revised for the r6 layout
+2026-12-15; never run on a host (**UNVERIFIED**).
 
 ```bash
 ( set -euo pipefail
@@ -2492,8 +2734,11 @@ IN_STAGE12=${IN_STAGE12:-yes}
 UNIT=jarvis-platform.service
 LX=/usr/local/libexec
 DROPDIR=/etc/systemd/system/$UNIT.d
-RECDIR=/var/lib/jarvis-interlock
-MARKDIR=/var/lib/jarvis-clean-exit
+ILROOT=/var/lib/jarvis-interlock-v2
+RECDIR=$ILROOT/records
+MARKDIR=$ILROOT/clean-exit
+LEGREC=/var/lib/jarvis-interlock      # legacy W8 record directory (may remain, verified empty)
+LEGMARK=/var/lib/jarvis-clean-exit    # legacy marker directory (removed once emptied)
 ARCH=/var/lib/jarvis-interlock-archive
 if [ -L /etc/jarvis/HALT ] || [ ! -f /etc/jarvis/HALT ]; then fail 'HALT is not asserted'; fi
 [ "$(stat -c '%U:%G %a %h' /etc/jarvis/HALT)" = "root:root 644 1" ] || fail 'HALT is not root:root 0644 with one link'
@@ -2514,30 +2759,93 @@ if pgrep -a -f -- '/etc/jarvis/[a]lert-transport'; then
 else
   status=$?; [ "$status" -eq 1 ] || fail "pgrep failed ($status)"
 fi
-# Archive the record and marker evidence with collision-safe names (top-level entries moved, not followed).
+# Archive the evidence of the two live children and both legacy directories (Council r6 §4, contract §8.8):
+# top-level entries moved as objects by same-mount rename into source-labelled directories of a fresh
+# collision-safe root:root 0700 archive; nothing is followed, and nothing is copied across mounts.
 if [ ! -e "$ARCH" ] && [ ! -L "$ARCH" ]; then install -d -o root -g root -m 0700 "$ARCH"; fi
 if [ -L "$ARCH" ] || [ ! -d "$ARCH" ]; then fail "$ARCH is not a real directory"; fi
 [ "$(stat -c '%U:%G %a' "$ARCH")" = "root:root 700" ] || fail "$ARCH is not root:root 0700"
+# Shared parent: absent, or root:root 0755 holding nothing but its two reviewed children.
+if [ -e "$ILROOT" ] || [ -L "$ILROOT" ]; then
+  if [ -L "$ILROOT" ] || [ ! -d "$ILROOT" ]; then fail "$ILROOT is not a real directory (preserved; HP decision)"; fi
+  [ "$(stat -c '%U:%G %a' "$ILROOT")" = "root:root 755" ] || fail "$ILROOT is not root:root 0755 (preserved; HP decision)"
+  while IFS= read -r -d '' p; do
+    case "$p" in "$RECDIR"|"$MARKDIR") ;; *) fail "unexpected entry in $ILROOT: $p (preserved; HP decision)";; esac
+  done < <(find "$ILROOT" -mindepth 1 -maxdepth 1 -print0 || printf 'FIND-FAILED\0')
+fi
 A=$(mktemp -d "$ARCH/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
 chmod 0700 "$A"
-mkdir -m 0700 "$A/record" "$A/marker"
-for pair in "$RECDIR:record" "$MARKDIR:marker"; do
-  d=${pair%%:*}; sub=${pair##*:}
-  if [ ! -e "$d" ] && [ ! -L "$d" ]; then continue; fi
-  if [ -L "$d" ] || [ ! -d "$d" ]; then fail "$d is not a real directory (preserved; HP decision)"; fi
-  find "$d" -mindepth 1 -maxdepth 1 -exec mv -n -t "$A/$sub" -- {} + || fail "archive move failed for $d"
-  left=$(ls -A -- "$d") || fail "cannot list $d"
-  [ -z "$left" ] || fail "$d still holds entries after the archive move: $left"
-done
-# Top-level artifacts only: a refused claim that is itself a directory is listed, never descended into.
-inventory=$(find "$A/record" "$A/marker" -mindepth 1 -maxdepth 1 -printf '%y %u:%g %m %n %s %i %p\n') ||
+[ "$(stat -c '%U:%G %a' "$A")" = "root:root 700" ] || fail "$A is not root:root 0700"
+/usr/bin/python3 -I -B - "$A" <<'PY' || fail "archive move failed (evidence preserved in place and in $A; HP decision)"
+import os, pwd, stat, sys
+
+ACLS = ("system.posix_acl_access", "system.posix_acl_default")
+DFLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+jarvis = pwd.getpwnam("jarvis")
+SOURCES = (("/var/lib/jarvis-interlock-v2/records", "v2-records", 0, 0),
+           ("/var/lib/jarvis-interlock-v2/clean-exit", "v2-clean-exit", jarvis.pw_uid, jarvis.pw_gid),
+           ("/var/lib/jarvis-interlock", "legacy-interlock", 0, 0),
+           ("/var/lib/jarvis-clean-exit", "legacy-clean-exit", jarvis.pw_uid, jarvis.pw_gid))
+
+
+def custody(fd, path, uid, gid):
+    st = os.fstat(fd)
+    got = (stat.S_IFMT(st.st_mode), st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode))
+    if got != (stat.S_IFDIR, uid, gid, 0o700):
+        sys.exit(f"STOP: {path} custody {got[1]}:{got[2]} {got[3]:o}, expected {uid}:{gid} 700 (preserved)")
+    if any(n in ACLS for n in os.listxattr(fd)):
+        sys.exit(f"STOP: {path} carries a POSIX ACL (preserved)")
+    return st
+
+
+afd = os.open(sys.argv[1], DFLAGS)
+custody(afd, sys.argv[1], 0, 0)
+for src, label, uid, gid in SOURCES:
+    try:
+        sfd = os.open(src, DFLAGS)     # ELOOP/ENOTDIR on a symlink or non-directory: unsafe path, STOP
+    except FileNotFoundError:
+        print(f"absent: {src}")
+        continue
+    try:
+        sst = custody(sfd, src, uid, gid)
+        os.mkdir(label, 0o700, dir_fd=afd)
+        dfd = os.open(label, DFLAGS, dir_fd=afd)
+        try:
+            dst = custody(dfd, f"{sys.argv[1]}/{label}", 0, 0)
+            if sst.st_dev != dst.st_dev:
+                sys.exit(f"STOP: {src} is not on the archive's filesystem; no copy fallback (preserved)")
+            names = sorted(os.listdir(sfd))
+            for name in names:
+                try:
+                    os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                    sys.exit(f"STOP: {label}/{name} already exists in the archive")
+                except FileNotFoundError:
+                    pass
+                os.rename(name, name, src_dir_fd=sfd, dst_dir_fd=dfd)   # renameat: an object move, EXDEV never copies
+            os.fsync(dfd)
+            os.fsync(sfd)
+            if os.listdir(sfd):
+                sys.exit(f"STOP: {src} still holds entries after the archive move")
+            print(f"archived {len(names)} top-level entries: {src} -> {label}")
+        finally:
+            os.close(dfd)
+    finally:
+        os.close(sfd)
+PY
+# Top-level artifacts only: an unexpected directory (for example a refused claim) is listed, never descended into.
+inventory=$(find "$A" -mindepth 2 -maxdepth 2 -printf '%y %u:%g %m %n %s %i %p\n') ||
   fail 'archive inventory failed'
-hashes=$(find "$A/record" "$A/marker" -mindepth 1 -maxdepth 1 -type f -exec sha256sum -- {} +) ||
+hashes=$(find "$A" -mindepth 2 -maxdepth 2 -type f -exec sha256sum -- {} +) ||
   fail 'archive hashing failed'
 printf '%s\n' "$inventory" > "$A.inventory"
 printf '%s\n' "$hashes" > "$A.sha256"
 chmod 0600 "$A.inventory" "$A.sha256"
-# Remove the installed interlock files (never HALT or RESTART_BLOCK; the marker directory stays, empty).
+# Remove the emptied legacy marker directory; a verified empty legacy W8 record directory may remain.
+if [ -e "$LEGMARK" ] || [ -L "$LEGMARK" ]; then
+  if [ -L "$LEGMARK" ] || [ ! -d "$LEGMARK" ]; then fail "$LEGMARK is not a real directory (preserved; HP decision)"; fi
+  rmdir -- "$LEGMARK" || fail "cannot remove the emptied $LEGMARK"
+fi
+# Remove the installed interlock files (never HALT or RESTART_BLOCK; the shared parent and both children stay, empty).
 for p in "$DROPDIR/10-cp0708-interlock.conf" /etc/systemd/system/jarvis-halt-alert@.service \
          "$LX/jarvis-death-check" "$LX/jarvis-restart-block-check" "$LX/jarvis-safety-maintenance"; do
   if [ -e "$p" ] || [ -L "$p" ]; then rm -f -- "$p"; fi
@@ -2548,37 +2856,97 @@ if [ -d "$DROPDIR" ] && [ ! -L "$DROPDIR" ]; then
 fi
 systemctl daemon-reload
 for u in $(printf '%s\n' "$alerts" | awk 'NF {print $1}'); do systemctl reset-failed "$u" || true; done
-# Confirm absence by no-follow inspection (C8(d)'s exact paths and drop-in search locations).
-/usr/bin/python3 -I -B - <<'PY' || fail 'interlock artifacts remain'
-import os, sys
+# Prove the expanded C8(d) absence and empty-directory checks (Council r6 §4) by no-follow descriptor
+# inspection with exact custody, mount and ACL checks; an unsafe path, unexpected entry or failed
+# observation refuses.
+/usr/bin/python3 -I -B - <<'PY' || fail 'C8(d): interlock artifacts or residue remain, or the observation failed'
+import os, pwd, stat, sys
+
+ACLS = ("system.posix_acl_access", "system.posix_acl_default")
+DFLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+ILROOT = "/var/lib/jarvis-interlock-v2"
 left = []
-for p in ("/usr/local/libexec/jarvis-death-check", "/usr/local/libexec/jarvis-restart-block-check",
-          "/var/lib/jarvis-interlock/last-invocation", "/usr/local/libexec/jarvis-safety-maintenance",
-          "/etc/systemd/system/jarvis-halt-alert@.service"):
+
+
+def mount_id(fd):
+    with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as fh:
+        for line in fh:
+            if line.startswith("mnt_id:"):
+                return int(line.split()[1])
+    raise RuntimeError(f"no mnt_id for descriptor {fd}")
+
+
+def check_dir(path, uid, gid, mode, want_mnt, name=None, dir_fd=None):
+    fd = os.open(name or path, DFLAGS, dir_fd=dir_fd)
     try:
-        os.lstat(p)
-        left.append(p)
-    except FileNotFoundError:
-        pass
-for d in ("/etc/systemd/system", "/usr/local/lib/systemd/system", "/run/systemd/system"):
+        st = os.fstat(fd)
+        if (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (uid, gid, mode):
+            left.append(f"custody: {path} is {st.st_uid}:{st.st_gid} {stat.S_IMODE(st.st_mode):o}, "
+                        f"expected {uid}:{gid} {mode:o}")
+        if any(n in ACLS for n in os.listxattr(fd)):
+            left.append(f"ACL: {path} carries a POSIX ACL")
+        if mount_id(fd) != want_mnt:
+            left.append(f"mount: {path} is not on the expected host mount")
+        return fd, sorted(os.listdir(fd))
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+try:
+    jarvis = pwd.getpwnam("jarvis")
+    for p in ("/usr/local/libexec/jarvis-death-check", "/usr/local/libexec/jarvis-restart-block-check",
+              "/usr/local/libexec/jarvis-safety-maintenance", "/etc/systemd/system/jarvis-halt-alert@.service",
+              "/var/lib/jarvis-interlock/last-invocation", ILROOT + "/records/last-invocation",
+              "/var/lib/jarvis-clean-exit"):
+        try:
+            os.lstat(p)
+            left.append(f"present: {p}")
+        except FileNotFoundError:
+            pass
+    for d in ("/etc/systemd/system", "/usr/local/lib/systemd/system", "/run/systemd/system"):
+        try:
+            names = os.listdir(d)
+        except FileNotFoundError:
+            continue
+        for name in names:
+            if name.endswith(".d"):
+                p = os.path.join(d, name, "10-cp0708-interlock.conf")
+                try:
+                    os.lstat(p)
+                    left.append(f"present: {p}")
+                except (FileNotFoundError, NotADirectoryError):
+                    pass
+    rfd = os.open("/", DFLAGS)
     try:
-        names = os.listdir(d)
-    except FileNotFoundError:
-        continue
-    for name in names:
-        if name.endswith(".d"):
-            p = os.path.join(d, name, "10-cp0708-interlock.conf")
-            try:
-                os.lstat(p)
-                left.append(p)
-            except (FileNotFoundError, NotADirectoryError):
-                pass
-for d in ("/var/lib/jarvis-interlock", "/var/lib/jarvis-clean-exit"):
-    if os.path.lexists(d) and os.listdir(d):
-        left.append(d + " (not empty)")
+        root_mnt = mount_id(rfd)
+    finally:
+        os.close(rfd)
+    if os.path.lexists("/var/lib/jarvis-interlock"):
+        fd, names = check_dir("/var/lib/jarvis-interlock", 0, 0, 0o700, root_mnt)
+        os.close(fd)
+        if names:
+            left.append(f"not empty: /var/lib/jarvis-interlock: {names}")
+    if os.path.lexists(ILROOT):
+        pfd, children = check_dir(ILROOT, 0, 0, 0o755, root_mnt)
+        try:
+            for name in children:
+                if name not in ("records", "clean-exit"):
+                    left.append(f"unexpected entry: {ILROOT}/{name}")
+            for name, uid, gid in (("records", 0, 0), ("clean-exit", jarvis.pw_uid, jarvis.pw_gid)):
+                if name not in children:
+                    continue
+                cfd, names = check_dir(f"{ILROOT}/{name}", uid, gid, 0o700, root_mnt, name, pfd)
+                os.close(cfd)
+                if names:
+                    left.append(f"not empty: {ILROOT}/{name}: {names}")
+        finally:
+            os.close(pfd)
+except (OSError, RuntimeError, KeyError) as exc:
+    sys.exit(f"STOP: C8(d) observation failed or unsafe path: {type(exc).__name__}: {exc}")
 if left:
-    sys.exit("STOP: still present:\n" + "\n".join(left))
-print("OK: no interlock file, record or drop-in remains")
+    sys.exit("STOP: C8(d) findings:\n" + "\n".join(left))
+print("OK: C8(d): no interlock file, record or drop-in remains; live and legacy directories absent or empty")
 PY
 case "$(systemctl show -p DropInPaths --value "$UNIT")" in *10-cp0708-interlock*) fail 'drop-in still loaded';; esac
 [ "$(systemctl show -p Restart --value "$UNIT")" = on-failure ] || fail 'unit is not back to its unit of record'
@@ -2591,9 +2959,9 @@ Then, still under HALT, full B0 quiescence and the maintenance inhibit: require 
 restored enrollment's exact `RESTART_BLOCK` (`sha256sum /etc/jarvis/RESTART_BLOCK` equals the
 value recorded for that enrollment off the machine, and `stat` reads `root:root 644 1`), run
 Stage 5b Step 4 and require exit 0 with `VERIFIED`, and require Stage 5b Step 5 to pass. Then
-reinstall the same reviewed interlock with the Stage 9i block, unchanged and with the same
-reviewed SHA-256 values: it requires the empty, verified marker directory and an empty record
-directory, so no release record exists. The maintenance inhibit stays in force (the Stage 9i
+reinstall the same reviewed bytes through the Stage 9i block, unchanged and with the same
+reviewed SHA-256 values: it requires empty live children (`records` and `clean-exit` under the
+verified shared parent), no legacy residue, and so no release record. The maintenance inhibit stays in force (the Stage 9i
 block accepts the `90-backup-inhibit.conf` drop-in). Because no record exists after the
 reinstall, the platform cannot start until a fresh HP-only release (Stage 15). On any mismatch
 or unfinished job: STOP, keep HALT, `RESTART_BLOCK` and the inhibit, preserve the evidence and
@@ -2671,7 +3039,8 @@ sudo test -f /etc/jarvis/HALT || fail "HALT is not asserted"
 cursor=$(sudo journalctl -n 0 --show-cursor --no-pager | sed -n 's/^-- cursor: //p') ||
   fail "journal cursor query failed"
 [ -n "$cursor" ] || fail "no journal cursor"
-# Stage 9i interlock installed: record and marker inventory before the attempt (COUNCIL-b6r1-interlock-v2-r2 Condition 2).
+# Stage 9i interlock installed: shared parent, records/ and clean-exit/ inventory with the records/ lock census
+# and the legacy state, before the attempt (COUNCIL-b6r1-interlock-v2-r6 §4; Stage 9i inventory tool).
 il=no
 dropins=$(sudo systemctl show -p DropInPaths --value jarvis-platform.service) || fail "drop-in query failed"
 case "$dropins" in *10-cp0708-interlock.conf*) il=yes ;; esac
@@ -2769,7 +3138,7 @@ case "$il" in yes)
   fi
   sudo /usr/bin/python3 -I -B /root/jarvis-il/inventory.py snap "$inv-after.json" || fail "inventory capture after"
   sudo /usr/bin/python3 -I -B /root/jarvis-il/inventory.py compare "$inv-before.json" "$inv-after.json" ||
-    fail "record or marker inventory changed or not observable (Condition 2)"
+    fail "shared parent, record or marker inventory changed, legacy state not permitted, or not observable (Council r6)"
   sudo systemctl reset-failed jarvis-platform.service || fail "reset-failed failed" ;;
 esac
 active=$(sudo systemctl show -p ActiveState --value jarvis-platform.service) || fail "state query failed"
@@ -2803,9 +3172,14 @@ invocation=<InvocationID> class=REFUSED_START rc=0`, with the handler inactive o
 `systemctl stop`, the "after" inventory and `reset-failed`; it fails on timeout, on any
 `JARVIS-INTERLOCK-INCIDENT`, on any `JARVIS-INTERLOCK-ADMITTED` or `JARVIS-INTERLOCK-ADMISSION-FLAG`
 line and on any new `STATE-WRITER-TRIP` since the cursor (R2-F1). On a wait failure do not run stop
-or reset-failed; leave the unit failed with HALT asserted for HP recovery to archive. The block judges the record and marker
-inventory by the Stage 9i inventory tool (COUNCIL-b6r1-interlock-v2-r2 Condition 2); keep both captures and the
-printed lock census with the validation record.
+or reset-failed; leave the unit failed with HALT asserted for HP recovery to archive. The block judges the inventory of
+`/var/lib/jarvis-interlock-v2` and both children (`records/` with its `.lock` and `.handler.lock` census, and
+`clean-exit/`), and legacy absence or permitted empty W8 custody at both captures, by the Stage 9i inventory tool
+(COUNCIL-b6r1-interlock-v2-r6 §4); keep both captures and the printed lock census with the validation record.
+
+**Stage 13 test 1 with the r6 layout (COUNCIL-b6r1-interlock-v2-r6 §4, exact text; second-person check pending):**
+
+> For Stage 13 test 1, capture the revised inventory before the HALT-held start attempt and after its correlated handler terminal. Require HALT precedence, no admission or main execution, no new incident or writer TRIP, and a stopped unit with no queued job. The existing Stage 15 HP-only release writes `/var/lib/jarvis-interlock-v2/records/last-invocation`. This ruling supplies no release command.
 
 **Test 9 procedure (reboot with startup inhibited).** Before the reboot,
 re-install the Stage 12 maintenance inhibit with its own block (HALT,
@@ -3008,6 +3382,10 @@ recovery and flag custody are verified at the gates where they apply (items 2 an
 flag checks around each item); `RESTART_BLOCK` stays until its separately authorized release
 after items 5 and 6 (Stage 6 preflight and the sweep gate).
 An incident from any earlier run must be resolved by an HP recovery decision first.
+The HP-only release writes the record at `/var/lib/jarvis-interlock-v2/records/last-invocation`
+(COUNCIL-b6r1-interlock-v2-r6 §4); never at the legacy `/var/lib/jarvis-interlock/last-invocation`,
+and a legacy `RELEASED`, `CLEAN` or `PENDING` record is never carried into the new live tree. This
+revision supplies no release command.
 
 There is no executable arming sequence in this blocked revision. Backup
 completion never releases the inhibit or arms services.
