@@ -1793,7 +1793,7 @@ env_unit=$(systemctl show -p Environment --value "$UNIT") || fail 'cannot read E
 # 4. Environment files: no reserved, competing or loader/interpreter injection assignments.
 /usr/bin/python3 -I -B - <<'PY' || fail 'environment files'
 import os, re, stat, sys
-reserved = re.compile(r"JARVIS_CLEAN_EXIT_[A-Z0-9_]*|INVOCATION_ID|SERVICE_RESULT|EXIT_CODE|EXIT_STATUS"
+reserved = re.compile(r"JARVIS_CLEAN_EXIT[A-Za-z0-9_]*|INVOCATION_ID|SERVICE_RESULT|EXIT_CODE|EXIT_STATUS"
                       r"|MONITOR_[A-Z0-9_]*|MAINPID|MANAGERPID|JOURNAL_STREAM|NOTIFY_SOCKET|LISTEN_[A-Z0-9_]*"
                       r"|TRIGGER_[A-Z0-9_]*|LD_[A-Z0-9_]*|MALLOC_[A-Z0-9_]*|PYTHON[A-Z0-9_]*|GLIBC_TUNABLES"
                       r"|GCONV_PATH|LOCPATH|NLSPATH|HOSTALIASES|RESOLV_HOST_CONF|BASH_ENV|ENV")
@@ -1950,9 +1950,11 @@ printf '%s\n' "$post" | grep -q -- '--post-stop' || fail 'ExecStopPost lacks --p
 printf '%s\n' "$post" | grep -q 'flags=privileged' || fail 'ExecStopPost must be privileged (+)'
 want_env=$(sed -n 's/^Environment=//p' "$DROPDIR/10-cp0708-interlock.conf" | tr '\n' ' ' | sed 's/ $//')
 [ "$(systemctl show -p Environment --value "$UNIT")" = "$want_env" ] || fail 'effective Environment differs from the reviewed drop-in'
-# Exact drop-in assignment: one JARVIS_CLEAN_EXIT_* setting, the reviewed value (Council r6 §1).
-clean_env=$(systemctl show -p Environment --value "$UNIT" | tr ' ' '\n' | grep '^JARVIS_CLEAN_EXIT_' || true)
-[ "$clean_env" = "$ENV_WANT" ] || fail "JARVIS_CLEAN_EXIT_* assignments are '$clean_env', expected exactly $ENV_WANT"
+# Exact drop-in assignment (Council r6 §1; review N3): the helper's alias rule (check_process_environment)
+# refuses every name starting JARVIS_CLEAN_EXIT other than JARVIS_CLEAN_EXIT_DIR, so the only such
+# assignment must be the single reviewed JARVIS_CLEAN_EXIT_DIR value.
+clean_env=$(systemctl show -p Environment --value "$UNIT" | tr ' ' '\n' | grep '^JARVIS_CLEAN_EXIT' || true)
+[ "$clean_env" = "$ENV_WANT" ] || fail "JARVIS_CLEAN_EXIT* assignments are '$clean_env', expected exactly $ENV_WANT"
 # Full reviewed write-path list: the four base paths plus the sole interlock write exception, nothing else
 # (no child, no legacy interlock directory, no duplicate).
 rwp=$(systemctl show -p ReadWritePaths --value "$UNIT") || fail 'cannot read ReadWritePaths'
