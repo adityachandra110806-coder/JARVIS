@@ -2681,6 +2681,48 @@ if [ "$il" = yes ]; then
 fi
 start_rc=0
 sudo systemctl start jarvis-platform.service || start_rc=$?
+# Stage 9i interlock installed: before stop, the "after" inventory and reset-failed, wait (bound 300 s,
+# 1 s interval) for the failure handler jarvis-halt-alert@jarvis-platform.service.service to finish
+# with its terminal record for THIS failed invocation (R2-F1; COUNCIL-b6r1-interlock-v2-r1 Condition 6,
+# "unique handler terminal record"). reset-failed can unload the invocation the handler still reads.
+# Fail on timeout, on any JARVIS-INTERLOCK-INCIDENT and on any new STATE-WRITER-TRIP since the cursor.
+# ($inv already holds the inventory path prefix, so the invocation ID is $inv_id.)
+if [ "$il" = yes ] && [ "$start_rc" -ne 0 ]; then
+  alert_unit=jarvis-halt-alert@jarvis-platform.service.service
+  inv_id=$(sudo systemctl show -p InvocationID --value jarvis-platform.service) ||
+    fail "InvocationID query failed"
+  printf '%s\n' "$inv_id" | grep -Eqx '[0-9a-f]{32}' ||
+    fail "no InvocationID for the failed start: '$inv_id'"
+  want="JARVIS-INTERLOCK-TERMINAL mode=alert unit=jarvis-platform.service invocation=$inv_id class=REFUSED_START rc=0"
+  deadline=$(( $(date +%s) + 300 ))
+  while :; do
+    alert_log=$(sudo journalctl -u "$alert_unit" --after-cursor="$cursor" --no-pager -q -o cat) ||
+      fail "alert handler journal query failed"
+    il_log=$(sudo journalctl -u jarvis-platform.service -u "$alert_unit" --after-cursor="$cursor" \
+      --no-pager -q -o cat) || fail "interlock journal query failed"
+    if printf '%s\n' "$il_log" | grep -q 'JARVIS-INTERLOCK-INCIDENT'; then
+      fail "an interlock incident was logged: $(printf '%s\n' "$il_log" | grep 'JARVIS-INTERLOCK-INCIDENT')"
+    fi
+    writer_log=$(sudo journalctl -u jarvis-state-writer.service --after-cursor="$cursor" \
+      --no-pager -q -o cat) || fail "writer journal query failed"
+    if printf '%s\n' "$writer_log" | grep -q '^STATE-WRITER-TRIP '; then
+      fail "a new STATE-WRITER-TRIP was logged since the test started"
+    fi
+    found=$(printf '%s\n' "$alert_log" | grep -cxF -- "$want")
+    [ "$found" -le 1 ] || fail "more than one handler terminal record for invocation $inv_id"
+    alert_state=$(sudo systemctl show -p ActiveState --value "$alert_unit") ||
+      fail "alert handler state query failed"
+    if [ "$found" -eq 1 ]; then
+      case "$alert_state" in inactive|failed) break ;; esac
+    fi
+    [ "$(date +%s)" -lt "$deadline" ] ||
+      fail "timeout (300 s) waiting for '$want' with the handler inactive or failed (ActiveState=$alert_state)"
+    sleep 1
+  done
+  terminals=$(printf '%s\n' "$alert_log" | grep -c '^JARVIS-INTERLOCK-TERMINAL ')
+  [ "$terminals" -eq 1 ] || fail "expected exactly one handler terminal record, found $terminals"
+  echo "handler terminal record: $want"
+fi
 # Capture this attempt's evidence BEFORE stopping (stop can unload the result).
 # The stop below is attempted even if a capture fails.
 unit_rc=0
@@ -2748,7 +2790,11 @@ precedence on the production unit: the block above additionally requires that no
 same captures and `journalctl -u 'jarvis-halt-alert@*' --after-cursor="$cursor"`, exactly
 one journal-only refusal record (`REFUSED_START`) of the failure handler for the same
 invocation, no death-check admission, no new writer `STATE-WRITER-TRIP` line, and both flags
-unchanged (as the reviewed A27i-1 kit check does). The block judges the record and marker
+unchanged (as the reviewed A27i-1 kit check does). The block waits (bound 300 s) for that
+handler terminal record, `JARVIS-INTERLOCK-TERMINAL mode=alert unit=jarvis-platform.service
+invocation=<InvocationID> class=REFUSED_START rc=0`, with the handler inactive or failed, before
+`systemctl stop`, the "after" inventory and `reset-failed`; it fails on timeout, on any
+`JARVIS-INTERLOCK-INCIDENT` and on any new `STATE-WRITER-TRIP` since the cursor (R2-F1). The block judges the record and marker
 inventory by the Stage 9i inventory tool (COUNCIL-b6r1-interlock-v2-r2 Condition 2); keep both captures and the
 printed lock census with the validation record.
 
