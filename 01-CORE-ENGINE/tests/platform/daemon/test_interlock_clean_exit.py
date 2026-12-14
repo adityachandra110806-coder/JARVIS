@@ -14,7 +14,8 @@ from jarvis_platform import __main__ as M
 from jarvis_platform.bus import InMemoryBus
 from jarvis_platform.daemon import JarvisDaemon, MissionQueue
 
-MARKER_DIR = "/var/lib/jarvis-clean-exit"
+MARKER_DIR = "/var/lib/jarvis-interlock-v2/clean-exit"   # Council COUNCIL-b6r1-interlock-v2-r6
+LEGACY_MARKER_DIR = "/var/lib/jarvis-clean-exit"
 
 
 class StubDaemon:
@@ -134,6 +135,16 @@ def test_without_the_interlock_nothing_changes(harness, monkeypatch):
 
 def test_wrong_marker_setting_refuses_before_building(harness, monkeypatch):
     monkeypatch.setenv("JARVIS_CLEAN_EXIT_DIR", "/tmp/elsewhere")
+    assert M.main(["daemon"]) == M.EXIT_CONFIG
+    assert harness.built == 0 and harness.writes == []
+
+
+@pytest.mark.parametrize("name, value", [
+    ("JARVIS_CLEAN_EXIT_DIR", LEGACY_MARKER_DIR),          # Council r6: the legacy value
+    ("JARVIS_CLEAN_EXIT_PATH", MARKER_DIR),               # Council r6: an alias setting
+])
+def test_r6_legacy_or_alias_marker_setting_refuses_before_building(harness, monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
     assert M.main(["daemon"]) == M.EXIT_CONFIG
     assert harness.built == 0 and harness.writes == []
 

@@ -250,8 +250,10 @@ def _rw(path):
 
 def test_platform_unit_read_write_paths_match_the_runbook_stage9_block():
     expected = ("ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
-                " /var/lib/jarvis-interlock /srv/jarvis-repos")   # Council B1
+                " /srv/jarvis-repos")   # Council B1
     assert _rw(ROOT / "deploy/systemd/jarvis-platform.service") == [expected]
+    # Council r6: the legacy W8 directory is no longer a platform write path.
+    assert "/var/lib/jarvis-interlock" not in expected
     # Owner Decision 44: the runbook's Stage 9 block is this unit (the jarvis.service mirror is
     # retired). The runbook may be checked out with CRLF on Windows; splitlines() handles it.
     runbook = (ROOT / "02-DOCUMENTATION/03-governance/HARDWARE_RUNBOOK.md").read_bytes().decode("utf-8")

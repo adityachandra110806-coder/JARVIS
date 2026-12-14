@@ -36,8 +36,9 @@ WORKER = ENGINE / "tests" / "_cp0708_service_worker.py"
 
 HELPER_LF_SHA256 = "c44a39ce63e60aa58ab564cbc1e1a49a7d50154730909457e2b9eadf1f784552"
 # jarvis-death-check LF bytes: interlock v2 (COUNCIL-b6r1-interlock-v2-r1, WP-I). The enrollment,
-# maintenance and kernel pins below are unchanged by WP-I.
-DEATH_CHECK_LF_SHA256 = "f2a3429ab789b4c1760d964737a44a50729678792c84f2c255ab0abf50ac4fed"
+# maintenance and kernel pins below are unchanged by WP-I. Council COUNCIL-b6r1-interlock-v2-r6:
+# the shared-parent layout (the maintenance and kernel pins stay unchanged).
+DEATH_CHECK_LF_SHA256 = "f36d94bc602bdfdc81b17a323250b5bbc9bacb1bf804e26d5d226866cce40bc2"
 # D-T19 re-review trigger: the kernel files whose private semantics the enroll
 # command relies on, LF bytes at WP-A f2a1896. A change here means re-review.
 KERNEL_LF_SHA256 = {
@@ -634,6 +635,24 @@ def _inventory_case(host, monkeypatch, case):
     if case == "interlock_record_present":
         (root / "var/lib/jarvis-interlock").mkdir(parents=True)
         (root / "var/lib/jarvis-interlock/last-invocation").write_text("")
+    # Council r6 C8(d): the new record path, the legacy marker directory, the alert unit file,
+    # and present interlock directories that fail inspection (residue, unexpected entry).
+    if case == "interlock_v2_record_present":
+        (root / "var/lib/jarvis-interlock-v2/records").mkdir(parents=True)
+        (root / "var/lib/jarvis-interlock-v2/records/last-invocation").write_text("")
+    if case == "legacy_marker_dir_present":
+        (root / "var/lib/jarvis-clean-exit").mkdir(parents=True)
+    if case == "alert_unit_present":
+        (root / "etc/systemd/system").mkdir(parents=True)
+        (root / "etc/systemd/system/jarvis-halt-alert@.service").write_text("")
+    if case == "legacy_record_dir_residue":
+        (root / "var/lib/jarvis-interlock").mkdir(parents=True)
+        (root / "var/lib/jarvis-interlock/.lock").write_text("")
+    if case == "interlock_v2_unexpected_entry":
+        (root / "var/lib/jarvis-interlock-v2/stray").mkdir(parents=True)
+    if case == "interlock_v2_marker_residue":
+        (root / "var/lib/jarvis-interlock-v2/clean-exit").mkdir(parents=True)
+        (root / "var/lib/jarvis-interlock-v2/clean-exit/marker").write_text("")
     if case == "interlock_dropin_present":
         (root / "etc/systemd/system/jarvis-platform.service.d").mkdir(parents=True)
         (root / "etc/systemd/system/jarvis-platform.service.d/10-cp0708-interlock.conf").write_text("")
@@ -671,7 +690,10 @@ B0_CASES = ["daemon_uid_process", "reader_uid_process", "saved_uid", "fs_uid", "
             "gid_member", "second_primary_gid_account", *UNIT_CASES, "unit_enabled",
             "writer_socket_enabled", "halt_alert_instance_active", "cron_daemon", "cron_reader",
             "linger_daemon", "linger_reader", "atjob", "interlock_libexec_present",
-            "interlock_record_present", "interlock_dropin_present"]
+            "interlock_record_present", "interlock_dropin_present",
+            "interlock_v2_record_present", "legacy_marker_dir_present", "alert_unit_present",
+            "legacy_record_dir_residue", "interlock_v2_unexpected_entry",
+            "interlock_v2_marker_residue"]
 
 
 @pytest.mark.parametrize("command", ["prepare", "commit"])
@@ -1240,10 +1262,17 @@ def _v2_interlock(tmp_path, monkeypatch, protocol):
     db, halt = setup_enrollment(tmp_path / "safety/s.db", tmp_path / "anchor/HALT", monkeypatch,
                                 protocol=protocol)
     g = _death_check(monkeypatch)
-    record_dir, marker_dir = tmp_path / "interlock", tmp_path / "varlib/jarvis-clean-exit"
-    record_dir.mkdir()
-    marker_dir.mkdir(parents=True)
+    # Council r6 layout: one shared parent holding the record and marker children.
+    ilroot = tmp_path / "varlib/jarvis-interlock-v2"
+    record_dir, marker_dir = ilroot / "records", ilroot / "clean-exit"
+    record_dir.mkdir(parents=True)
+    marker_dir.mkdir()
     flags = []
+
+    @contextmanager
+    def pinned_records(policy):
+        with binding.pin_directory(record_dir, private=True, mount_policy=policy) as directory:
+            yield directory
 
     @contextmanager
     def marker_directory(current, reader, records_directory):
@@ -1260,7 +1289,8 @@ def _v2_interlock(tmp_path, monkeypatch, protocol):
             raise binding.BindingError("interlock v2 requires safety manifest protocol 2")
         return g["Reader"](current.reader_uid, current.reader_uid, "jarvis")
 
-    for name, value in (("RECORD_DIR", record_dir), ("MARKER_DIR", marker_dir),
+    for name, value in (("ILROOT", ilroot), ("RECORD_DIR", record_dir), ("MARKER_DIR", marker_dir),
+                        ("pinned_records", pinned_records),
                         ("manager_identity", lambda unit, env: (env["INVOCATION_ID"], BOOT_ID)),
                         ("check_environment_files", lambda: None), ("_flock", lambda fd, t: None),
                         ("directory_entries", lambda d: sorted(os.listdir(d.path))),

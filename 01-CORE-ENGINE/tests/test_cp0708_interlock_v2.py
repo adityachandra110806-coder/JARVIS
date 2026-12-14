@@ -17,7 +17,7 @@ import os
 import re
 import runpy
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -63,10 +63,12 @@ class Ilk:
                                               monkeypatch, protocol=protocol)
         self.anchor = self.halt.parent
         self.ns = runpy.run_path(str(DEATH))["main"].__globals__
-        self.record_dir = tmp_path / "record"
-        self.record_dir.mkdir()
-        self.marker_dir = tmp_path / "varlib" / "jarvis-clean-exit"
-        self.marker_dir.mkdir(parents=True)
+        # Council r6 layout: one shared parent with the record and marker children.
+        self.ilroot = tmp_path / "varlib" / "jarvis-interlock-v2"
+        self.record_dir = self.ilroot / "records"
+        self.record_dir.mkdir(parents=True)
+        self.marker_dir = self.ilroot / "clean-exit"
+        self.marker_dir.mkdir()
         self.boot = BOOT
         self.flags, self.fail_flags, self.children, self.sleeps = [], set(), [], []
         self.identities, self.env_file_checks = [], 0
@@ -75,9 +77,12 @@ class Ilk:
         self.precommands = None
         self.precommand_queries = []
         ns, mp = self.ns, monkeypatch
+        mp.setitem(ns, "ILROOT", self.ilroot)
         mp.setitem(ns, "RECORD_DIR", self.record_dir)
-        mp.setitem(ns, "MARKER_PARENT", self.marker_dir.parent)
         mp.setitem(ns, "MARKER_DIR", self.marker_dir)
+        # The descriptor-relative parent/child pin is Linux-only (LR-1 and the r6 Linux-root
+        # case): here the record directory is the emulated pin of the real path.
+        mp.setitem(ns, "pinned_records", self.pinned_records)
         mp.setitem(ns, "assert_flag", self.assert_flag)
         mp.setitem(ns, "manager_identity", self.manager_identity)
         mp.setitem(ns, "operator_identity", lambda: None)
@@ -106,6 +111,12 @@ class Ilk:
 
     def check_environment_files(self):
         self.env_file_checks += 1
+
+    @contextmanager
+    def pinned_records(self, policy):
+        with binding.pin_directory(self.ns["RECORD_DIR"], private=True,
+                                   mount_policy=policy) as directory:
+            yield directory
 
     @contextmanager
     def open_marker_dir(self, current, reader, records_directory):
@@ -997,6 +1008,8 @@ def test_every_check_error_is_logged_with_one_terminal_line(ilk, monkeypatch, ca
 @pytest.mark.parametrize("environ", [
     {"LD_PRELOAD": "/x.so"}, {"PYTHONPATH": "/tmp"}, {"GLIBC_TUNABLES": "x"},
     {"JARVIS_CLEAN_EXIT_DIR": "/tmp/elsewhere"}, {"JARVIS_CLEAN_EXIT_DIR": None},
+    {"JARVIS_CLEAN_EXIT_DIR": "/var/lib/jarvis-clean-exit"},          # Council r6: legacy value
+    {"JARVIS_CLEAN_EXIT_PATH": "/var/lib/jarvis-interlock-v2/clean-exit"},   # r6: alias
 ])
 def test_injection_or_marker_setting_refuses_admission(ilk, environ, capsys):
     ilk.released()
@@ -1137,8 +1150,8 @@ def test_i2_t18_dropin_exact_lines_and_order():
         "After=jarvis-state-writer.service",
         "[Service]",
         "Restart=no",
-        "Environment=JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-clean-exit",
-        "ReadWritePaths=/var/lib/jarvis-clean-exit",
+        "Environment=JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit",   # Council r6
+        "ReadWritePaths=/var/lib/jarvis-interlock-v2",                                 # Council r6
         "ExecStartPre=+/usr/local/libexec/jarvis-restart-block-check",
         "ExecStartPre=+/usr/local/libexec/jarvis-death-check",
         "ExecStopPost=+/usr/local/libexec/jarvis-death-check --post-stop",
@@ -1267,6 +1280,112 @@ def test_unit_of_record_is_unchanged_and_keeps_halt_first():
     assert "User=jarvis" in unit
 
 
+# Council COUNCIL-b6r1-interlock-v2-r6 section 1: the exact five merged write paths.
+R6_BASE_WRITE_PATHS = ("/srv/jarvis/app/workspace", "/srv/jarvis/data", "/srv/jarvis/backups",
+                       "/srv/jarvis-repos")
+R6_INTERLOCK_WRITE_PATH = "/var/lib/jarvis-interlock-v2"
+
+
+def test_r6_unit_of_record_and_dropin_write_paths():
+    unit = (REPO / "deploy/systemd/jarvis-platform.service").read_bytes()
+    assert b"\r" not in unit
+    lines = unit.decode("utf-8").splitlines()
+    assert [line for line in lines if line.startswith("ReadWritePaths=")] == [
+        "ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups "
+        "/srv/jarvis-repos"]
+    assert "# /var/lib/jarvis-interlock (cp0708 record dir, Decision 34/W8) must exist." not in lines
+    assert "jarvis-interlock" not in unit.decode("utf-8")       # no interlock exception in the base
+    dropin = DROPIN.read_text(encoding="ascii").splitlines()
+    rw = [line for line in dropin if line.startswith("ReadWritePaths=")]
+    env = [line for line in dropin if line.startswith("Environment")]
+    assert rw == [f"ReadWritePaths={R6_INTERLOCK_WRITE_PATH}"]
+    assert env == ["Environment=JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit"]
+    merged = [path for line in lines + dropin if line.startswith("ReadWritePaths=")
+              for path in line.split("=", 1)[1].split()]
+    assert sorted(merged) == sorted(R6_BASE_WRITE_PATHS + (R6_INTERLOCK_WRITE_PATH,))
+    for forbidden in ("/var/lib/jarvis-interlock", "/var/lib/jarvis-clean-exit",
+                      "/var/lib/jarvis-interlock-v2/records", "/var/lib/jarvis-interlock-v2/clean-exit"):
+        assert forbidden not in merged
+    for key in ("ReadOnlyPaths", "InaccessiblePaths", "BindPaths", "BindReadOnlyPaths",
+                "TemporaryFileSystem"):
+        assert not [line for line in lines + dropin if line.startswith(key + "=")], key
+    service = [line for line in lines if not line.startswith("#")]
+    for setting in ("ProtectSystem=strict", "PrivateTmp=true", "ProtectHome=true",
+                    "PrivateDevices=true"):
+        assert setting in service, setting
+
+
+def test_r6_helper_layout_constants():
+    ns = runpy.run_path(str(DEATH))["main"].__globals__
+    assert ns["ILROOT"].as_posix() == "/var/lib/jarvis-interlock-v2"
+    assert ns["ILROOT_POLICY"] == (0, 0, 0o755)
+    assert ns["RECORD_DIR"].as_posix() == "/var/lib/jarvis-interlock-v2/records"
+    assert ns["MARKER_DIR"].as_posix() == "/var/lib/jarvis-interlock-v2/clean-exit"
+    assert sorted(ns["ILROOT_CHILDREN"]) == ["clean-exit", "records"]
+    assert "MARKER_PARENT" not in ns
+    # Schema versions are unchanged by r6.
+    assert (ns["RECORD_VERSION"], ns["MARKER_VERSION"], ns["INCIDENT_VERSION"]) == (2, 2, 1)
+    source = DEATH.read_text(encoding="utf-8")
+    assert "/var/lib/jarvis-clean-exit" not in source and '"/var/lib/jarvis-interlock"' not in source
+    # Both children are opened relative to the pinned shared parent, never by a path walk.
+    assert "binding.pin_directory(ILROOT, mount_policy=policy)" in source
+    assert "open_child(parent, RECORD_DIRNAME, 0, 0)" in source
+    assert "open_child(parent, MARKER_DIRNAME, reader.uid, reader.gid)" in source
+    # The anchor (flags, env files, transport check, delivery) and the shared parent only.
+    assert source.count("binding.pin_directory(") == 5
+    assert source.count("binding.pin_directory(binding.ANCHOR)") == 4
+
+
+def test_r6_marker_dir_requires_the_shared_parent_pin():
+    ns = runpy.run_path(str(DEATH))["main"].__globals__
+
+    class Unpinned:
+        mount, fd = "1", None
+
+    reader = ns["Reader"](1001, 1001, "jarvis")
+    with pytest.raises(binding.BindingError, match="not pinned under the interlock directory"):
+        with ns["open_marker_dir"](None, reader, Unpinned()):
+            pass
+
+
+@pytest.mark.parametrize("environ, match", [
+    ({"JARVIS_CLEAN_EXIT_DIR": "/var/lib/jarvis-clean-exit"}, "not the reviewed marker directory"),
+    ({"JARVIS_CLEAN_EXIT_DIR": "/var/lib/jarvis-interlock-v2/clean-exit/"},
+     "not the reviewed marker directory"),
+    ({"JARVIS_CLEAN_EXIT_DIR": "/var/lib/jarvis-interlock-v2"}, "not the reviewed marker directory"),
+    ({"JARVIS_CLEAN_EXIT_DIR": "/var/lib/jarvis-interlock-v2/clean-exit",
+      "JARVIS_CLEAN_EXIT_DIRECTORY": "/tmp/x"}, "marker setting alias JARVIS_CLEAN_EXIT_DIRECTORY"),
+    ({"JARVIS_CLEAN_EXIT": "/tmp/x"}, "marker setting alias JARVIS_CLEAN_EXIT"),
+])
+def test_r6_helper_marker_setting_exact(environ, match):
+    ns = runpy.run_path(str(DEATH))["main"].__globals__
+    ns["MARKER_DIR"] = PurePosixPath(ns["MARKER_DIR"].as_posix())   # str() as on Linux
+    with pytest.raises(ns["CheckError"], match=match):
+        ns["check_process_environment"](environ, marker=True)
+    ns["check_process_environment"]({"JARVIS_CLEAN_EXIT_DIR": "/var/lib/jarvis-interlock-v2/clean-exit"},
+                                    marker=True)
+    if "JARVIS_CLEAN_EXIT_DIR" not in environ or len(environ) > 1:
+        with pytest.raises(ns["CheckError"], match="alias"):
+            ns["check_process_environment"](environ, marker=False)
+
+
+def test_r6_helper_refuses_competing_marker_assignments(monkeypatch):
+    ns = runpy.run_path(str(DEATH))["main"].__globals__
+    ns["MARKER_DIR"] = PurePosixPath(ns["MARKER_DIR"].as_posix())   # str() as on Linux
+    value = "/var/lib/jarvis-interlock-v2/clean-exit"
+    counts = {"n": 2}
+    monkeypatch.setitem(ns, "raw_assignments", lambda name: counts["n"])
+    for name in list(os.environ):
+        if ns["injected"](name) or name.startswith("JARVIS_CLEAN_EXIT"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("JARVIS_CLEAN_EXIT_DIR", value)
+    with pytest.raises(ns["CheckError"], match="competing JARVIS_CLEAN_EXIT_DIR assignments"):
+        ns["check_process_environment"](os.environ, marker=True)
+    counts["n"] = 1
+    ns["check_process_environment"](os.environ, marker=True)
+    ns["check_process_environment"]({"JARVIS_CLEAN_EXIT_DIR": value}, marker=True)   # a mapping: no /proc
+
+
 def test_helper_modes_and_shebangs():
     for path in (DEATH, RBC):
         raw = path.read_bytes()
@@ -1277,10 +1396,42 @@ def test_helper_modes_and_shebangs():
 
 def test_i2_t16_marker_required(monkeypatch):
     assert interlock_marker.marker_required({}) is False
-    assert interlock_marker.marker_required({"JARVIS_CLEAN_EXIT_DIR": "/var/lib/jarvis-clean-exit"})
-    for value in ("", "/var/lib/jarvis-clean-exit/", "/tmp/x", "/var/lib/jarvis-interlock"):
+    assert interlock_marker.marker_required(
+        {"JARVIS_CLEAN_EXIT_DIR": "/var/lib/jarvis-interlock-v2/clean-exit"})
+    for value in ("", "/var/lib/jarvis-interlock-v2/clean-exit/", "/tmp/x", "/var/lib/jarvis-interlock",
+                  "/var/lib/jarvis-interlock-v2", "/var/lib/jarvis-interlock-v2/records",
+                  "/var/lib/jarvis-interlock-v2//clean-exit"):
         with pytest.raises(interlock_marker.MarkerError):
             interlock_marker.marker_required({"JARVIS_CLEAN_EXIT_DIR": value})
+    # Council r6: the legacy value is refused by name.
+    with pytest.raises(interlock_marker.MarkerError, match="legacy marker directory"):
+        interlock_marker.marker_required({"JARVIS_CLEAN_EXIT_DIR": "/var/lib/jarvis-clean-exit"})
+    # Aliases refuse, also when the sole setting is unset (no silent "no interlock").
+    for environ in ({"JARVIS_CLEAN_EXIT_PATH": "/var/lib/jarvis-interlock-v2/clean-exit"},
+                    {"JARVIS_CLEAN_EXIT_DIR": "/var/lib/jarvis-interlock-v2/clean-exit",
+                     "JARVIS_CLEAN_EXIT_DIR_OVERRIDE": "x"}):
+        with pytest.raises(interlock_marker.MarkerError, match="not a marker setting"):
+            interlock_marker.marker_required(environ)
+
+
+def test_r6_marker_required_refuses_competing_assignments(tmp_path, monkeypatch):
+    value = b"/var/lib/jarvis-interlock-v2/clean-exit"
+    environ = tmp_path / "environ"
+    for name in list(os.environ):
+        if name.startswith("JARVIS_CLEAN_EXIT"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("JARVIS_CLEAN_EXIT_DIR", value.decode())
+    real = interlock_marker._raw_assignments
+    monkeypatch.setattr(interlock_marker, "_raw_assignments",
+                        lambda name, path=None: real(name, str(environ)))
+    environ.write_bytes(b"A=1\0JARVIS_CLEAN_EXIT_DIR=" + value + b"\0JARVIS_CLEAN_EXIT_DIR=/tmp/x\0")
+    with pytest.raises(interlock_marker.MarkerError, match="competing"):
+        interlock_marker.marker_required()
+    environ.write_bytes(b"A=1\0JARVIS_CLEAN_EXIT_DIR=" + value + b"\0")
+    assert interlock_marker.marker_required() is True
+    # An explicit mapping is checked as given.
+    environ.write_bytes(b"JARVIS_CLEAN_EXIT_DIR=a\0JARVIS_CLEAN_EXIT_DIR=b\0")
+    assert interlock_marker.marker_required({"JARVIS_CLEAN_EXIT_DIR": value.decode()}) is True
 
 
 def test_marker_bytes_and_validation():

@@ -351,7 +351,7 @@ def test_unit_of_record_keeps_the_retired_units_confinement_and_does_not_loop():
                 "EnvironmentFile=/etc/jarvis/jarvis.env", "WorkingDirectory=/srv/jarvis/app",
                 # Decision 44 change, COUNCIL-m1-hostfix-r1 B1: the Night Shift clone root.
                 "ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
-                " /var/lib/jarvis-interlock /srv/jarvis-repos",
+                " /srv/jarvis-repos",
                 "ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "
                 "\"JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present\" >&2; exit 3; fi'",
                 "Restart=on-failure", "RestartPreventExitStatus=2 3 64 78"):
@@ -497,8 +497,12 @@ def test_e_t2_unit_of_record_is_r1_narrowed_and_ordered_after_the_writer_socket(
     lines = _platform_unit().splitlines()
     rwp = [ln for ln in lines if ln.startswith("ReadWritePaths=")]
     assert rwp == ["ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
-                   " /var/lib/jarvis-interlock /srv/jarvis-repos"]          # COUNCIL-m1-hostfix-r1 B1 (R1 form)
+                   " /srv/jarvis-repos"]          # COUNCIL-m1-hostfix-r1 B1 (R1 form)
     assert "/srv/jarvis/safety" not in rwp[0] and "/srv/jarvis/state" not in rwp[0]
+    # Council COUNCIL-b6r1-interlock-v2-r6: no interlock write path in the base unit (the
+    # drop-in adds the shared parent); no legacy interlock or marker directory.
+    assert "/var/lib/jarvis-interlock" not in rwp[0] and "/var/lib/jarvis-clean-exit" not in rwp[0]
+    assert "# /var/lib/jarvis-interlock (cp0708 record dir, Decision 34/W8) must exist." not in lines
     assert lines.count("After=network-online.target jarvis-state-writer.socket") == 1
     assert lines.count("Wants=network-online.target jarvis-state-writer.socket") == 1
     assert "# NOT AUTHORIZED for deployment (F-093/F-094): do not install, enable or start." in lines

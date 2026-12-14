@@ -41,9 +41,17 @@ def helper():
     return runpy.run_path(str(DEATH))["main"].__globals__
 
 
+def interlock_parent(tmp_path):
+    """The Council r6 layout: one shared parent (0755) holding the record and marker children."""
+    parent = tmp_path / "jarvis-interlock-v2"
+    parent.mkdir(mode=0o755, exist_ok=True)
+    os.chmod(parent, 0o755)
+    return parent
+
+
 @pytest.fixture
 def private_dir(tmp_path):
-    path = tmp_path / "jarvis-clean-exit"
+    path = interlock_parent(tmp_path) / "clean-exit"
     path.mkdir(mode=0o700)
     os.chmod(path, 0o700)
     boot = tmp_path / "boot_id"
@@ -102,7 +110,7 @@ def test_l_marker_refusals(private_dir, tmp_path, fault):
 
 @pytest.fixture
 def records(tmp_path):
-    path = tmp_path / "interlock"
+    path = interlock_parent(tmp_path) / "records"
     path.mkdir(mode=0o700)
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     directory = binding.Directory(path, fd, binding.mount_id(fd))
@@ -231,6 +239,20 @@ def test_l_i2_t19_units_parse(tmp_path):
               if ("10-cp0708-interlock.conf" in line or "jarvis-halt-alert@" in line)
               and ("Unknown" in line or "Invalid" in line or "Failed to parse" in line)]
     assert syntax == [], done.stderr
+    # Council r6 layout: the unit of record and the drop-in merge to exactly five write paths,
+    # with the shared interlock parent as the sole interlock exception and the drop-in's marker
+    # setting naming its clean-exit child.
+    merged = [path for name in (units / "jarvis-platform.service",
+                                units / "jarvis-platform.service.d" / "10-cp0708-interlock.conf")
+              for line in name.read_text(encoding="ascii").splitlines()
+              if line.startswith("ReadWritePaths=") for path in line.split("=", 1)[1].split()]
+    assert sorted(merged) == sorted(["/srv/jarvis/app/workspace", "/srv/jarvis/data",
+                                     "/srv/jarvis/backups", "/srv/jarvis-repos",
+                                     "/var/lib/jarvis-interlock-v2"])
+    dropin = (units / "jarvis-platform.service.d" / "10-cp0708-interlock.conf").read_text(
+        encoding="ascii").splitlines()
+    assert f"Environment=JARVIS_CLEAN_EXIT_DIR={interlock_marker.MARKER_DIR}" in dropin
+    assert interlock_marker.MARKER_DIR == "/var/lib/jarvis-interlock-v2/clean-exit"
 
 
 # ---------------------------------------------------------------- LR (root, disposable VM only)
@@ -306,22 +328,28 @@ def test_lr_3_assert_flag_creates_but_never_replaces(root_tree, monkeypatch):
 @LR
 def test_lr_1_marker_dir_policy_and_symlink_swap(root_tree, monkeypatch):
     ns = helper()
-    varlib = root_tree / "varlib"
-    varlib.mkdir(mode=0o755)
-    marker_dir = varlib / "jarvis-clean-exit"
+    # Council r6 custody fixture: the shared parent root:root 0755 with exactly records/
+    # (root:root 0700) and clean-exit/ (reader 0700), both children pinned relative to it.
+    ilroot = root_tree / "jarvis-interlock-v2"
+    ilroot.mkdir(mode=0o755)
+    os.chown(ilroot, 0, 0)
+    os.chmod(ilroot, 0o755)
+    marker_dir = ilroot / "clean-exit"
     marker_dir.mkdir(mode=0o700)
     os.chown(marker_dir, THROWAWAY, THROWAWAY)
-    record_dir = root_tree / "interlock"
+    record_dir = ilroot / "records"
     record_dir.mkdir(mode=0o700)
     protected = root_tree / "protected"
     protected.write_bytes(b"root data\n")
-    monkeypatch.setitem(ns, "MARKER_PARENT", varlib)
+    monkeypatch.setitem(ns, "ILROOT", ilroot)
+    monkeypatch.setitem(ns, "RECORD_DIR", record_dir)
     monkeypatch.setitem(ns, "MARKER_DIR", marker_dir)
     current = binding.SafetyBinding(Path("/etc/jarvis/safety-manifest.json"), Path("/x/s.db"),
                                     Path("/x/s.db.witness"), Path("/etc/jarvis/HALT"), "0" * 32,
                                     1000, 1000, "0" * 64, binding.SAME_AS_ROOT, 2, THROWAWAY)
     reader = ns["Reader"](THROWAWAY, THROWAWAY, "nobody")
-    with binding.pin_directory(record_dir, private=True) as records:
+    with ns["pinned_records"](binding.SAME_AS_ROOT) as records:
+        assert records.mount == records.interlock.mount
         # The swap: the "marker" entry is a symlink to a root file.
         os.symlink(protected, marker_dir / "marker")
         os.lchown(marker_dir / "marker", THROWAWAY, THROWAWAY)
@@ -333,7 +361,7 @@ def test_lr_1_marker_dir_policy_and_symlink_swap(root_tree, monkeypatch):
         assert os.path.islink(record_dir / "claim-lr")
     assert protected.read_bytes() == b"root data\n"
     os.chmod(marker_dir, 0o750)
-    with binding.pin_directory(record_dir, private=True) as records:
+    with ns["pinned_records"](binding.SAME_AS_ROOT) as records:
         with pytest.raises(binding.BindingError, match="owner or mode"):
             with ns["open_marker_dir"](current, reader, records):
                 pass

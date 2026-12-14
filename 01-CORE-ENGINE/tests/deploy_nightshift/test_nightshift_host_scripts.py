@@ -438,7 +438,8 @@ def test_clone_root_is_writable_for_the_daemon_only():
     unit = _unit_lines(UNIT_OF_RECORD)
     rw = [ln for ln in unit if ln.startswith("ReadWritePaths=")]
     assert rw == ["ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
-                  " /var/lib/jarvis-interlock /srv/jarvis-repos"]
+                  " /srv/jarvis-repos"]
+    assert not any("jarvis-interlock" in p for p in rw[0].split("=", 1)[1].split())   # Council r6
     nightly = next(ln for ln in _unit_lines(NS / "jarvis-nightshift.service") if ln.startswith("ReadWritePaths="))
     assert not any(p.startswith("/srv/jarvis-repos") for p in nightly.split("=", 1)[1].split())
     # both provisioners create it (jarvis:jarvis 0750) before the unit is verified

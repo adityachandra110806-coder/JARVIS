@@ -150,7 +150,10 @@ def test_unit_serves_api_in_daemon_and_loads_platform_env_after_kernel_env():
     envs = [ln for ln in lines if ln.startswith("EnvironmentFile=")]
     assert envs == ["EnvironmentFile=/etc/jarvis/jarvis.env", "EnvironmentFile=-/etc/jarvis/jarvis-platform.env"]
     assert ("ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
-            " /var/lib/jarvis-interlock /srv/jarvis-repos") in lines   # Decision 34 (W8); Council B1
+            " /srv/jarvis-repos") in lines   # Decision 34 (W8); Council B1
+    # Council r6: the base unit has exactly one write-path line and no interlock exception.
+    assert len([ln for ln in lines if ln.startswith("ReadWritePaths=")]) == 1
+    assert "/var/lib/jarvis-interlock" not in text and "/var/lib/jarvis-clean-exit" not in text
     assert "User=jarvis" in lines and "User=root" not in text
     # the flag the unit uses is one main() accepts
     assert M.main(["daemon", "--api", "--bogus"]) == 64
