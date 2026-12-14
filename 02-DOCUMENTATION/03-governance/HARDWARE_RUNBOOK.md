@@ -2685,14 +2685,15 @@ sudo systemctl start jarvis-platform.service || start_rc=$?
 # 1 s interval) for the failure handler jarvis-halt-alert@jarvis-platform.service.service to finish
 # with its terminal record for THIS failed invocation (R2-F1; COUNCIL-b6r1-interlock-v2-r1 Condition 6,
 # "unique handler terminal record"). reset-failed can unload the invocation the handler still reads.
-# Fail on timeout, on any JARVIS-INTERLOCK-INCIDENT and on any new STATE-WRITER-TRIP since the cursor.
+# Fail on timeout, on any JARVIS-INTERLOCK-INCIDENT, on any death-check admission line and on any new
+# STATE-WRITER-TRIP since the cursor.
 # ($inv already holds the inventory path prefix, so the invocation ID is $inv_id.)
 if [ "$il" = yes ] && [ "$start_rc" -ne 0 ]; then
   alert_unit=jarvis-halt-alert@jarvis-platform.service.service
   inv_id=$(sudo systemctl show -p InvocationID --value jarvis-platform.service) ||
     fail "InvocationID query failed"
-  printf '%s\n' "$inv_id" | grep -Eqx '[0-9a-f]{32}' ||
-    fail "no InvocationID for the failed start: '$inv_id'"
+  case "$inv_id" in *[!0-9a-f]*|'') fail "no InvocationID for the failed start: '$inv_id'" ;; esac
+  [ "${#inv_id}" -eq 32 ] || fail "no InvocationID for the failed start: '$inv_id'"
   want="JARVIS-INTERLOCK-TERMINAL mode=alert unit=jarvis-platform.service invocation=$inv_id class=REFUSED_START rc=0"
   deadline=$(( $(date +%s) + 300 ))
   while :; do
@@ -2700,14 +2701,20 @@ if [ "$il" = yes ] && [ "$start_rc" -ne 0 ]; then
       fail "alert handler journal query failed"
     il_log=$(sudo journalctl -u jarvis-platform.service -u "$alert_unit" --after-cursor="$cursor" \
       --no-pager -q -o cat) || fail "interlock journal query failed"
-    if printf '%s\n' "$il_log" | grep -q 'JARVIS-INTERLOCK-INCIDENT'; then
-      fail "an interlock incident was logged: $(printf '%s\n' "$il_log" | grep 'JARVIS-INTERLOCK-INCIDENT')"
-    fi
+    # Shell pattern tests, not "printf | grep -q": with pipefail, grep -q exiting at the first match
+    # SIGPIPEs printf on a log over the pipe buffer and the pipeline status hides the match.
+    case "$il_log" in *JARVIS-INTERLOCK-INCIDENT*)
+      fail "an interlock incident was logged: $(grep 'JARVIS-INTERLOCK-INCIDENT' <<<"$il_log")" ;;
+    esac
+    # HALT precedence: no death-check admission may have run for this attempt.
+    case "$il_log" in *JARVIS-INTERLOCK-ADMITTED*|*JARVIS-INTERLOCK-ADMISSION-FLAG*)
+      fail "a death-check admission line was logged although HALT was asserted" ;;
+    esac
     writer_log=$(sudo journalctl -u jarvis-state-writer.service --after-cursor="$cursor" \
       --no-pager -q -o cat) || fail "writer journal query failed"
-    if printf '%s\n' "$writer_log" | grep -q '^STATE-WRITER-TRIP '; then
-      fail "a new STATE-WRITER-TRIP was logged since the test started"
-    fi
+    case $'\n'"$writer_log" in *$'\n''STATE-WRITER-TRIP '*)
+      fail "a new STATE-WRITER-TRIP was logged since the test started" ;;
+    esac
     found=$(printf '%s\n' "$alert_log" | grep -cxF -- "$want")
     [ "$found" -le 1 ] || fail "more than one handler terminal record for invocation $inv_id"
     alert_state=$(sudo systemctl show -p ActiveState --value "$alert_unit") ||
@@ -2794,7 +2801,9 @@ unchanged (as the reviewed A27i-1 kit check does). The block waits (bound 300 s)
 handler terminal record, `JARVIS-INTERLOCK-TERMINAL mode=alert unit=jarvis-platform.service
 invocation=<InvocationID> class=REFUSED_START rc=0`, with the handler inactive or failed, before
 `systemctl stop`, the "after" inventory and `reset-failed`; it fails on timeout, on any
-`JARVIS-INTERLOCK-INCIDENT` and on any new `STATE-WRITER-TRIP` since the cursor (R2-F1). The block judges the record and marker
+`JARVIS-INTERLOCK-INCIDENT`, on any `JARVIS-INTERLOCK-ADMITTED` or `JARVIS-INTERLOCK-ADMISSION-FLAG`
+line and on any new `STATE-WRITER-TRIP` since the cursor (R2-F1). On a wait failure do not run stop
+or reset-failed; leave the unit failed with HALT asserted for HP recovery to archive. The block judges the record and marker
 inventory by the Stage 9i inventory tool (COUNCIL-b6r1-interlock-v2-r2 Condition 2); keep both captures and the
 printed lock census with the validation record.
 
