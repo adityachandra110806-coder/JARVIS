@@ -245,9 +245,22 @@ def test_lr_2_trip_child_credentials_are_exactly_the_reader():
              "caps = {k: v.strip() for k, _, v in (l.partition(':') for l in open('/proc/self/status'))"
              " if k in ('CapEff', 'CapPrm', 'CapAmb')}\n"
              "fds = sorted(int(n) for n in os.listdir('/proc/self/fd'))\n"
+             # The environment execve received, from /proc/self/environ, not
+             # os.environ: the probe is CPython, whose PEP 538 C-locale coercion
+             # setenv()s LC_CTYPE=C.UTF-8 in-process (-I does not disable it).
+             # Parsed strictly: NUL-terminated entries, none dropped, each must
+             # hold '=', no duplicate names; unreadable or malformed -> no JSON.
+             "with open('/proc/self/environ', 'rb') as f:\n"
+             "    raw = f.read()\n"
+             "if raw and not raw.endswith(b'\\0'):\n"
+             "    raise SystemExit('environ not NUL-terminated: %r' % raw)\n"
+             "entries = [e.decode('utf-8', 'surrogateescape') for e in raw.split(b'\\0')[:-1]]\n"
+             "env = dict(e.split('=', 1) for e in entries)\n"
+             "if len(env) != len(entries):\n"
+             "    raise SystemExit('duplicate environ names: %r' % entries)\n"
              "print(json.dumps({'resuid': os.getresuid(), 'resgid': os.getresgid(),"
              " 'groups': os.getgroups(), 'caps': caps, 'cwd': os.getcwd(),"
-             " 'env': dict(os.environ), 'fds': fds}))\n")
+             " 'env': env, 'fds': fds}))\n")
     keep = os.open("/dev/null", os.O_RDONLY)      # an inherited descriptor must not leak
     try:
         done = ns["run_bounded"](["/usr/bin/python3", "-I", "-B", "-S", "-c", probe], input=b"",
