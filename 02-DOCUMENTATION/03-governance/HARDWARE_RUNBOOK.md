@@ -1363,6 +1363,10 @@ Environment=JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit
 ReadWritePaths=/var/lib/jarvis-interlock-v2
 ```
 
+**Marker setting and aliases (COUNCIL-b6r1-interlock-v2-r7 item 2, exact text; second-person check pending):**
+
+> `--status` ignores inherited marker settings and aliases. For authorized `--replay`, remove inherited `JARVIS_CLEAN_EXIT*` aliases from the operator environment before invoking the helper. Admission and post-stop require exactly one `JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit` assignment and refuse aliases. Alert and replay refuse aliases without requiring the canonical setting.
+
 The
 restart-block check exits 4 for a verified `RESTART_BLOCK` and then logs exactly
 `JARVIS-RESTART-BLOCK-REFUSAL: /etc/jarvis/RESTART_BLOCK present`; it exits 0 for verified absence and 1 for any check error,
@@ -1414,6 +1418,15 @@ RestrictSUIDSGID=yes
 **Stop ordering (COUNCIL-b6r1-interlock-v2-r2 Condition 3, exact text):** The platform orders after the writer service and, through the base unit, after the writer socket. When their stop jobs are queued together, systemd completes the platform stop, including `ExecStopPost`, before stopping the writer service or socket. For an operator stop, issue a blocking stop of `jarvis-platform.service` alone. Check the manager result and the correlated receipt or incident, and drain any alert or transport work while the writer remains available. Then follow the applicable runbook sequence, stopping the writer socket before the writer service. A multi-unit `systemctl stop` call supplies no transaction guarantee. An orderly admitted run with a verified final safety check, exit 0 and a matching marker must produce `CLEAN` with no incident. If the run observed HALT, lost the writer before completing its final check, or lacks a valid receipt, preserve the incident under Condition 3 and Decision 59.
 
 **After an incident (COUNCIL-b6r1-interlock-v2-r2 Condition 7, exact text):** After any interlock incident, run `jarvis-death-check --status` within the bounded handler window and after the handler becomes quiescent. Account for every incident ID, including one with no terminal handler record. Under authorized recovery, replay only unfinished legs by incident ID. Reconcile an indeterminate TRIP against authenticated writer evidence before retrying. A durably confirmed TRIP must never be replayed.
+
+**`--status` and `--replay` environment (COUNCIL-b6r1-interlock-v2-r7 item 2, exact text; second-person check pending):**
+
+> `--status` ignores inherited marker settings and aliases. For authorized `--replay`, remove inherited `JARVIS_CLEAN_EXIT*` aliases from the operator environment before invoking the helper. Admission and post-stop require exactly one `JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit` assignment and refuse aliases. Alert and replay refuse aliases without requiring the canonical setting.
+
+`--status` is a read-only census. `--replay` takes the handler lock, runs unfinished recovery legs and can
+update incident state or issue a TRIP, so run it only under authorized recovery and from an environment
+without inherited `JARVIS_CLEAN_EXIT*` aliases (for example `env -u NAME ...` for each inherited alias, or a
+clean `sudo -i` root shell checked with `env | grep '^JARVIS_CLEAN_EXIT'`).
 
 **Layout (COUNCIL-b6r1-interlock-v2-r6 §1; Decisions 58 and 65; second-person check pending).** One
 root-owned parent with two child directories and one platform write exception:
@@ -2715,6 +2728,12 @@ its two empty children and an empty legacy W8 record directory remain.
 
 **Q-6 incident during Stage 12 (COUNCIL-b6r1-interlock-v2-r2 Condition 7, exact text):** An admitted platform run that observes Stage 12 HALT exits 1 under Q-6 and opens an incident. Keep the writer available while the platform stops and the handler resolves or records its TRIP outcome. Capture and archive the correlated incident before offline restore. A platform already quiescent creates no new stop incident. Preserve the halt, inhibit, writer stop and offline verification requirements.
 
+For the `jarvis-death-check --status` census of such an incident and any authorized `--replay`
+(Stage 9i, "After an incident"), the Council r7 operator guidance applies (COUNCIL-b6r1-interlock-v2-r7
+item 2, exact text):
+
+> `--status` ignores inherited marker settings and aliases. For authorized `--replay`, remove inherited `JARVIS_CLEAN_EXIT*` aliases from the operator environment before invoking the helper. Admission and post-stop require exactly one `JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit` assignment and refuse aliases. Alert and replay refuse aliases without requiring the canonical setting.
+
 **`IN_STAGE12=no` (COUNCIL-b6r1-interlock-v2-r2 Condition 4, exact text):** `IN_STAGE12=no` is permitted for partial Stage 9i rollback and the reviewed A27i-9 teardown on the named disposable Clone A. The teardown path requires verified H0/R0, drained jobs, removal of proof overrides, and the same custody, archive and C8 absence checks. A production restore requires the maintenance inhibit. Archive directory entries by top-level no-follow moves. Inventory and hash eligible top-level artifacts without descending into a refused claim that is itself a directory.
 
 Council r6 retains these `IN_STAGE12=no` exceptions (partial Stage 9i rollback and the reviewed
@@ -3381,7 +3400,12 @@ under quiescence and while HALT is still asserted, before HALT is removed in ite
 recovery and flag custody are verified at the gates where they apply (items 2 and 4 and the
 flag checks around each item); `RESTART_BLOCK` stays until its separately authorized release
 after items 5 and 6 (Stage 6 preflight and the sweep gate).
-An incident from any earlier run must be resolved by an HP recovery decision first.
+An incident from any earlier run must be resolved by an HP recovery decision first. For its
+`jarvis-death-check --status` census and any authorized `--replay` (Stage 9i, "After an incident"),
+the Council r7 operator guidance applies, exact text:
+
+> `--status` ignores inherited marker settings and aliases. For authorized `--replay`, remove inherited `JARVIS_CLEAN_EXIT*` aliases from the operator environment before invoking the helper. Admission and post-stop require exactly one `JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit` assignment and refuse aliases. Alert and replay refuse aliases without requiring the canonical setting.
+
 The HP-only release writes the record at `/var/lib/jarvis-interlock-v2/records/last-invocation`
 (COUNCIL-b6r1-interlock-v2-r6 §4); never at the legacy `/var/lib/jarvis-interlock/last-invocation`,
 and a legacy `RELEASED`, `CLEAN` or `PENDING` record is never carried into the new live tree. This
