@@ -427,14 +427,24 @@ def platform_properties():
     return [arg for setting in settings for arg in ("-p", setting)]
 
 
+# systemctl show prints one line per entry of a command-list property (DIAG3-1215 item 1).
+LIST_PROPS = frozenset({"ExecStartPre", "ExecStartPreEx", "ExecStopPost", "ExecStopPostEx"})
+
+
 def show(unit, props):
+    """systemctl show as {key: value}. Every entry of a command-list property is kept, in
+    order, joined by one space (exec_entries() splits the { ... } groups again); any other
+    property repeated is an unexpected output and fails."""
     out = run(["systemctl", "show", *[f"--property={p}" for p in props], "--", unit]).stdout
-    shown = {}
+    entries = {}
     for line in out.splitlines():
         key, sep, value = line.partition("=")
         if sep:
-            shown[key] = value
-    return shown
+            entries.setdefault(key, []).append(value)
+    repeated = sorted(key for key, values in entries.items()
+                      if len(values) > 1 and key not in LIST_PROPS)
+    assert not repeated, (repeated, out)
+    return {key: " ".join(values) for key, values in entries.items()}
 
 
 def paths_of(value):
