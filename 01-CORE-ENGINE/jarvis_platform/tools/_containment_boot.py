@@ -138,13 +138,20 @@ walk a caught refusal's traceback into the hook's frames and empty the roots. No
     every name unpacked from it, so that frame's f_locals hold only the event, its arguments, the
     thread id, the refusal reason and the exception (REVIEW-FIX-P4-38f7479 #1(c): the review read
     the policy tuple out of tb_frame.f_locals["S"]);
-  * no model code runs inside the hook: path objects are never converted with __fspath__ there,
+  * the hook itself calls no model code: path objects are never converted with __fspath__ there,
     and refusal messages show only exact builtin scalars (no __repr__ of model objects). Any
     exception inside a check is caught and turned into a refusal (fail closed) without exposing
-    the check frames;
-  * the only mutable objects reachable from a hook frame are the per-thread in-hook set (adding
-    ids only causes refusals; removing one only re-enables normal checks for nested events) and
-    the stderr object refusals are reported to (model code could close it: refusals still raise).
+    the check frames. Model code CAN still run on the same thread while the hook is active
+    (JV-SEC-750): a garbage-collection finalizer or a signal handler runs at CPython's
+    eval-breaker points, which lie inside the hook's Python frames too. Every audit event such
+    code raises is either refused as re-entrant or, for `open`, checked by the ordinary path
+    rules; none is skipped;
+  * the only mutable objects reachable from a hook frame are the per-thread in-hook set and the
+    stderr object refusals are reported to (model code could close it: refusals still raise).
+    Adding a plain thread id to the set only causes refusals. Adding the token (tid, 1) that
+    _t_frames holds during its caller-frame checks lets through only sys._getframe and
+    object.__getattr__, both of which are allowed without the token anyway; the token no longer
+    exempts `open` (JV-SEC-750). Removing an id only re-enables normal checks for nested events.
 
 WHAT THIS DOES NOT DO (honest limits; this is defence-in-depth, not a boundary):
   * NATIVE EXTENSIONS PERFORM I/O WITHOUT AUDIT EVENTS. Code inside a C extension opens files,
@@ -169,8 +176,7 @@ WHAT THIS DOES NOT DO (honest limits; this is defence-in-depth, not a boundary):
     a memory-corruption primitive. On Python 3.13+ (PEP 667, write-through f_locals) this must be
     re-reviewed.
   * A symlink/junction swapped between the check and the open is a check-then-use race; it is
-    not prevented.
-  * Not hooked because CPython raises no audit event: os.stat/lstat/os.path.exists/getsize/
+    not prevented.  * Not hooked because CPython raises no audit event: os.stat/lstat/os.path.exists/getsize/
     isfile/isdir and os.access on ANY path (so the existence, size and timestamps of files outside
     the read roots, e.g. other users' profile files, are visible), _winapi.CreateFileMapping/
     OpenFileMapping/WaitNamedPipe, registry READS (OpenKey with KEY_READ, QueryValue, EnumKey).
@@ -269,7 +275,13 @@ _BANNED_MODULES = frozenset({
     # (REVIEW-FIX-P4-24f7048 re-check R1): Tcl open/exec/socket, PlaySound(SND_FILENAME),
     # MSI databases, SSL cafile/certfile loading, WMI, console input injection
     "_tkinter", "tkinter", "winsound", "_msi", "msilib", "_ssl", "_sqlite3", "_wmi",
-    "_testconsole"})
+    "_testconsole",
+    # JV-SEC-753 / JV-SEC-213 (POSIX): where these are BUILT INTO the interpreter their import
+    # event carries no file name, so the extension-file rule below never sees them. Refused by
+    # name: POSIX shared memory (shm_open: no audit event) and tty control. _posixsubprocess is
+    # NOT here: that ban is DEFERRED (COUNCIL-fix1215-w2 item 6; subprocess imports it and
+    # asyncio imports subprocess), so a built-in _posixsubprocess still imports.
+    "_posixshmem", "termios"})
 # The ONLY native extension modules (file stem) a contained run may load, and only from the base
 # interpreter's stdlib extension dir (REVIEW-FIX-P4-24f7048 re-check R1). Each was reviewed for
 # path-taking or network native I/O without an audit event; the minimal set needed by the
@@ -312,9 +324,11 @@ _BANNED_MODULE_PREFIXES = ("ctypes.", "PIL._imaging", "PIL._webp", "PIL._avif", 
 _BANNED_EXT_PREFIXES = ("_ctypes", "_testcapi", "_testinternalcapi", "_overlapped", "_imaging",
                         "_webp", "_avif", "cv2", "_multiarray", "_tkinter", "tcl", "tk",
                         "winsound", "_msi", "_ssl", "_sqlite3", "_wmi", "_test")
-# Events a hook re-entered by ITS OWN frame/.pyc lookups may raise (only while the per-thread
-# token (tid, 1) is set by _t_frames, during which no model code runs).
-_TOKEN_EVENTS = frozenset({"sys._getframe", "object.__getattr__", "open"})
+# Events a hook re-entered by ITS OWN frame lookups may raise while the per-thread token
+# (tid, 1) is set by _t_frames. JV-SEC-750: `open` is NOT here. Model code (a finalizer, a signal
+# handler) can run on the thread while the token is held, so a token-held `open` is sent through
+# the ordinary path checks in _t_hook; _t_frames' own .pyc read passes them.
+_TOKEN_EVENTS = frozenset({"sys._getframe", "object.__getattr__"})
 # Python-level wrapper events whose first argument may be a path OBJECT (not converted by C).
 _WALK_EVENTS = frozenset({"os.walk", "pathlib.Path.walk", "os.fwalk"})
 
@@ -780,8 +794,10 @@ def _t_check(event, args, C):
 
 def _t_frames(event, args, F):
     # Checks that need the CALLER's frame (REVIEW-FIX-P4-38f7479 #1a, #3). While they run, the
-    # per-thread token (tid, 1) lets the hook's own sys._getframe / f_code / open events through
-    # (_t_hook); no model code runs in between (exact-type checks before every comparison).
+    # per-thread token (tid, 1) lets the hook's own sys._getframe / f_code events through
+    # (_t_hook). The hook calls no model code here (exact-type checks before every comparison),
+    # but a finalizer or signal handler may run in between: the fileio() read below, like any
+    # `open` raised meanwhile, is checked by the ordinary path rules (JV-SEC-750).
     (getframe, get_ident, add, discard, fileio, norm, within, nat_ok, nat_bad, cb_code,
      coro_code, code_t, bytes_t, str_t, int_t, function_t, sealed_g, dget, type_, len_) = F
     n = len_(args)
@@ -855,7 +871,16 @@ def _t_hook(event, args, S):
     tid = get_ident()
     if tid in in_hook:
         if (tid, 1) in in_hook and event in tok_ok:
-            why = None          # the hook's own frame / .pyc lookups (_t_frames)
+            why = None          # the hook's own frame lookups (_t_frames)
+        elif (tid, 1) in in_hook and event == "open":
+            # JV-SEC-750: an `open` raised while _t_frames holds the token is NOT trusted to be
+            # the hook's own .pyc read (a finalizer or signal handler can run on this thread at
+            # an eval-breaker point). It takes the ordinary path checks, fail closed; the hook's
+            # own read (a .pyc inside the installation, read-only) passes them.
+            try:
+                why = check(event, args)
+            except BE:
+                why = ("containment check failed (fail closed)", event)
         else:
             # same thread, re-entered from code run inside the hook: refuse, never skip
             why = ("re-entrant audit event inside the containment hook", event)

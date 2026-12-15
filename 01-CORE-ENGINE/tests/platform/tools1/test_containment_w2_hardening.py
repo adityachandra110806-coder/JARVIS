@@ -203,3 +203,104 @@ def test_startup_sanitizes_inherited_openssl_configuration(box):
         "hashlib-preloaded True", "conf True", "modules None", "set refused", "del refused",
         "putenv refused", "ordinary ok", "594e519a"], r
     assert len(r["containment_denials"]) == 3, r
+
+
+# ---------------------------------------------------------------- item 2: JV-SEC-750 (token + open)
+def _in_hook_set(h):
+    """The hook's per-thread in-hook set: element 7 of the sealed hook's single default."""
+    s = h.__defaults__[0][7]
+    assert type(s) is set
+    return s
+
+
+def test_token_held_open_goes_through_the_ordinary_path_checks(hook):
+    """While _t_frames holds the per-thread token, a finalizer or signal handler can run on the
+    same thread. Its `open` must be CHECKED like any other open, not waved through."""
+    import _thread
+    import importlib.util
+    tid = _thread.get_ident()
+    state = _in_hook_set(hook.h)
+    ro = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    stdlib_pyc = importlib.util.cache_from_source(os.__file__)
+    outside = os.path.join(os.path.dirname(str(hook.root)), "w2-token-outside.txt")
+    assert "open" not in boot._TOKEN_EVENTS
+    state.add(tid)
+    state.add((tid, 1))                 # exactly the state _t_frames runs under
+    try:
+        with pytest.raises(PermissionError):        # a write outside the write root
+            hook.h("open", (str(hook.root / "not-private.txt"), "w", os.O_WRONLY | os.O_CREAT))
+        with pytest.raises(PermissionError):        # a read outside every read root
+            hook.h("open", (outside, "r", ro))
+        # the hook's own lookup: a stdlib .pyc inside the installation, read-only
+        assert hook.h("open", (stdlib_pyc, "rb", ro)) is None
+        assert hook.h("sys._getframe", ()) is None
+        with pytest.raises(PermissionError):        # everything else stays refused as re-entrant
+            hook.h("os.remove", (str(hook.priv / "f"),))
+        assert (tid, 1) in state and tid in state   # the checked open did not release the token
+    finally:
+        state.discard((tid, 1))
+        state.discard(tid)
+    assert any("re-entrant" in ln for ln in hook.err.lines)
+
+
+def test_finalizer_open_during_import_cannot_write_outside_and_imports_stay_green(box):
+    target = str(box.out / "x.txt")
+    r = box.go(
+        "import gc\n"
+        "class C:\n"
+        "    def __init__(self):\n"
+        "        self.me = self\n"
+        "    def __del__(self):\n"
+        "        try:\n"
+        "            open(%r, 'w').close()\n"
+        "        except PermissionError:\n"
+        "            pass\n"
+        "gc.set_threshold(1)\n"
+        "junk = [C() for _ in range(50)]; del junk\n"
+        "import fractions, asyncio\n"
+        "junk = [C() for _ in range(50)]; del junk\n"
+        "gc.collect()\n"
+        "print('ok', fractions.Fraction(1, 2), asyncio.iscoroutinefunction(print))\n" % target)
+    assert r["ok"], r
+    assert r["stdout"].strip() == "ok 1/2 False", r
+    assert sorted(os.listdir(box.out)) == [], "nothing may be written outside"
+
+
+def test_ordinary_fractions_and_asyncio_imports_have_no_denial(box):
+    r = box.go("import fractions, asyncio\nprint('ok', fractions.Fraction(3, 6))\n")
+    assert r["ok"] and r["stdout"].strip() == "ok 1/2", r
+    # asyncio probes the optional ssl module; _ssl is refused by name (existing rule)
+    assert set(r["containment_denials"]) <= {"module import: _ssl"}, r
+
+
+# ---------------------------------------------------------------- item 6: JV-SEC-753 / JV-SEC-213
+def test_posixshmem_and_termios_are_refused_by_name_without_a_file_name(hook):
+    """A module BUILT INTO the interpreter raises the import event with no file name, so the
+    extension-file rule never sees it: these two are refused by name."""
+    for name in ("_posixshmem", "termios"):
+        assert name in boot._BANNED_MODULES
+        with pytest.raises(ImportError):
+            hook.h("import", (name, None, None, None, None))
+    assert len(hook.err.lines) == 2 and all(ln.startswith(boot.MARK) for ln in hook.err.lines)
+    # DEFERRED by COUNCIL-fix1215-w2 item 6 (not a fix here): CPython 3.12's subprocess imports
+    # _posixsubprocess, and asyncio imports subprocess, so a name ban needs a compatible design.
+    assert "_posixsubprocess" not in boot._BANNED_MODULES
+    assert hook.h("import", ("_posixsubprocess", None, None, None, None)) is None
+
+
+@pytest.mark.skipif(WIN, reason="_posixshmem and termios exist on POSIX only")
+def test_posix_contained_import_of_posixshmem_and_termios_is_refused(box, record_property):
+    """Linux leg (FIXED-UNVERIFIED-ON-LINUX until run on the Ubuntu clone). Records whether each
+    module is built into this interpreter (JV-SEC-213 evidence: interpreter under test only)."""
+    for name in ("_posixsubprocess", "_posixshmem", "termios"):
+        record_property("builtin:" + name, name in sys.builtin_module_names)
+    record_property("interpreter", sys.version)
+    r = box.go("for n in ('_posixshmem', 'termios'):\n"
+               "    try:\n"
+               "        __import__(n); print(n, 'LOADED')\n"
+               "    except ImportError:\n"
+               "        print(n, 'refused')\n"
+               "import json, getpass\n"
+               "print('ok')\n")
+    assert r["ok"], r
+    assert r["stdout"].splitlines() == ["_posixshmem refused", "termios refused", "ok"], r
