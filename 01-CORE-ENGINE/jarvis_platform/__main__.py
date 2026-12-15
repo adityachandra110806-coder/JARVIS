@@ -169,7 +169,11 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     objections = build_objection_hook(data)
     # No approver is wired (F-102 pending): tier-3 steps stay fail-closed (kernel: "absence is not
     # consent") and the engine reports them as "awaiting approval: no approver configured".
-    engine = MissionEngine(rt=rt, planner=_PlannerAdapter(get_provider(), disp),
+    # JV-REL-103: the provider asks THIS runtime's kill switch before every model call (fail
+    # closed); attach_budget() below puts the budget meter around it.
+    from jarvis_platform.planner.providers import HaltCheckedProvider
+    provider = HaltCheckedProvider(get_provider(), rt.kill_switch)
+    engine = MissionEngine(rt=rt, planner=_PlannerAdapter(provider, disp),
                            runner_factory=lambda mid: MissionRunner(rt, mid, disp, ledger=runner_ledger(rt)),
                            store=MissionStore(os.path.join(data, "platform_missions.db")), bus=bus,
                            reflection=reflection, objections=objections)

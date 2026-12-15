@@ -23,6 +23,52 @@ class PlannerProvider:
         raise NotImplementedError
 
 
+class HaltCheckedProvider:
+    """A planner provider that asks the production kill switch before EVERY model call
+    (JV-REL-103, Council fix1215-w1 item 4). Trusted wiring (`jarvis_platform.__main__.
+    build_daemon`) puts it directly around the real provider, under the budget meter, so a call
+    that the meter lets through is still refused after a HALT. Fail closed: a kill switch that
+    cannot be read counts as halted. Refusal = `core.safety.SystemHalted`; the wrapped provider
+    is not called and nothing is sent to it.
+
+    Every other attribute (name, model, last_usage, ...) is read from and written to the wrapped
+    provider, so the meter's usage accounting is unchanged."""
+
+    _OWN = ("_inner", "_kill_switch")
+
+    def __init__(self, inner: Any, kill_switch: Any) -> None:
+        if kill_switch is None or not callable(getattr(kill_switch, "assert_running", None)):
+            raise ProviderError("HaltCheckedProvider needs a kill switch with assert_running()")
+        object.__setattr__(self, "_inner", inner)
+        object.__setattr__(self, "_kill_switch", kill_switch)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(object.__getattribute__(self, "_inner"), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in self._OWN:
+            raise AttributeError(f"{name} is fixed at construction")
+        setattr(self._inner, name, value)
+
+    def _assert_running(self, what: str) -> None:
+        from core.safety import SystemHalted
+        try:
+            self._kill_switch.assert_running(what)
+        except SystemHalted:
+            raise
+        except Exception as exc:
+            raise SystemHalted(f"kill switch unreadable ({type(exc).__name__}): {what} "
+                               "refused") from None
+
+    def plan(self, goal: str, context: Optional[Dict[str, Any]] = None) -> dict:
+        self._assert_running("planner model call (plan)")
+        return self._inner.plan(goal, context)
+
+    def complete(self, system: str, user: str) -> str:
+        self._assert_running("planner model call (complete)")
+        return self._inner.complete(system, user)
+
+
 def allowed_tools(context: Optional[Dict[str, Any]]) -> list:
     """Allowed tool names: context['tools'] if given, else the jarvis_platform registry snapshot."""
     ctx = context or {}

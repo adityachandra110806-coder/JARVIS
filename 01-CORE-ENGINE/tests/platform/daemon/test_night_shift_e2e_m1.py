@@ -343,6 +343,22 @@ def test_submitted_task_runs_in_a_worktree_and_the_report_verifies(world):
 
 
 # ------------------------------------------------------------------ halt mid-run
+@pytest.mark.xfail(strict=True, reason="JV-REL-103: pins the pre-fix revision model call made "
+                   "after a HALT; split out of test_halt_tripped_while_the_sandbox_runs_stops_"
+                   "the_container_and_the_task, whose HALT assertions stay active")
+def test_pin_revision_model_call_is_made_after_a_halt(world):
+    w = world
+    submit(w)
+
+    def during(task_id):
+        w.d.rt.kill_switch.trip("e2e: operator halt while the test container runs")
+        w.runner.stop_seen.wait(20)
+        return killed_result()
+    w.runner.during = during
+    one_tick(w)
+    assert any("revision" in ctx for _g, ctx in w.provider.calls)
+
+
 def test_halt_tripped_while_the_sandbox_runs_stops_the_container_and_the_task(world):
     w = world
     before = iso.original_fingerprint(str(w.repo))
@@ -375,8 +391,10 @@ def test_halt_tripped_while_the_sandbox_runs_stops_the_container_and_the_task(wo
     assert_wiring_closed(key)
     # Council S3: no host git after the HALT; the worktree is kept for operator cleanup
     assert_user_repo_untouched(w, before, key, released=False)
-    assert_planner_never_saw_the_task(w)                # first plan AND the revision after the kill
-    assert any("revision" in ctx for _g, ctx in w.provider.calls)
+    assert_planner_never_saw_the_task(w)
+    # JV-REL-103 (fix1215 W1 item 4): no revision model call is made after the HALT
+    assert not any("revision" in ctx for _g, ctx in w.provider.calls)
+    assert len(w.provider.calls) == 1
     diff = w.d.engine.store.mission_evidence(mid)["diff"]
     assert diff["captured"] is False and diff["reason"] == "not captured: system halted"
     assert diff["released"] is False

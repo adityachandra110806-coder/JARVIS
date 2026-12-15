@@ -116,3 +116,173 @@ def test_branching_uses_next_index():
     # step 1 is unreachable under strict budget -> plan rejected
     eng, _ = mk([plan], r)
     assert eng.run(eng.create("g")).state is MissionState.FAILED
+
+
+# ------------------------------------------------------------------ JV-REL-103 (fix1215 W1 item 4)
+# HALT and cancellation are checked before the first plan, before worktree setup and immediately
+# before revision planning; the provider boundary itself refuses after a HALT (fail closed).
+def test_no_provider_call_when_already_halted():
+    rt = FakeRt()
+    rt.halted = True
+    r = FakeRunner()
+    eng, _ = mk([{"steps": [step()]}], r, rt=rt)
+    rec = eng.run(eng.create("g"))
+    assert rec.state is MissionState.FAILED and rec.reason == "halted by kill switch"
+    assert eng.planner.contexts == [] and r.calls == []
+
+
+def test_no_provider_call_when_the_kill_switch_cannot_be_read():
+    rt = FakeRt()
+    rt.assert_running = lambda ctx="": (_ for _ in ()).throw(OSError("safety db unreadable"))
+    eng, _ = mk([{"steps": [step()]}], FakeRunner(), rt=rt)
+    rec = eng.run(eng.create("g"))
+    assert rec.state is MissionState.FAILED and rec.reason == "halted by kill switch"
+    assert eng.planner.contexts == []
+
+
+def test_no_provider_call_when_cancelled_before_planning():
+    eng, _ = mk([{"steps": [step()]}], FakeRunner())
+    mid = eng.create("g")
+    eng._cancel.add(mid)                      # cancelled, state still CREATED
+    rec = eng.plan(mid)
+    assert rec.state is MissionState.CANCELLED and rec.reason == "cancelled by operator"
+    assert eng.planner.contexts == []
+    eng2, _ = mk([{"steps": [step()]}], FakeRunner())
+    mid2 = eng2.create("g")
+    eng2.cancel(mid2)                         # the public path: terminal at once
+    assert eng2.run(mid2).state is MissionState.CANCELLED and eng2.planner.contexts == []
+
+
+def test_no_revision_model_call_after_halt():
+    rt = FakeRt()
+    r = FakeRunner(script={1: StepStatus.FAILED},
+                   on_call=lambda n: setattr(rt, "halted", True) if n == 1 else None)
+    eng, _ = mk([{"steps": [step()]}, {"steps": [step("write_file")]}], r, rt=rt, retries=2)
+    mid = eng.create("g")
+    rec = eng.run(mid)
+    assert rec.state is MissionState.FAILED and rec.reason == "halted by kill switch"
+    assert len(eng.planner.contexts) == 1                       # the first plan only
+    assert not any("revision" in c for c in eng.planner.contexts)
+    assert len(r.calls) == 1 and rec.retries == 0
+
+
+def test_no_revision_model_call_after_cancel_and_cancellation_stays_terminal():
+    holder = {}
+    r = FakeRunner(script={1: StepStatus.FAILED},
+                   on_call=lambda n: holder["e"].cancel(holder["m"]) if n == 1 else None)
+    eng, _ = mk([{"steps": [step()]}, {"steps": [step("write_file")]}], r, retries=2)
+    holder["e"], holder["m"] = eng, eng.create("g")
+    rec = eng.run(holder["m"])
+    assert rec.state is MissionState.CANCELLED and rec.reason == "cancelled by operator"
+    assert not any("revision" in c for c in eng.planner.contexts) and len(r.calls) == 1
+
+
+def test_revision_still_runs_when_not_halted():
+    r = FakeRunner(script={1: StepStatus.FAILED})
+    eng, _ = mk([{"steps": [step()]}, {"steps": [step("write_file")]}], r)
+    rec = eng.run(eng.create("g"))
+    assert rec.state is MissionState.DONE and rec.retries == 1
+    assert [("revision" in c) for c in eng.planner.contexts] == [False, True]
+
+
+def _scope_spy(monkeypatch):
+    import contextlib
+    from jarvis_platform.workspace import isolation
+    entered = []
+
+    @contextlib.contextmanager
+    def spy(context, mid, **kw):
+        entered.append(mid)
+        yield None
+    monkeypatch.setattr(isolation, "task_scope", spy)
+    return entered
+
+
+def test_task_scope_not_entered_when_halted(monkeypatch):
+    entered = _scope_spy(monkeypatch)
+    rt = FakeRt()
+    eng, _ = mk([{"steps": [step()]}], FakeRunner(), rt=rt)
+    mid = eng.create("g")
+    eng.plan(mid)                              # PLANNED while running
+    rt.halted = True
+    rec = eng.run(mid, {"task": {"id": "t1", "repo": "C:/nowhere"}})
+    assert rec.state is MissionState.FAILED and rec.reason == "halted by kill switch"
+    assert entered == []                       # no worktree setup was started
+
+
+def test_task_scope_not_entered_when_cancelled_but_entered_when_running(monkeypatch):
+    entered = _scope_spy(monkeypatch)
+    eng, _ = mk([{"steps": [step()]}], FakeRunner())
+    mid = eng.create("g")
+    eng._cancel.add(mid)
+    assert eng.run(mid).state is MissionState.CANCELLED and entered == []
+    eng2, _ = mk([{"steps": [step()]}], FakeRunner())
+    mid2 = eng2.create("g")
+    assert eng2.run(mid2).state is MissionState.DONE and entered == [mid2]
+
+
+class _CountingProvider:
+    name, model = "counting", "m1"
+
+    def __init__(self):
+        self.calls, self.last_usage = [], None
+
+    def plan(self, goal, context=None):
+        self.calls.append(("plan", goal))
+        return {"steps": [step()]}
+
+    def complete(self, system, user):
+        self.calls.append(("complete", user))
+        return "ok"
+
+
+def test_halt_checked_provider_refuses_every_call_after_halt_and_fails_closed():
+    from core.safety import SystemHalted
+    from jarvis_platform.planner.providers import HaltCheckedProvider, ProviderError
+    rt, inner = FakeRt(), _CountingProvider()
+    p = HaltCheckedProvider(inner, rt.kill_switch)
+    assert p.plan("g", {})["steps"] and p.complete("s", "u") == "ok" and len(inner.calls) == 2
+    assert p.name == "counting" and p.model == "m1"
+    p.last_usage = {"input_tokens": 1}                     # the meter's write reaches the provider
+    assert inner.last_usage == {"input_tokens": 1} and p.last_usage == {"input_tokens": 1}
+    rt.halted = True
+    for call in (lambda: p.plan("g", {}), lambda: p.complete("s", "u")):
+        with pytest.raises(SystemHalted):
+            call()
+    assert len(inner.calls) == 2
+    rt.halted = False
+    rt.assert_running = lambda ctx="": (_ for _ in ()).throw(OSError("unreadable"))
+    p2 = HaltCheckedProvider(inner, rt)
+    with pytest.raises(SystemHalted, match="unreadable"):
+        p2.plan("g", {})
+    assert len(inner.calls) == 2
+    with pytest.raises(ProviderError):
+        HaltCheckedProvider(inner, None)
+    with pytest.raises(AttributeError):
+        p._kill_switch = FakeRt()                           # the handle cannot be swapped
+
+
+def test_halt_at_the_provider_boundary_is_recorded_as_a_halted_failure():
+    """A HALT that lands between the engine's own check and the model call is refused by the
+    provider boundary; the mission records a halted failure, not "planning failed"."""
+    from jarvis_platform.planner.providers import HaltCheckedProvider
+    rt, inner = FakeRt(), _CountingProvider()
+
+    class LateHalt:
+        def __init__(self):
+            self.n = 0
+
+        def assert_running(self, ctx=""):
+            self.n += 1
+            if self.n >= 2:                                 # running for the engine, halted after
+                rt.halted = True
+            rt.assert_running(ctx)
+    ks = LateHalt()
+    provider = HaltCheckedProvider(inner, ks)
+
+    class Rt:
+        kill_switch = ks
+    eng = MissionEngine(rt=Rt(), planner=provider, runner_factory=lambda m: FakeRunner())
+    rec = eng.run(eng.create("g"))
+    assert rec.state is MissionState.FAILED and rec.reason == "halted by kill switch"
+    assert inner.calls == []

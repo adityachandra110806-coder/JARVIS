@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Protocol
+from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 
 from core.identity import EntityType, new_id
 from core.mission_runner import StepStatus, next_index
@@ -190,6 +190,9 @@ class MissionStore:
             return [r[0] for r in self._c.execute(q + " ORDER BY created_at", a)]
 
 
+HALTED_REASON = "halted by kill switch"
+
+
 class MissionEngine:
     def __init__(self, *, rt: Any, planner: PlannerLike,
                  runner_factory: Callable[[str], StepRunnerLike],
@@ -260,12 +263,32 @@ class MissionEngine:
         self._emit(corr, "mission.created", {"mission_id": mid})
         return mid
 
+    def _stop_reason(self, mid: str, where: str) -> Optional[Tuple[MissionState, str]]:
+        """JV-REL-103 (Council fix1215-w1 item 4): the stop check made before every planner call
+        and before worktree setup. A cancelled mission -> (CANCELLED, ...); a HALT, or a kill
+        switch that cannot be read (fail closed) -> (FAILED, "halted by kill switch"); None =
+        go on. Nothing is started, and no model call is made, once this returns a stop."""
+        if mid in self._cancel:
+            return MissionState.CANCELLED, "cancelled by operator"
+        try:
+            self.rt.kill_switch.assert_running(f"mission {mid} {where}")
+        except Exception:   # SystemHalted, or an unreadable kill switch: both stop the mission
+            return MissionState.FAILED, HALTED_REASON
+        return None
+
     def plan(self, mid: str, context: Optional[Dict[str, Any]] = None) -> MissionRecord:
         rec = self.store.get(mid)
+        stop = self._stop_reason(mid, "first plan")
+        if stop is not None:   # no provider call after a HALT or a cancel (JV-REL-103)
+            if rec is not None and rec.state in TERMINAL:
+                return rec
+            return self._move(mid, stop[0], reason=stop[1])
         try:
             # context["task"] (task id, repo path, budget) is never shown to the planner
             plan = self.planner.plan(rec.goal, _wiring.planner_context(context))
             validate_plan_graph(self._steps_of(plan))
+        except SystemHalted:   # the provider boundary refused: a halted failure, not a bad plan
+            return self._move(mid, MissionState.FAILED, reason=HALTED_REASON)
         except Exception as exc:
             why = f"planning failed: {type(exc).__name__}"
             if type(exc).__name__ in ("PlanRefused", "PlanRejected"):   # validator text, bounded
@@ -315,6 +338,9 @@ class MissionEngine:
         rec = self.store.get(mid)
         if rec is None or rec.state not in (MissionState.CREATED, MissionState.PLANNED):
             return self._run(mid, context)   # nothing will execute: no worktree, no branch
+        stop = self._stop_reason(mid, "worktree setup")
+        if stop is not None:   # JV-REL-103: no `git worktree add` after a HALT or a cancel
+            return self._finish(mid, stop[0], stop[1])
         ws = None
         try:
             key = self._keys[mid] = _wiring.task_key(mid, context)
@@ -379,7 +405,7 @@ class MissionEngine:
                     "halted by kill switch", _gates.halted_gates(), step=step,
                     correlation_id=_evidence.correlation_for(mid, step, index),
                     result=_evidence.take_capture())
-                return self._finish(mid, MissionState.FAILED, "halted by kill switch")
+                return self._finish(mid, MissionState.FAILED, HALTED_REASON)
             except Exception as exc:
                 return self._finish(mid, MissionState.FAILED, f"runner error: {type(exc).__name__}")
             if budget_stop is not None:
@@ -425,6 +451,11 @@ class MissionEngine:
                 return self._finish(mid, MissionState.FAILED,
                                     f"step {index} refused (not retried): {refusal}"[:500])
             if outcome.status is StepStatus.FAILED and retries < self.max_retries:
+                # JV-REL-103: a HALT or a cancel that arrived during the failed step ends the
+                # mission here: no revision model call, and no failure text sent to the provider.
+                stop = self._stop_reason(mid, "revision planning")
+                if stop is not None:
+                    return self._finish(mid, stop[0], stop[1])
                 self._budget_check(mid, "retry")   # WP-06: re-plan boundary
                 retries += 1
                 revision += 1
@@ -438,6 +469,8 @@ class MissionEngine:
                         "failure_reason": self._failure_text(outcome)})
                     new_steps = self._steps_of(new_plan)
                     validate_plan_graph(new_steps)
+                except SystemHalted:   # refused at the provider boundary (halt during planning)
+                    return self._finish(mid, MissionState.FAILED, HALTED_REASON)
                 except Exception as exc:
                     return self._finish(mid, MissionState.FAILED,
                                         f"revision failed: {type(exc).__name__}")
