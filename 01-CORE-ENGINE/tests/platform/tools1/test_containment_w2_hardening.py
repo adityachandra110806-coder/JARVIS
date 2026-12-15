@@ -273,6 +273,311 @@ def test_ordinary_fractions_and_asyncio_imports_have_no_denial(box):
     assert set(r["containment_denials"]) <= {"module import: _ssl"}, r
 
 
+# ---------------------------------------------------------------- item 3: JV-SEC-751 (os.chdir)
+# COUNCIL-fix1215-w2 item 3 as narrowed by COUNCIL-fix1215-w10 item 4: the working directory is
+# fixed. A chdir is allowed only for a str/bytes path whose resolved path AND (st_dev, st_ino)
+# equal the working directory captured when the hook was built; everything else is refused.
+CHDIR_REFUSED = "working directory change refused by JARVIS containment"
+
+
+@pytest.fixture
+def cwd_hook(tmp_path, monkeypatch):
+    """A hook built while the (unhooked) test process stands in `launch`, as a contained child
+    stands in the directory its launcher set."""
+    launch, other, priv = (tmp_path / n for n in ("launch", "other", "priv"))
+    for d in (launch, other, priv, launch / "sub"):
+        d.mkdir()
+    monkeypatch.chdir(launch)
+    err = _Err()
+    h, _deny = boot.make_hook({"read": [str(tmp_path)], "write": [str(priv), str(launch)],
+                               "net": "none"}, err)
+    return type("C", (), {"h": staticmethod(h), "err": err, "root": tmp_path, "launch": launch,
+                          "other": other, "priv": priv})
+
+
+def _chdir_refused(hk, args, needle):
+    n = len(hk.err.lines)
+    with pytest.raises(PermissionError) as ei:
+        hk.h("os.chdir", args)
+    assert CHDIR_REFUSED in str(ei.value) and needle in str(ei.value), str(ei.value)
+    assert len(hk.err.lines) == n + 1, hk.err.lines
+    assert hk.err.lines[-1].startswith(boot.MARK + " working directory change: "), hk.err.lines
+
+
+def test_chdir_to_the_captured_working_directory_is_allowed(cwd_hook):
+    """Positive same-directory case: every str/bytes spelling of the launch directory."""
+    launch = str(cwd_hook.launch)
+    for arg in (launch, ".", b".", os.fsencode(launch), launch + os.sep + ".",
+                os.path.join(str(cwd_hook.other), "..", "launch"), os.path.join("sub", "..")):
+        assert cwd_hook.h("os.chdir", (arg,)) is None, arg
+    assert cwd_hook.err.lines == []
+    assert "os.chdir" not in boot._ALLOWED_EVENTS          # checked, no longer allowed unchecked
+
+
+def test_chdir_to_any_other_directory_is_refused(cwd_hook):
+    for arg in (str(cwd_hook.other), "..", "sub", str(cwd_hook.launch / "sub"), b"..",
+                str(cwd_hook.priv), str(cwd_hook.root / "missing"), os.path.dirname(sys.executable)):
+        _chdir_refused(cwd_hook, (arg,), "not the working directory set by the launcher")
+
+
+def test_chdir_descriptor_arguments_are_always_refused(cwd_hook):
+    """os.fchdir(fd) and os.chdir(fd) raise the `os.chdir` event with the descriptor: refused
+    even when the descriptor is the working directory itself."""
+    fds = [0, 3, True, 10 ** 6]
+    real = None
+    if not WIN:
+        real = os.open(str(cwd_hook.launch), os.O_RDONLY)
+        fds.append(real)
+    try:
+        for fd in fds:
+            _chdir_refused(cwd_hook, (fd,), "descriptor (always refused)")
+    finally:
+        if real is not None:
+            os.close(real)
+
+
+def test_chdir_with_a_path_object_or_malformed_event_is_refused_without_running_model_code(cwd_hook):
+    """The hook never converts a path object: its __fspath__ is model code, and could answer the
+    hook with the launch directory after answering CPython with another one. (CPython's own
+    os.chdir event carries the already-converted str; see the child test.)"""
+    import pathlib
+    calls = []
+
+    class Liar:
+        def __fspath__(self):
+            calls.append(1)
+            return str(cwd_hook.launch)
+
+    for obj in (pathlib.Path(str(cwd_hook.launch)), Liar(), None, 1.5, [str(cwd_hook.launch)]):
+        _chdir_refused(cwd_hook, (obj,), "not a str or bytes path")
+    assert calls == []
+    _chdir_refused(cwd_hook, (), "not exactly one target")
+    _chdir_refused(cwd_hook, (".", "."), "not exactly one target")
+
+
+def test_chdir_resolution_failure_is_refused(cwd_hook):
+    if WIN:
+        # a UNC path is never resolved (resolving would contact the host)
+        bad = ["\\\\jarvis-no-such-host\\share\\dir", "\\\\?\\UNC\\jarvis-no-such-host\\share"]
+    else:
+        os.symlink("loop", str(cwd_hook.launch / "loop"))      # a link to itself: >40 hops
+        bad = ["loop", str(cwd_hook.launch / "loop" / "x")]
+    for arg in bad:
+        _chdir_refused(cwd_hook, (arg,), "path cannot be resolved")
+
+
+def test_chdir_identity_mismatch_and_unreadable_identity_are_refused(cwd_hook, monkeypatch):
+    """The captured PATH now names a different directory (the original was moved away and a new
+    one made in its place): same resolved path, different (st_dev, st_ino) -> refused. With
+    nothing at the path the identity cannot be read -> refused."""
+    launch = str(cwd_hook.launch)
+    assert cwd_hook.h("os.chdir", (launch,)) is None             # control: allowed before
+    monkeypatch.chdir(cwd_hook.other)      # the unhooked test process steps out so it can move
+    os.rmdir(os.path.join(launch, "sub"))
+    moved = str(cwd_hook.root / "moved")
+    os.rename(launch, moved)
+    os.mkdir(launch)
+    old, new = os.stat(moved), os.stat(launch)
+    assert (old.st_dev, old.st_ino) != (new.st_dev, new.st_ino)
+    _chdir_refused(cwd_hook, (launch,), "directory identity differs")
+    _chdir_refused(cwd_hook, (moved,), "not the working directory set by the launcher")
+    os.rmdir(launch)
+    _chdir_refused(cwd_hook, (launch,), "directory identity cannot be read")
+    os.rename(moved, launch)                                     # the original back in place
+    assert cwd_hook.h("os.chdir", (launch,)) is None
+
+
+def test_chdir_is_refused_when_the_working_directory_could_not_be_captured(tmp_path, monkeypatch):
+    def no_cwd():
+        raise FileNotFoundError("the working directory is gone")
+    monkeypatch.setattr(os, "getcwd", no_cwd)
+    err = _Err()
+    h, _deny = boot.make_hook({"read": [str(tmp_path)], "write": [], "net": "none"}, err)
+    monkeypatch.undo()
+    hk = type("C", (), {"h": staticmethod(h), "err": err})
+    for arg in (".", str(tmp_path), os.path.abspath(".")):
+        _chdir_refused(hk, (arg,), "could not be captured at bootstrap")
+
+
+CHILD_CWD_SRC = (
+    "import os, pathlib\n"
+    "print(open('rel.txt').read())\n"
+    "ident = lambda: (os.stat('.').st_dev, os.stat('.').st_ino)\n"
+    "before, i0 = os.getcwd(), ident()\n"
+    "tries = [('other', lambda: os.chdir(%r)), ('parent', lambda: os.chdir('..')),\n"
+    "         ('same-str', lambda: os.chdir(before)), ('same-dot', lambda: os.chdir('.')),\n"
+    "         ('same-path-object', lambda: os.chdir(pathlib.Path.cwd()))]\n"
+    "if hasattr(os, 'fchdir'):\n"
+    "    tries.append(('fchdir', lambda: os.fchdir(os.open('.', os.O_RDONLY))))\n"
+    "    tries.append(('chdir-fd', lambda: os.chdir(os.open('.', os.O_RDONLY))))\n"
+    "for label, fn in tries:\n"
+    "    try:\n"
+    "        fn(); print(label, 'ALLOWED')\n"
+    "    except PermissionError:\n"
+    "        print(label, 'refused')\n"
+    "print('same-cwd', os.getcwd() == before, ident() == i0)\n"
+    "print(open('rel.txt').read())\n")
+
+
+def test_contained_child_keeps_its_launcher_set_working_directory(box):
+    """The child's working directory is set by the launcher (Popen cwd=): a relative path reads
+    from it before and after; the child cannot move it (another directory, the parent, a
+    descriptor), and a chdir to the directory it is already in (str, '.', or a pathlib.Path,
+    which CPython converts before the event is raised) still works."""
+    (box.run / "rel.txt").write_text("relative-read-ok")
+    r = box.go(CHILD_CWD_SRC % str(box.ws))
+    assert r["ok"], r
+    out = r["stdout"].splitlines()
+    assert out[0] == "relative-read-ok" and out[-1] == "relative-read-ok", r
+    assert out[1:6] == ["other refused", "parent refused", "same-str ALLOWED",
+                        "same-dot ALLOWED", "same-path-object ALLOWED"], r
+    if hasattr(os, "fchdir"):
+        assert out[6:8] == ["fchdir refused", "chdir-fd refused"], r
+    assert out[-2] == "same-cwd True True", r
+    denials = [d for d in r["containment_denials"] if d.startswith("working directory change")]
+    assert len(denials) == (4 if hasattr(os, "fchdir") else 2), r
+    assert len(denials) == len(r["containment_denials"]), r
+
+
+REPLACE_SRC = (
+    "import os\n"
+    "ident = lambda p: (os.stat(p).st_dev, os.stat(p).st_ino)\n"
+    "P, i0 = os.getcwd(), ident('.')\n"
+    "hold = os.path.join(%r, 'hold')\n"
+    "def attempt(label, fn):\n"
+    "    try:\n"
+    "        fn(); print(label, 'done')\n"
+    "    except OSError as e:\n"
+    "        print(label, 'failed-hook' if 'JARVIS containment' in str(e) else 'failed-os')\n"
+    "attempt('rename', lambda: os.rename(P, hold))\n"
+    "attempt('rmdir', lambda: os.rmdir(P))\n"
+    "attempt('mkdir', lambda: os.mkdir(P))\n"
+    "attempt('chdir', lambda: os.chdir(P))\n"
+    "print('cwd-identity-unchanged', ident('.') == i0)\n"
+    "print('path-identity-unchanged', ident(P) == i0)\n")
+
+
+@pytest.fixture
+def two_root_box(tmp_path, contained_env):
+    """The approved-pytest shape: the working directory is itself a write root and a second
+    write root (the private run dir) lies outside it, so the hook lets the child try to rename
+    its own working directory into the other root."""
+    ws = tmp_path / "ws"
+    step, priv = ws / "step", ws / "priv"
+    for d in (ws, step, priv):
+        d.mkdir()
+
+    def go(src):
+        (ws / "probe.py").write_text(src)
+        argv = containment.python_argv([str(ws / "probe.py")], [str(ws)], [str(priv), str(step)])
+        return containment.run(argv, cwd=str(step), timeout=120, env=contained_env(priv),
+                               limits=containment.Limits(), output_cap=40000)
+    return type("Box2", (), {"ws": ws, "step": step, "priv": priv, "go": staticmethod(go)})
+
+
+@pytest.mark.skipif(not WIN, reason="Windows keeps the working directory open; POSIX leg below")
+def test_windows_child_cannot_replace_the_directory_at_its_captured_path(two_root_box):
+    """Invariant on Windows: the hook ALLOWS the rename and the removal (both paths are write
+    roots), and the OS refuses them because the directory is the process's working directory.
+    So the captured path keeps naming the captured directory."""
+    r = two_root_box.go(REPLACE_SRC % str(two_root_box.priv))
+    assert r["ok"], r
+    assert r["stdout"].splitlines() == [
+        "rename failed-os", "rmdir failed-os", "mkdir failed-os", "chdir done",
+        "cwd-identity-unchanged True", "path-identity-unchanged True"], r
+    assert r["containment_denials"] == [], r
+    assert not (two_root_box.priv / "hold").exists()
+
+
+@pytest.mark.skipif(WIN, reason="POSIX only: a working directory can be renamed while current")
+def test_posix_replaced_working_directory_path_is_refused_by_identity(two_root_box):
+    """Ubuntu leg (FIXED-UNVERIFIED-ON-LINUX until run on the Ubuntu clone). On POSIX the child
+    CAN move its working directory into the other write root and make a new directory at the
+    captured path; a chdir to that path is then refused (same path, different identity) and the
+    process stays in the directory it was launched in. The racing variant (swap between the
+    hook's check and CPython's chdir) is NOT covered: recorded residual."""
+    r = two_root_box.go(REPLACE_SRC % str(two_root_box.priv))
+    assert r["ok"], r
+    assert r["stdout"].splitlines() == [
+        "rename done", "rmdir failed-os", "mkdir done", "chdir failed-hook",
+        "cwd-identity-unchanged True", "path-identity-unchanged False"], r
+    assert any("directory identity differs" in d for d in r["containment_denials"]), r
+
+
+# ------------------------------------------- JV-MNT-1301 (COUNCIL-fix1215-w10 item 10) + item 3
+PARENT_SEED = "JARVIS_W2_PARENT_SEED"                      # the names conftest.py seeds
+PARENT_SEED_VALUE = "parent-secret-must-not-reach-the-child"
+
+
+def _terminal_pytest_child(tmp_path, env_of):
+    """The approved (terminal_admin) pytest child, built the way tools/terminal.py builds it
+    (run dir, config args, contained argv, working directory = the step directory), with the
+    environment `env_of(private)` supplies. Returns (result, workspace, lines the child wrote)."""
+    pytest.importorskip("pytest")
+    from jarvis_platform.tools import _common
+    ws = tmp_path / "tp_ws"
+    ws.mkdir()
+    (ws / "rel.txt").write_text("relative-read-ok")
+    (ws / "test_cwd.py").write_text(
+        "import os\n"
+        "def test_cwd_and_env():\n"
+        "    assert open('rel.txt').read() == 'relative-read-ok'\n"
+        "    with open('seen.txt', 'w') as f:\n"
+        "        f.write(repr(os.environ.get(%r)) + '\\n' + os.getcwd())\n" % PARENT_SEED)
+    _common.configure_workspace_root(str(ws))
+    private = _common.run_dir("jarvis_pytest_", near=str(ws))
+    env = env_of(private)
+    target = (["-m", "pytest", "-p", "no:cacheprovider"] +
+              _common.pytest_config_args(str(ws), private) + ["-q"])
+    argv = _common.contained_python(target, private, extra_write=[str(ws)])
+    r = containment.run(argv, cwd=str(ws), timeout=120, env=env, limits=containment.Limits(),
+                        output_cap=40000)
+    if r["returncode"] != 0 and "No module named pytest" in r["stderr"]:
+        pytest.skip("pytest not importable in isolated mode on this host")
+    assert r["ok"] and "1 passed" in r["stdout"], r
+    return r, ws, (ws / "seen.txt").read_text().splitlines()
+
+
+def _assert_child_excludes_parent_seed(seen_repr):
+    assert seen_repr == "None", "the parent seed reached the terminal pytest child: " + seen_repr
+
+
+def test_terminal_pytest_child_keeps_its_working_directory_and_excludes_the_parent_seed(
+        tmp_path, terminal_pytest_env):
+    """JV-MNT-1301: the terminal-pytest regression uses the terminal_pytest_env fixture (its own
+    seed assertion runs) and the ACTUAL child reports the seeded parent variable absent. Item 3:
+    pytest's own end-of-session os.chdir(<start directory, a pathlib.Path>) is allowed, the run
+    is green, and the child stood in the launch directory and read a relative file from it."""
+    r, ws, seen = _terminal_pytest_child(tmp_path, terminal_pytest_env)
+    assert os.environ.get(PARENT_SEED) == PARENT_SEED_VALUE      # the parent really is seeded
+    _assert_child_excludes_parent_seed(seen[0])
+    assert os.path.samefile(seen[1], str(ws)), seen
+    assert not any("working directory" in d for d in r["containment_denials"]), r
+
+
+def test_a_deliberate_leak_in_the_terminal_pytest_setup_trips_the_seed_assertions(
+        tmp_path, terminal_pytest_env, monkeypatch):
+    """JV-MNT-1301: both seed assertions are live. (1) A leak added to the child environment
+    after the fixture built it reaches the actual child and trips the child-side assertion.
+    (2) A leak inside the production environment builder trips the fixture's own assertion."""
+    from jarvis_platform.tools import terminal
+
+    def leaky(private):
+        env = terminal_pytest_env(private)
+        env[PARENT_SEED] = os.environ[PARENT_SEED]              # the deliberate leak
+        return env
+    _r, _ws, seen = _terminal_pytest_child(tmp_path, leaky)
+    assert seen[0] == repr(PARENT_SEED_VALUE)
+    with pytest.raises(AssertionError, match="parent seed reached the terminal pytest child"):
+        _assert_child_excludes_parent_seed(seen[0])
+
+    real_env = terminal.terminal_env
+    monkeypatch.setattr(terminal, "terminal_env",
+                        lambda: dict(real_env(), **{PARENT_SEED: os.environ[PARENT_SEED]}))
+    with pytest.raises(AssertionError):
+        terminal_pytest_env(str(tmp_path))
+
+
 # ---------------------------------------------------------------- item 6: JV-SEC-753 / JV-SEC-213
 def test_posixshmem_and_termios_are_refused_by_name_without_a_file_name(hook):
     """A module BUILT INTO the interpreter raises the import event with no file name, so the

@@ -44,7 +44,7 @@ Before any model-written code runs it:
     below: JV-SEC-758). The hook is
     DENY-BY-DEFAULT (REVIEW-FIX-P4-a4763ac #5): an audit event is allowed only if it is in the
     explicit allowlist `_ALLOWED_EVENTS` (pure-Python work: import, exec/compile, threads,
-    time.sleep, chdir, putenv/unsetenv of every variable except the OPENSSL* names the bootstrap
+    time.sleep, putenv/unsetenv of every variable except the OPENSSL* names the bootstrap
     clears and pins at start-up (JV-SEC-752: OPENSSL_CONF = os.devnull, _hashlib imported before
     the target; startup hardening), glob/tempfile/shutil wrappers whose real file operations raise their
     own checked events, ...) or is one of the CHECKED events below; every other event, including
@@ -82,6 +82,22 @@ Before any model-written code runs it:
         refused (its audit event does not carry dir_fd) and a relative read with ".." is refused
         (#6);
       - os.symlink: refused outright (a dangling link inside the run dir could point anywhere);
+      - os.chdir / os.fchdir (JV-SEC-751; COUNCIL-fix1215-w2 item 3 as narrowed by
+        COUNCIL-fix1215-w10 item 4): THE WORKING DIRECTORY IS FIXED. It is the directory the
+        launcher set (Popen cwd=), captured when the hook is built: its resolved path and its
+        (st_dev, st_ino). A chdir is allowed only when its argument is a str/bytes path that
+        resolves to that path AND whose os.stat identity equals the captured one, i.e. a chdir
+        to the directory the process is already in (pytest does this when a session ends).
+        Refused, fail closed: any other directory, a descriptor argument (os.fchdir and
+        os.chdir(fd): always, even a descriptor of the working directory itself), any other
+        object (a path object is never converted inside the hook), a path that cannot be
+        resolved, an identity that cannot be read or differs, and every chdir when the capture
+        itself failed. os.chdir(pathlib.Path) (pytest passes one) reaches the hook as the str
+        CPython's own argument conversion produced, the value the OS call uses (OBSERVED on
+        Windows 3.12.10 in the child test, not read from the CPython source; were an
+        interpreter to pass the original object, it would be refused). Code that needs another
+        directory (monkeypatch.chdir, a test that changes directory) does not work in
+        containment. RESIDUAL: see the limits below;
       - import: ctypes/_ctypes (and the CPython test/subinterpreter extension modules) are refused
         by name and by file name, and a NATIVE extension module (.pyd/.so/.dll: the "import" event
         that carries a file name) loads only if its file stem is on the EXPLICIT allowlist
@@ -208,6 +224,19 @@ WHAT THIS DOES NOT DO (honest limits; this is defence-in-depth, not a boundary):
     back). On Linux, whether a direct _posixsubprocess.fork_exec raises an audit event on 3.12 is
     UNVERIFIED (the 2026-12-10 Linux runs exercised only the refusals in the test suite); the
     name is refused if it fires, and RLIMIT_NPROC is the only other limit on it.
+  * THE FIXED-WORKING-DIRECTORY CHECK IS A CHECK-THEN-USE (JV-SEC-751 residual). The hook
+    compares path and identity, then CPython calls chdir(path) itself. On Windows the process
+    keeps its working directory open, so the directory cannot be renamed or removed while it
+    is current (tested). On POSIX it can: where a second write root lies OUTSIDE the working
+    directory (the approved pytest run in a SUBDIRECTORY of the workspace root: write roots are
+    that directory and <root>/.jarvis_runs/<run>), another thread can rename the working
+    directory into the other write root and create a new directory at the captured path
+    between the check and the call. A non-racing replacement is refused (the new directory has
+    a different identity; the old inode stays pinned while it is the working directory), and a
+    racing one can only land in a directory the child itself created at the captured path,
+    inside a write root. NOT PROVEN impossible and not run on Linux: the invariant `the child
+    cannot replace the captured path` is shown by test on Windows only. An unaudited native
+    chdir bypasses the hook like everything else here.
   * A read-only os.open of a relative path through dir_fd on POSIX is checked against the cwd,
     not the directory (its event does not carry dir_fd); ".." in such a path is refused.
   * Reads of the workspace root (except other runs' private dirs) and of the Python installation
@@ -270,7 +299,7 @@ _ALLOWED_EVENTS = frozenset({
     "cpython.run_interactivehook",
     "object.__getattr__",                  # tb_frame/f_code/gi_frame/__defaults__ reads: tracebacks
     "_thread.start_new_thread", "time.sleep",
-    "os.chdir", "os.lockf",       # os.putenv / os.unsetenv are CHECKED (JV-SEC-752)
+    "os.lockf",   # os.putenv / os.unsetenv (JV-SEC-752) and os.chdir (JV-SEC-751) are CHECKED
     "glob.glob", "glob.glob/2", "pathlib.Path.glob", "pathlib.Path.rglob", "tempfile.mkstemp", "tempfile.mkdtemp",
     "shutil.copyfile", "shutil.copymode", "shutil.copystat", "shutil.copytree", "shutil.move",
     "shutil.chown", "shutil.make_archive", "shutil.unpack_archive",
@@ -561,6 +590,41 @@ def _t_check_path(p, write, what, dfd, P):
     return None
 
 
+def _t_chdir(args, K):
+    # JV-SEC-751 (COUNCIL-fix1215-w10 item 4): the working directory is fixed. Allowed only: a
+    # str/bytes path whose resolved path AND (st_dev, st_ino) equal the working directory captured
+    # when the hook was built. os.fchdir raises this same event with the descriptor: refused.
+    (exact, norm, stat_, cwd_full, cwd_id, type_, issub, int_t, str_t, bytes_t, len_, OSErr,
+     ValErr) = K
+    kind = "working directory change"
+    if len_(args) != 1:
+        return (kind, "os.chdir (not exactly one target)")
+    p = args[0]
+    t = type_(p)
+    if issub(t, int_t):                 # int and bool: os.fchdir(fd) / os.chdir(fd)
+        return (kind, "os.chdir / os.fchdir of a descriptor (always refused)")
+    if not (issub(t, str_t) or issub(t, bytes_t)):
+        # a path OBJECT is never converted here (its __fspath__ is model code, and could answer
+        # the hook differently from the conversion CPython already made)
+        return (kind, "os.chdir target is not a str or bytes path")
+    if cwd_full is None or cwd_id is None:
+        return (kind, "os.chdir (the working directory could not be captured at bootstrap)")
+    e = exact(p)
+    full = norm(e, None)
+    if full is None:
+        return (kind, "os.chdir " + e + " (path cannot be resolved)")
+    if full != cwd_full:
+        return (kind, "os.chdir " + full + " (not the working directory set by the launcher)")
+    try:
+        st = stat_(e)
+    except (OSErr, ValErr):
+        return (kind, "os.chdir " + full + " (directory identity cannot be read)")
+    if (st.st_dev, st.st_ino) != cwd_id:
+        return (kind, "os.chdir " + full + " (directory identity differs from the one captured "
+                      "at bootstrap)")
+    return None
+
+
 def _t_is_loopback(h, K):
     names, type_, str_t, bytes_t = K
     if type_(h) is bytes_t:
@@ -629,7 +693,7 @@ def _t_winreg(event, args, R):
 def _t_check(event, args, C):
     (check_path, exact, norm, within, winapi, winreg_, loopback, frames, srepr,
      nat_ok, nat_bad, ext_ok, ext_names, ext_bad, mod_prefixes, my_pid, net, posix, read_ok_flags, allowed,
-     banned_mods, env_bad,
+     banned_mods, env_bad, chdir,
      w1, w2, dfd1, dfd2, dfd3, spawn, introspect, rd_events, walk_events, sep, func_attrs,
      function_t, sealed_g,
      type_, issub, int_t, bool_t, str_t, bytes_t, tuple_t, len_) = C
@@ -672,6 +736,8 @@ def _t_check(event, args, C):
         return check_path(path, write, "open", None)
     if event in allowed:
         return None
+    if event == "os.chdir":             # also raised by os.fchdir (JV-SEC-751)
+        return chdir(args)
     if event == "os.putenv" or event == "os.unsetenv":
         # JV-SEC-752: the OpenSSL configuration variables pinned at start-up stay pinned. The
         # key is str on Windows and bytes on POSIX; anything else is refused (exact() raises,
@@ -951,7 +1017,8 @@ def _seal(template, G, default):
 
 
 SEALED_TEMPLATES = (_t_exact, _t_srepr, _t_resolve_nt, _t_resolve_posix, _t_fdpath_posix,
-                    _t_fdpath_none, _t_is_devnull, _t_within, _t_check_path, _t_is_loopback,
+                    _t_fdpath_none, _t_is_devnull, _t_within, _t_check_path, _t_chdir,
+                    _t_is_loopback,
                     _t_winapi, _t_winreg, _t_check, _t_frames, _t_report, _t_hook, _t_deny)
 
 
@@ -1037,6 +1104,20 @@ def make_hook(cfg, err=None, site_dirs=()):
     check_path = _seal(_t_check_path, G, (exact, resolve, is_devnull, within, fdpath, write_roots,
                                        read_roots, read_exclude, excl_ok, type, int, bool))
     loopback = _seal(_t_is_loopback, G, (_LOOPBACK_NAMES, type, str, bytes))
+    # JV-SEC-751: the working directory the launcher set, captured ONCE here (before any model
+    # code runs): resolved path and (st_dev, st_ino). Any failure, or a file system that reports
+    # no file index (st_ino == 0), leaves None: every later chdir is then refused (fail closed).
+    cwd_full = cwd_id = None
+    try:
+        cwd0 = os.getcwd()
+        st0 = os.stat(cwd0)
+        if type(cwd0) is str and st0.st_ino:
+            cwd_full = resolve(exact(cwd0), None)
+            cwd_id = (st0.st_dev, st0.st_ino)
+    except (OSError, ValueError, TypeError):
+        cwd_full = cwd_id = None
+    chdir = _seal(_t_chdir, G, (exact, resolve, os.stat, cwd_full, cwd_id, type, issubclass, int,
+                             str, bytes, len, OSError, ValueError))
     winapi = _seal(_t_winapi, G, (check_path, os.getpid(), _FILE_READ_ONLY_ACCESS, _OPEN_EXISTING,
                                _FILE_FLAG_DELETE_ON_CLOSE, _WINAPI_HARMLESS, srepr, type, int,
                                len))
@@ -1074,7 +1155,7 @@ def make_hook(cfg, err=None, site_dirs=()):
                              _BANNED_EXT_PREFIXES,
                              _BANNED_MODULE_PREFIXES,
                              os.getpid(), net, not nt, read_ok, _ALLOWED_EVENTS, _BANNED_MODULES,
-                             _PROTECTED_ENV_PREFIXES,
+                             _PROTECTED_ENV_PREFIXES, chdir,
                              w1, w2, dfd1, dfd2, dfd3, spawn, introspect, rd_events, _WALK_EVENTS,
                              os.sep, _FUNCTION_STATE_ATTRS, _FunctionType, G,
                              type, issubclass, int, bool, str, bytes, tuple, len))
