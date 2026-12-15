@@ -366,3 +366,15 @@ def test_gov1752_f033_scoping_correction_cites_old_pin_pr94_and_platform_paths()
         assert (ENGINE / rel).exists(), f"platform path {rel} does not resolve"
     assert text.index(note) < text.index("## 3. Definition"), "the note sits in the pin section"
     assert "**Status:** TASK DEFINITION, not an audit result." in text
+
+
+# === THEME newlow (registered Low from the fix1215 phase-A review)
+def test_sim_runall_fixture_error_is_registered_as_an_open_low_not_fixed():
+    findings = _read(DOCS / "04-reports-and-reviews" / "FINDINGS.md")
+    entry = next(line for line in findings.split("\n")
+                 if line.startswith("- 2026-12-15: **Registered (Low, `OPEN`, not fixed"))
+    assert "tests/platform/sim/test_sim_runall_p7.py" in entry
+    assert "28 setup errors" in entry and "fixture 'isolated_pytest_ok' not found" in entry
+    assert "`5eaf45d`" in entry and "Registered only" in entry
+    assert (ENGINE / "tests/platform/sim/test_sim_runall_p7.py").is_file()
+    assert "def isolated_pytest_ok(" in _read(ENGINE / "tests/platform/conftest.py")
