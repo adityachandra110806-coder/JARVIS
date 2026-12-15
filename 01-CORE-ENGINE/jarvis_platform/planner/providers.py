@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import urllib.request
 from typing import Any, Dict, Iterable, Optional
 
@@ -163,6 +164,28 @@ def usage_counts(usage: Any, input_keys=("input_tokens", "cache_creation_input_t
     return {"input_tokens": sum(v or 0 for v in tin), "output_tokens": sum(v or 0 for v in tout)}
 
 
+class _ThreadLocalUsage:
+    """`last_usage` kept per thread (JV-BUG-403, Council fix1215-w3 item 20). One provider object
+    is shared by the queue thread and the API threads; with a plain attribute, a call finishing on
+    one thread overwrote the token counts another thread's meter was about to read, so a task was
+    charged for someone else's call. The attribute contract is unchanged for a single thread:
+    None until a call reports usage, set by complete(), assignable (the meter resets it to None)."""
+
+    def _usage_slot(self) -> threading.local:
+        slot = self.__dict__.get("_usage_tls")
+        if slot is None:
+            slot = self.__dict__.setdefault("_usage_tls", threading.local())
+        return slot
+
+    @property
+    def last_usage(self) -> Optional[Dict[str, int]]:
+        return getattr(self._usage_slot(), "value", None)
+
+    @last_usage.setter
+    def last_usage(self, value: Optional[Dict[str, int]]) -> None:
+        self._usage_slot().value = value
+
+
 class FakeProvider(PlannerProvider):
     """Deterministic: one step per allowed tool (first N), in sorted order."""
     name = "fake"
@@ -181,14 +204,14 @@ class FakeProvider(PlannerProvider):
             {"step_id": f"step-{i}", "action": t, "args": {}} for i, t in enumerate(tools)]}
 
 
-class ClaudeProvider(PlannerProvider):
+class ClaudeProvider(_ThreadLocalUsage, PlannerProvider):
     name = "claude"
 
     def __init__(self, model: Optional[str] = None, client: Any = None, max_tokens: int = 2048):
         self.model = model or os.environ.get("JARVIS_CLAUDE_MODEL", "claude-sonnet-5-5")
         self._client = client
         self.max_tokens = max_tokens
-        self.last_usage: Optional[Dict[str, int]] = None   # token counts of the last call (WP-06)
+        self.last_usage = None   # token counts of this thread's last call (WP-06, JV-BUG-403)
 
     def _get_client(self):
         if self._client is None:
@@ -226,14 +249,14 @@ class ClaudeProvider(PlannerProvider):
         return parse_plan_json(self.complete(system, f"GOAL: {goal}" + _revision_note(context)))
 
 
-class OllamaProvider(PlannerProvider):
+class OllamaProvider(_ThreadLocalUsage, PlannerProvider):
     name = "ollama"
 
     def __init__(self, model: Optional[str] = None, url: Optional[str] = None, timeout: float = 120.0):
         self.model = model or os.environ.get("JARVIS_OLLAMA_MODEL", "llama3.1")
         self.url = (url or os.environ.get("JARVIS_OLLAMA_URL") or "http://127.0.0.1:11434").rstrip("/")
         self.timeout = timeout
-        self.last_usage: Optional[Dict[str, int]] = None   # token counts of the last call (WP-06)
+        self.last_usage = None   # token counts of this thread's last call (WP-06, JV-BUG-403)
 
     def plan(self, goal, context=None):
         system = build_system_prompt(allowed_tools(context), (context or {}).get("lessons_block", ""),
