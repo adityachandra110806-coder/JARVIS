@@ -108,7 +108,7 @@ if ($mine) {
         New-Item -ItemType Directory -Force -Path $Location | Out-Null
         & wsl.exe --import $Distro $Location $ImageTar --version 2
         if ($LASTEXITCODE -ne 0) { Write-Host "wsl.exe --import failed (exit $LASTEXITCODE)"; exit 1 }
-        Write-Host "Imported $Distro at $Location. Create a normal admin user with a password inside it before the bootstrap."
+        Write-Host "Imported $Distro at $Location. It is NOT hardened or provisioned. Note: New-JarvisKernelDistro.ps1 (the supported setup, NEXT STEPS below) does its own import and needs a free distro name."
     } else {
         Write-Host 'Skipped import.'
     }
@@ -124,14 +124,20 @@ if ($CheckOnly) { Write-Host 'CheckOnly: no changes were made.' }
 
 Write-Host @"
 
-NEXT STEPS (manual, inside the distro: wsl.exe -d $Distro):
- 1. Copy the reviewed code in (git bundle or clone) while /mnt/c still exists.
- 2. Run:  bash deploy/wsl/bootstrap-in-wsl.sh <path-to-repo-checkout> [<reviewed-commit>]
-    It lays out /etc/jarvis + /srv/jarvis, copies the app root-owned, writes /etc/wsl.conf
-    (systemd on, interop off, automount off) and STOPS before runbook Stage 5b (B6 enrollment
-    is a STOP, owner Decision 20): the kernel stays HALTED.
- 3. On Windows:  wsl.exe --shutdown   then start  wsl.exe -d $Distro  again; check inside:
-    ps -p 1 -o comm=   prints systemd;  ls /mnt  is empty;  cmd.exe  is not found.
+NEXT STEPS (yours, by hand; the ordered list is deploy\nightshift\OWNER-CHECKLIST.md):
+ 1. Create and harden the dedicated distro, on Windows (prints every step; -DryRun changes nothing):
+      powershell -NoProfile -ExecutionPolicy Bypass -File deploy\wsl\New-JarvisKernelDistro.ps1 -RootfsTar <rootfs.tar.gz> -RepoPath <repo> -Commit <reviewed-commit> -DryRun
+    It imports a NEW distro, stages the reviewed commit root-owned inside it and writes /etc/wsl.conf
+    (systemd on, interop off, automount off).
+ 2. Provision inside the distro, as root:
+      wsl.exe -d $Distro -u root -- bash /root/jarvis-stage/src/deploy/wsl/provision-jarvis-kernel.sh --dry-run
+      wsl.exe -d $Distro -u root -- bash /root/jarvis-stage/src/deploy/wsl/provision-jarvis-kernel.sh
+    It lays out /etc/jarvis + /srv/jarvis, copies the app root-owned, and builds the venv ONLY from the
+    hash-locked deploy/wsl/requirements-jarvis-kernel.txt (pip --require-hashes --only-binary=:all:).
+    It STOPS before runbook Stage 5b (B6 enrollment is a STOP, owner Decision 20): the kernel stays HALTED.
+    deploy/wsl/bootstrap-in-wsl.sh is RETIRED (JV-SEC-950: it installed unhashed packages as root);
+    it now refuses and changes nothing.
+ 3. Check inside the distro:  ps -p 1 -o comm=   prints systemd;  ls /mnt  is empty;  cmd.exe  is not found.
  4. Then run:  bash deploy/check/enforcement-check.sh   (expect ADVISORY: halted, binding unverified)
  5. Token for the desktop app (once the daemon has created it):  deploy\wsl\copy-api-token.ps1
 Kernel enforcement (root-owned HALT, file ownership) holds only inside Linux/WSL2, and only on the

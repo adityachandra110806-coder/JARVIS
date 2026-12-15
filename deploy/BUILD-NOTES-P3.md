@@ -7,6 +7,11 @@ Built fast, unverified by the verify stage. Nothing installed or started.
 - deploy/env: `jarvis-platform.env.example` (platform override; sets a planner provider that exists).
 - deploy/wsl: setup-wsl.ps1 (confirm-before-run), bootstrap-in-wsl.sh (runbook Stages 1-5 layout,
   starts HALTED, checks that `jarvis` cannot remove HALT).
+  UPDATE 2026-12-16 (COUNCIL-fix1215-w1 item 7(a), JV-SEC-950): bootstrap-in-wsl.sh is
+  retired as an installer (its venv step ran unpinned, unhashed `pip` installs as root). It now
+  refuses and changes nothing. The supported path is deploy/wsl/New-JarvisKernelDistro.ps1, then
+  deploy/wsl/provision-jarvis-kernel.sh (venv from the hash-locked
+  deploy/wsl/requirements-jarvis-kernel.txt, `--require-hashes --only-binary=:all:`).
 - deploy/check: enforcement-check.sh + enforcement_check.py (ENFORCED/ADVISORY verdict, blockers).
   It parses the check lines `core.bootstrap` really prints (`[ok  ] name = True`,
   `Preflight passed.`); tested against output printed by the real `core.bootstrap.main`.

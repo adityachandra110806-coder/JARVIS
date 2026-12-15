@@ -14,8 +14,9 @@ Never have both units on one host (Stage 9 says how to remove a legacy one).
 How it reaches a host: this folder is NOT in the `/srv/jarvis/app` tree that runbook
 Stage 3 copies (only `01-CORE-ENGINE/` is). Stage 9 takes the file from the same reviewed
 commit with `git show <commit>:deploy/systemd/jarvis-platform.service` and installs it
-root-owned in `/etc/systemd/system/`. On WSL, `deploy/wsl/bootstrap-in-wsl.sh` does not
-install the unit.
+root-owned in `/etc/systemd/system/`. On WSL, `deploy/wsl/provision-jarvis-kernel.sh`
+installs it from the staged reviewed tree (not enabled, not started);
+`deploy/wsl/bootstrap-in-wsl.sh` is retired as an installer (JV-SEC-950) and refuses.
 
 - `jarvis-platform.service`: `python -m jarvis_platform daemon --api` as the unprivileged
   `jarvis` user.

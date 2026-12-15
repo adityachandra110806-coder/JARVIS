@@ -170,23 +170,42 @@ def test_platform_env_example_names_a_real_provider():
     assert msg and "'deterministic'" in msg and "jarvis-platform.env" in msg
 
 
-def test_wsl_bootstrap_starts_halted_and_checks_jarvis_cannot_clear_it():
-    raw = (ROOT / "deploy/wsl/bootstrap-in-wsl.sh").read_bytes()
+def test_wsl_provisioner_starts_halted_and_checks_jarvis_cannot_clear_it():
+    """JV-SEC-950 (COUNCIL-fix1215-w1 items 7(a), 16): bootstrap-in-wsl.sh is retired as an installer.
+    These HALT safety assertions are carried to the supported provisioner and stay active."""
+    raw = (ROOT / "deploy/wsl/provision-jarvis-kernel.sh").read_bytes()
     assert b"\r" not in raw
     text = raw.decode("utf-8")
-    assert "HALT:-0" not in text                         # HALT is no longer opt-in
+    assert "HALT:-0" not in text                         # HALT is not opt-in
     lines = [ln.strip() for ln in text.splitlines()]
     # chown -h: never follow a symlink (review F3 of 66425b4)
-    assert "run sudo touch /etc/jarvis/HALT" in lines and "run sudo chown -h root:root /etc/jarvis/HALT" in lines
+    assert "run touch /etc/jarvis/HALT" in lines and "run chown -h root:root /etc/jarvis/HALT" in lines
     # CONTRACT-B6-R1 R-6: non-mutating write check for both service accounts, after HALT exists
-    assert "for a in jarvis jarvis-state; do" in lines
-    assert 'if sudo -u "$a" test -w "$p"; then' in lines
+    assert "jarvis_cannot_unhalt() { account_cannot_unhalt jarvis; }" in lines
+    assert "state_cannot_unhalt() { account_cannot_unhalt jarvis-state; }" in lines
+    assert '! runuser -u "$a" -- test -w "$p" || { say "$a can write $p"; return 1; }' in lines
     assert not any("rm -f /etc/jarvis/HALT" in ln for ln in lines)
-    assert text.index("sudo touch /etc/jarvis/HALT") < text.index('if sudo -u "$a" test -w "$p"; then')
+    assert text.index("run touch /etc/jarvis/HALT") < text.index(
+        'check "the jarvis account can neither remove HALT nor write in /etc/jarvis" jarvis_cannot_unhalt')
+    assert text.index("run touch /etc/jarvis/HALT") < text.index(
+        'check "the jarvis-state account can neither remove HALT nor write in /etc/jarvis" state_cannot_unhalt')
     assert "wsl.exe -u root" in (ROOT / "deploy/wsl/README.md").read_text(encoding="utf-8")
+    # the retired script never removes HALT either, and is still valid bash
+    retired = (ROOT / "deploy/wsl/bootstrap-in-wsl.sh").read_bytes()
+    assert b"\r" not in retired
+    assert not any("rm -f /etc/jarvis/HALT" in ln for ln in retired.decode("utf-8").splitlines())
     bash = shutil.which("bash")
     if bash and sys.platform != "win32":
+        assert subprocess.run([bash, "-n", str(ROOT / "deploy/wsl/provision-jarvis-kernel.sh")]).returncode == 0
         assert subprocess.run([bash, "-n", str(ROOT / "deploy/wsl/bootstrap-in-wsl.sh")]).returncode == 0
+
+
+@pytest.mark.xfail(strict=True, reason="JV-SEC-950: pins the HALT-creating body of the retired installer "
+                                       "deploy/wsl/bootstrap-in-wsl.sh (COUNCIL-fix1215-w1 item 7(a)); the "
+                                       "active assertions are on provision-jarvis-kernel.sh above")
+def test_pin_wsl_bootstrap_creates_halt_itself():
+    lines = [ln.strip() for ln in (ROOT / "deploy/wsl/bootstrap-in-wsl.sh").read_bytes().decode("utf-8").splitlines()]
+    assert "run sudo touch /etc/jarvis/HALT" in lines
 
 
 # ------------------------------------------------------------ installer
