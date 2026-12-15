@@ -464,11 +464,16 @@ the installed copy.
 ( set -euo pipefail
 # Root creates and maintains the venv: it is executable code, not runtime data.
 sudo -H python3 -I -m venv /srv/jarvis/venv
-sudo -H /srv/jarvis/venv/bin/python -I -m pip install --upgrade pip
-# pytest is pinned so the Stage 8 go/no-go baseline does not change with a new release (see below).
-sudo -H /srv/jarvis/venv/bin/python -I -m pip install pytest==9.2.0 pytest-cov
-# MANDATORY for the full hermetic baseline, alongside pytest and pytest-cov:
-sudo -H /srv/jarvis/venv/bin/python -I -m pip install -r /srv/jarvis/app/capabilities/requirements.txt
+# JV-SEC-1712: root installs ONLY from a hash-locked requirements file, wheels only
+# (--require-hashes --only-binary=:all:). pip itself is not upgraded from the network: the venv
+# keeps the pip that `python3 -m venv` seeded from the distribution's own package.
+# LOCK is the hash-locked pin file of the reviewed checkout: deploy/wsl/requirements-jarvis-kernel.txt
+# at the repository root (pytest==9.2.0, pinned so the Stage 8 go/no-go baseline does not change
+# with a new release, and every dependency, each with its sha256 hashes). Set CHECKOUT first.
+CHECKOUT="${CHECKOUT:?set CHECKOUT to the reviewed repository checkout}"
+LOCK="$CHECKOUT/deploy/wsl/requirements-jarvis-kernel.txt"
+sudo -H /srv/jarvis/venv/bin/python -I -m pip install --disable-pip-version-check --no-input \
+  --require-hashes --only-binary=:all: -r "$LOCK"
 
 # Repeat after every dependency update; only the trusted venv is traversed.
 sudo chown -hR root:root /srv/jarvis/venv
@@ -477,11 +482,19 @@ sudo find /srv/jarvis/venv -type f -exec chmod u=rwX,go=rX {} +
 )
 ```
 
+**JV-SEC-1712 (2026-12-15), known gap.** `capabilities/requirements.txt` and
+`pytest-cov` have no hash-locked file yet, so this stage no longer installs them:
+root never runs an unhashed `pip install`. Until a hash-locked, wheels-only file
+for them is produced and reviewed (same method as
+`deploy/wsl/requirements-jarvis-kernel.txt`), the tests that need Pillow, OpenCV,
+numpy or Playwright skip, coverage tooling is absent, and the run is NOT the full
+hermetic baseline. Do not work around this with an unhashed install as root.
+
 The H0 kernel (`core/`, `security/`, `infrastructure/`) uses only the standard
 library; tests need pytest (pytest-cov provides coverage tooling). There is no
 root `requirements.txt`. `capabilities/requirements.txt` is scoped to the
-capabilities layer, but its installation is mandatory for the documented full
-hermetic baseline. Since 2026-12-10 (AUD-1211-032) collection no longer needs
+capabilities layer, and its installation is mandatory for the documented full
+hermetic baseline (see the gap above). Since 2026-12-10 (AUD-1211-032) collection no longer needs
 Pillow, OpenCV or Playwright: they are imported only when a test uses them, and
 without them the suite still collects with zero errors
 (`tests/test_optional_deps_lazy_import.py` guards this). The tests that need
@@ -3350,12 +3363,42 @@ phases 13A, 13A-2 and 13B, plus 13C if authorized.
 **Blocked:** F-093/F-094 prevent the prerequisite deployment validation. These
 future instructions do not authorize installation or activation now.
 
+**JV-SEC-1700 (2026-12-15):** never pipe a downloaded script into a shell. Install
+one version-pinned release artifact, and only after its SHA-256 matches a hash
+recorded from a trusted source. The owner records `OLLAMA_VERSION`, the artifact
+URL and `OLLAMA_SHA256` in the deployment record first (taken from the
+publisher's release page over a separately verified channel, checked by a second
+person); the block refuses to run until all three are set. No value is given here
+on purpose: a hash copied from this document would not be a trusted hash.
+
 ```bash
-curl -fsSL https://ollama.com/install.sh | sh
+( set -euo pipefail
+OLLAMA_VERSION="${OLLAMA_VERSION:?set the pinned release version from the deployment record}"
+OLLAMA_URL="${OLLAMA_URL:?set the exact artifact URL for that version from the deployment record}"
+OLLAMA_SHA256="${OLLAMA_SHA256:?set the trusted SHA-256 from the deployment record}"
+[[ "$OLLAMA_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "refusing: OLLAMA_SHA256 is not 64 hex digits" >&2; exit 1; }
+[[ "$OLLAMA_URL" == https://*"$OLLAMA_VERSION"* ]] || { echo "refusing: the URL does not name the pinned version" >&2; exit 1; }
+d="$(mktemp -d)"
+curl -fsSL --proto '=https' --tlsv1.2 -o "$d/ollama-artifact" "$OLLAMA_URL"
+# Verify BEFORE anything is unpacked or run; a mismatch stops the block here.
+( cd "$d" && echo "${OLLAMA_SHA256}  ollama-artifact" | sha256sum -c - )
+sudo tar -C /usr/local -xf "$d/ollama-artifact"
+rm -rf "$d"
+)
 ollama pull llama3.1:8b
 ```
 
-**F-032:** This repository does not read `JARVIS_PLANNER_PROVIDER`, `JARVIS_PLANNER_ENDPOINT`, `JARVIS_PLANNER_MODEL`, or `JARVIS_OLLAMA_MODEL`. These settings belong to the separate Phase 4 build.
+The artifact layout (a tar archive unpacked under `/usr/local`) and the service
+setup for the pinned version are UNVERIFIED here: check them against that
+version's own installation notes, and never fall back to the install script.
+
+**F-032, corrected 2026-12-15 (JV-GOV-1701):** the H0 kernel (`core/`, `security/`,
+`infrastructure/`) does not read any planner setting. The platform does:
+`JARVIS_PLANNER_PROVIDER` is read by `get_provider()` in
+`jarvis_platform/planner/factory.py` (`claude`, `ollama` or `fake`; an unset or
+unknown value is refused, and `python -m jarvis_platform` exits 78 on either), and `JARVIS_OLLAMA_MODEL` is read by the Ollama provider in
+`jarvis_platform/planner/providers.py`. `JARVIS_PLANNER_ENDPOINT` and
+`JARVIS_PLANNER_MODEL` are not read anywhere in this repository.
 
 Then set `JARVIS_PLANNER_PROVIDER=ollama` and `JARVIS_OLLAMA_MODEL=llama3.1:8b`.
 
