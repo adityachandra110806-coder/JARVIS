@@ -43,8 +43,11 @@ class _PlannerAdapter:
     def catalog(self) -> Optional[dict]:
         if self.dispatcher is None:
             return None
+        from jarvis_platform import task_wiring
         from jarvis_platform.tools.outcome import tool_catalog
-        return tool_catalog(self.dispatcher)
+        # JV-GOV-101: a queued mission plans (first plan and every revision) against the bound
+        # action set only; outside a queued mission the catalog is unchanged.
+        return task_wiring.bound_catalog(tool_catalog(self.dispatcher))
 
     def plan(self, goal: str, context: dict) -> dict:
         from jarvis_platform.planner.factory import plan_and_validate, plan_with_catalog
