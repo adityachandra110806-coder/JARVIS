@@ -1071,35 +1071,30 @@ def _receive(conn, cap):
 
 def serve_control(writer, listener, stop):
     """control.sock: non-blocking selector, <= 64 connections, 1.0 s to
-    deliver a complete request, oldest connection evicted at the limit,
-    one request per connection, TRIP handled the moment its frame is read."""
+    deliver a complete request, one request per connection, TRIP handled
+    the moment its frame is read.
+
+    Readiness-aware eviction (JV-REL-801): in each selector batch every
+    readable connection is serviced BEFORE listener readiness, so a peer
+    whose request has already arrived is never evicted unread. A newcomer
+    is accepted and peer-checked first; only if all slots are still full is
+    the oldest idle connection evicted to make room."""
     selector = selectors.DefaultSelector()
     listener.setblocking(False)
     selector.register(listener, selectors.EVENT_READ, None)
     conns = {}
     try:
         while not stop.is_set():
+            listener_ready = False
             for key, _ in selector.select(timeout=0.2):
                 if key.data is None:
-                    if len(conns) >= sp.CONTROL_MAX_CONNECTIONS:
-                        oldest = min(conns, key=lambda c: conns[c][0])
-                        selector.unregister(oldest)
-                        conns.pop(oldest)
-                        oldest.close()
-                    try:
-                        conn, _ = listener.accept()
-                    except (BlockingIOError, InterruptedError):
-                        continue
-                    peer = _connection_peer(writer, conn)
-                    if peer is None:
-                        conn.close()
-                        continue
-                    conn.setblocking(False)
-                    conns[conn] = (time.monotonic(), peer)
-                    selector.register(conn, selectors.EVENT_READ, "conn")
+                    listener_ready = True       # handled after the readable connections
                     continue
                 conn = key.fileobj
-                _, (pid, uid) = conns.pop(conn)
+                entry = conns.pop(conn, None)
+                if entry is None:
+                    continue                    # stale entry: already serviced or evicted
+                _, (pid, uid) = entry
                 selector.unregister(conn)
                 try:
                     try:
@@ -1115,6 +1110,26 @@ def serve_control(writer, listener, stop):
                     pass
                 finally:
                     conn.close()
+            if listener_ready:
+                try:
+                    conn, _ = listener.accept()
+                except (BlockingIOError, InterruptedError):
+                    conn = None
+                peer = None if conn is None else _connection_peer(writer, conn)
+                if conn is not None and peer is None:
+                    conn.close()                # refused peer: nobody is evicted for it
+                elif conn is not None:
+                    if len(conns) >= sp.CONTROL_MAX_CONNECTIONS:
+                        oldest = min(conns, key=lambda c: conns[c][0])
+                        conns.pop(oldest, None)
+                        try:
+                            selector.unregister(oldest)
+                        except (KeyError, ValueError, OSError):
+                            pass
+                        oldest.close()
+                    conn.setblocking(False)
+                    conns[conn] = (time.monotonic(), peer)
+                    selector.register(conn, selectors.EVENT_READ, "conn")
             now = time.monotonic()
             for conn in [c for c, (t, _) in conns.items() if now - t > sp.CONTROL_REQUEST_WINDOW]:
                 selector.unregister(conn)
