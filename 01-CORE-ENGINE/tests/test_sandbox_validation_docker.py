@@ -720,3 +720,46 @@ def test_container_ends_by_its_own_deadline_after_controller_sigkill(runner, wd)
         if ctl.poll() is None:
             ctl.kill()
         runner.stop_task(task)                    # test hygiene only, after the assertions
+
+
+# JV-REL-203 ------------------------------------------- free-space floor (interim, polling)
+# Council fix1215-w3 item 27(a). NOT run on the builder host: FIXED-UNVERIFIED-ON-LINUX until
+# this passes on a Docker-capable Linux clone. The floor crossing is produced by the runner's
+# measurement seam, so no real volume is filled here; a fill of an isolated disposable volume
+# is the lead's W3.27 fixture.
+def test_container_is_killed_when_the_disk_floor_is_crossed(base, wd):
+    import types
+    readings = []
+
+    def usage(path):
+        readings.append(path)
+        free = 50 * 1024 ** 3 if len(readings) <= 2 else 1024 ** 3
+        return types.SimpleNamespace(total=100 * 1024 ** 3, used=0, free=free)
+
+    r = DockerRunner(base.engine_path, engine_kind=base.engine_kind, image=base.image,
+                     user=base.user, userns_keep_id=base.userns_keep_id, disk_usage=usage)
+    task = "rel203-floor"
+    started = time.monotonic()
+    res = r.run(["python", "-I", "-c", "import time; time.sleep(600)"], workdir=str(wd),
+                timeout_s=120, task_id=task)
+    assert res.ok is False and res.timed_out is False
+    assert res.stderr.startswith("sandbox disk floor: ")
+    assert time.monotonic() - started < 60
+    assert gone(r, "jarvis.sandbox=1", f"jarvis.task={task}")
+
+
+def test_run_is_refused_below_the_floor_and_runs_normally_above_it(base, wd):
+    import types
+    from jarvis_platform.sandbox import SandboxRefused
+
+    def low(path):
+        return types.SimpleNamespace(total=100 * 1024 ** 3, used=0, free=1024 ** 3)
+    r = DockerRunner(base.engine_path, engine_kind=base.engine_kind, image=base.image,
+                     user=base.user, userns_keep_id=base.userns_keep_id, disk_usage=low)
+    with pytest.raises(SandboxRefused, match="sandbox disk floor"):
+        r.run(["python", "-I", "-c", "print(1)"], workdir=str(wd), timeout_s=30, task_id="rel203-low")
+    assert not containers(r, "jarvis.sandbox=1", "jarvis.task=rel203-low")
+    ok = DockerRunner(base.engine_path, engine_kind=base.engine_kind, image=base.image,
+                      user=base.user, userns_keep_id=base.userns_keep_id)
+    res = ok.run(["python", "-I", "-c", "print(1)"], workdir=str(wd), timeout_s=30)
+    assert res.ok is True and res.stdout.strip() == "1"     # real measurement of this host

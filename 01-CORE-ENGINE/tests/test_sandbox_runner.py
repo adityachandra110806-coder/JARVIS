@@ -1094,3 +1094,70 @@ def test_app_run_lifetime_reaches_the_container_as_its_deadline(monkeypatch, tmp
     (a,) = launcher.calls
     assert a[a.index("jarvis-sandbox:py312") + 1:] == [
         "/usr/bin/timeout", "-s", "KILL", "905", "python", "-I", "app.py", "9099"]
+
+
+# ---------------------------------------------------------------- JV-REL-203: free-space floor
+# Council fix1215-w3 item 27(a), interim polling control. Real-container proof: requires_docker
+# (tests/test_sandbox_validation_docker.py::test_container_is_killed_when_the_disk_floor_is_crossed).
+import types as _types
+
+GIB = 1024 ** 3
+
+
+def disk(*frees):
+    """A shutil.disk_usage stand-in giving the listed free values in turn (the last repeats);
+    an exception instance in the list is raised instead."""
+    seq, seen = list(frees), []
+
+    def usage(path):
+        seen.append(path)
+        v = seq.pop(0) if len(seq) > 1 else seq[0]
+        if isinstance(v, BaseException):
+            raise v
+        return _types.SimpleNamespace(total=100 * GIB, used=0, free=v)
+    usage.seen = seen
+    return usage
+
+
+def test_disk_floor_is_two_gib_and_not_configurable():
+    assert sbx_docker.MIN_FREE_BYTES == 2 * GIB
+    with pytest.raises(TypeError):
+        DockerRunner(ENGINE, min_free_bytes=1)
+
+
+@pytest.mark.parametrize("free", [0, 2 * GIB - 1, OSError("stat failed"), -5, None, 1.5, True])
+def test_sandbox_refuses_below_free_space_floor(wd, free):
+    launcher = FakeLauncher()
+    usage = disk(free)
+    with pytest.raises(SandboxRefused, match="sandbox disk floor"):
+        make(launcher, disk_usage=usage).run(["a"], workdir=wd, timeout_s=5)
+    assert launcher.calls == []                         # nothing was started
+    assert [os.path.normcase(p) for p in usage.seen] == [os.path.normcase(os.path.realpath(wd))]
+
+
+def test_sandbox_dispatches_at_or_above_the_floor(wd):
+    launcher = FakeLauncher(FakeProc(rc=0, out=b"ok\n"))
+    res = make(launcher, disk_usage=disk(2 * GIB)).run(["a"], workdir=wd, timeout_s=5)
+    assert res.ok is True and res.stdout == "ok\n" and launcher.verbs() == ["run"]
+
+
+@pytest.mark.parametrize("later", [GIB, OSError("gone"), None])
+def test_running_container_is_killed_when_the_floor_is_crossed_or_unmeasurable(wd, later):
+    launcher = FakeLauncher(FakeProc(hang=True))
+    usage = disk(50 * GIB, 50 * GIB, later)             # admission, first poll, second poll
+    res = make(launcher, disk_usage=usage).run(["sleep", "600"], workdir=wd, timeout_s=600,
+                                               task_id="t1")
+    assert launcher.verbs()[:2] == ["run", "kill"]
+    assert launcher.calls[1][2].startswith("jarvis-sbx-t1-")      # killed BY NAME
+    assert res.ok is False and res.timed_out is False and res.returncode == 137
+    assert res.stderr.startswith("sandbox disk floor: ") and "container killed" in res.stderr
+    assert len(usage.seen) == 3
+
+
+def test_a_plain_timeout_is_still_reported_as_a_timeout_with_enough_disk(wd):
+    launcher = FakeLauncher(FakeProc(hang=True))
+    usage = disk(50 * GIB)
+    res = make(launcher, disk_usage=usage).run(["sleep", "600"], workdir=wd, timeout_s=5)
+    assert res.timed_out is True and res.stderr.startswith("timeout\n")
+    assert launcher.verbs()[:2] == ["run", "kill"]
+    assert len(usage.seen) == 1 + 2                     # admission + polls at 2 s and 4 s of 5 s
