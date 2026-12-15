@@ -168,3 +168,4 @@ Added under Council ruling COUNCIL-fix1215-w5 item 11 (finding JV-GOV-2320). The
 - This campaign folder contains no recorded explicit human go-ahead for G2.
 - In the gate table, G2 "COMPLETE" therefore means "implemented". The later review of that implementation is recorded as G3-v4 PASS. Neither entry records an authorization.
 - Owner item: a retrospective acknowledgment of G2 by the owner is open. If an authorization is found later, it is added here as a further dated note.
+- (Added 2026-12-16, COUNCIL-fix1215-w10 item 7.) `DECISIONS.md` D6, which the text above names as the basis on which G2 proceeded, is an agent's own independence reassessment and carries no human go-ahead.
