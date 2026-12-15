@@ -1161,3 +1161,21 @@ def test_a_plain_timeout_is_still_reported_as_a_timeout_with_enough_disk(wd):
     assert res.timed_out is True and res.stderr.startswith("timeout\n")
     assert launcher.verbs()[:2] == ["run", "kill"]
     assert len(usage.seen) == 1 + 2                     # admission + polls at 2 s and 4 s of 5 s
+
+
+# ---------------------------------------------------------------- JV-REL-203a (review fix)
+# Council fix1215-w10 item 3(v): the disk-floor marker stays at the START of the capped
+# diagnostic, also when the child wrote more stderr than the cap.
+@pytest.mark.parametrize("cap", [200, 8000, 20])
+def test_disk_floor_marker_survives_child_stderr_longer_than_the_cap(wd, cap):
+    noise = ("child-noise-line\n" * 4000).encode() + b"LAST-LINE\n"       # far longer than the cap
+    launcher = FakeLauncher(FakeProc(hang=True, err=noise))
+    usage = disk(50 * GIB, 50 * GIB, GIB)               # admission, first poll, second poll
+    res = make(launcher, disk_usage=usage, output_cap=cap).run(
+        ["sleep", "600"], workdir=wd, timeout_s=600, task_id="t1")
+    assert res.ok is False and res.timed_out is False
+    assert res.stderr.startswith(sbx_docker.DISK_FLOOR_MARK[:cap])        # the prefix is kept
+    assert len(res.stderr) <= cap                                         # the bound holds
+    if cap >= 200:
+        assert res.stderr.startswith("sandbox disk floor: ") and "container killed\n" in res.stderr
+        assert res.stderr.endswith("LAST-LINE\n")       # the room left holds the child's TAIL

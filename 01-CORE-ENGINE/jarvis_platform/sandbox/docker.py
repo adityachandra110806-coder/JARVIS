@@ -541,9 +541,13 @@ class DockerRunner:
         rc = proc.returncode if isinstance(proc.returncode, int) else -1
         cap = self.output_cap
         if floor_hit is not None:                 # killed by the runner: never ok, never "timeout"
+            # JV-REL-203a: the marker stays at the START of the capped diagnostic. Callers find
+            # the kill by that prefix; a plain tail cut dropped it when the child wrote more
+            # stderr than the cap. The child's stderr keeps the room that is left (its tail).
+            head = f"{DISK_FLOOR_MARK}: {floor_hit}: container killed\n"[:cap]
+            room = cap - len(head)
             return SandboxResult(ok=False, returncode=rc, stdout=out[-cap:],
-                                 stderr=(f"{DISK_FLOOR_MARK}: {floor_hit}: container killed\n"
-                                         + err)[-cap:],
+                                 stderr=head + (err[-room:] if room > 0 else ""),
                                  timed_out=False, sandboxed=True, label=SANDBOX_LABEL)
         return SandboxResult(ok=(rc == 0 and not timed_out), returncode=rc, stdout=out[-cap:],
                              stderr=("timeout\n" + err)[-cap:] if timed_out else err[-cap:],
