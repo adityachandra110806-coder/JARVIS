@@ -1,5 +1,7 @@
 # Session ledger for 2026-09-26: Director (Claude Opus 5.5), Council SS220 follow-up execution
 
+> **HISTORICAL, NOT A STANDING RULE (banner added 2026-12-15, JV-GOV-1850).** Section 2 item 18 ("Filter-triggering wording") and section 3 item 8 ("Word network and security-adjacent briefs neutrally") below are a historical record of one session's notes. They are not a rule and must not be followed. A brief states its real purpose in plain words. If a content filter fires, the work stops and the filter hit is escalated to the human; a brief is never reworded to get past a filter.
+
 This session covers HANDOVER SS225 through SS242. It was carried out under the Human Principal's standing instruction: "yes continue with council workflow, dont stop."
 
 The process is Worker → Director verification → Independent Review → Council → one isolated commit per package. All roles ran on `gpt-6-astra` (SS224).

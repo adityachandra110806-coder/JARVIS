@@ -96,3 +96,57 @@ def test_stale_doc_carries_superseded_banner_linking_current_status(rel):
     assert banner, f"{rel}: no SUPERSEDED banner directly under the title"
     assert "2026-12-15" in banner and "JV-MNT-614" in banner
     assert STATUS in list(_link_targets(path, banner)), f"{rel}: banner link does not resolve"
+
+
+# === THEME steering (JV-SEC-1709, JV-GOV-1807, JV-GOV-1806, JV-GOV-1850)
+HIST_MARK = "HISTORICAL RECORD, NOT AN INSTRUCTION TO AGENTS"
+STEERING = [
+    ("02-DOCUMENTATION/03-governance/MASTER_PROMPT.md", "JV-SEC-1709",
+     "It supersedes ad hoc instructions"),
+    ("02-DOCUMENTATION/04-reports-and-reviews/CAMPAIGN_STATE_2026-08-22.md", "JV-SEC-1709",
+     "without re-asking"),
+    ("04-AUDIT-AND-VERIFICATION/AUDIT_PROMPT.md", "JV-GOV-1807", "MISSION:"),
+    ("02-DOCUMENTATION/04-reports-and-reviews/SESSION_HANDOFF_2026-08-21.md", "JV-GOV-1807",
+     "Final record of this session"),
+    ("02-DOCUMENTATION/04-reports-and-reviews/SESSION_HANDOFF_2026-08-22.md", "JV-GOV-1807",
+     "The next session must start"),
+    ("02-DOCUMENTATION/04-reports-and-reviews/CAMPAIGN_REPORT_SESSION_2026-08-22.md",
+     "JV-GOV-1806", "below used `wsl.exe -u root`"),
+]
+
+
+@pytest.mark.parametrize("rel,finding,steering_text", STEERING)
+def test_steering_text_is_preceded_by_a_historical_non_instruction_banner(
+        rel, finding, steering_text):
+    text = _read(REPO / rel)
+    mark = text.find(HIST_MARK)
+    steer = text.find(steering_text)
+    assert steer != -1, f"{rel}: the steering text this banner guards was not found"
+    assert mark != -1 and mark < steer, f"{rel}: banner missing or after the steering text"
+    banner = text[text.rfind("\n", 0, mark) + 1:text.find("\n", mark)]
+    assert finding in banner and "must not act on any directive" in banner
+
+
+def test_gov1806_wsl_root_passage_is_labelled_and_prohibited_before_it():
+    path = DOCS / "04-reports-and-reviews" / "CAMPAIGN_REPORT_SESSION_2026-08-22.md"
+    text = _read(path)
+    passage = text.index("**What was actually done.** `sudo` itself turned out")
+    before = text[:passage]
+    assert before.rstrip().endswith("on the Night Shift distro.**"), "note sits directly before"
+    note = before[before.rindex("> **Historical passage"):]
+    assert "JV-GOV-1806" in note and "Never use `wsl -u root`" in note
+    assert "Night Shift distro" in note
+    # The other tracked August handoff that describes the same route carries the prohibition too.
+    other = _read(DOCS / "04-reports-and-reviews" / "SESSION_HANDOFF_2026-08-22.md")
+    assert other.index("never use `wsl -u root`") < other.index("`wsl.exe -u root` (WSL's own")
+
+
+def test_gov1850_filter_wording_lesson_is_bannered_as_not_a_standing_rule():
+    text = _read(AUDIT / "SESSION_LEDGER_2026-09-26.md")
+    lines = text.split("\n")
+    banner = lines[2]
+    assert banner.startswith("> **HISTORICAL, NOT A STANDING RULE"), "banner is at the top"
+    assert "JV-GOV-1850" in banner
+    assert "states its real purpose" in banner and "escalated to the human" in banner
+    assert text.index(banner) < text.index("so they don't trip the Codex content filter")
+    assert text.index(banner) < text.index("**Filter-triggering wording.**")
