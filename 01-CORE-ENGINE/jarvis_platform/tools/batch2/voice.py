@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import abc
 import threading
-from typing import Any, Callable, Iterable, List, Optional
+from collections import deque
+from typing import Any, Callable, Deque, Iterable, List, Optional
 
 from ._common import fail, ok, safe, tool
+
+MAX_TURNS = 200   # JV-MNT-959: most conversation turns a VoiceLoop keeps
 
 
 class STT(abc.ABC):
@@ -93,7 +96,9 @@ class VoiceLoop:
         self.unavailable = unavailable
         self.wake_word = wake_word.lower() if wake_word else None
         self._stop = threading.Event()
-        self.turns: List[dict] = []
+        # JV-MNT-959: bounded history. Only the newest MAX_TURNS turns are kept (a long-running
+        # loop used to grow this list without limit).
+        self.turns: Deque[dict] = deque(maxlen=MAX_TURNS)
 
     def interrupt(self) -> None:
         self._stop.set()

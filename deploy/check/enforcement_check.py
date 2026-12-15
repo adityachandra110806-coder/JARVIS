@@ -99,7 +99,12 @@ def summarize(pre_rc: int, pre_out: str, st_rc: int, st_out: str) -> Tuple[str, 
             b = f"check failed: {name} = {checks[name][1]}"
             if b not in blockers:
                 blockers.append(b)
-    if checks.get("running_as_root", (True, "False"))[1] != "False":
+    # JV-MNT-959: a preflight that prints no running_as_root line proves nothing about root, so
+    # it blocks (the old default read a missing line as "not root": fail open).
+    root = checks.get("running_as_root")
+    if root is None:
+        blockers.append("running_as_root not reported")
+    elif root != (True, "False"):
         blockers.append("running as root")
     if not any(line.startswith(PASS_LINE) for line in pre_out.splitlines()):
         blockers.append("preflight did not print 'Preflight passed.'")
