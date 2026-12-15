@@ -562,6 +562,26 @@ class DockerRunner:
             return []
         return [x for x in out.split() if _ID_RE.match(x)]
 
+    def running_containers(self, task_id: str) -> int:
+        """How many sandbox containers labelled jarvis.task=<task_id> the ENGINE reports as
+        running (JV-SEC-204, Council fix1215-w3 item 28 / w10 item 3(i)): 0 means the engine
+        answered and listed none. UNKNOWN is never 0: when the engine cannot be started, does not
+        answer in time, exits non-zero, or prints anything that is not a container id, this
+        raises SandboxUnavailable and the caller must treat occupancy as unknown (refuse).
+        Read-only: one `ps`, nothing is killed or removed. The count includes containers this
+        process started itself."""
+        if not isinstance(task_id, str) or not _TASK_RE.match(task_id):
+            raise ValueError(f"task_id refused: {task_id!r}")
+        rc, out, _ = self._engine(["ps", "-q", "--no-trunc", "--filter",
+                                   f"label={SANDBOX_MARK_LABEL}", "--filter",
+                                   f"label={TASK_LABEL_KEY}={task_id}"])
+        if rc != 0:
+            raise SandboxUnavailable(f"container occupancy unknown: engine ps failed (rc {rc})")
+        ids = out.split()
+        if not all(_ID_RE.match(x) for x in ids):
+            raise SandboxUnavailable("container occupancy unknown: engine ps output not understood")
+        return len(set(ids))
+
     def stop_task(self, task_id: str) -> int:
         """Kill every running sandbox container labelled jarvis.task=<task_id>; returns the count."""
         if not isinstance(task_id, str) or not _TASK_RE.match(task_id):
