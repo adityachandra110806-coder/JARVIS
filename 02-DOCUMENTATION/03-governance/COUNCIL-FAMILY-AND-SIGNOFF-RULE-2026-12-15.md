@@ -13,6 +13,8 @@ Ruled by COUNCIL-fix1215-w5 item 7 (Family: Codex/GPT) and adopted by COUNCIL-fi
 5. **Re-review of past same-family rulings.** Past rulings and reviews on protected files that were issued by the same model family as the work are tagged "same-family" in `SAME-FAMILY-RULINGS-INVENTORY-2026-12-15.md`. Each is re-reviewed by an independent reviewer (rule 2) before any kernel change relies on it. The re-reviews are later work.
 6. **Recording a completed second-person check.** Use: `Second-person check: DONE by the second-person reviewer on <date>, PR #<n>, GitHub review <review ID>`. Use the review ID, not a URL, when the URL would expose account details.
 
+**Addition (2026-12-16, COUNCIL-fix1215-w10 item 5, Family: Codex/GPT): default for rule 5.** Until a past ruling or review on a protected file is classified, it is treated as same-family for rule 5. The classified records, and the ones kept under this default, are in the inventory. Ruled by: the Council under the owner's delegation (COUNCIL-fix1215-w10 item 5). Second-person check: pending (the second-person reviewer).
+
 ## Limits
 
 This rule grants no authority. Overrule, irreversible decisions, force-pushes and the owner-only items stay with the owner.
