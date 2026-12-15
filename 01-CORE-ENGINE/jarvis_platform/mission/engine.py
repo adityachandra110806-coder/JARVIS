@@ -101,6 +101,17 @@ class MissionStore:
         cols = [r[1] for r in self._c.execute("PRAGMA table_info(mission_steps)")]
         if "gates_json" not in cols:  # databases created before per-gate recording
             self._c.execute("ALTER TABLE mission_steps ADD COLUMN gates_json TEXT")
+        # JV-PERF-609: every step read is "WHERE mission_id=?"; idempotent, also on an old DB.
+        self._c.execute("CREATE INDEX IF NOT EXISTS ix_mission_steps_mid ON mission_steps(mission_id)")
+        # JV-REL-1053: which controller runs the mission ('' = not recorded: rows written before
+        # this column existed, and engines no controller has claimed).
+        if "owner" not in [r[1] for r in self._c.execute("PRAGMA table_info(missions)")]:
+            try:
+                self._c.execute("ALTER TABLE missions ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+            except sqlite3.OperationalError:
+                # another process (daemon + standalone API) added it between the check and the ALTER
+                if "owner" not in [r[1] for r in self._c.execute("PRAGMA table_info(missions)")]:
+                    raise
         self._c.commit()
         # WP-07: correlation_id, returncode, stdout_tail, stderr_tail, evidence_json + mission_evidence
         _evidence.ensure_schema(self._c)
@@ -169,6 +180,52 @@ class MissionStore:
         """Run a read-only function against this store's connection, under its lock."""
         with self._lock:
             return fn(self._c)
+
+    # ---- JV-REL-1053: mission ownership + restart recovery
+    def set_owner(self, mission_id: str, owner: str) -> None:
+        """Record which controller runs this mission (the queue-owning daemon marks its own)."""
+        if not isinstance(owner, str) or not owner.strip():
+            raise ValueError("owner must be a non-empty string")
+        with self._lock:
+            self._c.execute("UPDATE missions SET owner=? WHERE mission_id=?", (owner, mission_id))
+            self._c.commit()
+
+    def owner(self, mission_id: str) -> Optional[str]:
+        with self._lock:
+            r = self._c.execute("SELECT owner FROM missions WHERE mission_id=?",
+                                (mission_id,)).fetchone()
+        return r[0] if r else None
+
+    def fail_interrupted(self, owner: str, reason: str,
+                         also_ids: Optional[List[str]] = None) -> List[str]:
+        """Restart recovery for ONE controller: every mission still RUNNING or REVISING that
+        this controller owns (owner column, or an id in `also_ids`: missions the controller's
+        own queue rows name) becomes FAILED with `reason`. Returns the ids changed, oldest
+        first. A mission of any other owner, and every terminal / created / planned record, is
+        left exactly as it is. The UPDATE is conditional on the state, so a second call (a
+        repeated startup) changes nothing."""
+        if not isinstance(owner, str) or not owner.strip():
+            raise ValueError("owner must be a non-empty string")
+        stale = (MissionState.RUNNING.value, MissionState.REVISING.value)
+        extra = {i for i in (also_ids or []) if isinstance(i, str) and i}
+        changed: List[str] = []
+        with self._lock:
+            rows = self._c.execute(
+                "SELECT mission_id, owner FROM missions WHERE state IN (?,?) ORDER BY created_at",
+                stale).fetchall()
+            now = time.time()
+            for mid, row_owner in rows:
+                # a queue-named mission is this controller's unless another owner is recorded
+                if row_owner != owner and not (mid in extra and not row_owner):
+                    continue
+                cur = self._c.execute(
+                    "UPDATE missions SET state=?, reason=?, updated_at=? "
+                    "WHERE mission_id=? AND state IN (?,?)",
+                    (MissionState.FAILED.value, str(reason)[:500], now, mid) + stale)
+                if cur.rowcount > 0:
+                    changed.append(mid)
+            self._c.commit()
+        return changed
 
     def steps(self, mission_id: str) -> List[tuple]:
         with self._lock:

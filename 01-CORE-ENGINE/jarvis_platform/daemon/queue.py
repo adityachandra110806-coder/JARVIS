@@ -149,6 +149,12 @@ class MissionQueue:
             self._c.execute("UPDATE queue SET mission_id=? WHERE id=?", (mission_id, item_id))
             self._c.commit()
 
+    def mission_ids(self) -> List[str]:
+        """Every mission id this queue's rows name (JV-REL-1053: the queue owner's missions)."""
+        with self._lock:
+            return [r[0] for r in self._c.execute(
+                "SELECT mission_id FROM queue WHERE mission_id != '' ORDER BY id").fetchall()]
+
     def finish(self, item_id: int, state: QState, reason: str = "") -> None:
         if state in (QState.QUEUED, QState.RUNNING):
             raise ValueError("finish needs a terminal state")

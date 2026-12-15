@@ -27,6 +27,10 @@ class DaemonHaltedAtStart(DaemonRefused):
 
 
 COOLDOWN_FILE = "initiative_cooldowns.json"
+# JV-REL-1053: the owner this (queue-owning) daemon records on the missions it runs, and the
+# reason given to the ones a restart finds still RUNNING / REVISING.
+MISSION_OWNER = "daemon"
+INTERRUPTED_BY_RESTART = "interrupted by restart"
 
 
 class JarvisDaemon:
@@ -397,6 +401,7 @@ class JarvisDaemon:
         n =self.queue.interrupt_running("daemon restarted while running; not re-run without operator")
         if n:
             self._audit("recovered", "info", f"{n} item(s) left RUNNING marked INTERRUPTED; not re-run")
+        self._recover_missions()
         if self.identity is not None:
             self.state.recalled = self.identity.recall()
             self.state.greeting = self.identity.greeting()
@@ -412,6 +417,30 @@ class JarvisDaemon:
         self._refresh_queue_view()
         self._publish("daemon.started", {"interrupted": n, "greeting": self.state.greeting})
         self._snapshot_out()
+
+    def _recover_missions(self) -> int:
+        """JV-REL-1053: a mission this daemon was running when it died stays `running` (or
+        `revising`) in the missions DB for ever: nothing will ever move it. At start, such
+        missions OWNED BY THIS CONTROLLER (owner column = MISSION_OWNER, or named by one of this
+        daemon's own queue rows) become FAILED with the reason "interrupted by restart", and one
+        audit row records them. Missions of another controller (the standalone API runs its own)
+        and every terminal record are not touched. Not re-run. Never raises; a store without the
+        recovery call (in-process test doubles) is skipped."""
+        fail = getattr(getattr(self.engine, "store", None), "fail_interrupted", None)
+        if not callable(fail):
+            return 0
+        try:
+            ids = fail(MISSION_OWNER, INTERRUPTED_BY_RESTART, also_ids=self.queue.mission_ids())
+        except Exception as exc:
+            self._audit("mission_recovery_failed", "deny",
+                        f"stale missions could not be marked FAILED: {type(exc).__name__}")
+            return 0
+        if ids:
+            self._audit("missions_recovered", "info",
+                        f"{len(ids)} mission(s) left RUNNING/REVISING marked FAILED "
+                        f"({INTERRUPTED_BY_RESTART}); not re-run: " + ", ".join(ids[:8])
+                        + (" ..." if len(ids) > 8 else ""))
+        return len(ids)
 
     def _take_controller_role(self) -> None:
         """Queue-owning daemon start only (Council COUNCIL-m1-safety-r1 S1): write tracked
@@ -589,6 +618,10 @@ class JarvisDaemon:
         try:
             mid = self.engine.create(item.goal)
             self.queue.set_mission(item.id, mid)
+            try:   # JV-REL-1053: mark the mission as this daemon's (restart recovery reads it)
+                self.engine.store.set_owner(mid, MISSION_OWNER)
+            except Exception:
+                pass   # the queue row above names it too; recovery also goes by that
             self.state.set_current({"queue_id": item.id, "goal": item.goal, "mission_id": mid})
             # WP-02 task intake: a task submitted with a repo/budget carries them to the mission as
             # context["task"] = {"id", "repo", "budget"} (read by the workspace, budget and report
