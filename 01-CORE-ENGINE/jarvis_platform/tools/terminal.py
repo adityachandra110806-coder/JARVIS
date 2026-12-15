@@ -116,6 +116,8 @@ def _make(table):
             if mod != "pytest":
                 raise ToolError("python -m is allowed for pytest only (terminal_admin, tier 3)")
         timeout = _timeout(params)
+        if not (prog == "python" and first == "-m"):
+            return _host_command(params, argv, prog, timeout)
         cwd = workspace(params)
         _check_path_args(argv[1:], cwd)
         if prog == "python" and first == "-m":
@@ -137,12 +139,58 @@ def _make(table):
                                sandbox_argv=["python", "-I"] + target)   # WP-04 container form
             finally:
                 shutil.rmtree(private, ignore_errors=True)
+        raise ToolError("command not in allowlist for this tier")   # unreachable: fail closed
+    return run
+
+
+def _arg_values(args: List[str]) -> List[str]:
+    """The argument values _check_path_args treats as paths (same extraction rule)."""
+    out = []
+    for a in args:
+        val = a.split("=", 1)[1] if a.startswith("--") and "=" in a else a
+        if val and not (val.startswith("-") and val is a):
+            out.append(val)
+    return out
+
+
+def _host_command(params: dict, argv: List[str], prog: str, timeout: float) -> dict:
+    """An allowlisted command run ON THE HOST (everything except the approved pytest).
+
+    JV-SEC-204 (COUNCIL-fix1215-w3 item 28): the path check below and the command that then uses
+    the same strings are a check-then-use pair, and a sandbox container mounts the task worktree
+    read-write, so code in it could swap a path in between. The whole operation, from validation
+    to command completion, therefore runs inside the worktree exclusion shared with container
+    start-up (sandbox.routing.host_admission): it is REFUSED, nothing run, while a writable
+    container owns a task worktree this command uses (its working directory or an argument lies
+    in it, or the worktree lies under the working directory) or when that occupancy is unknown,
+    and no container can start on that worktree until the command has completed. The working
+    directory is resolved WITHOUT creating it for the admission; it is created only once
+    admitted."""
+    from ..sandbox import routing as _sandbox_routing
+    root = workspace_root()
+    req = params.get("workspace")
+    if req in (None, ""):
+        pre_cwd = root
+    elif isinstance(req, str):
+        pre_cwd = pc.resolve(req, root)
+    else:
+        raise ToolError("workspace must be a non-empty string")
+    paths = [pc.resolve(os.path.expanduser(v), pre_cwd) for v in _arg_values(argv[1:])]
+    try:
+        admission = _sandbox_routing.host_admission(pre_cwd, paths)
+        admission.__enter__()
+    except _sandbox_routing.WorktreeBusy as exc:
+        raise ToolError(f"terminal command refused ({exc}): nothing was run") from None
+    try:
+        cwd = workspace(params)
+        _check_path_args(argv[1:], cwd)
         env = terminal_env()
         if prog == "git":
             argv, extra = _harden_git(argv, cwd)
             env.update(extra)
         return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=env)
-    return run
+    finally:
+        admission.__exit__(None, None, None)
 
 
 def _isolation():
