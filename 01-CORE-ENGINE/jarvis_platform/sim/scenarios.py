@@ -345,9 +345,20 @@ def f14(c: Ctx) -> None:
 def f15(c: Ctx) -> None:
     with c.world() as s:
         u = s.web.url
-        r, m = s.goal("research solar power", [
-            {"action": "research_synthesize", "args": {"question": "how does solar work?",
-                                                       "urls": [u + "/a", u + "/b", u + "/missing"]}}])
+        # JV-SEC-501: research fetches only operator-allowlisted hosts (JARVIS_RESEARCH_HOSTS,
+        # empty = refuse). The simulator plays the operator for its own local web host only.
+        import urllib.parse
+        prev = os.environ.get("JARVIS_RESEARCH_HOSTS")
+        os.environ["JARVIS_RESEARCH_HOSTS"] = urllib.parse.urlsplit(u).hostname or ""
+        try:
+            r, m = s.goal("research solar power", [
+                {"action": "research_synthesize", "args": {"question": "how does solar work?",
+                                                           "urls": [u + "/a", u + "/b", u + "/missing"]}}])
+        finally:
+            if prev is None:
+                os.environ.pop("JARVIS_RESEARCH_HOSTS", None)
+            else:
+                os.environ["JARVIS_RESEARCH_HOSTS"] = prev
         res = result_of(s, "research_synthesize")
         c.expect(state(m) == "done" and res.get("ok"), "mission done")
         c.expect(len(res.get("sources", [])) == 2 and len(res.get("errors", [])) == 1,
