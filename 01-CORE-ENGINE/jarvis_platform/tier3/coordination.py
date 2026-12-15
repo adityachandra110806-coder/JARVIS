@@ -140,6 +140,9 @@ class Worker:
         self.group = f"worker_{agent.name}"
         self._cancelled: set = set()
         self._lock = threading.Lock()
+        # JV-PERF-1061: the Coordinator's overall deadline (time.monotonic) for the pump in
+        # progress; None outside a coordinated pump (then only the per-task timeout applies).
+        self._deadline: Optional[float] = None
 
     def start(self) -> "Worker":
         runner = getattr(self.agent, "runner", None)
@@ -149,8 +152,20 @@ class Worker:
         self.agent.bus.subscribe(self.group, TASK)
         return self
 
-    def pump(self, count: int = 10) -> int:
-        return self.agent.bus.process(self.group, self._on_task, count)
+    def pump(self, count: int = 10, deadline: Optional[float] = None) -> int:
+        """Process up to `count` queued tasks. `deadline` (time.monotonic seconds, JV-PERF-1061)
+        is the Coordinator's ONE overall deadline: every wait in this pump (the join on a task
+        thread and the cancellation grace) is bounded by the time left to it as well as by the
+        per-task timeout, and a task that arrives with no time left is not started."""
+        self._deadline = deadline
+        try:
+            return self.agent.bus.process(self.group, self._on_task, count)
+        finally:
+            self._deadline = None
+
+    def _left(self) -> Optional[float]:
+        """Seconds left to the overall deadline (>= 0), or None when there is none."""
+        return None if self._deadline is None else max(0.0, self._deadline - time.monotonic())
 
     def cancel(self, correlation_id: str, task_id: str) -> None:
         """Mark a task that has NOT started as cancelled: it is skipped when it arrives.
@@ -166,6 +181,14 @@ class Worker:
             if (env.correlation_id, p.get("task_id")) in self._cancelled:
                 self._cancelled.discard((env.correlation_id, p.get("task_id")))
                 return                    # already reported as timed out: never run it late
+        left = self._left()
+        if left is not None and left <= 0.0:
+            # JV-PERF-1061: the overall deadline passed while earlier tasks ran. Not started.
+            self.agent.bus.publish(env.child(RESULT, self.agent.name, {
+                "task_id": p["task_id"], "target": self.agent.name, "ok": False, "summary": "",
+                "error": "timeout (overall deadline reached before the task started; not run)",
+                "timed_out": True}).validate())
+            return
         box: Dict[str, Any] = {}
         state = CancelState()
 
@@ -181,12 +204,15 @@ class Worker:
         # Run the handler in a copy of the caller's context so the task scope travels with it.
         t = threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True)
         t.start()
-        t.join(p.get("timeout") or self.default_timeout)
+        wait = p.get("timeout") or self.default_timeout
+        t.join(wait if left is None else min(wait, left))   # JV-PERF-1061: both bounds
         out: Dict[str, Any] = {"task_id": p["task_id"], "target": self.agent.name}
         if t.is_alive():
             # Order matters: cancel BEFORE reporting, so nothing can start after the report.
             error = "timeout"
-            if state.cancel() and not state.wait_idle(self.cancel_grace):
+            left = self._left()
+            grace = self.cancel_grace if left is None else min(self.cancel_grace, left)
+            if state.cancel() and not state.wait_idle(grace):
                 error = ("timeout (one action that started before the deadline is still "
                          "running; no further action can start)")
             out.update(ok=False, summary="", error=error, timed_out=True)
@@ -230,8 +256,12 @@ class Coordinator:
             self.bus.publish(Envelope(type=TASK, source=self.source, correlation_id=corr, payload={
                 "task_id": tid, "target": target, "task": d.task, "timeout": d.timeout}).validate())
         deadline = self.clock() + timeout
+        # JV-PERF-1061: ONE monotonic deadline, handed to every worker pump, so serial joins on
+        # slow delegates cannot add up past the overall timeout. (self.clock is injectable and
+        # only steers this loop; the waits inside the workers are real time.)
+        mono_deadline = time.monotonic() + max(0.0, float(timeout))
         while pending and self.clock() < deadline:
-            moved = sum(w.pump() for w in workers)
+            moved = sum(w.pump(deadline=mono_deadline) for w in workers)
             for dv in self.bus.poll(self.group, 50):
                 p = dv.envelope.payload
                 if dv.envelope.correlation_id == corr and p.get("task_id") in pending:
