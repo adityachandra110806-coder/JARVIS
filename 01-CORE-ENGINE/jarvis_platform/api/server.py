@@ -750,17 +750,17 @@ class _Handler(BaseHTTPRequestHandler):
         if bus is None:
             return self._send(503, {"error": "bus unavailable"})
         group = f"api-sse-{uuid.uuid4().hex[:12]}"
-        for pat in SSE_PATTERNS:
-            bus.subscribe(group, pat)
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self._cors()
-        self.end_headers()
         self.close_connection = True
-        last_beat = time.time()
         try:
+            for pat in SSE_PATTERNS:
+                bus.subscribe(group, pat)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self._cors()
+            self.end_headers()
+            last_beat = time.time()
             self.wfile.write(b": connected\n\n")
             self.wfile.flush()
             while not self.ctx.stop.is_set():
@@ -783,6 +783,12 @@ class _Handler(BaseHTTPRequestHandler):
                     time.sleep(0.1)
         except (BrokenPipeError, ConnectionError, OSError):
             pass
+        finally:
+            # JV-REL-504: the per-connection group dies with the connection (idempotent)
+            try:
+                bus.unsubscribe(group)
+            except Exception:
+                pass
 
     # --------------------------------------------------------------- static
     def _static(self, path: str) -> None:
