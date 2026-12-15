@@ -25,6 +25,7 @@ from jarvis_platform.sandbox import routing
 from jarvis_platform.tools import sandbox_test
 from jarvis_platform.tools._common import ToolError
 from jarvis_platform.workspace import isolation as iso
+from tests._hermetic_git import hermetic_git_env
 
 
 # ------------------------------------------------------------------ fakes / helpers
@@ -74,7 +75,8 @@ class Runner:
 
 
 def git(cwd, *args):
-    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
+    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True,
+                       env=hermetic_git_env())
     assert p.returncode == 0, p.stderr
     return p.stdout.strip()
 

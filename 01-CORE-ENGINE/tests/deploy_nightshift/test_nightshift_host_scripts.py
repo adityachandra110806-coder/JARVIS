@@ -16,6 +16,7 @@ import shutil
 import subprocess
 
 import pytest
+from tests._hermetic_git import hermetic_git_env
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 pytestmark = pytest.mark.skipif(not (ROOT / "deploy" / "nightshift").is_dir(),
@@ -479,7 +480,8 @@ def _layout(tmp_path):
 
 def _git_init(path):
     path.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", str(path)], check=True, capture_output=True, timeout=60)
+    subprocess.run(["git", "init", "-q", str(path)], check=True, capture_output=True, timeout=60,
+                   env=hermetic_git_env())
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="no git on this host")
@@ -647,7 +649,7 @@ def test_ac7_git_cross_check(tmp_path, variant):
     def git(*a, cwd, env=None):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false",
                                *a], cwd=str(cwd), check=True, capture_output=True, text=True, timeout=60,
-                              env=env).stdout
+                              env=hermetic_git_env(env)).stdout
     repo = tmp_path / "repo"
     _git_init(repo)
     (repo / "a.txt").write_bytes(b"1\n")
@@ -669,13 +671,13 @@ def test_ac7_git_cross_check(tmp_path, variant):
     data = tmp_path / "data"
     patches = data / "task_worktrees" / "_patches"
     patches.mkdir(parents=True)
-    idx_env = dict(os.environ, GIT_INDEX_FILE=str(tmp_path / "tmp.index"))
+    idx_env = hermetic_git_env(dict(os.environ, GIT_INDEX_FILE=str(tmp_path / "tmp.index")))
     git("add", "-A", "--", ".", ":(exclude).jarvis_runs", cwd=wt, env=idx_env)
     patch = subprocess.run(["git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--binary",
                             base], cwd=str(wt), env=idx_env, check=True, capture_output=True, timeout=60).stdout
     if variant == "released-patch-differs":                   # committed change only: 1 file
         patch = subprocess.run(["git", "diff", "--binary", base, head], cwd=str(wt), check=True,
-                               capture_output=True, timeout=60).stdout
+                               capture_output=True, timeout=60, env=hermetic_git_env()).stdout
     if empty:
         assert patch == b"", patch
     if variant == "released-patch-not-applicable":            # same stat, but context not in base

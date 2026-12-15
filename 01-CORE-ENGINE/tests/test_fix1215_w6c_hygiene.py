@@ -53,3 +53,69 @@ def test_fixture_principals_stay_distinct_where_the_tests_need_two_identities():
     assert 'Enrollment({1001: ("alice", 1)}, {"alice": 1})' in helpers
     ops = _read(ENGINE / "tests/platform/tier3ops/test_ops_p5.py")
     assert 'a.heal("jarvis", "bob")' in ops, "service name and reviewer stay two identities"
+
+
+# === THEME git (JV-*-1261, JV-MNT-1311)
+PLAIN_GIT_HELPER_FILES = (
+    "tests/platform/brain/test_integration_wrapper_chain_m1.py",
+    "tests/platform/brain/test_task_wiring_p4f1.py",
+    "tests/platform/daemon/test_night_shift_e2e_m1.py",
+    "tests/deploy_nightshift/test_nightshift_host_scripts.py",
+)
+
+
+@pytest.mark.parametrize("rel", PLAIN_GIT_HELPER_FILES)
+def test_plain_git_helpers_run_with_the_hermetic_git_environment(rel):
+    text = _read(ENGINE / rel)
+    assert "from tests._hermetic_git import hermetic_git_env" in text
+    calls = [m.start() for m in re.finditer(r'subprocess\.run\(\["git"', text)]
+    assert calls, f"{rel}: no plain git helper found (update this inventory)"
+    for start in calls:
+        depth, end = 0, start
+        for end in range(start, len(text)):
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            if depth == 0 and text[end] == ")":
+                break
+        call = text[start:end + 1]
+        assert "hermetic_git_env(" in call or "env=idx_env" in call, f"{rel}: {call[:90]}"
+    if "idx_env" in text:
+        assert "idx_env = hermetic_git_env(" in text
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="no git on this host")
+def test_hostile_global_core_hookspath_has_no_effect_across_the_helper_boundary(
+        tmp_path, monkeypatch):
+    from tests._hermetic_git import hermetic_git_env
+
+    hooks = tmp_path / "hostile-hooks"
+    hooks.mkdir()
+    marker = tmp_path / "hook-ran"
+    hook = hooks / "pre-commit"
+    hook.write_bytes(f"#!/bin/sh\n: > '{marker.as_posix()}'\n".encode())
+    hook.chmod(0o755)
+    fake_global = tmp_path / "fake-global-gitconfig"
+    fake_global.write_bytes(
+        f"[core]\n\thooksPath = {hooks.as_posix()}\n"
+        "[user]\n\tname = hostile\n\temail = hostile@example.invalid\n".encode())
+    # The developer-side hazard: a global config that the plain helper would inherit.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(fake_global))
+    monkeypatch.delenv("GIT_CONFIG_NOSYSTEM", raising=False)
+
+    def commit(repo, env):
+        repo.mkdir()
+        for args in (["init", "-q"], ["config", "user.email", "user@example.invalid"],
+                     ["config", "user.name", "user"], ["commit", "-q", "--allow-empty", "-m", "x"]):
+            p = subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True,
+                               env=env, timeout=120)
+            assert p.returncode == 0, p.stderr
+
+    commit(tmp_path / "control", dict(os.environ))
+    if not marker.exists():
+        pytest.skip("this host's git did not run the planted global hook (no sh?): the "
+                    "control proves nothing here, so the hermetic result would be vacuous")
+    marker.unlink()
+    env = hermetic_git_env()
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull and env["GIT_CONFIG_NOSYSTEM"] == "1"
+    commit(tmp_path / "hermetic", env)
+    assert not marker.exists(), "the global core.hooksPath crossed the helper boundary"
+    assert os.environ["GIT_CONFIG_GLOBAL"] == str(fake_global), "the helper copies, never mutates"
