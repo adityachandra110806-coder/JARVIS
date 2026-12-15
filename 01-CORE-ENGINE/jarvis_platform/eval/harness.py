@@ -1,3 +1,10 @@
+"""Planner evaluation harness (`python -m jarvis_platform.eval`): an OPERATOR tool.
+
+NOT BUDGET-METERED (JV-SEC-412): the providers named with --providers are called DIRECTLY, outside
+the daemon. No BudgetGuard check runs before a call, no usage is recorded in the budget store and
+no per-task or daily spend ceiling applies. Every call to a paid provider made here is unmetered
+operator usage, billed to the operator's own provider account. The daemon never runs this module.
+"""
 from __future__ import annotations
 
 import json
@@ -12,6 +19,10 @@ SCORED, PARTIAL, UNAVAILABLE = "SCORED", "PARTIAL", "UNAVAILABLE"
 EXIT_NOT_SCORED = 3   # a requested provider could not be (fully) scored
 
 SUITE_PATH = os.path.join(os.path.dirname(__file__), "suites.json")
+# JV-SEC-412: shown in the module docstring (above) and in the CLI help.
+UNMETERED_NOTICE = ("NOT BUDGET-METERED: this operator tool calls the named providers directly. "
+                    "No budget check, usage record or spend ceiling applies; calls to a paid "
+                    "provider are unmetered operator usage on the operator's own account.")
 
 
 def load_suite(path: str = SUITE_PATH) -> dict:
@@ -93,8 +104,10 @@ def write_report(report: dict, out_dir: str) -> tuple:
 
 def main(argv=None) -> int:
     import argparse
-    ap = argparse.ArgumentParser(prog="jarvis_platform.eval")
-    ap.add_argument("--providers", default="fake")
+    ap = argparse.ArgumentParser(prog="jarvis_platform.eval", description=UNMETERED_NOTICE)
+    ap.add_argument("--providers", default="fake",
+                    help="comma-separated provider names (default: fake). A paid provider named "
+                         "here is called directly and is not budget-metered.")
     ap.add_argument("--out", default="eval-out")
     ap.add_argument("--suite", default=SUITE_PATH)
     a = ap.parse_args(argv)
