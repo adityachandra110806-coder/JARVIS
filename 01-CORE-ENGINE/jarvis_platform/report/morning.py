@@ -215,9 +215,23 @@ def _audit_rows(audit: Any, correlation_ids: List[str],
                 f"SELECT {','.join(keys)} FROM audit_log WHERE correlation_id=? ORDER BY seq",
                 (cid,)).fetchall()
         except Exception:
+            # JV-MNT-410: a failed legacy read takes the same unreadable path as a failed R1
+            # read (rendered NOT RECORDED); it is never shown as "the audit log has no row".
+            if unreadable is not None:
+                unreadable.append(cid)
             continue
         out[cid] = [dict(zip(keys, r)) for r in rows]
     return out
+
+
+def _audit_source(audit: Any) -> str:
+    """Where audit rows are read from, for the wording of an unreadable-row line (JV-MNT-410):
+    the state writer in R1 mode, the local audit log otherwise."""
+    try:
+        from jarvis_platform.r1_audit import is_r1_audit
+        return "the state writer" if is_r1_audit(audit) else "the audit log"
+    except Exception:
+        return "the audit log"
 
 
 def _readonly_audit(db_path: str) -> Any:
@@ -345,9 +359,10 @@ def collect(task_id: Any, sources: Optional[Sources] = None) -> Dict[str, Any]:
     audit, opened = _open_audit(src, paths)
     cut: List[str] = []
     unreadable: List[str] = []
+    source = _audit_source(audit)
     try:
         chain = _chain(audit)
-        cids = [s["correlation_id"] for s in ev["steps"] if isinstance(s.get("correlation_id"), str)]
+        cids =[s["correlation_id"] for s in ev["steps"] if isinstance(s.get("correlation_id"), str)]
         rows = _audit_rows(audit, list(dict.fromkeys(cids)), cut, unreadable)
     finally:
         if opened:
@@ -361,7 +376,7 @@ def collect(task_id: Any, sources: Optional[Sources] = None) -> Dict[str, Any]:
                                                ev.get("mission_id")) if x not in (None, "")))
     return {"task_id": task_id, "ev": ev, "chain": chain, "audit": rows,
             "audit_available": audit is not None, "audit_rows_truncated": cut,
-            "audit_rows_unreadable": unreadable,
+            "audit_rows_unreadable": unreadable, "audit_source": source,
             "objections": _objections(src, paths, ev.get("mission_id")),
             "usage": _usage(src, paths, ids), "paths": paths}
 
@@ -701,7 +716,8 @@ def _s_evidence(rec, L):
         if cid in unreadable_ids:
             # REVIEW-C2 L-4: a failed read is not evidence of "no row"
             L.append(f"- {NOT_RECORDED} {_label(s)}: the audit rows for correlation id "
-                     f"{code(cid, 80)} could not be read from the state writer; they are not shown")
+                     f"{code(cid, 80)} could not be read from "
+                     f"{rec.get('audit_source') or 'the state writer'}; they are not shown")
         elif rec["audit_available"] and not rows and cid not in truncated_ids:
             L.append(v(f"{_label(s)}: correlation id {code(cid, 80)}; the audit log has no row for it"))
         if cid in truncated_ids:
@@ -815,8 +831,9 @@ def _s_unresolved(rec, L, checks):
         L.append(v(f"the audit rows for correlation id {code(cid, 80)} could not all be read (the state "
                    "writer's reply was cut short); they were not cross-checked against mission_steps"))
     for cid in rec.get("audit_rows_unreadable") or ():
-        L.append(v(f"the audit rows for correlation id {code(cid, 80)} could not be read from the "
-                   "state writer; they were not cross-checked against mission_steps"))
+        L.append(v(f"the audit rows for correlation id {code(cid, 80)} could not be read from "
+                   f"{rec.get('audit_source') or 'the state writer'}; they were not cross-checked "
+                   "against mission_steps"))
     if len(L) == start:
         L.append(v("nothing unresolved was found in the records"))
 
