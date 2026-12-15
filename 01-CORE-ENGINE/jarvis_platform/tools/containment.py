@@ -82,7 +82,11 @@ def python_argv(target: List[str], read_roots: List[str], write_roots: List[str]
     """argv running `target` (["-m", "pytest", ...] or [script, args...]) under the bootstrap.
 
     `read_exclude`: folders refused for reads and writes except inside a write root that lies in
-    them (the workspace's .jarvis_runs: a run cannot read other runs' private dirs)."""
+    them (the workspace's .jarvis_runs: a run cannot read other runs' private dirs).
+
+    JV-SEC-759: `-S` next to `-I`, so no `.pth` file or site customizer of the interpreter runs
+    before the bootstrap installs its hook; the bootstrap restores the interpreter's own package
+    directories itself (see _containment_boot._trusted_site_dirs)."""
     if net not in ("none", "loopback-listen"):
         raise ValueError("net must be 'none' or 'loopback-listen'")
     cfg: Dict[str, Any] = {"read": list(read_roots), "write": list(write_roots), "net": net}
@@ -90,7 +94,7 @@ def python_argv(target: List[str], read_roots: List[str], write_roots: List[str]
         cfg["syspath0"] = syspath0
     if read_exclude:
         cfg["read_exclude"] = list(read_exclude)
-    return [sys.executable, "-I", BOOT, json.dumps(cfg, separators=(",", ":"))] + list(target)
+    return [sys.executable, "-I", "-S", BOOT, json.dumps(cfg, separators=(",", ":"))] + list(target)
 
 
 def denials(stderr: str) -> List[str]:

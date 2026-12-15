@@ -6,7 +6,7 @@ variables (API keys, tokens, JARVIS_* paths) are never inherited by a spawned co
 `python -m pytest` is TIER 3 (terminal_admin) only. pytest imports conftest.py and test modules from
 the workspace, i.e. it runs arbitrary workspace code; without a real sandbox (not built) that cannot
 be made safe at tier 2, so it is raised to the human-approved tier (fail closed). It is run as
-`<this python> -I <containment bootstrap> <policy> -m pytest -p no:cacheprovider --rootdir <cwd>
+`<this python> -I -S <containment bootstrap> <policy> -m pytest -p no:cacheprovider --rootdir <cwd>
 -c <config in cwd, or an empty one in the private dir> ...` (so no pytest.ini/tox.ini/setup.cfg/
 pyproject.toml above the working directory is ever read) with the scrubbed env (HOME/TMP pointed at
 a private per-run dir inside the workspace) under tools/containment.py -- best-effort,

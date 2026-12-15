@@ -8,10 +8,22 @@ isolation (see OS-SANDBOX-DESIGN-1210.md in the 2026-12-10 audit folder; nothing
 This file is never imported for its effect by the daemon (importing it does nothing); the host
 (`tools.containment.python_argv`) starts it as a SCRIPT:
 
-    <python> -I <this file> <config-json> [-m module | script] [args...]
+    <python> -I -S <this file> <config-json> [-m module | script] [args...]
 
 `-I` (isolated mode, implies -E -s -P) keeps PYTHONPATH, the user site and the script directory off
-sys.path, so this bootstrap uses the standard library only. Before any model-written code runs it:
+sys.path, so this bootstrap uses the standard library only. `-S` (JV-SEC-759) keeps the `site`
+module from running at start-up: with `-I` alone every `.pth` file in the interpreter's
+site-packages (and sitecustomize) executed BEFORE this bootstrap installed its hook, so a planted
+`.pth` ran unchecked in every contained child. The bootstrap itself puts the interpreter's own
+package directories back on sys.path (`_trusted_site_dirs`: the site-packages of the venv the
+invoked interpreter belongs to, found from its pyvenv.cfg as `site` does, since on Python 3.12
+sys.prefix is not the venv under -S; the base interpreter's site-packages when there is no venv or
+the venv includes system packages) WITHOUT processing any `.pth` file and without running
+sitecustomize/usercustomize, so a package that is reachable only through a `.pth` entry (editable
+installs, pywin32) is not importable in containment. NOT checked here: whether those directories
+are writable by the daemon's user (the site-directory writability preflight is DEFERRED by
+COUNCIL-fix1215-w2 item 5 until the owner defines the trusted host-installation policy).
+Before any model-written code runs it:
 
   * NETWORK, at the Python level only (REVIEW-FIX-P4-38f7479 #2; bypassable like everything
     here): net = "none" refuses the creation of ANY socket object (the socket.__new__ event, which
@@ -876,8 +888,13 @@ SEALED_TEMPLATES = (_t_exact, _t_srepr, _t_resolve_nt, _t_resolve_posix, _t_fdpa
                     _t_winapi, _t_winreg, _t_check, _t_frames, _t_report, _t_hook, _t_deny)
 
 
-def make_hook(cfg, err=None):
+def make_hook(cfg, err=None, site_dirs=()):
     """Build the audit hook for `cfg` WITHOUT installing it (install() adds it; tests call it).
+
+    `site_dirs` (JV-SEC-759): the interpreter package directories main() restored under -S
+    (`_trusted_site_dirs`). They are read roots and their .pyc files are accepted like the
+    installation's own (under -S on 3.12 sys.prefix is the base interpreter, so a venv is no
+    longer covered by sys.prefix).
 
     Returns (hook, deny). `err` is the stream refusals are reported on; its write/flush bound
     methods are captured here, so model code that later replaces sys.stderr (or the stream's
@@ -925,7 +942,8 @@ def make_hook(cfg, err=None):
     write_cfg = list(cfg.get("write", []))
     net = cfg.get("net", "none")
     install_dirs = [sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix]
-    runtime = install_dirs + [os.path.dirname(sys.executable)] + \
+    site_dirs = [p for p in site_dirs if type(p) is str and p and os.path.isabs(p)]
+    runtime = install_dirs + [os.path.dirname(sys.executable)] + site_dirs + \
         [p for p in sys.path if p and os.path.isabs(p)]
     write_roots = roots(write_cfg)
     # this bootstrap file itself (exactly that file) so tracebacks can show its source lines
@@ -935,7 +953,7 @@ def make_hook(cfg, err=None):
     excl_ok = tuple(w for w in write_roots if within(w, read_exclude))
     temp_dirs = [os.environ.get(k) for k in ("TEMP", "TMP", "TMPDIR")] + ["/tmp", "/var/tmp",
                                                                         "/dev/shm"]
-    native_ok = roots(install_dirs)
+    native_ok = roots(install_dirs + site_dirs)
     native_bad = roots(write_cfg + read_cfg + [t for t in temp_dirs if t])
     # native extension modules: ONLY the base interpreter's stdlib extension dir (Windows:
     # <base_prefix>\DLLs; POSIX: lib/pythonX.Y/lib-dynload), never a venv or site-packages
@@ -1017,13 +1035,87 @@ def _overlapped_stub():
     return m
 
 
-def install(cfg):
+def _trusted_site_dirs():
+    """JV-SEC-759: the interpreter's own package directories, restored by main() because the
+    launcher passes -S. Only fixed directory names derived from the invoked interpreter are
+    returned; no `.pth` file is read and no site customizer runs.
+
+    Python 3.12 under -S leaves sys.prefix at the BASE interpreter even inside a venv (`site`
+    is what moves it), so the venv is found the way `site.venv` finds it: a pyvenv.cfg next to
+    the invoked executable or one level up. With a venv: its site-packages, plus the base
+    interpreter's only if pyvenv.cfg says `include-system-site-packages = true`. Without one: the
+    base interpreter's site-packages (on Debian/Ubuntu also its dist-packages; /usr/local is not
+    added). Only directories that exist are returned."""
+    ver = "python%d.%d" % sys.version_info[:2]
+    nt = os.name == "nt"
+
+    def site_of(prefix, system):
+        if nt:
+            return [os.path.join(prefix, "Lib", "site-packages")]
+        libs = ["lib"]
+        if getattr(sys, "platlibdir", "lib") != "lib":
+            libs.append(sys.platlibdir)
+        out = [os.path.join(prefix, lib, ver, "site-packages") for lib in libs]
+        if system:
+            out += [os.path.join(prefix, "lib", "python3", "dist-packages"),
+                    os.path.join(prefix, "lib", ver, "dist-packages")]
+        return out
+
+    venv = None
+    system_site = True
+    exe = sys.executable
+    if exe:
+        exe_dir = os.path.dirname(os.path.abspath(exe))
+        parent = os.path.dirname(exe_dir)
+        for cand in (os.path.join(exe_dir, "pyvenv.cfg"), os.path.join(parent, "pyvenv.cfg")):
+            if not os.path.isfile(cand):
+                continue
+            venv = parent
+            system_site = False
+            try:
+                with open(cand, encoding="utf-8") as fh:
+                    for line in fh:
+                        key, _, val = line.partition("=")
+                        if key.strip().lower() == "include-system-site-packages":
+                            system_site = val.strip().lower() == "true"
+            except (OSError, ValueError):
+                system_site = False
+            break
+    dirs = []
+    if venv is not None:
+        dirs += site_of(venv, False)
+    if system_site:
+        for prefix in (sys.base_prefix, sys.base_exec_prefix):
+            dirs += site_of(prefix, True)
+    out = []
+    for d in dirs:
+        if d not in out and os.path.isdir(d):
+            out.append(d)
+    return out
+
+
+def _restore_site(site_dirs):
+    """Put `site_dirs` on sys.path (after the stdlib, as `site` would) and restore the `exit` /
+    `quit` / `help` builtins `site` normally adds. Importing `site` under -S has no side effects;
+    its main() (the part that processes .pth files and customizers) is never called."""
+    for d in site_dirs:
+        if d not in sys.path:
+            sys.path.append(d)
+    try:
+        import site
+        site.setquit()
+        site.sethelper()
+    except Exception:       # cosmetic builtins only: a contained run works without them
+        pass
+
+
+def install(cfg, site_dirs=()):
     for name in ("ctypes", "_ctypes", "_overlapped"):   # nothing at bootstrap imports them
         sys.modules.pop(name, None)
     if os.name == "nt":
         sys.modules["_overlapped"] = _overlapped_stub()
     sys.dont_write_bytecode = True      # nothing writes a .pyc that would then be refused
-    hook, deny = make_hook(cfg)
+    hook, deny = make_hook(cfg, site_dirs=site_dirs)
     net = cfg.get("net", "none")
     import socket as _socket_mod
     if net == "none":
@@ -1049,7 +1141,9 @@ def main():
     cfg = json.loads(sys.argv[1])
     rest = sys.argv[2:]
     extra_path = cfg.get("syspath0")
-    install(cfg)
+    site_dirs = _trusted_site_dirs()        # JV-SEC-759: -S; no .pth, no customizers
+    _restore_site(site_dirs)
+    install(cfg, site_dirs)
     if rest[0] == "-m":
         if len(rest) < 2:
             raise SystemExit(2)

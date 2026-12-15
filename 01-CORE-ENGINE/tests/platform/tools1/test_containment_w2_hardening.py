@@ -1,0 +1,136 @@
+"""COUNCIL-fix1215-w2 (2026-12-15) hook-hardening regressions (batch W2-B).
+
+The audit-hook policy is defence-in-depth, NOT a security boundary (owner Decisions 14/31/71);
+these tests pin the cheap hardening the Council ruled FIX. Real children run through the
+production path (containment.python_argv + containment.run) under the production environment
+(conftest.contained_env). Unit tests drive make_hook() directly (never installed here)."""
+import os
+import subprocess
+import sys
+
+import pytest
+
+from jarvis_platform.tools import containment
+from jarvis_platform.tools import _containment_boot as boot
+
+WIN = sys.platform == "win32"
+VER = "python%d.%d" % sys.version_info[:2]
+
+
+class _Err:
+    def __init__(self):
+        self.lines = []
+
+    def write(self, s):
+        self.lines.append(s)
+
+    def flush(self):
+        pass
+
+
+@pytest.fixture
+def box(tmp_path, contained_env):
+    ws, run, out = (tmp_path / n for n in ("ws", "run", "outside"))
+    for d in (ws, run, out):
+        d.mkdir()
+
+    def go(src, env_extra=None):
+        (ws / "probe.py").write_text(src)
+        argv = containment.python_argv([str(ws / "probe.py")], [str(ws)], [str(run)])
+        env = contained_env(run)
+        env.update(env_extra or {})
+        return containment.run(argv, cwd=str(run), timeout=120, env=env,
+                               limits=containment.Limits(), output_cap=40000)
+    return type("Box", (), {"ws": ws, "run": run, "out": out, "go": staticmethod(go)})
+
+
+# ---------------------------------------------------------------- item 5: JV-SEC-759 (-I -S)
+def venv_site_packages(venv_dir):
+    if WIN:
+        return os.path.join(str(venv_dir), "Lib", "site-packages")
+    return os.path.join(str(venv_dir), "lib", VER, "site-packages")
+
+
+@pytest.fixture(scope="module")
+def marker_venv(tmp_path_factory):
+    """A temporary venv (no network, --without-pip) whose site-packages holds a BENIGN start-up
+    marker: a .pth line that only creates an empty file. A plain `python -I` start runs it (the
+    control below proves the marker works on this host)."""
+    base = tmp_path_factory.mktemp("w2-venv")
+    d = base / "venv"
+    try:
+        p = subprocess.run([sys.executable, "-I", "-m", "venv", "--without-pip", str(d)],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as exc:
+        pytest.skip(f"python -m venv is not usable on this host: {exc}")
+    py = d / "Scripts" / "python.exe" if WIN else d / "bin" / "python"
+    if p.returncode != 0 or not py.exists():
+        pytest.skip(f"python -m venv --without-pip failed on this host: {p.stderr[-300:]}")
+    site = venv_site_packages(d)
+    marker = base / "pth-ran.txt"
+    with open(os.path.join(site, "jarvis_w2_marker.pth"), "w", encoding="utf-8") as f:
+        f.write("import os; open(%r, 'w').close()\n" % str(marker))
+    with open(os.path.join(site, "w2_staged_pkg.py"), "w", encoding="utf-8") as f:
+        f.write("VALUE = 'staged'\n")
+    chk = subprocess.run([str(py), "-I", "-c", "pass"], stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, timeout=120)
+    assert chk.returncode == 0 and marker.exists(), "control: site must run the .pth marker"
+    marker.unlink()
+    return type("V", (), {"py": str(py), "marker": marker, "site": site})
+
+
+def test_contained_argv_passes_dash_s_next_to_dash_i():
+    argv = containment.python_argv(["x.py"], ["r"], ["w"])
+    assert argv[:3] == [sys.executable, "-I", "-S"] and argv[3] == containment.BOOT
+    assert argv[5:] == ["x.py"]
+
+
+def test_pth_in_site_packages_does_not_run_in_contained_child(marker_venv, box, monkeypatch):
+    """JV-SEC-759: a .pth in the invoked interpreter's site-packages must not execute before the
+    hook is installed, yet a package staged DIRECTLY in that site-packages stays importable."""
+    monkeypatch.setattr(sys, "executable", marker_venv.py)
+    r = box.go("import sys, w2_staged_pkg\n"
+               "print(w2_staged_pkg.VALUE, sys.flags.no_site, 'site' in sys.modules)\n"
+               "print(%r in sys.path)\n"
+               "exit(0)\n" % marker_venv.site)
+    assert not marker_venv.marker.exists(), "the .pth start-up marker ran in the contained child"
+    assert r["ok"], r
+    assert r["stdout"].splitlines() == ["staged 1 True", "True"], r
+    assert r["containment_denials"] == [], r
+
+
+def test_trusted_site_dirs_are_fixed_names_from_the_invoked_interpreter(tmp_path, monkeypatch):
+    """Unit: a venv is found from pyvenv.cfg next to / above the executable (3.12 under -S leaves
+    sys.prefix at the base); base site-packages only with include-system-site-packages = true."""
+    venv = tmp_path / "v"
+    bindir = venv / ("Scripts" if WIN else "bin")
+    site = venv_site_packages(venv)
+    os.makedirs(bindir)
+    os.makedirs(site)
+    cfg = venv / "pyvenv.cfg"
+    cfg.write_text("home = x\ninclude-system-site-packages = false\n")
+    monkeypatch.setattr(sys, "executable", str(bindir / "python"))
+    assert boot._trusted_site_dirs() == [site]
+    cfg.write_text("home = x\ninclude-system-site-packages = true\n")
+    got = boot._trusted_site_dirs()
+    assert got[0] == site and all(os.path.isdir(d) for d in got)
+    assert all(not d.startswith(str(venv)) for d in got[1:])
+    cfg.unlink()                                   # no venv: the base interpreter's own dirs
+    assert site not in boot._trusted_site_dirs()
+
+
+def test_site_dirs_are_read_roots_and_bytecode_roots_of_the_hook(tmp_path, monkeypatch):
+    site = tmp_path / "sp"
+    priv = tmp_path / "priv"
+    other = tmp_path / "elsewhere"
+    for d in (site, priv, other):
+        d.mkdir()
+    for k in ("TEMP", "TMP", "TMPDIR"):      # a contained child's temp is its private run dir
+        monkeypatch.setenv(k, str(priv))
+    ro = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    h, _ = boot.make_hook({"read": [], "write": [str(priv)]}, _Err(), site_dirs=[str(site)])
+    assert h("open", (str(site / "pkg" / "__pycache__" / "m.cpython-312.pyc"), "rb", ro)) is None
+    with pytest.raises(PermissionError):
+        h("open", (str(other / "m.pyc"), "rb", ro))
+    with pytest.raises(PermissionError):
+        h("open", (str(site / "evil.pth"), "w", os.O_WRONLY | os.O_CREAT))
