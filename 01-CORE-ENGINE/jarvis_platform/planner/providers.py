@@ -17,6 +17,37 @@ class ProviderUnavailable(ProviderError):
     Distinct from a provider that answered with an unusable plan."""
 
 
+class ProviderTransient(ProviderUnavailable):
+    """A provider failure that a later attempt may not repeat: rate limit, timeout, server error
+    or overload (JV-PERF-608, Council fix1215-w3 item 21). Only this type is retried, and only by
+    the metered boundary (budget.usage.MeteredProvider), which re-checks cancellation, HALT and
+    budget before every attempt. Everything else (authentication, validation, a missing SDK or
+    key, an unusable plan) stays a single attempt."""
+
+
+# SDK exception type names that mean "transient" (the anthropic SDK is imported lazily, so the
+# match is by name), plus the HTTP statuses the SDK maps to them.
+_TRANSIENT_TYPE_NAMES = frozenset({"RateLimitError", "APITimeoutError", "InternalServerError",
+                                   "OverloadedError"})
+
+
+def is_transient_error(exc: BaseException) -> bool:
+    if type(exc).__name__ in _TRANSIENT_TYPE_NAMES or isinstance(exc, TimeoutError):
+        return True
+    for attr in ("status_code", "code"):          # SDK status errors / urllib HTTPError
+        code = getattr(exc, attr, None)
+        if isinstance(code, int) and not isinstance(code, bool):
+            return code == 429 or 500 <= code <= 599
+    return False
+
+
+def _call_failed(provider: str, exc: BaseException) -> ProviderUnavailable:
+    """The typed error for a failed provider call; the text carries the type name only (never
+    request headers or keys)."""
+    cls = ProviderTransient if is_transient_error(exc) else ProviderUnavailable
+    return cls(f"{provider} call failed: {type(exc).__name__}")
+
+
 class PlannerProvider:
     name = "base"
 
@@ -228,7 +259,9 @@ class ClaudeProvider(_ThreadLocalUsage, PlannerProvider):
                     key = None
             if not key:
                 raise ProviderUnavailable("no Anthropic API key available")
-            self._client = anthropic.Anthropic(api_key=key)
+            # JV-PERF-608: no implicit SDK retries. Every attempt is made, budget-checked and
+            # metered by MeteredProvider, never hidden inside the SDK.
+            self._client = anthropic.Anthropic(api_key=key, max_retries=0)
         return self._client
 
     def complete(self, system: str, user: str) -> str:
@@ -239,7 +272,7 @@ class ClaudeProvider(_ThreadLocalUsage, PlannerProvider):
                 model=self.model, max_tokens=self.max_tokens, system=system,
                 messages=[{"role": "user", "content": user}])
         except Exception as exc:  # never include request headers/keys
-            raise ProviderUnavailable(f"claude call failed: {type(exc).__name__}") from None
+            raise _call_failed("claude", exc) from None
         self.last_usage = usage_counts(getattr(resp, "usage", None))
         return "".join(getattr(b, "text", "") for b in resp.content)
 
@@ -274,7 +307,7 @@ class OllamaProvider(_ThreadLocalUsage, PlannerProvider):
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 data = json.loads(r.read().decode())
         except Exception as exc:
-            raise ProviderUnavailable(f"ollama call failed: {type(exc).__name__}") from None
+            raise _call_failed("ollama", exc) from None
         # Ollama reports prompt_eval_count / eval_count when it has them (absent -> no usage row).
         self.last_usage = usage_counts(data if isinstance(data, dict) else None,
                                        ("prompt_eval_count",), ("eval_count",))

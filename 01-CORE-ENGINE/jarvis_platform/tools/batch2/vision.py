@@ -40,7 +40,9 @@ def _default_client():
     key = get_secret("anthropic_api_key") or os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         raise RuntimeError("no Anthropic API key available")
-    return anthropic.Anthropic(api_key=key)
+    # JV-PERF-608: no implicit SDK retries on the metered path (each attempt is checked and
+    # metered once by the caller's meter; this tool makes one attempt)
+    return anthropic.Anthropic(api_key=key, max_retries=0)
 
 
 def _budget_meter():

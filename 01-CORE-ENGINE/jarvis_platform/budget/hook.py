@@ -64,6 +64,19 @@ class MissionBudgetHook:
     def current_task(self) -> Optional[str]:
         return getattr(self._tl, "task", None)
 
+    def cancelled_of(self, engine: Any) -> Callable[[], bool]:
+        """() -> True when the mission whose task is current on the calling thread was cancelled
+        on `engine` (JV-PERF-608: the meter reads it before a retry attempt). No current task or
+        no known mission = False."""
+        def cancelled() -> bool:
+            tid = self.current_task()
+            if not tid:
+                return False
+            with self._lock:
+                mid = self._mission_of.get(tid)
+            return mid is not None and mid in getattr(engine, "_cancel", ())
+        return cancelled
+
     @staticmethod
     def task_id_for(mid: str, context: Any) -> str:
         """The budget row's key: the ONE task key shared with isolation, procs and the sandbox
@@ -243,8 +256,9 @@ def attach_budget(engine: Any, rt: Any, data: str, *, env: Optional[Mapping[str,
     if planner is not None and getattr(planner, "provider", None) is not None \
             and not isinstance(planner.provider, MeteredProvider):
         planner.provider = MeteredProvider(planner.provider, guard, hook.current_task, prices,
-                                           kill_switch)
-    hook.meter = CallMeter(guard, hook.current_task, prices, kill_switch)
+                                           kill_switch, hook.cancelled_of(engine))
+    hook.meter = CallMeter(guard, hook.current_task, prices, kill_switch,
+                           hook.cancelled_of(engine))
     set_active_meter(hook.meter)
     engine.budget = hook
     guard.start_watchdog(watchdog_interval_s)

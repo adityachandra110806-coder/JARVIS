@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import os
+import random
+import time
 from typing import Any, Callable, Dict, Mapping, Optional
 
 from .guard import BudgetGuard
@@ -136,12 +138,16 @@ class CallMeter:
     be read counts as halted. None (no daemon: unit tests, library use) = no halt check here."""
 
     def __init__(self, guard: BudgetGuard, current_task: Callable[[], Optional[str]],
-                 prices: Optional[PriceTable] = None, kill_switch: Any = None) -> None:
+                 prices: Optional[PriceTable] = None, kill_switch: Any = None,
+                 cancelled: Optional[Callable[[], bool]] = None) -> None:
         if kill_switch is not None and not callable(getattr(kill_switch, "assert_running", None)):
             raise TypeError("CallMeter kill_switch needs assert_running()")
         self.guard, self.current_task = guard, current_task
         self.prices = prices or PriceTable.from_env()
         self.kill_switch = kill_switch
+        # () -> True when the mission running on this thread was cancelled (JV-PERF-608: read
+        # before a retry attempt). None = no cancellation source (no daemon).
+        self.cancelled = cancelled
         self.last_record_error = ""
 
     def assert_running(self) -> None:
@@ -200,6 +206,27 @@ def active_meter() -> Optional[CallMeter]:
     return _ACTIVE
 
 
+# JV-PERF-608 (Council fix1215-w3 item 21): a transient provider failure is retried at most
+# MAX_TRANSIENT_RETRIES times, with a jittered delay. Fixed in code, not configurable.
+MAX_TRANSIENT_RETRIES = 2
+RETRY_BASE_S = 1.0          # delay before retry n: RETRY_BASE_S * 2**(n-1), times 0.5..1.0 (jitter)
+_sleep = time.sleep         # module seams, replaced in tests only
+_jitter = random.random
+
+
+def retry_delay(n: int) -> float:
+    """Seconds to wait before retry `n` (1-based): 0.5-1.0 s, then 1.0-2.0 s."""
+    return RETRY_BASE_S * (2 ** (n - 1)) * (0.5 + 0.5 * min(1.0, max(0.0, float(_jitter()))))
+
+
+def _is_transient(exc: BaseException) -> bool:
+    try:
+        from jarvis_platform.planner.providers import ProviderTransient
+    except ImportError:
+        return False
+    return isinstance(exc, ProviderTransient)
+
+
 class MeteredProvider:
     """Wraps a planner provider (ClaudeProvider / OllamaProvider / any with plan()/complete()).
 
@@ -208,29 +235,57 @@ class MeteredProvider:
     checked). After each call: the provider's `last_usage` (token counts read from the API response)
     is recorded with the estimated cost. A provider that reports no usage (the offline FakeProvider)
     records nothing. The task's budget is removed from the context handed to the provider: the model
-    is never shown its limits."""
+    is never shown its limits.
+
+    JV-PERF-608: a call that fails with planner.providers.ProviderTransient (rate limit, timeout,
+    server error, overload) is tried again, at most MAX_TRANSIENT_RETRIES more times, after a
+    jittered delay. EVERY attempt goes through meter.before() (HALT, fail closed; then the task's
+    budget) and is recorded once; a cancelled mission is not retried. Any other failure, and a
+    transient one after the last retry, is raised unchanged."""
 
     def __init__(self, inner: Any, guard: BudgetGuard, current_task: Callable[[], Optional[str]],
-                 prices: Optional[PriceTable] = None, kill_switch: Any = None) -> None:
+                 prices: Optional[PriceTable] = None, kill_switch: Any = None,
+                 cancelled: Optional[Callable[[], bool]] = None) -> None:
         self.inner, self.guard, self.current_task = inner, guard, current_task
-        self.meter = CallMeter(guard, current_task, prices, kill_switch)   # JV-REL-103 halt check
+        # JV-REL-103 halt check; JV-PERF-608 cancellation source
+        self.meter = CallMeter(guard, current_task, prices, kill_switch, cancelled)
         self.prices = self.meter.prices
 
     def __getattr__(self, name: str) -> Any:   # name, model, ... of the wrapped provider
         return getattr(self.inner, name)
 
-    def _metered(self, call: Callable[[], Any]) -> Any:
-        task = self.meter.before()
+    def _is_cancelled(self) -> bool:
+        fn = self.meter.cancelled
+        if fn is None:
+            return False
         try:
-            self.inner.last_usage = None
+            return bool(fn())
         except Exception:
-            pass
-        try:
-            return call()
-        finally:
-            self.meter.record(task, getattr(self.inner, "name", "unknown"),
-                              getattr(self.inner, "model", "") or "unknown",
-                              getattr(self.inner, "last_usage", None))
+            return True      # cannot tell: do not spend another call
+
+    def _metered(self, call: Callable[[], Any]) -> Any:
+        retries = 0
+        while True:
+            task = self.meter.before()     # HALT, then budget: before EVERY attempt
+            try:
+                self.inner.last_usage = None
+            except Exception:
+                pass
+            try:
+                return call()
+            except Exception as exc:
+                if retries >= MAX_TRANSIENT_RETRIES or not _is_transient(exc) \
+                        or self._is_cancelled():
+                    raise
+                failure = exc
+            finally:                       # each attempt is metered once
+                self.meter.record(task, getattr(self.inner, "name", "unknown"),
+                                  getattr(self.inner, "model", "") or "unknown",
+                                  getattr(self.inner, "last_usage", None))
+            retries += 1
+            _sleep(retry_delay(retries))
+            if self._is_cancelled():       # cancelled while waiting: no further attempt
+                raise failure
 
     @staticmethod
     def _without_budget(context: Any) -> Any:
@@ -256,4 +311,4 @@ def metered_complete(provider: Any, system: str, user: str) -> str:
     if meter is None or isinstance(provider, MeteredProvider):
         return provider.complete(system, user)
     return MeteredProvider(provider, meter.guard, meter.current_task, meter.prices,
-                           meter.kill_switch).complete(system, user)
+                           meter.kill_switch, meter.cancelled).complete(system, user)
