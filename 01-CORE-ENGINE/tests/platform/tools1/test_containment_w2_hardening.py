@@ -134,3 +134,72 @@ def test_site_dirs_are_read_roots_and_bytecode_roots_of_the_hook(tmp_path, monke
         h("open", (str(other / "m.pyc"), "rb", ro))
     with pytest.raises(PermissionError):
         h("open", (str(site / "evil.pth"), "w", os.O_WRONLY | os.O_CREAT))
+
+
+# ---------------------------------------------------------------- item 4: JV-SEC-752 (OpenSSL env)
+@pytest.fixture
+def hook(tmp_path):
+    priv = tmp_path / "priv"
+    priv.mkdir()
+    err = _Err()
+    h, _deny = boot.make_hook({"read": [str(tmp_path)], "write": [str(priv)], "net": "none"}, err)
+    return type("H", (), {"h": staticmethod(h), "err": err, "root": tmp_path, "priv": priv})
+
+
+def test_putenv_and_unsetenv_of_openssl_variables_are_refused(hook):
+    """Startup hardening: after the hook is installed the OpenSSL configuration variables the
+    bootstrap pinned cannot be changed (str and bytes keys; Windows folds case)."""
+    for args in (("OPENSSL_CONF", "x.cnf"), (b"OPENSSL_CONF", b"x.cnf"),
+                 ("OPENSSL_MODULES", "d"), (b"OPENSSL_ENGINES", b"d"), ("OPENSSL_ia32cap", "0")):
+        with pytest.raises(PermissionError):
+            hook.h("os.putenv", args)
+    for args in (("OPENSSL_CONF",), (b"OPENSSL_MODULES",)):
+        with pytest.raises(PermissionError):
+            hook.h("os.unsetenv", args)
+    if WIN:                                     # Windows environment names are case-insensitive
+        with pytest.raises(PermissionError):
+            hook.h("os.putenv", ("openssl_conf", "x.cnf"))
+        with pytest.raises(PermissionError):
+            hook.h("os.unsetenv", ("OpenSSL_Modules",))
+    for bad in ((), (None, "x"), (7, "x")):     # no key / not str or bytes: fail closed
+        with pytest.raises(PermissionError):
+            hook.h("os.putenv", bad)
+    assert all(ln.startswith(boot.MARK) for ln in hook.err.lines)
+
+
+def test_ordinary_environment_mutations_stay_allowed(hook):
+    assert hook.h("os.putenv", ("W2_ORDINARY", "1")) is None
+    assert hook.h("os.putenv", (b"W2_ORDINARY", b"1")) is None
+    assert hook.h("os.unsetenv", ("W2_ORDINARY",)) is None
+    assert hook.h("os.putenv", ("MY_OPENSSL_NOTE", "1")) is None      # prefix match only
+    assert hook.err.lines == []
+
+
+def test_startup_sanitizes_inherited_openssl_configuration(box):
+    """A planted OPENSSL_CONF / OPENSSL_MODULES inherited from the launcher's environment is
+    cleared before the target runs, OPENSSL_CONF is pinned to os.devnull, _hashlib is already
+    initialised, and the target can no longer change the pinned variables. (Startup hardening;
+    whether libcrypto would have loaded a provider from the planted file is NOT verified.)"""
+    (box.run / "planted.cnf").write_text("openssl_conf = nope\n")
+    r = box.go(
+        "import sys\n"
+        "print('hashlib-preloaded', '_hashlib' in sys.modules)\n"
+        "import os, hashlib\n"
+        "print('conf', os.environ.get('OPENSSL_CONF') == os.devnull)\n"
+        "print('modules', os.environ.get('OPENSSL_MODULES'))\n"
+        "for label, fn in (('set', lambda: os.environ.__setitem__('OPENSSL_CONF', 'planted.cnf')),\n"
+        "                  ('del', lambda: os.environ.__delitem__('OPENSSL_CONF')),\n"
+        "                  ('putenv', lambda: os.putenv('OPENSSL_MODULES', '.'))):\n"
+        "    try:\n"
+        "        fn(); print(label, 'ALLOWED')\n"
+        "    except PermissionError:\n"
+        "        print(label, 'refused')\n"
+        "os.environ['W2_ORDINARY'] = '1'; del os.environ['W2_ORDINARY']; print('ordinary ok')\n"
+        "print(hashlib.sha256(b'z').hexdigest()[:8])\n",
+        env_extra={"OPENSSL_CONF": str(box.run / "planted.cnf"),
+                   "OPENSSL_MODULES": str(box.run)})
+    assert r["ok"], r
+    assert r["stdout"].splitlines() == [
+        "hashlib-preloaded True", "conf True", "modules None", "set refused", "del refused",
+        "putenv refused", "ordinary ok", "594e519a"], r
+    assert len(r["containment_denials"]) == 3, r

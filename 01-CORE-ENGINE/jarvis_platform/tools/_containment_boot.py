@@ -42,7 +42,9 @@ Before any model-written code runs it:
   * installs a `sys.addaudithook` hook (hooks cannot be removed from Python code). The hook is
     DENY-BY-DEFAULT (REVIEW-FIX-P4-a4763ac #5): an audit event is allowed only if it is in the
     explicit allowlist `_ALLOWED_EVENTS` (pure-Python work: import, exec/compile, threads,
-    time.sleep, chdir/putenv, glob/tempfile/shutil wrappers whose real file operations raise their
+    time.sleep, chdir, putenv/unsetenv of every variable except the OPENSSL* names the bootstrap
+    clears and pins at start-up (JV-SEC-752: OPENSSL_CONF = os.devnull, _hashlib imported before
+    the target; startup hardening), glob/tempfile/shutil wrappers whose real file operations raise their
     own checked events, ...) or is one of the CHECKED events below; every other event, including
     any future CPython event, is refused. Checked events:
       - marshal.loads (REVIEW-FIX-P4-38f7479 #1): allowed ONLY when importlib's own
@@ -238,7 +240,7 @@ _ALLOWED_EVENTS = frozenset({
     "cpython.run_interactivehook",
     "object.__getattr__",                  # tb_frame/f_code/gi_frame/__defaults__ reads: tracebacks
     "_thread.start_new_thread", "time.sleep",
-    "os.chdir", "os.putenv", "os.unsetenv", "os.lockf",
+    "os.chdir", "os.lockf",       # os.putenv / os.unsetenv are CHECKED (JV-SEC-752)
     "glob.glob", "glob.glob/2", "pathlib.Path.glob", "pathlib.Path.rglob", "tempfile.mkstemp", "tempfile.mkdtemp",
     "shutil.copyfile", "shutil.copymode", "shutil.copystat", "shutil.copytree", "shutil.move",
     "shutil.chown", "shutil.make_archive", "shutil.unpack_archive",
@@ -300,6 +302,10 @@ _STDLIB_EXT_ALLOWED_POSIX = frozenset({
     "_multibytecodec", "_opcode", "_pickle", "_random", "_sha1", "_sha2", "_sha3",
     "_statistics", "_struct", "_typing", "array", "binascii", "cmath", "fcntl", "math", "mmap",
     "resource", "zlib"})
+# JV-SEC-752 (startup hardening): environment-variable name prefixes that install() clears and
+# pins before the hook exists, and that os.putenv / os.unsetenv may not touch afterwards
+# (str or bytes key; compared upper-cased on Windows, where names are case-insensitive).
+_PROTECTED_ENV_PREFIXES = ("OPENSSL",)
 # Module-name prefixes refused at the "import" event.
 _BANNED_MODULE_PREFIXES = ("ctypes.", "PIL._imaging", "PIL._webp", "PIL._avif", "cv2.", "numpy.")
 # File-name prefixes refused for a native extension load under any module name.
@@ -585,7 +591,7 @@ def _t_winreg(event, args, R):
 def _t_check(event, args, C):
     (check_path, exact, norm, within, winapi, winreg_, loopback, frames, srepr,
      nat_ok, nat_bad, ext_ok, ext_names, ext_bad, mod_prefixes, my_pid, net, posix, read_ok_flags, allowed,
-     banned_mods,
+     banned_mods, env_bad,
      w1, w2, dfd1, dfd2, dfd3, spawn, introspect, rd_events, walk_events, sep, func_attrs,
      function_t, sealed_g,
      type_, issub, int_t, bool_t, str_t, bytes_t, tuple_t, len_) = C
@@ -627,6 +633,18 @@ def _t_check(event, args, C):
                     return ("bytecode cache outside the Python installation", e)
         return check_path(path, write, "open", None)
     if event in allowed:
+        return None
+    if event == "os.putenv" or event == "os.unsetenv":
+        # JV-SEC-752: the OpenSSL configuration variables pinned at start-up stay pinned. The
+        # key is str on Windows and bytes on POSIX; anything else is refused (exact() raises,
+        # fail closed). Every other variable may be set or removed.
+        if n == 0:
+            return ("protected environment variable", event + " (no name)")
+        key = exact(args[0])
+        if not posix:
+            key = key.upper()
+        if key.startswith(env_bad):
+            return ("protected environment variable", event + " " + key)
         return None
     if event == "marshal.loads" or event == "code.__new__":
         return frames(event, args)        # REVIEW-FIX-P4-38f7479 #1a / #3
@@ -1007,6 +1025,7 @@ def make_hook(cfg, err=None, site_dirs=()):
                              _BANNED_EXT_PREFIXES,
                              _BANNED_MODULE_PREFIXES,
                              os.getpid(), net, not nt, read_ok, _ALLOWED_EVENTS, _BANNED_MODULES,
+                             _PROTECTED_ENV_PREFIXES,
                              w1, w2, dfd1, dfd2, dfd3, spawn, introspect, rd_events, _WALK_EVENTS,
                              os.sep, _FUNCTION_STATE_ATTRS, _FunctionType, G,
                              type, issubclass, int, bool, str, bytes, tuple, len))
@@ -1109,9 +1128,29 @@ def _restore_site(site_dirs):
         pass
 
 
+def _startup_env_policy():
+    """JV-SEC-752 (startup hardening, one place for every caller: code_run / app_test / app_run
+    use _common.isolated_env, the approved pytest uses terminal.terminal_env). Before the hook is
+    installed and before any model code runs: every inherited OPENSSL* variable is removed,
+    OPENSSL_CONF is pinned to os.devnull, and _hashlib is imported so libcrypto initialises under
+    that pinned configuration. Afterwards the hook refuses os.putenv / os.unsetenv of those
+    names. NOT VERIFIED: that libcrypto would otherwise have loaded a provider named by a planted
+    configuration file (the premise of the finding), or that a later OpenSSL call cannot re-read
+    the environment; this is hardening, not a boundary."""
+    for key in list(os.environ):
+        if key.upper().startswith(_PROTECTED_ENV_PREFIXES):
+            del os.environ[key]
+    os.environ["OPENSSL_CONF"] = os.devnull
+    try:
+        import _hashlib  # noqa: F401
+    except ImportError:         # an interpreter built without OpenSSL: nothing to initialise
+        pass
+
+
 def install(cfg, site_dirs=()):
     for name in ("ctypes", "_ctypes", "_overlapped"):   # nothing at bootstrap imports them
         sys.modules.pop(name, None)
+    _startup_env_policy()
     if os.name == "nt":
         sys.modules["_overlapped"] = _overlapped_stub()
     sys.dont_write_bytecode = True      # nothing writes a .pyc that would then be refused
