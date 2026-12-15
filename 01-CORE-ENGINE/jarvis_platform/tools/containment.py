@@ -38,8 +38,16 @@ Used by code_run / code_fix_loop / app_test / app_test_bound / app_run and the a
    contacts the host over SMB).
    Audit hooks are BYPASSABLE by code in the same process (CPython bugs, memory corruption,
    native code): defence-in-depth only.
+   BROAD READ AND BYTECODE-TRUST SCOPE ON LINUX (JV-SEC-757 / JV-SEC-2122): the child may read
+   the Python installation, i.e. sys.prefix and sys.base_prefix. On a Linux system interpreter
+   that is /usr, so everything under /usr (and /usr/local) is readable and a .pyc anywhere
+   under /usr is trusted like the standard library's own. Narrowing is deferred
+   (COUNCIL-fix1215-w2 item 8).
 
-Every result carries "containment": LABEL. Real isolation (OS level: restricted token/AppContainer,
+Every result carries "containment": LABEL, and "containment_denials" with
+"containment_denials_source": DENIALS_SOURCE. The denial lines are parsed from the CHILD'S
+STDERR, which the model-written code itself writes: it can forge lines or hide real ones
+(JV-SEC-756). They are a debugging aid, never verification evidence. Real isolation (OS level: restricted token/AppContainer,
 WSL2/Docker or a VM) is a named resource gap, compared in OS-SANDBOX-DESIGN-1210.md.
 """
 from __future__ import annotations
@@ -56,6 +64,9 @@ LABEL = "best-effort, NOT a security sandbox"
 DISABLED_LABEL = "DISABLED by trusted wiring (containment=False): no limits, no policy"
 BOOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_containment_boot.py")
 MARK = "[JARVIS-CONTAINMENT] denied"
+# JV-SEC-756: where "containment_denials" comes from. The child (model-written code) writes its
+# own stderr, so the list can be forged or emptied by it.
+DENIALS_SOURCE = "child stderr (model-writable; not evidence)"
 
 
 class ContainmentUnavailable(RuntimeError):
@@ -98,6 +109,8 @@ def python_argv(target: List[str], read_roots: List[str], write_roots: List[str]
 
 
 def denials(stderr: str) -> List[str]:
+    """Refusal lines found in the child's stderr (first 20). MODEL-WRITABLE: the child prints
+    its own stderr, so this is not evidence of what was or was not refused (DENIALS_SOURCE)."""
     out = [ln[len(MARK):].strip(" :") for ln in (stderr or "").splitlines() if ln.startswith(MARK)]
     return out[:20]
 
@@ -469,7 +482,8 @@ def run(argv: List[str], cwd: Optional[str], timeout: float, env: Optional[Dict[
                            "limits": {k: v for k, v in asdict(limits).items()
                                       if os.name == "posix" or k not in ("file_size", "open_files")},
                            "limit_hit": _limit_hits(rc, err, timed_out),
-                           "containment_denials": denials(err)}
+                           "containment_denials": denials(err),
+                           "containment_denials_source": DENIALS_SOURCE}
     if peak is not None:
         res["peak_process_memory"] = peak
     return res

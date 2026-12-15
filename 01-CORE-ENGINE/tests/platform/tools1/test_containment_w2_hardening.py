@@ -304,3 +304,69 @@ def test_posix_contained_import_of_posixshmem_and_termios_is_refused(box, record
                "print('ok')\n")
     assert r["ok"], r
     assert r["stdout"].splitlines() == ["_posixshmem refused", "termios refused", "ok"], r
+
+
+# ---------------------------------------------------------------- item 8: JV-SEC-756 (denial label)
+def test_containment_denials_are_labelled_as_model_writable_child_stderr(box):
+    """A child can print a refusal line itself: the result says where the list comes from."""
+    r = box.go("import sys\n"
+               "sys.stderr.write('[JARVIS-CONTAINMENT] denied forged: nothing happened\\n')\n"
+               "print('done')\n")
+    assert r["ok"], r
+    assert r["containment_denials"] == ["forged: nothing happened"], r      # synthetic line
+    assert r["containment_denials_source"] == containment.DENIALS_SOURCE, r
+    assert "model-writable" in containment.DENIALS_SOURCE
+    assert "not evidence" in containment.DENIALS_SOURCE
+    assert "child stderr" in containment.DENIALS_SOURCE
+
+
+def test_no_evidence_or_reporting_code_reads_containment_denials():
+    """No module of the platform (evidence, report, review, verification code included) reads
+    the model-writable denial list: it is produced in tools/containment.py and nowhere consumed."""
+    import jarvis_platform
+    pkg = os.path.dirname(os.path.abspath(jarvis_platform.__file__))
+    producer = os.path.join(pkg, "tools", "containment.py")
+    readers = []
+    for cur, dirs, files in os.walk(pkg):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for name in files:
+            p = os.path.join(cur, name)
+            if not name.endswith(".py") or os.path.samefile(p, producer):
+                continue
+            with open(p, encoding="utf-8", errors="replace") as f:
+                if "containment_denials" in f.read():
+                    readers.append(os.path.relpath(p, pkg))
+    assert readers == [], readers
+
+
+# ---------------------------------------------------------------- items 7 and 8: documented limits
+def _limits():
+    return " ".join(boot.__doc__.split("WHAT THIS DOES NOT DO", 1)[1].split())
+
+
+def test_limits_name_the_unaudited_linux_signalling_and_special_file_calls():
+    """JV-SEC-754 / JV-SEC-755 (documentation fix; Linux runtime evidence pending)."""
+    lim = _limits()
+    for name in ("os.pidfd_open", "signal.pidfd_send_signal", "os.mkfifo", "os.mknod"):
+        assert name in lim, name
+    assert "kernel isolation" in lim and "pid and mount namespaces" in lim
+    assert "Linux runtime evidence is PENDING" in lim
+    assert "DEFERRED by COUNCIL-fix1215-w2 item 7" in lim
+
+
+def test_both_docstrings_describe_the_linux_usr_read_and_bytecode_scope():
+    """JV-SEC-757 / JV-SEC-2122 (documentation fix; narrowing deferred)."""
+    for doc in (_limits(), " ".join(containment.__doc__.split())):
+        assert "JV-SEC-757 / JV-SEC-2122" in doc
+        assert "/usr" in doc and "sys.base_prefix" in doc and ".pyc anywhere under /usr" in doc
+
+
+def test_hook_removal_claim_is_qualified_with_the_finalisation_limit():
+    """JV-SEC-758 (documentation fix; the _exit shutdown redesign is deferred). The clean-exit
+    check stays in test_containment_linux_p4.py (teardown tests)."""
+    doc = " ".join(boot.__doc__.split())
+    assert "(hooks cannot be removed from Python code)" not in doc      # the unqualified claim
+    assert "hooks cannot be removed from Python code WHILE THE INTERPRETER RUNS" in doc
+    lim = _limits()
+    assert "INTERPRETER FINALISATION (JV-SEC-758)" in lim
+    assert "cpython._PySys_ClearAuditHooks" in lim and "runs with NO hook" in lim

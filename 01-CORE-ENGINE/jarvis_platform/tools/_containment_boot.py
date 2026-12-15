@@ -39,7 +39,9 @@ Before any model-written code runs it:
     os.path.exists of a \\\\host\\share UNC path and _winapi.WaitNamedPipe (they raise no audit
     event, and Windows contacts the host over SMB), and DNS done by native code. An asyncio
     event loop cannot start in containment (its self-pipe needs a socket pair: refused);
-  * installs a `sys.addaudithook` hook (hooks cannot be removed from Python code). The hook is
+  * installs a `sys.addaudithook` hook (hooks cannot be removed from Python code WHILE THE
+    INTERPRETER RUNS; CPython clears them itself at interpreter finalisation, see the limits
+    below: JV-SEC-758). The hook is
     DENY-BY-DEFAULT (REVIEW-FIX-P4-a4763ac #5): an audit event is allowed only if it is in the
     explicit allowlist `_ALLOWED_EVENTS` (pure-Python work: import, exec/compile, threads,
     time.sleep, chdir, putenv/unsetenv of every variable except the OPENSSL* names the bootstrap
@@ -176,7 +178,29 @@ WHAT THIS DOES NOT DO (honest limits; this is defence-in-depth, not a boundary):
     a memory-corruption primitive. On Python 3.13+ (PEP 667, write-through f_locals) this must be
     re-reviewed.
   * A symlink/junction swapped between the check and the open is a check-then-use race; it is
-    not prevented.  * Not hooked because CPython raises no audit event: os.stat/lstat/os.path.exists/getsize/
+    not prevented.
+  * LINUX CALLS THAT RAISE NO AUDIT EVENT (JV-SEC-754 / JV-SEC-755; Linux runtime evidence is
+    PENDING, the statement is from source review). Process signalling: os.pidfd_open plus
+    signal.pidfd_send_signal reach any process of the same uid (the daemon included) without
+    the os.kill event this hook checks. Special files: os.mkfifo and os.mknod create FIFO or
+    device entries without any of the write events this hook checks, so also outside the write
+    roots. The hook cannot see these calls and does not remove them (attribute deletion and
+    re-import blocking are DEFERRED by COUNCIL-fix1215-w2 item 7). The production control for
+    both is kernel isolation: the container sandbox's pid and mount namespaces, not this hook.
+  * BROAD READ AND BYTECODE-TRUST SCOPE ON LINUX (JV-SEC-757 / JV-SEC-2122). The read roots and
+    the bytecode roots include sys.prefix and sys.base_prefix. On a Linux system interpreter
+    sys.base_prefix is /usr, so EVERYTHING under /usr (and /usr/local) is readable by a
+    contained child, and a .pyc anywhere under /usr is accepted for unmarshalling like the
+    standard library's own. On Windows the prefix is the interpreter's own folder. Narrowing is
+    DEFERRED (COUNCIL-fix1215-w2 item 8) until a supported trusted Linux host use is defined.
+  * THE HOOK IS GONE DURING INTERPRETER FINALISATION (JV-SEC-758). "Hooks cannot be removed from
+    Python code" holds only while the interpreter runs: at finalisation CPython itself clears
+    the audit hooks (the cpython._PySys_ClearAuditHooks event; an error raised there is
+    ignored), and code that still runs after that point, such as a __del__ or a weakref callback
+    during module teardown, runs with NO hook. Whether such code runs after the clear on the
+    supported interpreters is not verified here; the `_exit`-based shutdown redesign is DEFERRED
+    (COUNCIL-fix1215-w2 item 8).
+  * Not hooked because CPython raises no audit event: os.stat/lstat/os.path.exists/getsize/
     isfile/isdir and os.access on ANY path (so the existence, size and timestamps of files outside
     the read roots, e.g. other users' profile files, are visible), _winapi.CreateFileMapping/
     OpenFileMapping/WaitNamedPipe, registry READS (OpenKey with KEY_READ, QueryValue, EnumKey).
