@@ -235,11 +235,16 @@ def attach_budget(engine: Any, rt: Any, data: str, *, env: Optional[Mapping[str,
     guard = BudgetGuard(os.path.join(data, DB_FILE))
     hook = MissionBudgetHook(guard, rt=rt, env=env)
     prices = PriceTable.from_env(env)
+    # JV-REL-103: the runtime's kill switch is asked at the metered boundary before every model
+    # call (planner provider, vision tool, tier-3 roles). A runtime with no kill switch (test
+    # doubles only; core.bootstrap.Runtime always has one) gets no halt check at the meter.
+    kill_switch = getattr(rt, "kill_switch", None)
     planner = getattr(engine, "planner", None)
     if planner is not None and getattr(planner, "provider", None) is not None \
             and not isinstance(planner.provider, MeteredProvider):
-        planner.provider = MeteredProvider(planner.provider, guard, hook.current_task, prices)
-    hook.meter = CallMeter(guard, hook.current_task, prices)
+        planner.provider = MeteredProvider(planner.provider, guard, hook.current_task, prices,
+                                           kill_switch)
+    hook.meter = CallMeter(guard, hook.current_task, prices, kill_switch)
     set_active_meter(hook.meter)
     engine.budget = hook
     guard.start_watchdog(watchdog_interval_s)

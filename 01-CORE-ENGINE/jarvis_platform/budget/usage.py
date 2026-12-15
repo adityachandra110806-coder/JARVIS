@@ -128,15 +128,38 @@ class CallMeter:
     price is charged at the table's highest prices (never $0), and a failure to record is raised
     (fail closed: unrecorded usage would be unbudgeted usage). Outside a task the row goes to
     "unattributed" with cost NULL when unpriced; a failure to record there is kept in
-    `last_record_error` and does not break the caller (no budget applies outside a task)."""
+    `last_record_error` and does not break the caller (no budget applies outside a task).
+
+    JV-REL-103 (Council fix1215-w1 item 4): `kill_switch` is the production kill switch, injected
+    by attach_budget(). before() asks it FIRST, inside or outside a task: after a HALT it raises
+    core.safety.SystemHalted and the call must not be made. Fail closed: a kill switch that cannot
+    be read counts as halted. None (no daemon: unit tests, library use) = no halt check here."""
 
     def __init__(self, guard: BudgetGuard, current_task: Callable[[], Optional[str]],
-                 prices: Optional[PriceTable] = None) -> None:
+                 prices: Optional[PriceTable] = None, kill_switch: Any = None) -> None:
+        if kill_switch is not None and not callable(getattr(kill_switch, "assert_running", None)):
+            raise TypeError("CallMeter kill_switch needs assert_running()")
         self.guard, self.current_task = guard, current_task
         self.prices = prices or PriceTable.from_env()
+        self.kill_switch = kill_switch
         self.last_record_error = ""
 
+    def assert_running(self) -> None:
+        """Raises core.safety.SystemHalted when halted or when the kill switch cannot be read."""
+        ks = self.kill_switch
+        if ks is None:
+            return
+        from core.safety import SystemHalted
+        try:
+            ks.assert_running("metered model call")
+        except SystemHalted:
+            raise
+        except Exception as exc:
+            raise SystemHalted(f"kill switch unreadable ({type(exc).__name__}): metered model "
+                               "call refused") from None
+
     def before(self) -> Optional[str]:
+        self.assert_running()                      # HALT: no budget check, no call, no record
         task = self.current_task() or None
         if task:
             self.guard.check(task, "model_call")   # raises BudgetExceeded: the call is never made
@@ -188,9 +211,9 @@ class MeteredProvider:
     is never shown its limits."""
 
     def __init__(self, inner: Any, guard: BudgetGuard, current_task: Callable[[], Optional[str]],
-                 prices: Optional[PriceTable] = None) -> None:
+                 prices: Optional[PriceTable] = None, kill_switch: Any = None) -> None:
         self.inner, self.guard, self.current_task = inner, guard, current_task
-        self.meter = CallMeter(guard, current_task, prices)
+        self.meter = CallMeter(guard, current_task, prices, kill_switch)   # JV-REL-103 halt check
         self.prices = self.meter.prices
 
     def __getattr__(self, name: str) -> Any:   # name, model, ... of the wrapped provider
@@ -227,8 +250,10 @@ class MeteredProvider:
 
 def metered_complete(provider: Any, system: str, user: str) -> str:
     """provider.complete(system, user), budget-checked and recorded through the active meter when
-    the provider is not already a MeteredProvider. No active meter = a plain call."""
+    the provider is not already a MeteredProvider. No active meter = a plain call. The active
+    meter's kill switch goes with it (JV-REL-103): after a HALT the call is refused, not made."""
     meter = active_meter()
     if meter is None or isinstance(provider, MeteredProvider):
         return provider.complete(system, user)
-    return MeteredProvider(provider, meter.guard, meter.current_task, meter.prices).complete(system, user)
+    return MeteredProvider(provider, meter.guard, meter.current_task, meter.prices,
+                           meter.kill_switch).complete(system, user)
