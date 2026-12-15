@@ -3,6 +3,21 @@
 # __DOCKERD_ROOTLESS__ with the path of dockerd-rootless.sh found on the host.
 # STATUS: UNVERIFIED-ON-HOST (never started anywhere).
 #
+# JV-SEC-202 (Council fix1215 W3 item 26) -- write confinement. STATUS: FIXED-UNVERIFIED-ON-HOST.
+# The Gate-B VM proof (an ordinary rootless task works; `docker run -v /home/jarvis:/h ... touch
+# /h/x` is refused) is required before merge and before this is relied on.
+#   * ProtectSystem=strict: the whole file system is read-only for the engine, and so for every
+#     bind mount a container asks for, except the three writable places below.
+#   * ProtectHome=tmpfs: /home, /root and /run/user are replaced by empty read-only tmpfs mounts,
+#     so the jarvis account's real home can be neither read nor written from a container.
+#   * Writable: the engine data root /var/lib/jarvis-docker (StateDirectory; XDG_DATA_HOME points
+#     the rootless engine at it, so nothing is kept under the home directory), the task worktrees
+#     (ReadWritePaths) and the runtime directory /run/jarvis-docker (RuntimeDirectory).
+#   * ReadWritePaths has no "-" prefix on purpose: a missing task_worktrees directory fails the
+#     unit start (fail closed).
+#   * RestrictNamespaces is not set: the engine creates user, mount, network, pid, ipc and uts
+#     namespaces for itself and for every container.
+#
 # The engine runs AS the jarvis account, never as root: a container can reach only what the
 # jarvis account can reach. Root-owned /etc/jarvis/HALT and the governance files stay out of
 # its reach. The rootful docker.service is disabled and masked by the install script, and the
@@ -27,6 +42,12 @@ RuntimeDirectory=jarvis-docker
 RuntimeDirectoryMode=0700
 Environment=XDG_RUNTIME_DIR=/run/jarvis-docker
 Environment=HOME=/home/jarvis
+Environment=XDG_DATA_HOME=/var/lib/jarvis-docker
+StateDirectory=jarvis-docker
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=tmpfs
+ReadWritePaths=/srv/jarvis/data/task_worktrees
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=__DOCKERD_ROOTLESS__
 Restart=on-failure
