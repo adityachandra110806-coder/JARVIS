@@ -245,3 +245,40 @@ def test_retired_dns_rebinding_repro_exits_before_any_network_or_worker(argv, mo
     assert exc.value.code not in (0, None), "direct invocation must exit nonzero"
     assert touched == []
     assert "SUPERSEDED" in capsys.readouterr().err
+
+
+# === THEME sqlite (JV-MNT-1007)
+PKG24 = (ENGINE / "campaigns" / "F020-F049-authentication" / "experiments-SS177"
+         / "pkg24_sqlite_transaction_experiment.py")
+
+
+def _listing(root: Path):
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
+
+
+def test_sqlite_experiment_reports_untested_claims_and_keeps_artifacts_in_a_temp_dir(tmp_path):
+    managed_tmp = tmp_path / "managed-tmp"
+    managed_tmp.mkdir()
+    env = dict(os.environ, TMP=str(managed_tmp), TEMP=str(managed_tmp), TMPDIR=str(managed_tmp))
+    before = _listing(PKG24.parent)
+    try:
+        p = subprocess.run([sys.executable, "-I", str(PKG24)], cwd=str(tmp_path), env=env,
+                           capture_output=True, text=True, timeout=180)
+        after = _listing(PKG24.parent)
+    finally:
+        for stray in PKG24.parent.glob("pkg24_test.db*"):   # the unfixed script wrote these
+            stray.unlink()
+    assert p.returncode == 0, p.stdout + p.stderr
+    out = p.stdout
+    assert after == before, "the experiment wrote into the checkout"
+    assert _listing(tmp_path) == ["managed-tmp"], "artifacts left outside the managed temp dir"
+    assert _listing(managed_tmp) == [], "the managed temporary directory was not cleaned up"
+    assert "ALL TESTS PASSED" not in out
+    sections = re.split(r"\n(?=Test C)", out)
+    by_claim = {s.split(":")[0].replace("Test ", ""): s for s in sections if s.startswith("Test C")}
+    assert set(by_claim) == {"C1", "C1b", "C2", "C3", "C4"}
+    for claim in ("C2", "C3", "C4"):
+        assert "NOT TESTED" in by_claim[claim], claim
+        assert "PASS" not in by_claim[claim], f"{claim} is not exercised and must not print PASS"
+    assert "PASS" in by_claim["C1"]
+    assert "EXERCISED: C1, C1b. NOT TESTED: C2, C3, C4." in out
