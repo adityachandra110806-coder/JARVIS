@@ -27,7 +27,10 @@ def test_only_literal_true_can_approve(value):
 
 
 def test_approval_cannot_follow_changed_content_or_mission():
-    step = {"step_id": "s1", "action": "delete_file", "args": {"path": "one"}}
+    # JV-SEC-102: a payload approval can only answer the tier <= 2 recovery ask, so the content
+    # and mission binding is exercised on that shape (the assertions are unchanged).
+    step = {"step_id": "s1", "action": "restart", "args": {"path": "one"},
+            "service": "widget-svc", "risk_tier": 2}
     digest = approval_digest("mission", 0, step)
     approver = FixedApprover(True, "yes", "s1", 0, "operator", mission_id="mission", content_digest=digest)
     assert approver(step, [])[0] is True

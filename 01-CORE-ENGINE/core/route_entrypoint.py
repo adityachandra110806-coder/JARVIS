@@ -187,6 +187,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import sys
 from typing import Any, Callable, Dict, Optional
@@ -232,6 +233,43 @@ def approval_digest(mission_id: str, index: int, step: Step) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+#: JV-SEC-102 (Council fix1215-w1 item 3a): actor prefix for a refused payload approval.
+SELF_ASSERTED_PREFIX = "UNVERIFIED-SELF-ASSERTED:"
+SELF_ASSERTED_REFUSAL = "self-asserted /route approval: no broker decision"
+_CLAIMANT_LABEL_MAX = 64
+_TIER_REASON = re.compile(r"^tier (-?\d+) requires explicit human approval")
+_PAYLOAD_APPROVABLE_MAX_TIER = 2
+
+
+def self_asserted_actor(claimed: Any) -> str:
+    """`UNVERIFIED-SELF-ASSERTED:<label>`: the audit actor for a payload approval that was not
+    honoured. `<label>` is the caller's own claim, JSON-escaped to ASCII (no control or
+    non-ASCII character survives raw) and cut to 64 characters; a missing or non-string claim
+    reads `UNKNOWN`. It names a claim, never an identity."""
+    text = claimed.strip() if isinstance(claimed, str) else ""
+    label = json.dumps(text, ensure_ascii=True)[1:-1][:_CLAIMANT_LABEL_MAX] if text else "UNKNOWN"
+    return SELF_ASSERTED_PREFIX + (label.rstrip("\\") or "UNKNOWN")
+
+
+def _payload_approval_may_apply(step: Any, reasons: Any) -> bool:
+    """True only for the one ask a payload approval may still answer: MissionRunner's recovery
+    ask (GATE 5) for a service-bearing step whose effective tier is 2 or lower. MissionRunner
+    asks an approver in exactly two places: GATE 4, only for an effective tier >= 3 (its first
+    reason is "tier N requires explicit human approval ..."), and GATE 5. Anything not positively
+    recognised as the tier <= 2 recovery ask is treated as tier >= 3 (fail closed)."""
+    if not isinstance(step, dict) or not step.get("service"):
+        return False
+    declared = step.get("risk_tier")
+    if isinstance(declared, bool) or not isinstance(declared, int) \
+            or declared > _PAYLOAD_APPROVABLE_MAX_TIER:
+        return False
+    try:
+        texts = list(reasons)
+    except TypeError:
+        return False
+    return not any(isinstance(r, str) and _TIER_REASON.match(r) for r in texts)
+
+
 class FixedApprover:
     """An `Approver` backed by a single, pre-obtained human decision, bound
     to the specific step it was obtained for.
@@ -271,6 +309,14 @@ class FixedApprover:
     The caller must also compute `approval_digest(mission_id, index, step)`
     BEFORE asking the human, and carry that value as `content_digest`.
     Legacy ID-only approvals are refused: IDs do not identify action content.
+
+    JV-SEC-102 (Council fix1215-w1 item 3a, 2026-12-15): a payload approval NEVER authorizes a
+    step whose effective tier is 3 or higher. The digest is a public hash, the principal is
+    free text and nothing is single-use, so the session that drives `/route` could approve its
+    own Tier-3 step. Every such ask is denied here, whatever the payload says, and the denial
+    is recorded under the actor `UNVERIFIED-SELF-ASSERTED:<bounded, escaped claimant label>`.
+    Tier 2 and below is unchanged (see `_payload_approval_may_apply`). Tier-3 approval needs
+    the verified approval broker (item 12), which is not wired.
     """
 
     def __init__(
@@ -293,6 +339,8 @@ class FixedApprover:
         self._content_digest = content_digest
 
     def __call__(self, step: Step, reasons):
+        if not _payload_approval_may_apply(step, reasons):
+            return False, SELF_ASSERTED_REFUSAL, self_asserted_actor(self._approving_principal)
         actual_step_id = step_id_for(step, self._index)
         if not self._bound_step_id or actual_step_id != self._bound_step_id:
             return False, (

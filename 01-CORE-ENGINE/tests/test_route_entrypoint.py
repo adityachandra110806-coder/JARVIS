@@ -287,6 +287,7 @@ def test_tier3_step_denied_without_approval(rt, env, fake_codex_bin):
     assert result["status"] == StepStatus.DENIED.value
 
 
+@pytest.mark.xfail(strict=True, reason="JV-SEC-102: pins the pre-fix self-asserted Tier-3 payload approval dispatching; /route now refuses payload approval for tier >= 3")
 def test_tier3_step_dispatches_with_pre_obtained_approval(rt, env, fake_codex_bin):
     simulate_hardened_preflight(rt)
     rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
@@ -346,6 +347,7 @@ def test_tier3_step_denied_when_approval_missing_step_id(rt, env, fake_codex_bin
     assert result["status"] == StepStatus.DENIED.value
 
 
+@pytest.mark.xfail(strict=True, reason="JV-SEC-102: pins the pre-fix self-asserted Tier-3 payload approval dispatching; /route now refuses payload approval for tier >= 3")
 def test_tier3_approval_binds_to_index_derived_step_id_when_absent(rt, env, fake_codex_bin):
     """A step with no explicit step_id resolves to `step-{index}`
     (`core.mission_runner.step_id_for`) — the approval must be bound to
@@ -541,23 +543,42 @@ def test_route_refuses_non_boolean_approval(rt, env, fake_codex_bin, approved):
     result = run_one_step(payload, rt=rt)
     assert result["status"] == "denied"
 
+# Since JV-SEC-102 the only ask a payload approval may answer is MissionRunner's recovery ask
+# for a service-bearing step of effective tier <= 2; these three tests use that shape.
+def _recovery_ask_step(step_id="s1"):
+    return {"action": "restart", "step_id": step_id, "service": "widget-svc", "risk_tier": 2}
+
+
+RECOVERY_ASK_REASONS = ["recovery guard denied: debounce"]
+
+
 def test_fixed_approver_returns_exactly_the_precomputed_decision_when_step_id_matches():
     binding = {"mission_id": TEST_MISSION_ID, "content_digest": approval_digest(
-        TEST_MISSION_ID, 0, {"action": "x", "step_id": "s1"},
+        TEST_MISSION_ID, 0, _recovery_ask_step(),
     )}
     approver = FixedApprover(True, "human said yes", "s1", 0, "alice@example.com", **binding)
-    assert approver({"action": "x", "step_id": "s1"}, ["reason"]) == (
+    assert approver(_recovery_ask_step(), RECOVERY_ASK_REASONS) == (
         True, "human said yes", "alice@example.com"
     )
     approver2 = FixedApprover(False, "human said no", "s1", 0, "alice@example.com", **binding)
-    assert approver2({"action": "x", "step_id": "s1"}, ["reason"]) == (
+    assert approver2(_recovery_ask_step(), RECOVERY_ASK_REASONS) == (
         False, "human said no", "alice@example.com"
     )
 
 
+@pytest.mark.xfail(strict=True, reason="JV-SEC-102: pins the pre-fix FixedApprover approving a "
+                   "non-recovery (Tier-3 band) ask on a self-asserted payload")
+def test_pin_fixed_approver_approves_a_non_recovery_ask():
+    step = {"action": "x", "step_id": "s1"}
+    approver = FixedApprover(True, "human said yes", "s1", 0, "alice@example.com",
+                             mission_id=TEST_MISSION_ID,
+                             content_digest=approval_digest(TEST_MISSION_ID, 0, step))
+    assert approver(step, ["reason"]) == (True, "human said yes", "alice@example.com")
+
+
 def test_fixed_approver_refuses_on_step_id_mismatch():
     approver = FixedApprover(True, "human said yes", "s1", 0, "alice@example.com")
-    approved, note, principal = approver({"action": "x", "step_id": "s2"}, ["reason"])
+    approved, note, principal = approver(_recovery_ask_step("s2"), RECOVERY_ASK_REASONS)
     assert approved is False
     assert "mismatch" in note
     assert principal == "alice@example.com"
@@ -565,9 +586,113 @@ def test_fixed_approver_refuses_on_step_id_mismatch():
 
 def test_fixed_approver_refuses_when_bound_step_id_is_none():
     approver = FixedApprover(True, "human said yes", None, 0, "alice@example.com")
-    approved, note, principal = approver({"action": "x", "step_id": "s1"}, ["reason"])
+    approved, note, principal = approver(_recovery_ask_step(), RECOVERY_ASK_REASONS)
     assert approved is False
     assert principal == "alice@example.com"
+
+
+# ------------------------------------------------------------------ JV-SEC-102 (fix1215 W1 item 3a)
+class _CountingDispatcher:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, step):
+        self.calls.append(dict(step))
+        return {"returncode": 0, "stdout": "fake dispatch\n", "stderr": "", "truncated": False}
+
+
+def _fake_dispatcher(monkeypatch):
+    fake = _CountingDispatcher()
+    monkeypatch.setattr(route_entrypoint_module, "build_dispatcher",
+                        lambda rt, config, **kw: fake)
+    return fake
+
+
+def test_route_tier3_payload_approval_with_valid_digest_is_denied(rt, env, fake_codex_bin,
+                                                                  monkeypatch):
+    """A matching digest, a matching step_id and `approved: true` still produce a denial: the
+    marked audit actor, and zero dispatches."""
+    fake = _fake_dispatcher(monkeypatch)
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    payload = base_payload(
+        fake_codex_bin,
+        step={"step_id": "s1", "action": "dangerous thing", "risk_tier": 3,
+              "side_effect_free": False},
+        approval={"approved": True, "note": "operator said yes", "step_id": "s1",
+                  "principal": "route-test-operator"},
+    )
+    assert payload["approval"]["content_digest"] == approval_digest(
+        TEST_MISSION_ID, 0, payload["step"])
+    result = run_one_step(payload, rt=rt)
+
+    assert result["status"] == StepStatus.DENIED.value
+    assert "self-asserted /route approval: no broker decision" in result["reason"]
+    assert fake.calls == []
+    actor, decision = rt.audit.conn.execute(
+        "SELECT actor, decision FROM audit_log WHERE phase = 'approval'").fetchone()
+    assert actor == "UNVERIFIED-SELF-ASSERTED:route-test-operator" and decision == "deny"
+    assert rt.audit.reconstruct(result["correlation_id"]).status == ActionStatus.DENIED
+
+
+def test_route_tier2_step_without_approval_still_dispatches(rt, env, fake_codex_bin, monkeypatch):
+    fake = _fake_dispatcher(monkeypatch)
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    payload = base_payload(fake_codex_bin, step={
+        "step_id": "s1", "action": "ordinary thing", "risk_tier": 2, "side_effect_free": False})
+    result = run_one_step(payload, rt=rt)
+    assert result["status"] == StepStatus.DISPATCHED.value
+    assert len(fake.calls) == 1 and fake.calls[0]["action"] == "ordinary thing"
+    assert rt.audit.conn.execute(
+        "SELECT COUNT(*) FROM audit_log WHERE phase = 'approval'").fetchone()[0] == 0
+
+
+def test_route_tier2_step_with_a_payload_approval_dispatches_as_before(rt, env, fake_codex_bin,
+                                                                      monkeypatch):
+    fake = _fake_dispatcher(monkeypatch)
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    payload = base_payload(
+        fake_codex_bin,
+        step={"step_id": "s1", "action": "ordinary thing", "risk_tier": 2,
+              "side_effect_free": False},
+        approval={"approved": True, "note": "unneeded", "step_id": "s1", "principal": "p"})
+    assert run_one_step(payload, rt=rt)["status"] == StepStatus.DISPATCHED.value
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize("claimed, label", [
+    ("route-test-operator", "route-test-operator"),
+    (None, "UNKNOWN"), ("   ", "UNKNOWN"), (42, "UNKNOWN"),
+    ("evil\nactor\x1b[31m", "evil\\nactor\\u001b[31m"),
+    ("caf\u00e9", "caf\\u00e9"),
+    ("x" * 500, "x" * 64),
+])
+def test_self_asserted_actor_label_is_bounded_and_escaped(claimed, label):
+    actor = route_entrypoint_module.self_asserted_actor(claimed)
+    assert actor == "UNVERIFIED-SELF-ASSERTED:" + label
+    assert actor.isascii() and actor.isprintable()
+    assert len(actor) <= len("UNVERIFIED-SELF-ASSERTED:") + 64
+
+
+@pytest.mark.parametrize("step, reasons", [
+    ({"action": "x", "step_id": "s1", "risk_tier": 3}, ["tier 3 requires explicit human approval at any autonomy level"]),
+    ({"action": "x", "step_id": "s1"}, []),                                        # undeclared, no service
+    ({"action": "restart", "step_id": "s1", "service": "svc", "risk_tier": 3}, []),
+    ({"action": "restart", "step_id": "s1", "service": "svc"}, []),                # undeclared tier
+    ({"action": "restart", "step_id": "s1", "service": "svc", "risk_tier": True}, []),
+    ({"action": "restart", "step_id": "s1", "service": "svc", "risk_tier": 2},
+     ["tier 3 requires explicit human approval at any autonomy level",
+      "authoritative recovery tier 3 overrides the plan's declared tier 2: not pre-authorized"]),
+    ({"action": "restart", "step_id": "s1", "service": "svc", "risk_tier": 2}, None),
+])
+def test_fixed_approver_denies_every_ask_not_recognised_as_a_tier2_recovery_ask(step, reasons):
+    approver = FixedApprover(True, "yes", "s1", 0, "alice", mission_id=TEST_MISSION_ID,
+                             content_digest=approval_digest(TEST_MISSION_ID, 0, step))
+    assert approver(step, reasons) == (
+        False, "self-asserted /route approval: no broker decision",
+        "UNVERIFIED-SELF-ASSERTED:alice")
 
 
 def test_build_dispatcher_uses_runtime_paths_never_step_data(rt, env):
