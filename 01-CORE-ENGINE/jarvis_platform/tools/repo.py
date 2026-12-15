@@ -1,10 +1,20 @@
-"""repo tools for the step-wise Night Shift loop: bounded, in-process repository inspection.
+"""repo tools for the step-wise Night Shift loop: bounded, in-process repository inspection and
+a single-file edit tool.
 
-JV-ARCH-601 (wave W4). Ruling COUNCIL-fix1215-w4 item 3 (option (a)); design DESIGN-ARCH-601-r2
-section 2.
+JV-ARCH-601 (wave W4). Ruling COUNCIL-fix1215-w4 item 3 (option (a)) and item 4 (option (b));
+design DESIGN-ARCH-601-r2 sections 2 and 3.
 
-  repo_list   tier 0, scope fs.read   pruned in-process walk of the task worktree
-  repo_read   tier 0, scope fs.read   bounded, redacted text of 1-5 files
+  repo_list         tier 0, scope fs.read             pruned in-process walk of the task worktree
+  repo_read         tier 0, scope fs.read             bounded, redacted text of 1-5 files
+  repo_apply_patch  tier 2, scope fs.workspace.write  one file per step: strict diff, or whole file
+
+repo_apply_patch is authorised only by a trusted receipt: the same task, the same path and the
+same version (sha256) that was actually rendered to the model. A correct hash the model was never
+shown, a partial or redacted view followed by whole-file replacement, and an `obs_ref` supplied by
+the model authorise nothing. The current bytes and HALT are re-checked at use time; the
+task-rooted ScopeGuard (jarvis_platform/task_scope_guard.py) is called immediately before the
+open. The kernel's own scope gate has no declared path for these steps: `scope_gate_record` gives
+the honest label `scope: not_evaluated (tool-level ScopeGuard on the task worktree)`.
 
 NOT ACTIVE. These tools work only inside a `StepwiseBinding` (`bound_task`), which only the
 step-wise loop may enter; nothing enters it yet. The specs are in `SPECS`, deliberately NOT in a
@@ -33,6 +43,7 @@ import contextlib
 import contextvars
 import hashlib
 import os
+import re
 import threading
 from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Tuple
@@ -61,6 +72,14 @@ RENDER_CAP = 12000                      # characters of one rendered observation
 MAX_BUFFER_ENTRIES = 64
 LINE_CUT_MARK = " [line cut]"
 RENDER_CUT_MARK = "[observation truncated]"
+
+# ---- edit caps (design 3.3, 3.4)
+MAX_PATCH_BYTES = 16 * 1024
+MAX_CONTENT_BYTES = 32 * 1024
+MAX_WRITE_FILES = 20                    # distinct files written per mission
+MAX_WRITE_BYTES = 512 * 1024            # bytes written per mission
+TOOL_SCOPE_DENY = "scope_violation (tool-level ScopeGuard)"
+SCOPE_NOT_EVALUATED = "tool-level ScopeGuard on the task worktree"
 
 STEPWISE_ONLY_ACTIONS: FrozenSet[str] = frozenset({"repo_list", "repo_read", "repo_apply_patch"})
 NO_BINDING = "repo tools require the step-wise task binding"
@@ -124,6 +143,8 @@ class ObservationBuffer:
         self._listed: Dict[str, FrozenSet[str]] = {}
         self.read_bytes = 0
         self.walked = 0
+        self.written_bytes = 0
+        self._written: Dict[str, str] = {}      # casefolded path -> path as first written
 
     # ---- tool side
     def _put(self, entry: Dict[str, Any]) -> str:
@@ -236,6 +257,27 @@ class ObservationBuffer:
                 return Receipt(kind="absent")
             return None
 
+    def written_paths(self) -> List[str]:
+        """Paths repo_apply_patch has written successfully in this mission (for the loop's
+        `git add -- <written paths>` validation)."""
+        with self._lock:
+            return sorted(self._written.values())
+
+    def can_write(self, path: str, n_bytes: int) -> str:
+        """'' when the per-mission write caps allow this write, else the reason."""
+        with self._lock:
+            if path.casefold() not in self._written and len(self._written) >= MAX_WRITE_FILES:
+                return f"more than {MAX_WRITE_FILES} files edited in this mission"
+            if self.written_bytes + n_bytes > MAX_WRITE_BYTES:
+                return f"more than {MAX_WRITE_BYTES} bytes written in this mission"
+            return ""
+
+    def note_write(self, path: str, n_bytes: int) -> None:
+        with self._lock:
+            self._written.setdefault(path.casefold(), path)
+            self.written_bytes += n_bytes
+            self.invalidate(path)
+
     def invalidate(self, path: str) -> None:
         """After a write to `path`: no earlier sight of it authorises anything."""
         with self._lock:
@@ -315,6 +357,20 @@ def bound_task(task_key: str, worktree: str, task_guard: Any, kill_switch: Any,
             _inflight().reset(task_key)
         except Exception:   # noqa: BLE001 - leaving `unknown` set only keeps the tools refused
             pass
+
+
+def bound_stepwise_task(rt: Any, task_key: str, worktree: str,
+                        buffer: Optional[ObservationBuffer] = None) -> Any:
+    """What the step-wise loop enters: `bound_task` with the task ScopeGuard copied from the live
+    kernel guard (`rt.scope_guard`) and the runtime's kill switch. If the guard cannot be built
+    or protects less than the kernel guard, ToolError: no binding, and the loop must end the
+    mission FAILED before any model call."""
+    from jarvis_platform import task_scope_guard
+    try:
+        guard = task_scope_guard.build(rt, worktree)
+    except task_scope_guard.TaskGuardError as exc:
+        raise ToolError(f"step-wise binding refused: {exc}") from None
+    return bound_task(task_key, worktree, guard, getattr(rt, "kill_switch", None), buffer)
 
 
 def _require_binding(tool: str) -> Tuple[StepwiseBinding, str]:
@@ -516,6 +572,185 @@ def repo_read(params: dict) -> dict:
     return {"ok": True, "files": out, "obs_ref": ref, "fs": safe_fs.FS_LABEL}
 
 
+# ------------------------------------------------------------------ repo_apply_patch
+_PATCH_PARAMS = frozenset({"path", "mode", "patch", "content", "expected_sha256", "obs_ref"})
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_GIT_CONTROL_BASENAMES = frozenset({".gitattributes", ".gitmodules"})
+ABSENT = "absent"
+
+
+class PatchFormatError(ToolError):
+    """The diff is malformed or does not match the file exactly. Nothing was written. (The
+    step-wise loop may treat this as a format error; for every other caller it is a refusal.)"""
+
+
+def _text_arg(params: dict, key: str, cap: int, tool: str, *, empty_ok: bool) -> bytes:
+    v = params.get(key)
+    if not isinstance(v, str) or (not v and not empty_ok):
+        raise ToolError(f"{tool} refused: {key} must be a string")
+    try:
+        raw = v.encode("utf-8")
+    except UnicodeError:
+        raise ToolError(f"{tool} refused: {key} is not valid text") from None
+    if len(raw) > cap:
+        raise ToolError(f"{tool} refused: {key} is larger than {cap} bytes")
+    if b"\x00" in raw:
+        raise ToolError(f"{tool} refused: {key} holds a NUL byte (text only)")
+    return raw
+
+
+def _within(ranges: Tuple[Tuple[int, int], ...], first: int, last: int) -> bool:
+    return all(any(a <= n <= b for a, b in ranges) for n in range(first, last + 1))
+
+
+def repo_apply_patch(params: dict) -> dict:
+    """Edit or create ONE file of the task worktree. See the module docstring and design 3.4;
+    the numbered comments are that procedure's steps."""
+    from jarvis_platform.workspace import udiff
+    from security.scope_guard import ScopeViolation
+    from .outcome import ToolSafetyRefused
+    tool = "repo_apply_patch"
+    # 1. binding, in-flight exclusion, HALT, then the path rules
+    b, root = _require_binding(tool)
+    params = _params(params, _PATCH_PARAMS, tool)       # `obs_ref` is accepted and never read
+    path = params.get("path")
+    try:
+        comps = safe_fs.normalise(path)
+    except FsRefused as r:
+        raise ToolError(f"{tool} refused: path: {r.code}") from None
+    mode = params.get("mode")
+    if not isinstance(mode, str) or mode not in ("patch", "write"):
+        raise ToolError(f"{tool} refused: mode must be 'patch' or 'write'")
+    expected = params.get("expected_sha256")
+    if not isinstance(expected, str) or not (expected == ABSENT or _SHA256.match(expected)):
+        raise ToolError(f"{tool} refused: expected_sha256 must be a sha256 hex digest or 'absent'")
+    if mode == "patch":
+        if "content" in params:
+            raise ToolError(f"{tool} refused: mode 'patch' takes no content")
+        if expected == ABSENT:
+            raise ToolError(f"{tool} refused: a patch needs an existing file (use mode 'write')")
+        patch = _text_arg(params, "patch", MAX_PATCH_BYTES, tool, empty_ok=False).decode("utf-8")
+        content = b""
+    else:
+        if "patch" in params:
+            raise ToolError(f"{tool} refused: mode 'write' takes no patch")
+        content = _text_arg(params, "content", MAX_CONTENT_BYTES, tool, empty_ok=True)
+        patch = ""
+    # 2. files that change how host git behaves, and secret-shaped names
+    base = comps[-1].lower()
+    if base in _GIT_CONTROL_BASENAMES or (len(comps) == 1 and base.startswith(".git")):
+        raise ToolError(f"{tool} refused: git control files are not editable by this tool")
+    if safe_fs.is_secret_name(comps[-1]):
+        raise ToolError(f"{tool} refused: secret_name")
+    buf = b.buffer
+    try:
+        full = _contained(root, comps)
+    except FsRefused as r:
+        raise ToolError(f"{tool} refused: path: {r.code}") from None
+    # 3. the task ScopeGuard, immediately before the open
+    try:
+        b.task_guard.check_path(full, operation="write")
+    except ScopeViolation as exc:
+        raise ToolSafetyRefused(f"{tool}: {TOOL_SCOPE_DENY}: {str(exc)[:300]}") from None
+    except Exception as exc:   # noqa: BLE001 - a guard that cannot answer is a denial
+        raise ToolSafetyRefused(f"{tool}: {TOOL_SCOPE_DENY}: the scope check failed "
+                                f"({type(exc).__name__})") from None
+    receipt = buf.receipt(path)          # by task and path only; never by a model-supplied ref
+    if receipt is None:
+        raise ToolError(f"{tool} refused: no receipt: this path was not shown to the model in "
+                        "this task (repo_read it first)")
+    hunks = 0
+    try:
+        # 4. pinned no-follow parents; the current bytes against the receipt
+        with safe_fs.Target(root, comps) as target:
+            if expected == ABSENT:
+                if receipt.kind != ABSENT:
+                    raise ToolError(f"{tool} refused: no 'absent' receipt: the path was not "
+                                    "shown as missing")
+                target.assert_absent()
+                seen, before, new = None, None, content
+            else:
+                try:
+                    before, seen = target.read(MAX_FILE_BYTES)
+                except FsRefused as r:
+                    if r.code == ABSENT:
+                        raise ToolError(f"{tool} refused: the file does not exist") from None
+                    raise
+                current = hashlib.sha256(before).hexdigest()
+                if receipt.kind != "content" or receipt.sha256 != expected:
+                    raise ToolError(f"{tool} refused: expected_sha256 is not the version of this "
+                                    "file that was shown to the model")
+                if current != expected:
+                    raise ToolError(f"{tool} refused: stale receipt: the file changed since it "
+                                    "was shown (repo_read it again)")
+                if mode == "write":
+                    if receipt.view != "full" or receipt.redacted:
+                        raise ToolError(f"{tool} refused: a partial or redacted view cannot "
+                                        "authorise whole-file replacement")
+                    new = content
+                else:
+                    # 5. apply in memory
+                    try:
+                        new_text, hunks, ranges = udiff.apply(_decode(before), patch, path)
+                    except udiff.PatchError as exc:
+                        raise PatchFormatError(f"{tool} refused: patch: {exc}") from None
+                    if receipt.view != "full" and not all(
+                            _within(receipt.ranges, first, last) for first, last in ranges):
+                        raise ToolError(f"{tool} refused: a hunk touches lines that were not "
+                                        "shown to the model")
+                    new = new_text.encode("utf-8")
+            if len(new) > MAX_FILE_BYTES:
+                raise ToolError(f"{tool} refused: the result is larger than {MAX_FILE_BYTES} bytes")
+            over = buf.can_write(path, len(new))
+            if over:
+                raise ToolError(f"{tool} refused: {over}")
+            b.kill_switch.assert_running(tool)          # HALT again, right before the effect
+            # 6-8. exclusive temp file, fsync, then no-replace create / same-object replace
+            bits = target.install_new(new) if seen is None else target.install_replace(new, seen)
+    except FsRefused as r:
+        raise ToolError(f"{tool} refused: {r.code}") from None
+    # 9. account, and forget every earlier sight of this path
+    buf.note_write(path, len(new))
+    return {"ok": True, "path": path,
+            "sha256_before": None if before is None else hashlib.sha256(before).hexdigest(),
+            "sha256_after": hashlib.sha256(new).hexdigest(),
+            "bytes_before": None if before is None else len(before), "bytes_after": len(new),
+            "hunks": hunks, "mode_bits": f"{bits:04o}", "fs": safe_fs.FS_LABEL}
+
+
+# ------------------------------------------------------------------ recorded scope status (3.6)
+def scope_gate_record(step: Any, status: Any, error: Any) -> Optional[Dict[str, str]]:
+    """The honest `scope` gate record for a repo_apply_patch step, or None (keep the caller's).
+
+    Hook for mission/gates.py (not edited in this change). MissionRunner's scope gate checks only
+    declared `write_paths`; these steps declare none, so a step that reached dispatch did NOT
+    pass a kernel scope check:
+      * the tool-level ScopeGuard denied it   -> {"result": "deny", "reason": "tool-level: ..."}
+      * it reached dispatch otherwise         -> {"result": "not_evaluated", "reason":
+                                                  "tool-level ScopeGuard on the task worktree"}
+    A step with declared write_paths, or one a gate refused before dispatch, is left alone."""
+    if not isinstance(step, dict) or step.get("action") != "repo_apply_patch":
+        return None
+    s = str(getattr(status, "value", status) or "").lower()
+    if s == "failed" and isinstance(error, str) and TOOL_SCOPE_DENY in error:
+        return {"result": "deny", "reason": "tool-level: " + error[:300]}
+    if s in ("dispatched", "failed") and not step.get("write_paths"):
+        return {"result": "not_evaluated", "reason": SCOPE_NOT_EVALUATED}
+    return None
+
+
+def apply_scope_record(gates: Dict[str, Dict[str, str]], step: Any, status: Any,
+                       error: Any) -> Dict[str, Dict[str, str]]:
+    """`gates` (mission.gates.gates_for output) with the scope entry corrected for a
+    repo_apply_patch step."""
+    rec = scope_gate_record(step, status, error)
+    if rec is None:
+        return gates
+    out = dict(gates)
+    out["scope"] = rec
+    return out
+
+
 # ------------------------------------------------------------------ specs (see module docstring)
 SPECS = [
     {"action": "repo_list", "tier": 0, "scopes": ["fs.read"], "run": repo_list,
@@ -526,4 +761,10 @@ SPECS = [
      "description": "Read 1-5 text files of the task worktree (step-wise loop only). Args: paths, "
                     "start_line, max_lines (<= 400). Returns sha256 and sizes; the redacted text "
                     "is shown as the next observation."},
+    {"action": "repo_apply_patch", "tier": 2, "scopes": ["fs.workspace.write"],
+     "run": repo_apply_patch,
+     "description": "Edit or create ONE text file of the task worktree (step-wise loop only). "
+                    "Args: path, mode ('patch': a strict unified diff, <= 16 KiB; 'write': the "
+                    "whole file, <= 32 KiB), expected_sha256 (the sha256 repo_read showed, or "
+                    "'absent' for a new file). Refused unless that version was shown."},
 ]

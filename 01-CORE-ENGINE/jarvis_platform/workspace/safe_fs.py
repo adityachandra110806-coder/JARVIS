@@ -6,8 +6,8 @@ What is here:
   * `normalise` / `name_problem`: the path rules, applied before any I/O, and the entry-name
     sanitiser (the same rules, applied to every name a listing would emit).
   * `walk`: the in-process pruned directory walk.
-  * `Target`: one final name under a pinned parent directory: no-follow read, and (item 4)
-    no-replace creation and same-inode atomic replacement.
+  * `Target`: one final name under a pinned parent directory: no-follow read, no-replace
+    creation and same-object atomic replacement (the edit tool, ruling item 4).
 
 POSIX (the target): the worktree root is opened once with O_DIRECTORY|O_NOFOLLOW; every descent is
 `os.open(name, O_DIRECTORY|O_NOFOLLOW, dir_fd=parent)`; a listing is `os.scandir(fd)` on that pinned
@@ -25,6 +25,7 @@ from __future__ import annotations
 import errno
 import os
 import re
+import secrets
 import stat
 import unicodedata
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
@@ -51,6 +52,12 @@ _O_DIR = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW"
           | getattr(os, "O_CLOEXEC", 0))
 _O_READ = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
            | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0))
+
+
+_O_TEMP = (os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+           | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0))
+TEMP_PREFIX = ".jarvis-tmp-"
+NEW_FILE_MODE = 0o644
 
 
 class FsRefused(Exception):
@@ -305,6 +312,130 @@ class Target:
         if len(data) > max_bytes:
             raise FsRefused("too_large")
         return data, st
+
+
+    # ---- writes (JV-ARCH-601 C option (b); design 3.4 steps 4-8)
+    def assert_absent(self) -> None:
+        """The name must not exist (no-follow: a dangling symlink exists). FsRefused('exists')."""
+        try:
+            self._dir.lstat(self.name)
+        except FsRefused as r:
+            if r.code == "absent":
+                return
+            raise
+        raise FsRefused("exists")
+
+    def _recheck_parents(self) -> None:
+        # Windows has no pinned descriptor: check the parents again right before the install.
+        if not IS_POSIX:
+            open_dir(self.root, self.comps[:-1]).close()
+
+    def install_new(self, data: bytes) -> int:
+        """Create the file with `data`, mode 0644, and NEVER replace: if the name exists by the
+        time of the install (it appeared after `assert_absent`), FsRefused('exists') and the
+        existing object is untouched. Returns the mode bits."""
+        d = self._dir
+        tmp: Optional[str] = _write_temp(d, data, NEW_FILE_MODE)
+        try:
+            self._recheck_parents()
+            try:
+                if IS_POSIX:
+                    os.link(tmp, self.name, src_dir_fd=d.fd, dst_dir_fd=d.fd, follow_symlinks=False)
+                else:
+                    # os.rename on Windows fails when the destination exists
+                    os.rename(os.path.join(d.path, tmp), os.path.join(d.path, self.name))
+                    tmp = None
+            except FileExistsError:
+                raise FsRefused("exists") from None
+            except OSError:
+                raise FsRefused("write_failed") from None
+        finally:
+            if tmp is not None:
+                _unlink_temp(d, tmp)
+        _sync_dir(d)
+        return NEW_FILE_MODE
+
+    def install_replace(self, data: bytes, seen: os.stat_result) -> int:
+        """Atomically replace the file that `read()` returned as `seen`, keeping its permission
+        bits (setuid, setgid and sticky dropped). Refused with FsRefused('changed') unless the
+        name is still that same regular, single-link object with the same size and mtime."""
+        d = self._dir
+        mode = stat.S_IMODE(seen.st_mode) & 0o777
+        tmp: Optional[str] = _write_temp(d, data, mode)
+        try:
+            self._recheck_parents()
+            try:
+                cur = d.lstat(self.name)
+            except FsRefused:
+                raise FsRefused("changed") from None
+            if (_is_reparse(cur) or not stat.S_ISREG(cur.st_mode) or cur.st_nlink != 1
+                    or not _same_object(cur, seen) or cur.st_size != seen.st_size
+                    or cur.st_mtime_ns != seen.st_mtime_ns):
+                raise FsRefused("changed")
+            try:
+                if IS_POSIX:
+                    os.replace(tmp, self.name, src_dir_fd=d.fd, dst_dir_fd=d.fd)
+                else:
+                    os.replace(os.path.join(d.path, tmp), os.path.join(d.path, self.name))
+                tmp = None
+            except PermissionError:
+                raise FsRefused("denied") from None
+            except OSError:
+                raise FsRefused("write_failed") from None
+        finally:
+            if tmp is not None:
+                _unlink_temp(d, tmp)
+        _sync_dir(d)
+        return mode
+
+
+def _write_temp(d: _Dir, data: bytes, mode: int) -> str:
+    """Write `data` to a new, exclusively created temp file in the pinned directory and fsync
+    it. Returns the temp name. Never opens an existing name and never follows a symlink."""
+    name = TEMP_PREFIX + secrets.token_hex(8)
+    try:
+        if IS_POSIX:
+            fd = os.open(name, _O_TEMP, mode, dir_fd=d.fd)
+        else:
+            fd = os.open(os.path.join(d.path, name), _O_TEMP, mode)
+    except PermissionError:
+        raise FsRefused("denied") from None
+    except OSError:
+        raise FsRefused("write_failed") from None
+    try:
+        try:
+            if IS_POSIX:
+                os.fchmod(fd, mode)             # the exact mode, whatever the umask
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except BaseException as exc:
+        _unlink_temp(d, name)
+        if isinstance(exc, OSError):
+            raise FsRefused("write_failed") from None
+        raise
+    return name
+
+
+def _unlink_temp(d: _Dir, name: str) -> None:
+    try:
+        if IS_POSIX:
+            os.unlink(name, dir_fd=d.fd)
+        else:
+            os.unlink(os.path.join(d.path, name))
+    except OSError:
+        pass
+
+
+def _sync_dir(d: _Dir) -> None:
+    if d.fd is not None:
+        try:
+            os.fsync(d.fd)
+        except OSError:
+            pass
 
 
 def read_file(root: str, comps: Sequence[str], max_bytes: int) -> Tuple[bytes, os.stat_result]:

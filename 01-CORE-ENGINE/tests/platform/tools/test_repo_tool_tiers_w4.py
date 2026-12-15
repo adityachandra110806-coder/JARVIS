@@ -13,7 +13,8 @@ from jarvis_platform.tools.dispatcher import (
     DAEMON_SCOPES, ToolDispatcher, ToolRefused, daemon_principal, discover_tools)
 from jarvis_platform.tools.outcome import CheckedDispatcher, tool_catalog
 
-EXPECTED = {"repo_list": (0, ["fs.read"]), "repo_read": (0, ["fs.read"])}
+EXPECTED = {"repo_list": (0, ["fs.read"]), "repo_read": (0, ["fs.read"]),
+            "repo_apply_patch": (2, ["fs.workspace.write"])}
 
 
 def production_specs_with_repo_tools():
@@ -45,6 +46,30 @@ def test_dispatcher_and_catalog_report_the_effective_tier(dispatcher, action):
     entry = dispatcher.registry.snapshot().get("tool", action)
     assert entry.risk_tier == tier and list(entry.required_scopes) == EXPECTED[action][1]
 
+
+def test_declared_tier_below_the_tool_tier_is_refused_at_dispatch(dispatcher):
+    """dispatcher.py: a step that declares a tier below the tool's is refused before the tool
+    runs (the tool would refuse anyway: there is no step-wise binding here)."""
+    for declared in (0, 1):
+        with pytest.raises(ToolRefused, match=f"repo_apply_patch: step tier {declared} below tool tier 2"):
+            dispatcher({"action": "repo_apply_patch", "risk_tier": declared, "args": {}})
+    checked = CheckedDispatcher(dispatcher)
+    with pytest.raises(ToolRefused, match="step tier 1 below tool tier 2"):
+        checked({"action": "repo_apply_patch", "risk_tier": 1, "args": {}})
+    # at the right tier the call reaches the tool, which refuses for lack of the binding
+    from jarvis_platform.tools._common import ToolError
+    for action, (tier, _scopes) in EXPECTED.items():
+        with pytest.raises(ToolError, match="repo tools require the step-wise task binding"):
+            dispatcher({"action": action, "risk_tier": tier, "args": {}})
+
+
+def test_specs_are_bound_to_the_repo_functions():
+    """No kernel floor exists for these names yet (core/tool_registry.py is deferred, ruling
+    item 8), so the effective tier is the spec's own: pin the binding of each name to its
+    function, so a look-alike spec at another tier cannot stand in unnoticed."""
+    spec = {s["action"]: s for s in repo.SPECS}
+    assert spec["repo_list"]["run"] is repo.repo_list and spec["repo_read"]["run"] is repo.repo_read
+    assert spec["repo_apply_patch"]["run"] is repo.repo_apply_patch and len(repo.SPECS) == 3
 
 def test_scopes_are_enforced_at_dispatch():
     for action in sorted(EXPECTED):
