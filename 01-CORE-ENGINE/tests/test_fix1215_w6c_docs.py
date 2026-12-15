@@ -150,3 +150,39 @@ def test_gov1850_filter_wording_lesson_is_bannered_as_not_a_standing_rule():
     assert "states its real purpose" in banner and "escalated to the human" in banner
     assert text.index(banner) < text.index("so they don't trip the Codex content filter")
     assert text.index(banner) < text.index("**Filter-triggering wording.**")
+
+
+# === THEME voli (JV-MNT-1801, JV-GOV-1802)
+SPECS = DOCS / "06-volume-i-specs"
+
+
+def test_mnt1801_event_bus_spec_documents_verified_divergences():
+    text = _read(SPECS / "EVENT-BUS-ENVELOPE.md")
+    assert text.count("## Known divergences") == 1, "the spec receives exactly one correction"
+    section = text[text.index("## Known divergences"):]
+    assert "JV-MNT-1801" in section and "not reconciled" in section
+    bus = ENGINE / "jarvis_platform" / "bus"
+    for name in ("envelope.py", "base.py", "memory_bus.py", "redis_bus.py"):
+        assert name in section
+        assert (bus / name).is_file(), f"cited implementation file {name} is missing"
+
+
+def test_gov1802_known_violations_sit_beside_the_affected_invariants():
+    trust = _read(SPECS / "TRUST-AND-APPROVAL.md").split("\n")
+    for start, finding in (("2. An approval expires (TTL) and is single-use.", "JV-GOV-106"),
+                           ("3. The daemon cannot approve its own request", "JV-SEC-102")):
+        idx = next(i for i, line in enumerate(trust) if line.startswith(start))
+        entry = trust[idx + 1]
+        assert entry.lstrip().startswith("- **Known violation"), start
+        assert finding in entry
+    joined = "\n".join(trust)
+    assert "qualified, pending reconciliation" in joined and "JV-GOV-1802" in joined
+    schema = _read(SPECS / "AUDIT-APPROVAL-LOG-SCHEMA.md")
+    claim = schema.index("carrying the approver `actor` and the `apr_` ID in `payload_json`")
+    entry = schema.index("**Known violation", claim)
+    assert entry - claim < 200, "the entry sits beside the affected statement"
+    assert "JV-SEC-102" in schema[entry:entry + 700] and "JV-GOV-1800" in schema[entry:entry + 700]
+    assert "qualified, pending reconciliation" in schema
+    perm = _read(SPECS / "PERMISSION.md").split("\n")
+    idx = next(i for i, line in enumerate(perm) if line.startswith("5. **Tier 3 never runs"))
+    assert "Known violation" in perm[idx + 1] and "JV-SEC-102" in perm[idx + 1]

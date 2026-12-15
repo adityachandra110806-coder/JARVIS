@@ -17,6 +17,8 @@ API: `record_intent`, `record_authorization`, `record_approval`, `record_outcome
 
 What counts as confirmation: an `approval`-phase row whose `decision` is an explicit approve, carrying the approver `actor` and the `apr_` ID in `payload_json`. Absence of an approval row is not approval.
 
+**Known violation (added 2026-12-15, JV-SEC-102 record side; see also JV-GOV-1800):** at `5eaf45d` `core/audit_log.py` `record_approval` writes `payload_json` as `{}`, so an approval row does not carry the `apr_` ID and nothing in the audit trail ties consent to one single-use approval. The fix for this is ruled separately under JV-GOV-1800; this entry only records that the sentence above is not yet true. Status qualifier (JV-GOV-1802): this spec's "Fixed" status is qualified, pending reconciliation.
+
 ## Invariants
 
 1. **Hash chain.** `row_hash = SHA-256(prev_hash + canonical fields)`; the first row's `prev_hash` is `GENESIS` (64 zeros). `verify_chain()` recomputes every row and compares the watermark and checkpoints.

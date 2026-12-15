@@ -23,6 +23,7 @@ Authority data: `AuthorityEnvelope` (`core/planner.py`) holds `allowed_means` an
 3. **No self-expansion.** The daemon cannot edit governance files, the recovery service list (`JARVIS_AUTORECOVER_SERVICES`, root-set at bootstrap) or its own envelope after construction.
 4. **Permanent deny list** in code: audit, auth, database, vault, JARVIS itself.
 5. **Tier 3 never runs unattended**, at any autonomy level (see TRUST-AND-APPROVAL.md).
+   - **Known violation (added 2026-12-15, JV-SEC-102, open):** on the `/route` path the Tier-3 approval is self-asserted by the process that runs the step, so "never unattended" rests on the caller there. See TRUST-AND-APPROVAL.md invariant 3. Status qualifier (JV-GOV-1802): this spec's "Fixed" status is qualified, pending reconciliation.
 6. **OS is the boundary.** Root-owned files are the enforcement; Python checks are defense in depth. Preflight reports `ENFORCED` vs `ADVISORY` honestly.
 7. Changing any gate's semantics is a protected-file change and needs a written owner Decision.
 
