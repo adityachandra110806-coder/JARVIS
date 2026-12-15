@@ -1,10 +1,15 @@
 """Home Assistant REST: list entities, call services. Token from secrets, never logged.
 
-Tier classification (audit 2026-12-10, FIX-P4B). The tier of a service call is decided from
-the service domain, the service name AND every target the call names:
-  * tier 2 only when the service domain and the domain of EVERY target entity are in
-    TIER2_DOMAINS (an allowlist) and the service is not in TIER3_SERVICES;
-  * tier 3 for everything else: lock/alarm/cover/siren entities, generic services that can
+Tier classification (audit 2026-12-10, FIX-P4B; JV-GOV-502 / JV-GOV-1052, Council fix1215 W3
+item 23). The tier of a service call is decided from the service domain, the service name AND
+every target the call names:
+  * tier 2 only when the exact (domain, service) pair is in TIER2_SERVICES (an allowlist of
+    pairs: light.turn_on/turn_off/toggle, fan.turn_on/turn_off/set_percentage,
+    media_player.media_play/media_pause/media_stop/volume_set) and EVERY target is an explicit
+    entity id of that same domain;
+  * tier 3 for everything else: any other service of those domains (e.g. media_player.play_media,
+    which fetches and plays any URL), switch and input_boolean entities (they can front any
+    device), mixed-domain targets, lock/alarm/cover/siren entities, generic services that can
     act on any entity (homeassistant.*, script.*, button.*, scene.*, automation.*, group.*),
     any area_id / device_id / floor_id / label_id target, and any domain this module does not
     know (fail closed);
@@ -23,19 +28,26 @@ from jarvis_platform.infra.secrets import get_secret
 
 _ID = re.compile(r"[a-z_]+\.[a-z0-9_]+")
 _SVC = re.compile(r"[a-z_]+")
-# Allowlist: the only domains a tier-2 (unattended at ACT_AND_REPORT) call may touch.
-TIER2_DOMAINS = frozenset({"light", "switch", "fan", "media_player", "input_boolean"})
+# Allowlist of exact (domain -> services) pairs: the only calls a tier-2 (unattended at
+# ACT_AND_REPORT) action may make. Any pair not listed here is tier 3 (fail closed).
+TIER2_SERVICES = {
+    "light": frozenset({"turn_on", "turn_off", "toggle"}),
+    "fan": frozenset({"turn_on", "turn_off", "set_percentage"}),
+    "media_player": frozenset({"media_play", "media_pause", "media_stop", "volume_set"}),
+}
+TIER2_DOMAINS = frozenset(TIER2_SERVICES)
 # Named for documentation and tests; anything outside TIER2_DOMAINS is tier 3 anyway.
 TIER3_DOMAINS = frozenset({"lock", "alarm_control_panel", "cover", "siren", "valve"})
 GENERIC_DOMAINS = frozenset({"homeassistant", "script", "button", "input_button", "scene",
                              "automation", "group"})
+# Named for documentation only: services are decided by the TIER2_SERVICES allowlist, not by this.
 TIER3_SERVICES = frozenset({"unlock", "alarm_disarm", "open_cover", "disarm"})
 _BROAD_TARGETS = ("area_id", "device_id", "floor_id", "label_id")
 
 
 def service_tier(domain: str, service: str) -> int:
     """Tier from domain/service alone (no target). Prefer required_tier()."""
-    return 2 if domain in TIER2_DOMAINS and service not in TIER3_SERVICES else 3
+    return 2 if service in TIER2_SERVICES.get(domain, ()) else 3
 
 
 def _ids(v: Any) -> List[str]:
@@ -79,8 +91,8 @@ def required_tier(domain: str, service: str, entity_id: Any = None, data: Any = 
         raise ValueError("entity_id required")
     if broad or service_tier(domain, service) == 3:
         return 3
-    if any(i.split(".", 1)[0] not in TIER2_DOMAINS for i in ids):
-        return 3
+    if not ids or any(i.split(".", 1)[0] != domain for i in ids):
+        return 3          # tier 2 needs explicit entity targets, all of the service's own domain
     return 2
 
 
@@ -152,7 +164,11 @@ def _control(tier_check: int):
 TOOLS = [
     tool("smarthome.list", 0, ["smarthome"], _list, "List Home Assistant entities."),
     tool("smarthome.control", 2, ["smarthome"], _control(2),
-         "Call a Home Assistant service on light/switch/fan/media_player/input_boolean entities only."),
+         "Only light.turn_on/turn_off/toggle, fan.turn_on/turn_off/set_percentage and "
+         "media_player.media_play/media_pause/media_stop/volume_set, on named entities of that "
+         "same domain."),
     tool("smarthome.secure", 3, ["smarthome", "smarthome.secure"], _control(3),
-         "Locks, alarms, covers, sirens, scripts/scenes/automations, area or device targets (tier 3)."),
+         "Every other Home Assistant call: switches, input_booleans, media_player.play_media, "
+         "locks, alarms, covers, sirens, scripts/scenes/automations, area, device or mixed "
+         "targets (tier 3)."),
 ]

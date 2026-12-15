@@ -223,8 +223,10 @@ def test_smarthome_tier2_still_works_and_bad_shapes_refused():
                                         "data": {"brightness": 100}})["ok"]
         assert h.posts[-1] == ("http://ha/api/services/light/turn_on",
                                {"brightness": 100, "entity_id": "light.k"})
-        assert by["smarthome.control"]({"domain": "switch", "service": "toggle",
-                                        "entity_id": ["switch.a", "switch.b"]})["ok"]
+        # the old `switch.toggle is tier 2` assertion that stood here is isolated below
+        # (test_smarthome_switch_toggle_tier2_pin_gov502): JV-GOV-502 moved switch to tier 3
+        assert by["smarthome.control"]({"domain": "light", "service": "toggle",
+                                        "entity_id": ["light.a", "light.b"]})["ok"]
         n = len(h.posts)
         for bad in ({"domain": "light", "service": "turn_on"},                         # no target
                     {"domain": "light", "service": "turn_on", "entity_id": "all"},
@@ -238,6 +240,20 @@ def test_smarthome_tier2_still_works_and_bad_shapes_refused():
                 r = by[act](dict(bad))
                 assert r["ok"] is False, (act, bad)
         assert len(h.posts) == n
+    finally:
+        smarthome.configure(None)
+
+
+@pytest.mark.xfail(strict=True, reason="JV-GOV-502: switch (and input_boolean) left the tier-2 "
+                                       "allowlist; switch.toggle is tier 3 now (Council fix1215 "
+                                       "W3 item 23). This pins the previous tier assignment.")
+def test_smarthome_switch_toggle_tier2_pin_gov502():
+    h = _Http()
+    smarthome.configure(smarthome.HomeAssistant("http://ha", "tok", h))
+    try:
+        by = {t["action"]: t["run"] for t in smarthome.TOOLS}
+        assert by["smarthome.control"]({"domain": "switch", "service": "toggle",
+                                        "entity_id": ["switch.a", "switch.b"]})["ok"]
     finally:
         smarthome.configure(None)
 
