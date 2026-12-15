@@ -159,3 +159,12 @@ four full G3 review rounds to `G3-v4 PASS`. See `FINAL-REPORT.md` for
 the actual final disposition and remaining out-of-scope items — there
 is no A5-campaign-identity work outstanding beyond what that report
 names as deliberately out of scope.)
+
+## Correction (2026-12-15)
+
+Added under Council ruling COUNCIL-fix1215-w5 item 11 (finding JV-GOV-2320). The text above is unchanged.
+
+- G2 was implemented at commit `6d9a23d` (2026-08-28) after this file recorded that G2 and G3 were paused for explicit human awareness and authorization (the paragraph above the gate table).
+- This campaign folder contains no recorded explicit human go-ahead for G2.
+- In the gate table, G2 "COMPLETE" therefore means "implemented". The later review of that implementation is recorded as G3-v4 PASS. Neither entry records an authorization.
+- Owner item: a retrospective acknowledgment of G2 by the owner is open. If an authorization is found later, it is added here as a further dated note.
