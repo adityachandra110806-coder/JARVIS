@@ -490,7 +490,7 @@ def test_sync_refuses_empty_key(monkeypatch):
 
 
 # ------------------------------------------------------------------ 6. vision.look tier
-def test_vision_look_is_tier3_and_file_describe_unchanged():
+def test_vision_look_is_tier3():
     by = {t["action"]: t["tier"] for t in all_tools()}
     assert by["vision.look"] == 3
 
