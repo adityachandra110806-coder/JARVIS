@@ -647,3 +647,76 @@ def test_engine_mode_report_matches_the_engine(base):
         assert "kill_switch_os_enforced" in rep["downgrades"]
     else:
         assert rep["status"] == "ROOTLESS" and rep["advisory"] is False
+
+
+# JV-REL-201 ------------------------------------------- in-container runtime deadline
+# Council fix1215-w1 item 1(a). NOT run on the builder host (no engine): until these pass on a
+# Linux host with a real engine and the approved image, JV-REL-201 is FIXED-UNVERIFIED-ON-LINUX.
+def test_timeout_binary_is_at_the_pinned_path_in_the_image(runner, wd):
+    from jarvis_platform.sandbox.docker import CONTAINER_TIMEOUT_BIN
+    res = py(runner, wd, f"""
+import os
+print(os.path.isfile({CONTAINER_TIMEOUT_BIN!r}) and os.access({CONTAINER_TIMEOUT_BIN!r}, os.X_OK))
+""")
+    assert res.ok is True and res.stdout.strip() == "True"
+
+
+def test_container_ends_by_its_own_deadline_with_no_controller_kill(runner, wd, monkeypatch):
+    """The daemon-side kill is disabled for this run (the engine `kill` verb is turned into a
+    no-op), so only the in-container deadline can end the container."""
+    task = "rel201-self"
+    full = runner.build_run_argv(["python", "-I", "-c", "import time; time.sleep(600)"],
+                                 workdir=str(wd), task_id=task, timeout_s=3)
+    started = time.monotonic()
+    proc = subprocess.Popen(full, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    try:
+        rc = proc.wait(timeout=3 + 5 + 20)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert rc == 137                       # timeout -s KILL: the engine reports 128 + 9
+    assert time.monotonic() - started >= 3
+    assert gone(runner, "jarvis.sandbox=1", f"jarvis.task={task}")
+
+
+CONTROLLER_SRC = """
+import sys
+from jarvis_platform.sandbox.docker import DockerRunner
+engine, kind, image, user, keep, wd, task = sys.argv[1:8]
+r = DockerRunner(engine, engine_kind=kind, image=image, user=user,
+                 userns_keep_id=(keep == "1"))
+print("controller-started", flush=True)
+r.run(["python", "-I", "-c", "import time; time.sleep(600)"], workdir=wd, timeout_s=8,
+      task_id=task)
+"""
+
+
+def test_container_ends_by_its_own_deadline_after_controller_sigkill(runner, wd):
+    """Ruling item 1: a disposable container exits and is removed by the deadline after its
+    controller dies, with no controller restart (so no start-up reaper runs)."""
+    import signal
+    task = "rel201-kill"
+    timeout_s, grace = 8, 5
+    ctl = subprocess.Popen(
+        [sys.executable, "-c", CONTROLLER_SRC, runner.engine_path, runner.engine_kind,
+         runner.image, runner.user, "1" if runner.userns_keep_id else "0", str(wd), task],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    try:
+        assert ctl.stdout.readline().strip() == b"controller-started"
+        deadline = time.monotonic() + 30
+        while not containers(runner, "jarvis.sandbox=1", f"jarvis.task={task}"):
+            assert time.monotonic() < deadline, "the container never started"
+            time.sleep(0.25)
+        started = time.monotonic()
+        ctl.send_signal(signal.SIGKILL)           # the controller dies; nothing restarts it
+        ctl.wait(timeout=10)
+        # no reaper, no stop_task, no kill: only the container's own deadline may end it
+        assert gone(runner, "jarvis.sandbox=1", f"jarvis.task={task}",
+                    wait_s=timeout_s + grace + 10)
+        assert time.monotonic() - started <= timeout_s + grace + 10
+    finally:
+        if ctl.poll() is None:
+            ctl.kill()
+        runner.stop_task(task)                    # test hygiene only, after the assertions

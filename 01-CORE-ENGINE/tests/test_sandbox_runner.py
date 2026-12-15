@@ -157,7 +157,8 @@ def test_run_argv_has_every_hardening_flag(wd):
     name = opt(a, "--name")
     assert len(name) == 1 and name[0].startswith("jarvis-sbx-task-1-")
     # the image, then the command, are the tail: nothing of the command is parsed as a flag
-    assert a[-4:] == ["jarvis-sandbox:py312", "python", "-I", "x.py"]
+    assert a[-8:] == ["jarvis-sandbox:py312", "/usr/bin/timeout", "-s", "KILL", "3605",
+                      "python", "-I", "x.py"]
     # exactly one mount, the workdir at /work, read-write
     mounts = opt(a, "--mount")
     assert len(mounts) == 1
@@ -592,7 +593,8 @@ def test_code_run_in_task_workspace_goes_through_the_sandbox(monkeypatch, task_w
     assert opt(a, "--network") == ["none"]
     assert "jarvis.task=task-1" in opt(a, "--label")
     assert len(opt(a, "--mount")) == 1 and opt(a, "--mount")[0].endswith(",target=/work")
-    tail = a[a.index("jarvis-sandbox:py312") + 1:]
+    assert deadline_prefix(a)[:3] == ["/usr/bin/timeout", "-s", "KILL"]
+    tail = a[a.index("jarvis-sandbox:py312") + 5:]
     assert tail[:2] == ["python", "-I"]
     assert tail[2].startswith("/work/.jarvis_runs/jarvis_code_") and tail[2].endswith("/main.py")
     assert opt(a, "--workdir")[0].startswith("/work/.jarvis_runs/jarvis_code_")
@@ -615,7 +617,8 @@ def test_pytest_step_in_task_workspace_goes_through_the_sandbox(monkeypatch, tas
     res = tool({"argv": ["python", "-m", "pytest", "-q"], "workspace": "proj"})
     assert res["containment"] == SANDBOX_LABEL and res["ok"] is True
     (a,) = launcher.calls
-    tail = a[a.index("jarvis-sandbox:py312") + 1:]
+    assert deadline_prefix(a)[:3] == ["/usr/bin/timeout", "-s", "KILL"]
+    tail = a[a.index("jarvis-sandbox:py312") + 5:]
     assert tail == ["python", "-I", "-m", "pytest", "-p", "no:cacheprovider", "--rootdir",
                     "/work/proj", "-c", "/work/proj/pytest.ini", "--confcutdir", "/work/proj", "-q"]
     assert opt(a, "--workdir") == ["/work/proj"]
@@ -788,7 +791,8 @@ def test_code_run_dir_is_inside_the_task_worktree_when_it_is_a_subdirectory(monk
         == os.path.normcase(os.path.realpath(ws))
     assert not os.path.exists(os.path.join(root, ".jarvis_runs"))     # nothing outside the worktree
     (a,) = launcher.calls
-    tail = a[a.index("jarvis-sandbox:py312") + 1:]
+    assert deadline_prefix(a)[:3] == ["/usr/bin/timeout", "-s", "KILL"]
+    tail = a[a.index("jarvis-sandbox:py312") + 5:]
     assert tail[2].startswith("/work/.jarvis_runs/jarvis_code_") and tail[2].endswith("/main.py")
     with pytest.raises(ValueError):
         with routing.active_task("unknown-task"):
@@ -805,7 +809,8 @@ def test_pytest_step_without_a_config_is_routed_not_refused(monkeypatch, nested_
     res = tool({"argv": ["python", "-m", "pytest", "-q"], "workspace": "night/t1/proj"})
     assert routing.was_sandboxed(res) and res["ok"] is True, res
     (a,) = launcher.calls
-    tail = a[a.index("jarvis-sandbox:py312") + 1:]
+    assert deadline_prefix(a)[:3] == ["/usr/bin/timeout", "-s", "KILL"]
+    tail = a[a.index("jarvis-sandbox:py312") + 5:]
     cfg = tail[tail.index("-c") + 1]
     assert cfg.startswith("/work/.jarvis_runs/jarvis_pytest_") and cfg.endswith("/pytest.ini")
     assert tail[tail.index("--rootdir") + 1] == "/work/proj" and opt(a, "--workdir") == ["/work/proj"]
@@ -1007,3 +1012,85 @@ def test_dockerfile_base_image_is_pinned_or_visibly_pin_pending():
     pinned = re.search(r"@sha256:[a-f0-9]{64}$", froms[0]) is not None
     assert pinned != ("PIN-PENDING" in text), \
         "pin the base image by digest and remove PIN-PENDING together (never one without the other)"
+
+
+# ---------------------------------------------------------------- JV-REL-201: in-container deadline
+# Council fix1215-w1 item 1(a): the run argv carries its own runtime deadline, so a container
+# whose controller died still ends. The real-container proof is requires_docker
+# (tests/test_sandbox_validation_docker.py::test_container_ends_by_its_own_deadline_after_controller_sigkill).
+def deadline_prefix(a, image="jarvis-sandbox:py312"):
+    return a[a.index(image) + 1:a.index(image) + 5]
+
+
+def test_build_run_argv_wraps_command_in_runtime_deadline(wd):
+    r = make()
+    a = r.build_run_argv(["python", "-I", "x.py"], workdir=wd, task_id="t1", timeout_s=30)
+    assert a[a.index(r.image) + 1:] == ["/usr/bin/timeout", "-s", "KILL", "35",
+                                         "python", "-I", "x.py"]
+    assert sbx_docker.CONTAINER_TIMEOUT_BIN == "/usr/bin/timeout"
+    assert sbx_docker.RUNTIME_GRACE_S == 5
+    # a fractional deadline is rounded UP, never down
+    assert deadline_prefix(r.build_run_argv(["a"], workdir=wd, timeout_s=0.2))[-1] == "6"
+    assert deadline_prefix(r.build_run_argv(["a"], workdir=wd, timeout_s=3600))[-1] == "3605"
+    # no deadline given: the runner's own maximum, never "no deadline"
+    assert deadline_prefix(make(max_timeout_s=120).build_run_argv(["a"], workdir=wd)) == [
+        "/usr/bin/timeout", "-s", "KILL", "125"]
+
+
+@pytest.mark.parametrize("bad", [0, -1, 3600.5, 10 ** 9, float("inf"), float("nan"),
+                                 True, "30", [30], b"30"])
+def test_build_run_argv_rejects_nonfinite_or_oversize_timeout(wd, bad):
+    with pytest.raises(SandboxRefused, match="timeout_s"):
+        make().build_run_argv(["a"], workdir=wd, timeout_s=bad)
+
+
+def test_build_run_argv_refuses_when_the_runner_maximum_is_not_finite(wd):
+    with pytest.raises(SandboxRefused, match="timeout_s"):
+        make(max_timeout_s=float("inf")).build_run_argv(["a"], workdir=wd, timeout_s=30)
+    with pytest.raises(SandboxRefused, match="timeout_s"):
+        make(max_timeout_s=float("inf")).build_run_argv(["a"], workdir=wd)
+
+
+def test_run_passes_its_timeout_into_the_container_deadline(wd):
+    launcher = FakeLauncher(FakeProc(rc=0, out=b"ok\n"))
+    res = make(launcher).run(["python", "-c", "pass"], workdir=wd, timeout_s=42, task_id="t1")
+    assert res.ok is True
+    (a,) = launcher.calls
+    assert deadline_prefix(a) == ["/usr/bin/timeout", "-s", "KILL", "47"]
+    assert a[a.index("jarvis-sandbox:py312") + 5:] == ["python", "-c", "pass"]
+
+
+@pytest.mark.parametrize("bad", [0, -5, 3601, float("inf"), float("nan"), True, None, "9"])
+def test_run_refuses_a_bad_timeout_before_starting_anything(wd, bad):
+    launcher = FakeLauncher()
+    with pytest.raises(SandboxRefused, match="timeout_s"):
+        make(launcher).run(["a"], workdir=wd, timeout_s=bad)
+    assert launcher.calls == []
+
+
+def test_daemon_side_timeout_and_kill_are_kept_with_the_container_deadline(wd):
+    launcher = FakeLauncher(FakeProc(hang=True))
+    res = make(launcher).run(["sleep", "600"], workdir=wd, timeout_s=1, task_id="t1")
+    assert res.timed_out is True and res.ok is False
+    assert launcher.verbs()[:2] == ["run", "kill"]
+    assert deadline_prefix(launcher.calls[0]) == ["/usr/bin/timeout", "-s", "KILL", "6"]
+
+
+def test_app_run_lifetime_reaches_the_container_as_its_deadline(monkeypatch, tmp_path):
+    """The sandboxed app_run server goes through run_cmd -> routing.route -> runner.run with
+    timeout=SANDBOX_SERVER_LIFETIME_S (900 s): the same runner path, so the same deadline."""
+    from jarvis_platform.tools import app_builder
+    assert app_builder.SANDBOX_SERVER_LIFETIME_S == 900.0
+    ws = tmp_path / "task-ws"
+    (ws / "run").mkdir(parents=True)
+    launcher = FakeLauncher(FakeProc(rc=0))
+    runner = make(launcher)
+    monkeypatch.setattr(routing, "get_runner", lambda: runner)
+    routing.register_task_workspace("task-9", str(ws))
+    box_argv = ["python", "-I", "app.py", "9099"]
+    res = routing.route(box_argv, cwd=str(ws / "run"),
+                        timeout=app_builder.SANDBOX_SERVER_LIFETIME_S, require=True)
+    assert res["sandboxed"] is True
+    (a,) = launcher.calls
+    assert a[a.index("jarvis-sandbox:py312") + 1:] == [
+        "/usr/bin/timeout", "-s", "KILL", "905", "python", "-I", "app.py", "9099"]

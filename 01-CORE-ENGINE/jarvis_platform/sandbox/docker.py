@@ -17,6 +17,11 @@ Every run is `<engine> run` with, always:
   --pids-limit, --memory (+ equal --memory-swap), --cpus
   --label jarvis.sandbox=1, --label jarvis.task=<task_id>, --name jarvis-sbx-<task>-<random>
   -e KEY=VALUE only for allowlisted keys (plus a fixed HOME/TMPDIR inside the container)
+  <image> /usr/bin/timeout -s KILL <N> <argv>   in-container runtime deadline (JV-REL-201):
+                                         N = ceil(timeout_s) + RUNTIME_GRACE_S. The deadline
+                                         travels with the container, so a container whose
+                                         controller died still ends by itself. The daemon-side
+                                         timeout and kill-by-name stay as they were.
 
 The engine path, image, limits, uid and the network allow flag are bound at construction by
 trusted wiring (jarvis_platform.sandbox.get_runner reads the daemon's own environment). Nothing
@@ -41,6 +46,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -71,6 +77,13 @@ DEFAULT_MAX_TIMEOUT_S = 3600.0
 ENGINE_CMD_TIMEOUT_S = 15.0             # kill / ps / inspect
 ENGINE_ERROR_RC = 125                   # docker/podman: the ENGINE failed, the command did not start
 GIT_NAME = ".git"
+# JV-REL-201 (Council fix1215-w1 item 1a): the in-container runtime deadline. `timeout` is
+# coreutils; /usr/bin/timeout is its path in the Debian-based sandbox image
+# (deploy/sandbox/Dockerfile, python:3.12-slim). An absolute path, so a PATH or a file in the
+# task worktree cannot substitute another program. The grace lets the daemon-side timeout
+# (which reports timed_out and cleans up by name) fire first when the controller is alive.
+CONTAINER_TIMEOUT_BIN = "/usr/bin/timeout"
+RUNTIME_GRACE_S = 5
 # Bounded engine-side log per container (REVIEW F7): a chatty process must not fill the host disk.
 LOG_ARGS = {"docker": ("--log-driver", "json-file", "--log-opt", "max-size=1m",
                        "--log-opt", "max-file=1"),
@@ -273,10 +286,27 @@ class DockerRunner:
             raise SandboxRefused(f"task_id refused: {task_id!r}")
         return task_id
 
+    def _deadline_s(self, timeout_s) -> int:
+        """Whole seconds for the in-container deadline: ceil(timeout_s) + RUNTIME_GRACE_S.
+        `timeout_s` must be a finite number in (0, max_timeout_s]; None means the runner's own
+        maximum (there is no way to build a run argv without a deadline). Raises SandboxRefused."""
+        limit = self.max_timeout_s
+        if timeout_s is None:
+            timeout_s = limit
+        if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) \
+                or not math.isfinite(timeout_s) or not math.isfinite(limit) \
+                or not 0 < timeout_s <= limit:
+            raise SandboxRefused(f"timeout_s must be a finite number in (0, {limit:g}]")
+        return int(math.ceil(timeout_s)) + RUNTIME_GRACE_S
+
     def build_run_argv(self, argv: List[str], *, workdir: str, network: bool = False,
                        env: Optional[dict] = None, task_id: Optional[str] = None,
-                       name: Optional[str] = None, cwd: Optional[str] = None) -> List[str]:
-        """The full `<engine> run ...` argv. Raises SandboxRefused; starts nothing."""
+                       name: Optional[str] = None, cwd: Optional[str] = None,
+                       timeout_s: Optional[float] = None) -> List[str]:
+        """The full `<engine> run ...` argv. Raises SandboxRefused; starts nothing.
+        The command is always wrapped in the in-container runtime deadline (JV-REL-201):
+        `timeout_s` as given to run(), or the runner's maximum when None."""
+        deadline = self._deadline_s(timeout_s)
         if not isinstance(argv, list) or not argv or not all(
                 isinstance(a, str) and "\x00" not in a for a in argv) or not argv[0].strip():
             raise SandboxRefused("argv must be a non-empty list of strings")
@@ -307,7 +337,8 @@ class DockerRunner:
                 "--memory", self.memory, "--memory-swap", self.memory,
                 "--cpus", self.cpus,
                 *self._env_args(env),
-                self.image, *argv]
+                self.image,
+                CONTAINER_TIMEOUT_BIN, "-s", "KILL", str(deadline), *argv]
 
     @staticmethod
     def _new_name(task: str) -> str:
@@ -422,15 +453,17 @@ class DockerRunner:
             cwd: Optional[str] = None) -> SandboxResult:
         """Run argv in a fresh container with `workdir` mounted read-write at /work.
         `cwd` (optional extension to the contract) is a directory inside `workdir` to start in.
+        The same `timeout_s` (+ RUNTIME_GRACE_S) is also the in-container deadline, so the
+        container ends by itself if this controller dies (JV-REL-201).
         On timeout the container is killed by name (`<engine> kill`) and timed_out=True; if that
         kill fails or the engine client stays hung, the client is killed and the container is
         looked up and force-removed by name for about 10 s (_cleanup_by_name)."""
-        if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) \
-                or not 0 < timeout_s <= self.max_timeout_s:
-            raise SandboxRefused(f"timeout_s must be a number in (0, {self.max_timeout_s:g}]")
+        self._deadline_s(timeout_s)       # refuse a bad deadline before anything else
+        if timeout_s is None:
+            raise SandboxRefused(f"timeout_s must be a finite number in (0, {self.max_timeout_s:g}]")
         name = self._new_name(self._task(task_id))
         full = self.build_run_argv(argv, workdir=workdir, network=network, env=env,
-                                   task_id=task_id, name=name, cwd=cwd)
+                                   task_id=task_id, name=name, cwd=cwd, timeout_s=timeout_s)
         proc = self._spawn(full)
         tails = [_Tail(s, self.output_cap * 4) for s in (proc.stdout, proc.stderr) if s is not None]
         for t in tails:
