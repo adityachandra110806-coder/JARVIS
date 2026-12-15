@@ -1598,6 +1598,8 @@ INSPECT
   → FINGERPRINT/BASELINE RECHECK
 ```
 
+(Historical qualification, 2026-12-15, fix1215-w5: the "CLAUDE ADJUDICATION" step in the pipeline above was an AI step by the same model family as the work. It was not an independent review and not a human sign-off. See `COUNCIL-FAMILY-AND-SIGNOFF-RULE-2026-12-15.md`.)
+
 ### 14.6 — Authority model
 
 - **Claude Code:** Director / Architect / final architectural judgment /
@@ -7359,6 +7361,8 @@ repository's history.** Only `G0-design-v6.md` (the design) exists.
 Every other design/review pair in this leg's history (`G0-design.md`/
 `G1-review.md` through `G0-design-v5.md`/`G1-review-v5.md`) has both
 halves committed; v6 is the one exception.
+
+**Correction (2026-12-15, fix1215-w5):** the decision discussed in this section (CR-004-DEC-1) cited a review file, `G1-review-v6.md`, that was never committed. It is not a reviewed decision. See `COUNCIL-FAMILY-AND-SIGNOFF-RULE-2026-12-15.md` and `SAME-FAMILY-RULINGS-INVENTORY-2026-12-15.md`.
 
 ### 61.2 — What this means, stated precisely
 
