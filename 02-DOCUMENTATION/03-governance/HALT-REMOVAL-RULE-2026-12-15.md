@@ -1,8 +1,8 @@
 # HALT-removal rule (2026-12-15)
 
-> PROPOSED - pending owner adoption (Council W0 item 5(d) recommends adoption as ruled)
+> ADOPTED - 2026-12-15 by the Council under the owner's delegation (COUNCIL-fix1215-w7). Owner may overrule. Second-person check: pending (the second-person reviewer).
 
-This rule text was approved by the Council for explicit owner adoption (COUNCIL-fix1215-w5 item 14, family Codex/GPT; findings JV-GOV-2160, JV-GOV-2161, JV-GOV-2351). It is not in force until the owner adopts it. Until then the standing instruction is unchanged: agents never remove, move or edit a HALT file.
+This rule was ruled by COUNCIL-fix1215-w5 item 14 and adopted by COUNCIL-fix1215-w7 item 1 (family Codex/GPT; findings JV-GOV-2160, JV-GOV-2161, JV-GOV-2351). All four conditions apply together to the disposable-clone exception. The adoption grants no per-run authorization: without the owner's direct per-run confirmation for a named disposable clone, agents never remove, move or edit a HALT file.
 
 ## Rule text (as ruled)
 

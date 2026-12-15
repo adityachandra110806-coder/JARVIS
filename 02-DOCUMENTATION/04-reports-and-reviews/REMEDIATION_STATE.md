@@ -23,9 +23,9 @@ HUMAN-PRINCIPAL-DEC-1.md`'s standing establishment of the Human Principal as roo
 Director continues reporting status to the operator directly (not itself a "decision routing") while
 routing every actual governance decision through Council only.
 
-> PROPOSED - pending owner adoption (Council W0 item 5(d) recommends adoption as ruled)
+> ADOPTED - 2026-12-15 by the Council under the owner's delegation (COUNCIL-fix1215-w7). Owner may overrule. Second-person check: pending (the second-person reviewer).
 
-**Authority model, resolved (2026-12-15).** The owner is the root authority. The Council rules on pending decisions by the owner's delegation; the owner can overrule any ruling; irreversible actions, HALT removal, force-pushes and owner-only items wait for the owner. Campaign orders that claim Council sole authority or forbid routing decisions to the owner (HANDOVER 10583, 12162, 12280; REMEDIATION_STATE 18-24; line numbers as at `5eaf45d`) are superseded and are not instructions to agents. Kernel-file rulings also need the human sign-off line of the 2026-12-15 family and sign-off rule, once the owner has adopted that rule (COUNCIL-fix1215-w5 item 7).
+**Authority model, resolved (2026-12-15).** The owner is the root authority. The Council rules on pending decisions by the owner's delegation; the owner can overrule any ruling; the second-person reviewer reviews and merges; irreversible actions, HALT removal, force-pushes and owner-only items wait for the owner. Campaign orders that claim Council sole authority or forbid routing decisions to the owner (HANDOVER 10583, 12162, 12280; REMEDIATION_STATE 18-24; line numbers as at `5eaf45d`) are superseded and are not instructions to agents. Rulings on protected files (kernel, `FORBIDDEN_RELATIVE` and separately frozen files) also need the human sign-off line of the adopted 2026-12-15 family and sign-off rule (`COUNCIL-FAMILY-AND-SIGNOFF-RULE-2026-12-15.md`).
 
 **Adversarial-reviewer role note:** this order names "Fablefy" as the required independent
 adversarial reviewer, distinct from Codex-as-Worker. This repo's actual available mechanism for a
