@@ -1,8 +1,23 @@
 """Cross-device sync: signed change log over HTTP to a phone web app.
 
 Every change is HMAC-SHA256 signed (key from secrets: sync_key). Receiving applies
-last-writer-wins on (ts, device) and records losers in a conflict log. Every write goes
-through an injected `gate(action, params) -> bool` so it is an action under the gates.
+last-writer-wins on (ts, device) and records losers in a conflict log.
+
+What checks a write (JV-MNT-1056; this replaces an earlier claim that every write went through
+an injected gate):
+  * `SyncStore(gate=...)` is OPTIONAL. When a `gate(action, params) -> bool` is given, apply()
+    asks it before writing and answers 'denied' on False. With no gate the store itself checks
+    only the signature, the shape and the timestamp skew. The production store built by `_s()`
+    has NO gate.
+  * Tool callers (sync.put / sync.apply / sync.push / sync.pull, tier 2): a mission step, so it
+    is dispatched by MissionRunner and passes the kernel gates (kill switch, autonomy, scope
+    guard, audit) before the tool body runs.
+  * API caller (POST /api/sync/changes in api/server.py): NOT a MissionRunner step. Its checks
+    are the API's own: the bearer token, the 1..page-size batch limit, a HALT refusal, the HMAC
+    signature of every change before any is applied, an integer-timestamp refusal, and one audit
+    row for the batch (a failed audit write refuses the batch; a runtime with no audit log at
+    all is a separate finding, JV-GOV-507, fixed in api/server.py and not here).
+The lazily built module store is created once, under a lock shared with configure().
 
 Audit 2026-12-10 (FIX-P4B):
   * push/pull talk ONLY to the one configured peer URL (constructor `peer_url`, in production
@@ -250,24 +265,29 @@ class SyncStore:
 
 
 _S: Optional[SyncStore] = None
+# JV-MNT-1056: one lock for the lazy construction in _s() and for configure(), so two threads
+# (API handler threads, a mission step) can never build two stores or lose a configured one.
+_S_LOCK = threading.RLock()
 
 
 def configure(s: Optional[SyncStore]) -> None:
     global _S
-    _S = s
+    with _S_LOCK:
+        _S = s
 
 
 def _s() -> SyncStore:
     global _S
-    if _S is None:
-        k = get_secret("sync_key")
-        if not k:
-            raise RuntimeError("no sync_key configured")
-        if len(k.encode()) < MIN_KEY_BYTES:
-            raise RuntimeError(f"sync_key secret too short (need at least {MIN_KEY_BYTES} bytes)")
-        # peer comes from root-set environment only; never from a step
-        _S = SyncStore("desktop", k.encode(), peer_url=os.environ.get(PEER_ENV) or None)
-    return _S
+    with _S_LOCK:
+        if _S is None:
+            k = get_secret("sync_key")
+            if not k:
+                raise RuntimeError("no sync_key configured")
+            if len(k.encode()) < MIN_KEY_BYTES:
+                raise RuntimeError(f"sync_key secret too short (need at least {MIN_KEY_BYTES} bytes)")
+            # peer comes from root-set environment only; never from a step
+            _S = SyncStore("desktop", k.encode(), peer_url=os.environ.get(PEER_ENV) or None)
+        return _S
 
 
 @safe
