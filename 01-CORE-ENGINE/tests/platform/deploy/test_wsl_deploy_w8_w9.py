@@ -15,6 +15,7 @@ import subprocess
 import sys
 
 import pytest
+from tests._halt_scan import halt_removal_lines
 
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 pytestmark = pytest.mark.skipif(not (ROOT / "deploy").is_dir(),
@@ -201,7 +202,7 @@ def test_bootstrap_does_not_enroll_b6_and_says_so():
                       "systemctl enable", "systemctl start", "cp0708", "rm -f /etc/jarvis/HALT\n"):
         assert forbidden not in code, forbidden
     # CONTRACT-B6-R1 R-6: no HALT removal is even attempted; the check is a non-mutating test -w
-    assert [ln.strip() for ln in text.splitlines() if "rm -f /etc/jarvis/HALT" in ln] == []
+    assert halt_removal_lines(text) == []
     assert 'if sudo -u "$a" test -w "$p"; then' in text
     assert "Stage 5b" in text and "Decision 20" in text
     assert "reviewed enrollment command" in text and "stays halted" in text

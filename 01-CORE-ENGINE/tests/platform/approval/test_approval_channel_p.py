@@ -72,7 +72,8 @@ def test_wrong_peer_uid_denied(tmp_path):
     approve(st, cid)
     ap = BrokerApprover(cid, loop_transport(srv, uid=999), expected_uid=UID, supported=True)
     assert ap(context=make_body())[0] is False
-    assert st.status(cid) == "approved" or st.status(cid) == "spent"  # peer check is client-side
+    # JV-MNT-1206: exact result. The wrong peer is refused, so the approval is NOT consumed.
+    assert st.status(cid) == "approved"
 
 
 @pytest.mark.parametrize("exc", [OSError("x"), TimeoutError(), ConnectionRefusedError()])

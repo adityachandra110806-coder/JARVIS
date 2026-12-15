@@ -119,3 +119,56 @@ def test_hostile_global_core_hookspath_has_no_effect_across_the_helper_boundary(
     commit(tmp_path / "hermetic", env)
     assert not marker.exists(), "the global core.hooksPath crossed the helper boundary"
     assert os.environ["GIT_CONFIG_GLOBAL"] == str(fake_global), "the helper copies, never mutates"
+
+
+# === THEME vacuous (JV-MNT-1206: HALT-removal scan forms; wrong-peer exact result)
+HALT_REMOVAL_FORMS = (
+    'os.unlink("/etc/jarvis/HALT")',
+    'os.remove("/etc/jarvis/HALT")',
+    'Path("/etc/jarvis/HALT").unlink()',
+    "unlink /etc/jarvis/HALT",
+    "sudo rm /etc/jarvis/HALT",
+    "rm -f /etc/jarvis/HALT",
+    "runuser -u jarvis -- rm -f -- /etc/jarvis/HALT",
+    'rm -f "$HALT_FILE"',
+    "mv /etc/jarvis/HALT /tmp/HALT.bak",
+    "sudo mv -T -- /etc/jarvis/HALT /root/HALT.old",
+    "find /etc/jarvis -name HALT -delete",
+    "find /etc/jarvis -maxdepth 1 -type f -delete",
+    'shutil.move("/etc/jarvis/HALT", "/tmp/x")',
+    'os.replace("/etc/jarvis/HALT", "/tmp/x")',
+)
+READ_ONLY_PROBES = (
+    'if sudo -u "$a" test -w "$p"; then',
+    "sudo -u jarvis test -w /etc/jarvis/HALT",
+    "stat -c '%U:%G %a' /etc/jarvis/HALT",
+    "ls -l /etc/jarvis/HALT",
+    'test -e "$HALT_FILE" || die "HALT missing"',
+    "echo 'It NEVER removes HALT'",
+    "find /etc/jarvis -maxdepth 1 -type f -print",
+)
+
+
+@pytest.mark.parametrize("line", HALT_REMOVAL_FORMS)
+def test_halt_removal_scan_recognizes_each_form_as_inert_text(line):
+    from tests._halt_scan import halt_removal_lines
+
+    assert halt_removal_lines(f"#!/bin/sh\nset -eu\n  {line}\necho done\n") == [line]
+
+
+@pytest.mark.parametrize("line", READ_ONLY_PROBES)
+def test_halt_removal_scan_passes_read_only_probes(line):
+    from tests._halt_scan import halt_removal_lines
+
+    assert halt_removal_lines(f"#!/bin/sh\n{line}\n") == []
+
+
+def test_no_halt_removal_checks_use_the_extended_scan_and_exact_results():
+    ns = _read(ENGINE / "tests/deploy_nightshift/test_nightshift_host_scripts.py")
+    wsl = _read(ENGINE / "tests/platform/deploy/test_wsl_deploy_w8_w9.py")
+    for text in (ns, wsl):
+        assert "from tests._halt_scan import halt_removal_lines" in text
+        assert "assert halt_removal_lines(text) == []" in text
+    channel = _read(ENGINE / "tests/platform/approval/test_approval_channel_p.py")
+    assert 'st.status(cid) == "approved" or st.status(cid) == "spent"' not in channel
+    assert '    assert st.status(cid) == "approved"\n' in channel

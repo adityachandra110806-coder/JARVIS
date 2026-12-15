@@ -17,6 +17,7 @@ import subprocess
 
 import pytest
 from tests._hermetic_git import hermetic_git_env
+from tests._halt_scan import halt_removal_lines
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 pytestmark = pytest.mark.skipif(not (ROOT / "deploy" / "nightshift").is_dir(),
@@ -822,4 +823,4 @@ def test_e_t6_provision_creates_r1_accounts_and_layout_without_enrolling():
     for forbidden in ("jarvis-safety-enroll", "safety-manifest.json", "systemctl enable", "systemctl start",
                       "jarvis-state-writer"):
         assert forbidden not in code, forbidden
-    assert "rm -f /etc/jarvis/HALT" not in text
+    assert halt_removal_lines(text) == []
