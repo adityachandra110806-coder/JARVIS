@@ -46,6 +46,14 @@ def plan_and_validate(provider: PlannerProvider, goal: str,
 
 HIGH_RISK_TIER = 3
 
+# JV-REL-852 (Council fix1215-w1 item 9): step keys that GOVERN kernel gates and that a model
+# plan must never set. MissionRunner reads `side_effect_free` and `verifier` for the "never
+# silently re-run" resume decision, and `service` / `dependencies_healthy` for the recovery
+# path. They are dropped from every model step at this boundary (initial and revision plans go
+# through plan_with_catalog), so the kernel sees its fail-closed defaults instead of a claim.
+# Trusted, non-model callers that build steps themselves (agents) do not pass through here.
+MODEL_GATE_KEYS = frozenset({"side_effect_free", "verifier", "dependencies_healthy", "service"})
+
 
 def plan_with_catalog(provider: PlannerProvider, goal: str, context: Optional[Dict[str, Any]],
                       catalog: Dict[str, Dict[str, Any]], budget: Optional[PlanBudget] = None) -> dict:
@@ -57,6 +65,8 @@ def plan_with_catalog(provider: PlannerProvider, goal: str, context: Optional[Di
     * Each step's `risk_tier` becomes max(declared, registered tier): the registered tier is a FLOOR,
       whatever the planner declared (or omitted). This stamped tier is what the kernel gates, the
       approval prompt and the audit trail see. A non-integer declared tier is refused.
+    * MODEL_GATE_KEYS are removed from every step (JV-REL-852): a model cannot claim its own
+      step is side-effect free, verified, a service recovery or dependency-healthy.
     """
     if not isinstance(catalog, dict):
         raise PlanRefused("no tool catalog: planning refused")
@@ -78,7 +88,7 @@ def plan_with_catalog(provider: PlannerProvider, goal: str, context: Optional[Di
         declared = s.get("risk_tier", floor)
         if isinstance(declared, bool) or not isinstance(declared, int):
             raise PlanRefused(f"step {i}: risk_tier must be an integer")
-        st = dict(s)
+        st = {k: v for k, v in s.items() if k not in MODEL_GATE_KEYS}
         st["risk_tier"] = max(declared, floor)
         steps.append(st)
     out = dict(plan)
