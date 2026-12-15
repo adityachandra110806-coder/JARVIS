@@ -241,6 +241,7 @@ def test_f4_unit_walk_events_are_reads_and_never_call_fspath(hook):
 
 
 # ------------------------------------------------------------ 5 LOW: other runs, UNC
+@pytest.mark.usefixtures("host_containment")   # W2-A: trusted host-path opt-in
 def test_f5_run_cannot_read_or_list_other_runs_private_dirs(tmp_path):
     other = tmp_path / _common.RUNS_DIR / "jarvis_code_other"
     other.mkdir(parents=True)
@@ -334,6 +335,7 @@ def test_f7_pytest_config_args(tmp_path):
     assert _common.pytest_config_args(str(cwd), str(priv))[3] == str(cwd / "pytest.ini")
 
 
+@pytest.mark.usefixtures("host_containment")   # W2-A: trusted host-path opt-in
 def test_f7_approved_pytest_never_reads_a_config_above_the_workspace(tmp_path):
     pytest.importorskip("pytest")
     from jarvis_platform.tools import terminal

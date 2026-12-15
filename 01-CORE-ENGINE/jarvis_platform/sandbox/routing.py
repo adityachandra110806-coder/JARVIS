@@ -2,8 +2,9 @@
 
 A code/test execution is a SANDBOX CALL when BOTH of these hold:
   1. the calling tool supplied a container-form argv (`sandbox_argv`, e.g. ["python", "-I", ...]):
-     only code_run / code_fix_loop and the approved `python -m pytest` do (app_test / app_run /
-     project_run are not routed yet: Phase 4);
+     code_run / code_fix_loop, the approved `python -m pytest`, app_test / app_test_bound and
+     app_run (tools/app_builder.py) all do; project_run starts nothing itself, its sub-mission's
+     steps reach those tools under active_task;
   2. its working directory lies inside a REGISTERED task workspace
      (register_task_workspace, called by trusted wiring when a task worktree is prepared).
 
@@ -11,9 +12,13 @@ A sandbox call NEVER runs on the host (REVIEW-wp04 F1, "absence is not consent")
 engine (get_runner() is None: engine down, image missing, not installed) it is REFUSED, like any
 other refusal or engine failure: ok=False, "nothing was run", sandboxed=False.
 
-A call that is not a sandbox call returns None from route() and run_cmd keeps the old best-effort
-host path ("best-effort, NOT a security sandbox"), UNLESS the caller passed require=True
-(run_cmd(require_sandbox=True)): then it is refused too. Callers that pre-authorize a step
+A call that is not a sandbox call returns None from route(). COUNCIL-fix1215-w2 item 1 (owner
+Decision 71): run_cmd then REFUSES it (tools/_common.require_host_containment): untrusted code
+runs only in the sandbox. The old best-effort host path ("best-effort, NOT a security sandbox")
+is taken only when trusted wiring called tools/_common.configure_host_containment(True) (tests,
+the simulator; default off, never read from a step), and not even then while a task is active
+(active_task set, working directory outside its worktree). A caller that passed require=True
+(run_cmd(require_sandbox=True)) is refused by route() itself. Callers that pre-authorize a step
 because it will be sandboxed (WP-09) must pass require_sandbox=True and/or check
 was_sandboxed(result): result["sandboxed"] is True ONLY when a container was actually started
 for the call; every refusal carries sandboxed=False and sandbox_refused=True.

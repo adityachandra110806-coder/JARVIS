@@ -86,6 +86,7 @@ def test_every_terminal_command_gets_scrubbed_env(fake_runner, monkeypatch):
         assert "sk-ant-secret" not in str(kw["env"])
 
 
+@pytest.mark.usefixtures("host_containment")   # W2-A: trusted host-path opt-in
 def test_tier3_pytest_real_run_conftest_cannot_see_daemon_env(tmp_path, monkeypatch):
     """REAL subprocess: a workspace conftest.py runs (that is why this is tier 3), but the daemon's
     secret env var is not visible to it and no .pytest_cache is written."""

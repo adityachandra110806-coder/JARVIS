@@ -671,6 +671,7 @@ def test_trusted_wiring_overrides_do_not_reach_the_sandbox(monkeypatch, task_ws)
     assert launcher.calls == [] and "containment" not in res
 
 
+@pytest.mark.usefixtures("host_containment")   # W2-A: trusted host-path opt-in
 def test_without_registered_workspace_code_run_keeps_the_best_effort_label(monkeypatch, task_ws):
     monkeypatch.setattr(routing, "get_runner", lambda: None)
     res = code.run({"source": "print('legacy')"})        # no task workspace registered: old path
@@ -1007,3 +1008,13 @@ def test_dockerfile_base_image_is_pinned_or_visibly_pin_pending():
     pinned = re.search(r"@sha256:[a-f0-9]{64}$", froms[0]) is not None
     assert pinned != ("PIN-PENDING" in text), \
         "pin the base image by digest and remove PIN-PENDING together (never one without the other)"
+
+
+@pytest.fixture
+def host_containment():
+    """COUNCIL-fix1215-w2 item 1: the trusted, default-off host-path opt-in, for one test (the
+    same fixture as tests/platform/conftest.py, which this module does not see)."""
+    from jarvis_platform.tools import _common
+    _common.configure_host_containment(True)
+    yield
+    _common.configure_host_containment(False)

@@ -45,3 +45,16 @@ def isolated_pytest_ok():
 def needs_isolated_pytest(isolated_pytest_ok):
     if not isolated_pytest_ok:
         pytest.skip(ISOLATED_PYTEST_REASON)
+
+
+@pytest.fixture
+def host_containment():
+    """COUNCIL-fix1215-w2 item 1 (owner Decision 71): production REFUSES to run model-written
+    code on the host; it runs only in the container sandbox. A test that drives a REAL child
+    through a tool on the best-effort host path must say so by using this fixture: it switches on
+    the trusted, default-off opt-in (tools/_common.configure_host_containment) for that test only
+    and switches it off afterwards. A deliberate, labelled gate, not a weakened assertion."""
+    from jarvis_platform.tools import _common
+    _common.configure_host_containment(True)
+    yield
+    _common.configure_host_containment(False)

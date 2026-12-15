@@ -14,6 +14,12 @@ NOT a security sandbox: OS resource limits on the whole child tree (fail closed)
 Python level, no reads outside the workspace (or of other runs' private dirs), writes only in the
 private run dir and the step's working directory, no process start, no ctypes (audit-hook policy:
 defence-in-depth, bypassable by determined code; os.stat-style probing is not blocked).
+COUNCIL-fix1215-w2 item 1 (owner Decision 71): that best-effort host run happens ONLY behind the
+default-off trusted opt-in `_common.configure_host_containment(True)` (tests, the simulator). In
+production the approved pytest runs in the container sandbox when its working directory lies in a
+registered task workspace, and is otherwise REFUSED (no registered workspace, no usable engine,
+or an active task whose worktree does not contain the working directory): untrusted code runs
+only in the sandbox.
 `python -m pip` is not allowed through `python -m` at any tier: installing is `pip install`
 (tier 3).
 """
@@ -183,5 +189,7 @@ TOOLS = [
      "description": "Allowlisted state-changing commands in the workspace."},
     {"action": "terminal_admin", "tier": 3, "scopes": ["proc.spawn.admin"], "run": _make(ADMIN),
      "description": "Allowlisted high-risk commands (push, install, service control, python -m pytest; "
-                    "pytest is contained: best-effort, NOT a security sandbox)."},
+                    "pytest runs only in the container sandbox of a registered task workspace "
+                    "and is otherwise refused; its host path is test-only and best-effort, NOT "
+                    "a security sandbox)."},
 ]

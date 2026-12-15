@@ -15,6 +15,10 @@ import pytest
 from jarvis_platform.tools import _common, app_builder, code, containment as cm, terminal
 from jarvis_platform.tools._common import ToolError
 
+# COUNCIL-fix1215-w2 item 1: these tests run REAL children through the tools on the host path,
+# which production now refuses; they use the trusted, default-off opt-in fixture.
+pytestmark = pytest.mark.usefixtures("host_containment")
+
 LABEL = "best-effort, NOT a security sandbox"
 
 

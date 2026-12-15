@@ -7,7 +7,10 @@ OS-SANDBOX-DESIGN-1210.md in the 2026-12-10 audit folder: a recommendation, noth
 Nothing below enforces safety on its own; the tier-3 human approval gate is the real control.
 
 Used by code_run / code_fix_loop / app_test / app_test_bound / app_run and the approved
-(terminal_admin, tier 3) `python -m pytest`. Two layers, both best-effort:
+(terminal_admin, tier 3) `python -m pytest`, but ONLY behind the default-off trusted opt-in
+`_common.configure_host_containment(True)` (COUNCIL-fix1215-w2 item 1, owner Decision 71): in
+production those tools run untrusted code in the container sandbox or refuse; this host path is
+for tests and the simulator. Two layers, both best-effort:
 
 1. OS resource limits on the child process (tree where the OS supports it; fail closed):
    * Windows: the child is created suspended, put in a Job Object (kernel32 CreateJobObjectW +

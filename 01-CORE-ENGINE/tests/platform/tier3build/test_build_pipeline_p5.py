@@ -10,6 +10,10 @@ from jarvis_platform.bus import InMemoryBus
 from jarvis_platform.registry import Registry
 from jarvis_platform.tier3.build import BuildPipeline, build_dispatcher
 
+# COUNCIL-fix1215-w2 item 1: these tests run REAL children through the tools on the host path,
+# which production now refuses; they use the trusted, default-off opt-in fixture.
+pytestmark = pytest.mark.usefixtures("host_containment")
+
 GOOD_APP = '''TITLE = "Todo"
 def add(items, x):
     return items + [x]
