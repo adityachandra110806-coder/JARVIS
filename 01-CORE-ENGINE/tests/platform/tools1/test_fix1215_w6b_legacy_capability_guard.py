@@ -15,6 +15,7 @@ directory filters) is allowed and is shown still working. Deleting or changing t
 is not done here (JV-MNT-612, owner decision)."""
 import ast
 import pathlib
+import sys
 
 import pytest
 
@@ -145,3 +146,52 @@ def test_live_security_scan_still_works_with_the_data_only_import(tmp_path):
     found = security.scan(str(tmp_path))
     assert found and {f["path"] for f in found} == {"app.py"}
     assert all(set(f) == {"path", "line", "kind"} for f in found)      # excerpts withheld
+
+# ---- JV-SEC-501-L2 (COUNCIL-fix1215-w10-RULING item 10: FIX, test and record only)
+# Finding: capabilities/local_dispatcher.py's `web_fetch` has no `destination_check`. It is not
+# reachable in production: no jarvis_platform or core module imports LocalDispatcher. The guard
+# above is what keeps that true; these tests show it rejects an INERT LocalDispatcher import (the
+# files are parsed, never imported or run) planted in each of the two roots the ruling names.
+# The legacy dispatcher itself is not touched.
+INERT_LOCAL_DISPATCHER_IMPORTS = (
+    "from capabilities.local_dispatcher import LocalDispatcher\n",
+    "import capabilities.local_dispatcher\n",
+    "from capabilities import local_dispatcher\n",
+    "def later():\n    from capabilities.local_dispatcher import LocalDispatcher as _L\n",
+)
+
+
+@pytest.mark.parametrize("root", ["jarvis_platform", "core"])
+@pytest.mark.parametrize("source", INERT_LOCAL_DISPATCHER_IMPORTS)
+def test_sec501_l2_guard_rejects_an_inert_local_dispatcher_import_in_each_root(root, source):
+    """JV-SEC-501-L2: the SEC-211 / SEC-510 static guard covers both roots."""
+    assert root in DEPLOYED_ROOTS
+    found = violations(source, f"{root}.synthetic_inert")
+    assert found and all(f.startswith(f"{root}.synthetic_inert:") for f in found)
+
+
+def test_sec501_l2_the_tree_scan_finds_the_inert_import_in_both_roots(tmp_path, monkeypatch):
+    """JV-SEC-501-L2: the same walk the live-tree test uses (deployed_files + violations), run on
+    a synthetic tree in which one jarvis_platform module and one core module carry the inert
+    import and every other module is clean."""
+    for root in DEPLOYED_ROOTS:
+        (tmp_path / root / "sub").mkdir(parents=True)
+        (tmp_path / root / "clean.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "jarvis_platform" / "sub" / "inert.py").write_text(
+        INERT_LOCAL_DISPATCHER_IMPORTS[0], encoding="utf-8")
+    (tmp_path / "core" / "inert.py").write_text(INERT_LOCAL_DISPATCHER_IMPORTS[0], encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "ENGINE_ROOT", tmp_path)
+    found = [v for path, module in deployed_files()
+             for v in violations(path.read_text(encoding="utf-8"), module)]
+    assert {f.split(":")[0] for f in found} == {"jarvis_platform.sub.inert", "core.inert"}
+
+
+def test_sec501_l2_no_live_jarvis_platform_or_core_module_names_local_dispatcher():
+    """JV-SEC-501-L2, the live tree: the two roots are scanned and are clean today."""
+    seen = {"jarvis_platform": 0, "core": 0}
+    for path, module in deployed_files():
+        root = module.split(".")[0]
+        if root in seen:
+            seen[root] += 1
+            assert violations(path.read_text(encoding="utf-8"), module) == [], module
+    assert seen["jarvis_platform"] > 50 and seen["core"] > 20, seen
