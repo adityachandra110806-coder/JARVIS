@@ -284,3 +284,28 @@ def test_mnt1907_tracked_file_scan_for_the_profile_path_is_clear_outside_the_pen
         if _PROFILE.search(text) or re.search(r"(?i)Users\\\\DELL\b", text):
             hit_files.add(path.relative_to(REPO).as_posix())
     assert hit_files <= PROFILE_PATH_PENDING, sorted(hit_files - PROFILE_PATH_PENDING)
+
+
+# === THEME auditreadme (JV-MNT-1950, 1951, 1962, 1963, 1964, 1965, JV-SEC-1960)
+def test_audit_readme_documents_the_limits_of_the_generated_json_files():
+    text = _read(AUDIT / "README.md")
+    section = text[text.index("## Limits of the generated files"):]
+    notes = {line.split("(JV-")[1].split(")")[0]: line
+             for line in section.split("\n") if line.startswith("- **") and "(JV-" in line}
+    n = notes["MNT-1950"]
+    assert "`graph.json`" in n and "2026-09-25" in n and "historical reachability evidence" in n
+    n = notes["MNT-1951"]
+    assert all(f"`{f}`" in n for f in ("strmod_by", "dashm_by", "path_ref_by"))
+    assert "string-mention" in n and "not imports" in n
+    n = notes["MNT-1962"]
+    assert "`index.json`" in n and "historical snapshot" in n
+    n = notes["SEC-1960"]
+    assert "`index.json`" in n and "unsuitable as a secret scan" in n and "PEM" in n
+    assert "BEGIN" not in section and "PRIVATE KEY-----" not in section, "the key is not quoted"
+    n = notes["MNT-1963"]
+    assert "`constants`" in n and "annotated" in n
+    n = notes["MNT-1964"]
+    assert "truncated at 40" in n and "code comments" in n
+    n = notes["MNT-1965"]
+    assert "`path_refs`" in n and "regex artefacts" in n and "dangling" in n
+    assert (AUDIT / "graph.json").is_file() and (AUDIT / "index.json").is_file()
