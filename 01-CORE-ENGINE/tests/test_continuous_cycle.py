@@ -994,6 +994,7 @@ def test_service_bearing_step_denied_when_not_pre_authorized(rt, env, tmp_path):
     )
 
 
+@pytest.mark.xfail(strict=True, reason="JV-GOV-2262: pins the pre-fix recovery dispatch through core.route_entrypoint; /route now passes recovery_dispatcher=None (F-132 hold)")
 def test_service_bearing_step_dispatches_through_real_gate_chain_when_permitted(
     env, monkeypatch, tmp_path, fake_systemctl_bin
 ):

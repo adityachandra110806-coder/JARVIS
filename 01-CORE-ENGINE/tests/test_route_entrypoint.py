@@ -414,6 +414,7 @@ def _write_fresh_reconciliation_heartbeat(rt) -> None:
     write_heartbeat(CampaignStateStore(cs_path), time.time())
 
 
+@pytest.mark.xfail(strict=True, reason="JV-GOV-2262: pins the pre-fix /route recovery dispatch; /route now passes recovery_dispatcher=None (F-132 structural hold)")
 def test_pre_authorized_recovery_restart_dispatches_through_route_entrypoint(
     env, monkeypatch, fake_codex_bin, fake_systemctl_bin
 ):
@@ -897,6 +898,7 @@ def test_primary_exception_survives_a_cleanup_failure_during_it(
         ledger.conn.execute("SELECT 1")
 
 
+@pytest.mark.xfail(strict=True, reason="JV-GOV-2262: pins the pre-fix /route recovery dispatch (result1 DISPATCHED); blast-radius persistence is retained by test_blast_radius_state_persists_with_controlled_recovery_dispatcher")
 def test_blast_radius_state_persists_across_separate_run_one_step_calls(
     env, monkeypatch, fake_codex_bin, fake_systemctl_bin
 ):
@@ -938,6 +940,126 @@ def test_blast_radius_state_persists_across_separate_run_one_step_calls(
         "independently-constructed authorizer against the same rt.data -- "
         "this is the whole point of this leg's persistence work"
     )
+
+# ------------------- JV-GOV-2262: /route passes no recovery dispatcher (F-132 hold)
+
+_COUNTING_SYSTEMCTL_SRC = textwrap.dedent(
+    """
+    import sys
+    with open(sys.argv[0] + ".calls", "a", encoding="utf-8") as fh:
+        fh.write(" ".join(sys.argv[1:]) + "\\n")
+    sys.stdout.write("active\\n")
+    sys.exit(0)
+    """
+)
+
+
+@pytest.fixture
+def counting_systemctl_bin(tmp_path):
+    """A fake bound `systemctl` that records every invocation in a file."""
+    script = tmp_path / "fake_systemctl.py"
+    script.write_text(_COUNTING_SYSTEMCTL_SRC, encoding="utf-8")
+    if os.name == "nt":
+        shim = tmp_path / "fake_systemctl.cmd"
+        shim.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    else:
+        shim = tmp_path / "fake_systemctl.sh"
+        shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+        os.chmod(shim, 0o755)
+    return str(script) + ".calls"
+
+
+def _recovery_payload(fake_codex_bin, step_id="s1"):
+    payload = base_payload(
+        fake_codex_bin,
+        step={"step_id": step_id, "action": "restart", "risk_tier": 2,
+              "service": "widget-svc", "dependencies_healthy": True,
+              "side_effect_free": False},
+        approval={"approved": True, "note": "operator said yes", "step_id": step_id},
+    )
+    payload["recovery"] = {"timeout_seconds": 10.0,
+                            "health_check_timeout_seconds": 10.0}
+    return payload
+
+
+def test_route_service_step_refused_under_f132_hold(
+    env, monkeypatch, fake_codex_bin, counting_systemctl_bin
+):
+    """JV-GOV-2262 (Council fix1215-w1 item 11): `/route` injects no recovery
+    dispatcher, so MissionRunner's existing CR-3 refusal denies every
+    service-bearing step. A pre-authorized service, a bound `systemctl`, a
+    fresh sweep heartbeat and an affirmative approval change nothing, and the
+    bound `systemctl` is never invoked (not even for a health probe)."""
+    rt = _authorized_rt_for(env, monkeypatch, "widget-svc")
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    _write_fresh_reconciliation_heartbeat(rt)
+
+    result = run_one_step(_recovery_payload(fake_codex_bin), rt=rt)
+
+    assert result["status"] == StepStatus.DENIED.value, (result["reason"], result["error"])
+    assert "no recovery dispatcher injected" in result["reason"]
+    assert result["result"] is None
+    assert not os.path.exists(counting_systemctl_bin), (
+        "the bound systemctl must have zero invocations under the F-132 hold"
+    )
+    reconstruction = rt.audit.reconstruct(result["correlation_id"])
+    assert reconstruction.status != ActionStatus.SUCCEEDED
+
+
+def test_route_non_service_step_unaffected_by_f132_hold(
+    rt, env, fake_codex_bin, counting_systemctl_bin
+):
+    """Negative control for JV-GOV-2262: an ordinary step still dispatches."""
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    result = run_one_step(base_payload(fake_codex_bin), rt=rt)
+    assert result["status"] == StepStatus.DISPATCHED.value
+    assert "ok: hello" in result["result"]["stdout"]
+    assert not os.path.exists(counting_systemctl_bin)
+
+
+def test_blast_radius_state_persists_with_controlled_recovery_dispatcher(
+    env, monkeypatch, fake_codex_bin, fake_systemctl_bin
+):
+    """Retains the blast-radius persistence coverage of
+    `test_blast_radius_state_persists_across_separate_run_one_step_calls`
+    (Council fix1215-w1 item 16) now that `/route` itself injects no recovery
+    dispatcher. The controlled fixture is a test-only MissionRunner subclass
+    that supplies a fake, in-process recovery dispatcher; everything else
+    (persistent authorizer, guard provider, gates) is the real route wiring."""
+    recovered = []
+
+    def fake_recovery(action, service):
+        recovered.append((action, service))
+        return {"action": action, "service": service, "returncode": 0}
+
+    real_runner = route_entrypoint_module.MissionRunner
+
+    class ControlledRunner(real_runner):
+        def __init__(self, *args, **kwargs):
+            assert kwargs["recovery_dispatcher"] is None, "route must pass None (F-132 hold)"
+            kwargs["recovery_dispatcher"] = fake_recovery
+            kwargs["health_check"] = lambda service: True
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(route_entrypoint_module, "MissionRunner", ControlledRunner)
+    monkeypatch.setenv("JARVIS_BLAST_WIDTH", "1")
+    monkeypatch.setenv("JARVIS_BLAST_TOTAL", "1")
+    rt1 = _authorized_rt_for(env, monkeypatch, "widget-svc")
+    simulate_hardened_preflight(rt1)
+    rt1.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    _write_fresh_reconciliation_heartbeat(rt1)
+
+    result1 = run_one_step(_recovery_payload(fake_codex_bin), rt=rt1)
+    assert result1["status"] == StepStatus.DISPATCHED.value, (result1["reason"], result1["error"])
+    assert recovered == [("restart", "widget-svc")]
+    assert isinstance(rt1.recovery, PersistentRecoveryAuthorizer)
+
+    rt2 = Runtime()
+    authorization = build_recovery_authorizer(rt2).authorize("widget-svc")
+    assert not authorization.may_act_unattended
+
 
 # ------------------- F-094 / P1: the preflight role is not caller-selectable
 

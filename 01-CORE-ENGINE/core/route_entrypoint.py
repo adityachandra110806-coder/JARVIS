@@ -66,6 +66,12 @@ recovery step — authorization, blast radius, approval, concurrency,
 idempotency, audit — is still made entirely by the pre-existing
 `MissionRunner`/`Runtime` gate chain, unmodified by A4.
 
+F-132 structural hold (JV-GOV-2262, Council fix1215-w1 item 11, 2026-12-15):
+the paragraph above describes the A4 design, which is NOT wired today.
+`run_one_step()` passes `recovery_dispatcher=None`, so MissionRunner's CR-3
+refusal denies every service-bearing `/route` step and `RecoveryExecutor` is
+never constructed for it.
+
 Payload (stdin, one JSON object)
 -----------------------------------
     {
@@ -622,7 +628,16 @@ def run_one_step(payload: Dict[str, Any], rt: Optional[Any] = None) -> Dict[str,
             rt, mission_id, dispatcher,
             ledger=ledger, approver=approver,
             health_check=build_health_check(rt, recovery_config),
-            recovery_dispatcher=build_recovery_executor(rt, recovery_config),
+            # JV-GOV-2262 / F-132 (Council fix1215-w1 item 11): `/route`
+            # injects NO recovery dispatcher. MissionRunner's existing CR-3
+            # refusal ("no recovery dispatcher injected") then denies every
+            # service-bearing step before dispatch, so the bound `systemctl`
+            # is structurally unreachable from here rather than held off by
+            # configuration alone. `build_recovery_executor()` stays defined
+            # but unwired; wiring it again needs its own Council ruling
+            # (preconditions: GOV-1400, GOV-850, REL-851 and the verified
+            # approval broker).
+            recovery_dispatcher=None,
             guard_provider=build_guard_provider(rt),
             actor="route",
         )
