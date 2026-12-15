@@ -167,7 +167,7 @@ def test_posix_symlink_to_an_extension_outside_the_stdlib_dir_is_refused(hook):
 
 # ---------------------------------------------------------------- real contained children
 @pytest.fixture
-def box(tmp_path):
+def box(tmp_path, contained_env):
     ws = tmp_path / "ws"
     run = ws / ".jarvis_runs" / "me"
     run.mkdir(parents=True)
@@ -176,7 +176,7 @@ def box(tmp_path):
         (ws / "probe.py").write_text(src)
         argv = containment.python_argv([str(ws / "probe.py")], [str(ws)], [str(run)],
                                        read_exclude=[str(ws / ".jarvis_runs")])
-        env = dict(os.environ, TEMP=str(run), TMP=str(run), TMPDIR=str(run))
+        env = contained_env(run)      # JV-SEC-1254/1300: the production env, not os.environ
         return containment.run(argv, cwd=str(run), timeout=120, env=env,
                                limits=containment.Limits(), output_cap=40000)
     return type("Box", (), {"ws": ws, "run": run, "go": staticmethod(go)})
