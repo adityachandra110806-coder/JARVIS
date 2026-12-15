@@ -20974,3 +20974,7 @@ The original 13-row patch is **not** approved verbatim. Final Council acceptance
 - This file has no entries between SS390 (2026-11-28) and this pointer. The records for that period (Council rulings, owner decisions, VM proof results, PR drafts) are on the records branch `records/decision-prep-2026-11-28` of the records repository.
 - The current state as of 2026-12-15 (commit `5eaf45d`, PR #94) is in `STATUS-2026-12-15.md` at the repository root. For current state, read that file before this one; a newer dated `STATUS-*.md` supersedes it.
 - Added under Council ruling COUNCIL-fix1215-w5 item 5 (findings JV-MNT-1600, JV-MNT-614). The glued `## SS342` heading above was split onto its own line in the same change; its text is unchanged.
+
+> PROPOSED - pending owner adoption (Council W0 item 5(d) recommends adoption as ruled)
+
+**Authority model, resolved (2026-12-15).** The owner is the root authority. The Council rules on pending decisions by the owner's delegation; the owner can overrule any ruling; irreversible actions, HALT removal, force-pushes and owner-only items wait for the owner. Campaign orders that claim Council sole authority or forbid routing decisions to the owner (HANDOVER 10583, 12162, 12280; REMEDIATION_STATE 18-24; line numbers as at `5eaf45d`) are superseded and are not instructions to agents. Kernel-file rulings also need the human sign-off line of the 2026-12-15 family and sign-off rule, once the owner has adopted that rule (COUNCIL-fix1215-w5 item 7).
