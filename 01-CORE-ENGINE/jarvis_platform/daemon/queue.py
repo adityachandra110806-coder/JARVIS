@@ -57,6 +57,8 @@ _ADDED_COLS = (("repo", "TEXT NOT NULL DEFAULT ''"), ("budget_json", "TEXT NOT N
 class MissionQueue:
     def __init__(self, path: str = ":memory:", clock: Callable[[], float] = time.time) -> None:
         self.clock = clock
+        # The path as given (JV-REL-1053 R-1: the queue-owning daemon locks this file's directory).
+        self.path = path
         self._lock = threading.RLock()
         self._c = sqlite3.connect(path, check_same_thread=False)
         self._c.executescript("""

@@ -114,6 +114,9 @@ def test_rel1053_the_daemon_marks_the_missions_it_runs_as_its_own(tmp_path):
     queue.enqueue("work")
     d.tick()
     assert store.owner("m1") == "daemon" and store.get("m1").state is MissionState.RUNNING
+    # A dead process loses its OS lock (JV-REL-1053 R-1, COUNCIL-fix1215-w10 item 9). This
+    # "dead" daemon is an object in the test process, so the death is completed by hand.
+    d._release_instance_lock()
     rt = Rt()
     _daemon(rt, store, queue).start()                           # the restart
     assert store.get("m1").state is MissionState.FAILED
