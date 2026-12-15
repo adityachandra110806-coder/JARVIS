@@ -796,7 +796,9 @@ print(json.dumps(result))
 def _child_env(**overrides):
     child = dict(os.environ)
     child.update(overrides)
-    child["PYTHONPATH"] = str(ENGINE_ROOT)
+    # Keep any caller PYTHONPATH (the CQ-11 proof supplies pytest only that way), as d9d8215 does.
+    extra = os.environ.get("PYTHONPATH")
+    child["PYTHONPATH"] = os.pathsep.join([str(ENGINE_ROOT)] + ([extra] if extra else []))
     return child
 
 
@@ -1130,7 +1132,9 @@ def test_f109_supplied_runtime_keeps_bindings_and_normal_preflight(env, monkeypa
     audit_path = rt.audit.db_path
     calls = []
     refusal = {"go": False, "checks": {}, "blockers": ["control"]}
-    monkeypatch.setattr(rt, "preflight", lambda: calls.append(1) or dict(refusal))
+    # F-094 / P1: route and supervise use the default profile; only the
+    # sweep passes its literal role.
+    monkeypatch.setattr(rt, "preflight", lambda **kw: calls.append(kw) or dict(refusal))
     monkeypatch.setenv("JARVIS_AUDIT_DB", "")
 
     payload = {"mission_id": "m", "step": {"action": "fake"}}
@@ -1138,7 +1142,7 @@ def test_f109_supplied_runtime_keeps_bindings_and_normal_preflight(env, monkeypa
     assert route_entrypoint.run_one_step(payload, rt) == {"preflight": refusal,
                                                           "dispatched": False}
     assert reconciliation_sweep.run_one_sweep(rt) == {"preflight": refusal, "swept": False}
-    assert len(calls) == 3
+    assert calls == [{}, {}, {"role": "reconciliation_sweep"}]
     assert rt.audit.db_path == audit_path
 
 

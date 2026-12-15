@@ -101,9 +101,11 @@ def test_systemd_unit_hardening_keys():
         assert key in text, key
     # The kernel preflight needs the workspace writable; data-only made every start refuse.
     rw = [ln for ln in text.splitlines() if ln.startswith("ReadWritePaths=")]
-    # Decision 34 (W8): plus the B6 store and the cp0708 interlock dir, as the runbook unit has.
+    # Decision 34 (W8) as narrowed: the interlock write path is the cp0708 drop-in's shared
+    # parent (Council COUNCIL-b6r1-interlock-v2-r6), never the base unit's.
     assert rw == ["ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups"
-                  " /srv/jarvis/safety /var/lib/jarvis-interlock /srv/jarvis-repos"]   # Council B1
+                  " /srv/jarvis-repos"]   # Council B1
+    assert "/var/lib/jarvis-interlock" not in text and "/var/lib/jarvis-clean-exit" not in text
     assert "User=root" not in text
     assert "\r" not in text
 

@@ -938,3 +938,71 @@ def test_blast_radius_state_persists_across_separate_run_one_step_calls(
         "independently-constructed authorizer against the same rt.data -- "
         "this is the whole point of this leg's persistence work"
     )
+
+# ------------------- F-094 / P1: the preflight role is not caller-selectable
+
+def _nominal_read_only_workspace(rt, monkeypatch):
+    """Real `Runtime.preflight`, nominal enforcement reports, read-only
+    workspace (the only resource the sweep role would waive). Hermetic
+    branch coverage only."""
+    monkeypatch.setattr(rt.kill_switch, "enforcement_report",
+                        lambda: {"os_enforced": True, "verdict": "ENFORCED"})
+    monkeypatch.setattr(rt.scope_guard, "enforcement_report",
+                        lambda: {"os_enforced": True, "verdict": "ENFORCED"})
+    real_access = os.access
+    workspace = rt.workspace
+    monkeypatch.setattr(os, "access", lambda path, mode, *a, **k:
+                        False if path == workspace else real_access(path, mode, *a, **k))
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    calls = []
+    real_preflight = rt.preflight
+
+    def recording(*args, **kwargs):
+        calls.append((args, kwargs))
+        return real_preflight(*args, **kwargs)
+
+    monkeypatch.setattr(rt, "preflight", recording)
+    return calls, real_preflight
+
+
+_ROLE_PAYLOAD_FIELDS = [
+    {"role": "reconciliation_sweep"},
+    {"preflight_role": "reconciliation_sweep"},
+    {"preflight": {"role": "reconciliation_sweep"}},
+    {"step": {"step_id": "s1", "action": "hello", "risk_tier": 0,
+              "side_effect_free": True, "role": "reconciliation_sweep",
+              "preflight_role": "reconciliation_sweep"}},
+    {"dispatcher": {"timeout_seconds": 10.0, "role": "reconciliation_sweep",
+                    "preflight_role": "reconciliation_sweep"}},
+    {"recovery": {"role": "reconciliation_sweep"}, "service": "widget-svc"},
+]
+
+
+@pytest.mark.parametrize("fields", _ROLE_PAYLOAD_FIELDS, ids=lambda f: "+".join(sorted(f)))
+def test_p1_payload_cannot_select_the_sweep_preflight_role(rt, env, fake_codex_bin,
+                                                            monkeypatch, fields):
+    calls, _ = _nominal_read_only_workspace(rt, monkeypatch)
+    payload = base_payload(fake_codex_bin, **fields)
+
+    result = run_one_step(payload, rt=rt)
+
+    assert calls == [((), {})]                    # real preflight, full default
+    assert result["dispatched"] is False
+    report = result["preflight"]
+    assert report["go"] is False and report["role"] == "full"
+    assert report["blockers"] == [f"workspace not writable: {rt.workspace}"]
+    assert not os.path.exists(ledger_path(rt))   # refused before any store
+
+
+def test_p1_sweep_role_preflight_does_not_weaken_a_later_route_on_same_runtime(
+        rt, env, fake_codex_bin, monkeypatch):
+    calls, real_preflight = _nominal_read_only_workspace(rt, monkeypatch)
+    sweep = real_preflight(role="reconciliation_sweep")
+    assert sweep["go"] is True, sweep["blockers"]
+
+    result = run_one_step(base_payload(fake_codex_bin), rt=rt)
+
+    assert calls == [((), {})]
+    assert result["dispatched"] is False
+    assert result["preflight"]["blockers"] == [f"workspace not writable: {rt.workspace}"]
+    assert not os.path.exists(ledger_path(rt))

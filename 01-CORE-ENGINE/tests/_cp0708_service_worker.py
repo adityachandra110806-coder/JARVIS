@@ -8,7 +8,6 @@ import sys
 from contextlib import closing, contextmanager
 from pathlib import Path
 from runpy import run_path
-from unittest.mock import patch
 
 from core import safety, safety_binding as binding
 
@@ -79,15 +78,32 @@ def emulate(anchor, monkeypatch):
     monkeypatch.setattr(safety, "verify_sqlite_descriptor", lambda directory, expected, before: None)
 
 
-def setup_enrollment(db, halt, monkeypatch, *, create=True):
+DAEMON_UID = STORE_GID = 1000
+READER_UID = 1001
+
+
+def setup_enrollment(db, halt, monkeypatch, *, create=True, protocol=1, reader_uid=None):
+    """Emulated enrolled store. protocol=1 (default) writes exactly the legacy
+    manifest; protocol=2 writes the layout-v2 manifest with reader_uid
+    (default READER_UID). The DB and witness formats are the same for both."""
+    if protocol == 1 and reader_uid is not None:
+        raise ValueError("a protocol-1 manifest has no reader_uid")
+    if protocol not in (1, 2) or type(protocol) is not int:
+        raise ValueError(f"unknown manifest protocol: {protocol!r}")
     db, halt = Path(db), Path(halt)
     db.parent.mkdir(parents=True, exist_ok=True)
     halt.parent.mkdir(parents=True, exist_ok=True)
     emulate(halt.parent, monkeypatch)
     witness = Path(f"{db}.witness")
-    manifest = dict(zip(binding.MANIFEST_FIELDS, (
-        1, INSTALLATION_ID, str(db), str(witness), str(halt), 1000, 1000, binding.SELF_BIND,
-    )))
+    if protocol == 1:
+        manifest = dict(zip(binding.MANIFEST_FIELDS, (
+            1, INSTALLATION_ID, str(db), str(witness), str(halt), 1000, 1000, binding.SELF_BIND,
+        )))
+    else:
+        manifest = dict(zip(binding.MANIFEST_FIELDS_V2, (
+            2, INSTALLATION_ID, str(db), str(witness), str(halt), DAEMON_UID, STORE_GID,
+            READER_UID if reader_uid is None else reader_uid, binding.SELF_BIND,
+        )))
     (halt.parent / binding.MANIFEST).write_bytes(binding.canonical(manifest))
     if create:
         with sqlite3.connect(db) as connection:
@@ -102,6 +118,47 @@ def setup_enrollment(db, halt, monkeypatch, *, create=True):
         witness.write_bytes(binding.canonical(dict(zip(binding.WITNESS_FIELDS, (
             1, INSTALLATION_ID, 1, "ARMED",
         )))))
+    return db, halt
+
+
+def emulate_reader(monkeypatch, store, *, deny_store=True):
+    """Reader-role emulation (layout v2) on top of emulate()/setup_enrollment.
+
+    The test process plays manifest reader_uid (jarvis): require_reader()
+    passes only for a protocol-2 binding (the protocol rule is kept, only the
+    Linux identity probe is emulated); require_daemon() refuses as it would
+    for a uid other than daemon_uid. With deny_store (default) any pin of the
+    store directory raises PermissionError, as an O_RDONLY open of a 0o1771
+    store does for a non-member. For WP-C/WP-D tests, used read-only.
+    """
+    store = Path(store)
+    current_pin = binding.pin_directory
+
+    def reader_ok(self):
+        if (type(self.protocol) is not int or self.protocol != 2
+                or type(self.reader_uid) is not int or self.reader_uid <= 0):
+            raise binding.BindingError("reader role requires protocol 2")
+
+    def daemon_refused(self):
+        raise binding.BindingError("runtime UID or primary GID differs from the manifest")
+
+    @contextmanager
+    def reader_pin(path, **policy):
+        if deny_store and Path(path) == store:
+            raise PermissionError(13, "emulated 0o1771 store: reader cannot open", str(path))
+        with current_pin(path, **policy) as directory:
+            yield directory
+
+    monkeypatch.setattr(binding.SafetyBinding, "require_reader", reader_ok)
+    monkeypatch.setattr(binding.SafetyBinding, "require_daemon", daemon_refused)
+    monkeypatch.setattr(binding, "pin_directory", reader_pin)
+
+
+def setup_reader(db, halt, monkeypatch, *, reader_uid=None, create=True, deny_store=True):
+    """Protocol-2 enrolled store (setup_enrollment) seen from the reader role."""
+    db, halt = setup_enrollment(db, halt, monkeypatch, create=create, protocol=2,
+                                reader_uid=reader_uid)
+    emulate_reader(monkeypatch, db.parent, deny_store=deny_store)
     return db, halt
 
 
@@ -157,69 +214,26 @@ def enroll_runtime(db, halt, monkeypatch):
     enroll_disposable(db, halt)
 
 
-def _clean_marker_writer():
-    helper = Path(__file__).resolve().parents[1] / "deploy/cp0708/jarvis-death-check"
-    return run_path(str(helper))["write_clean_marker"]
-
-
 def main():
+    """Fresh-process launcher: "emulated-refusal" reports KillSwitch status and
+    exits 78 when halted. (The protocol-1 clean-marker actions were retired with
+    interlock v2; the v2 marker writer is core.interlock_marker.)"""
     action = sys.argv[1]
-    if action.startswith("emulated-"):
+    if action == "emulated-refusal":
         from pytest import MonkeyPatch
 
         db, halt = sys.argv[2:4]
         with MonkeyPatch.context() as monkeypatch:
             emulate(Path(halt).parent, monkeypatch)
             switch = safety.KillSwitch(db, halt)
-            if action == "emulated-refusal":
-                status = switch.status()
-                print(json.dumps({"sources": status.sources, "detail": status.detail}))
-                try:
-                    switch.assert_running("fresh worker")
-                except safety.SystemHalted:
-                    return 78
-                return 0
-            if action in ("emulated-clean", "emulated-trip-failure"):
-                writer = _clean_marker_writer()
-                monkeypatch.setitem(writer.__globals__, "MARKER_DIR", Path(db).parent)
-                monkeypatch.setitem(writer.__globals__, "invocation", lambda: (
-                    os.environ["INVOCATION_ID"], sys.argv[4],
-                ))
-                if action == "emulated-clean":
-                    writer(switch)
-                    return 0
-                failure = safety.SinkResult("FAILED", "test", None)
-                with patch.object(safety, "_trip_witness", return_value=failure), \
-                        patch.object(safety, "_trip_database", return_value=failure):
-                    try:
-                        switch.trip("test durability failure")
-                    except safety.TripPersistenceError:
-                        pass
-                    else:
-                        return 1
-                # Both stores are still ARMED. Attempt the orderly-shutdown
-                # marker through a fresh instance anyway: only the
-                # process-wide latch can refuse it.
-                try:
-                    writer(safety.KillSwitch(db, halt))
-                except safety.SystemHalted:
-                    return 78
-                return 3
-    switch = safety.KillSwitch()
-    if action == "trip":
-        try:
-            switch.trip("disposable service test")
-        except safety.TripPersistenceError:
-            return 78
-        os._exit(137)
-    if action == "die":
-        os._exit(137)
-    if action == "clean":
-        switch.assert_running("disposable worker")
-        _clean_marker_writer()(switch)
-        return 0
+            status = switch.status()
+            print(json.dumps({"sources": status.sources, "detail": status.detail}))
+            try:
+                switch.assert_running("fresh worker")
+            except safety.SystemHalted:
+                return 78
+            return 0
     return 2
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

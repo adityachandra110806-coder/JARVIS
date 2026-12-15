@@ -308,7 +308,7 @@ class _Handler(BaseHTTPRequestHandler):
                 d = self._mission(m.group(1))
                 return self._send(200 if d else 404, d or {"error": "unknown mission"})
             if path == "/api/audit":
-                return self._send(200, {"rows": self._audit(_int(q, "limit", 50, 1, 500))})
+                return self._audit_get(_int(q, "limit", 50, 1, 500))
             if path == "/api/autonomy":
                 try:
                     return self._send(200, {"level": self._dial().current().name})
@@ -494,6 +494,22 @@ class _Handler(BaseHTTPRequestHandler):
                 g = gates_for(st, rs or "")
             steps.append({"index": i, "step_id": sid, "status": st, "reason": rs or "", "gates": g})
         return {"id": mid, "goal": r.goal, "state": r.state.value, "reason": r.reason, "steps": steps}
+    def _audit_get(self, limit: int) -> None:
+        """GET /api/audit. F-093 R1 (CONTRACT-B6-R1 W6): an R1 audit object is read with
+        AUDIT_READ_RECENT (never `.conn`); the reply carries the writer's `rows_truncated` and the
+        limit actually used (the verb accepts 1..200). An unreachable writer is 503. Legacy mode:
+        the local SQL read, response unchanged."""
+        from jarvis_platform import r1_audit
+        audit = getattr(self.ctx.rt, "audit", None)
+        if r1_audit.is_r1_audit(audit):
+            try:
+                rows, truncated = r1_audit.read_recent(audit, limit)
+            except Exception as exc:
+                return self._send(503, {"error": f"audit log unavailable: {getattr(exc, 'code', None) or type(exc).__name__}"})
+            return self._send(200, {"rows": rows, "rows_truncated": truncated,
+                                    "limit": min(limit, r1_audit.READ_RECENT_MAX)})
+        return self._send(200, {"rows": self._audit(limit)})
+
     def _audit(self, limit: int) -> list:
         conn = self.ctx.rt.audit.conn
         rows = conn.execute("SELECT seq, correlation_id, phase, actor, tool, decision, reason, risk_tier, "

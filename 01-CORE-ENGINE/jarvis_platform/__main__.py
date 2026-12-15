@@ -106,11 +106,46 @@ def snapshot_path(env: Optional[dict] = None) -> str:
     return os.path.join(e.get("JARVIS_DATA", "."), "daemon_state.json")
 
 
+def r1_refusal() -> Optional[str]:
+    """Why this process must not build a daemon/runtime, or None (F-093 R1, CONTRACT-B6-R1
+    W22, S-6): R1 is required (JARVIS_STATE set, or the safety manifest is protocol 2) but
+    JARVIS_STATE is unset (`R1_STATE_MISSING`), or the mode cannot be determined
+    (`R1_UNDETERMINED`). Nothing is opened or created before this check."""
+    from core import state_client
+    try:
+        state_client.require_r1_state()
+    except state_client.R1StateMissing as exc:
+        return f"{state_client.R1_STATE_MISSING}: {exc}"
+    except state_client.R1Undetermined as exc:
+        return f"{state_client.R1_UNDETERMINED}: {exc}"
+    return None
+
+
+class R1Refused(RuntimeError):
+    """build_daemon() refused before building anything (see r1_refusal)."""
+
+
+def runner_ledger(rt: Any):
+    """The idempotency ledger for one MissionRunner (CONTRACT-B6-R1 W10): `rt.ledger_factory()`
+    when the Runtime provides it (a RemoteIdempotencyLedger in R1 mode); otherwise the local
+    ledger, but never for an R1 runtime (one with a state client or a state directory)."""
+    factory = getattr(rt, "ledger_factory", None)
+    if factory is not None:
+        return factory()
+    if getattr(rt, "state_client", None) is not None or getattr(rt, "state", None):
+        raise R1Refused("R1 runtime without a ledger_factory: refusing to open a local ledger")
+    from core.idempotency import IdempotencyLedger
+    from core.mission_runner import ledger_path
+    return IdempotencyLedger(ledger_path(rt))
+
+
 def build_daemon(dispatcher: Optional[Callable] = None):
     """Always strict (fail-closed): preflight blockers refuse startup. There is no bypass flag."""
+    why = r1_refusal()
+    if why:
+        raise R1Refused(why)
     from core.bootstrap import Runtime
-    from core.idempotency import IdempotencyLedger
-    from core.mission_runner import MissionRunner, ledger_path
+    from core.mission_runner import MissionRunner
     from jarvis_platform.bus import InMemoryBus
     from jarvis_platform.daemon import (DaemonState, Identity, InitiativeEngine, JarvisDaemon,
                                         MissionQueue)
@@ -135,7 +170,7 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     # No approver is wired (F-102 pending): tier-3 steps stay fail-closed (kernel: "absence is not
     # consent") and the engine reports them as "awaiting approval: no approver configured".
     engine = MissionEngine(rt=rt, planner=_PlannerAdapter(get_provider(), disp),
-                           runner_factory=lambda mid: MissionRunner(rt, mid, disp, ledger=IdempotencyLedger(ledger_path(rt))),
+                           runner_factory=lambda mid: MissionRunner(rt, mid, disp, ledger=runner_ledger(rt)),
                            store=MissionStore(os.path.join(data, "platform_missions.db")), bus=bus,
                            reflection=reflection, objections=objections)
     # --- WP-06 wiring block: durable BudgetGuard (data/platform_budget.db), engine budget hook,
@@ -246,9 +281,22 @@ def main(argv=None) -> int:
     if bad:
         print(bad)
         return EXIT_CONFIG
+    why = r1_refusal()     # F-093 R1 (W22): before any store, socket or file is opened
+    if why:
+        print(f"refused: {why}. Not started; exit code {EXIT_CONFIG} is not restarted by the "
+              "systemd unit.")
+        return EXIT_CONFIG
     if cmd == "api":
         from jarvis_platform.api.server import run_from_env
         return run_from_env([])
+    marker_on = False
+    if cmd == "daemon":
+        from core import interlock_marker
+        try:
+            marker_on = interlock_marker.marker_required()
+        except interlock_marker.MarkerError as exc:
+            print(f"refused: {exc}. Not started; exit code {EXIT_CONFIG}.")
+            return EXIT_CONFIG
     from jarvis_platform.daemon import DaemonRefused
     from jarvis_platform.daemon.daemon import DaemonHaltedAtStart
     srv = None
@@ -277,7 +325,46 @@ def main(argv=None) -> int:
         if srv is not None:
             srv.shutdown()
             srv.server_close()
+    # Reached only when d.run() returned and the API (if any) was shut down without raising.
+    if marker_on:
+        return interlock_clean_exit(d)
     return 0
+
+
+MARKER_LINE = "JARVIS-CLEAN-EXIT-MARKER"
+
+
+def interlock_clean_exit(d: Any) -> int:
+    """cp0708 interlock v2 (COUNCIL-b6r1-interlock-v2-r1 Condition 2; Owner Decision 59, Q-6).
+
+    Called only after d.run() returned and the API shut down. The clean-exit marker is written
+    only after an orderly stop request, completed daemon shutdown, a run that never observed a
+    halt, and a final fail-closed safety check. Otherwise, or when the write or its verification
+    fails, the exit is 1: no clean receipt, and the root post-stop path opens the incident (both
+    flags asserted or verified, one correlated writer TRIP attempt, fresh HP release required)."""
+    from core import interlock_marker
+    if not getattr(d, "stopping", False):
+        reason = "no orderly stop request"
+    elif getattr(d, "_stopped", False) is not True:
+        reason = "daemon shutdown incomplete"
+    elif getattr(d, "halt_observed", True) is not False:
+        reason = "this run observed a halt"
+    else:
+        try:
+            ok = d.final_safety_check() is True
+        except Exception:
+            ok = False
+        reason = None if ok else "final safety check: halted or unverifiable"
+    if reason is not None:
+        print(f"{MARKER_LINE}: not written ({reason})")
+        return EXIT_FAILED
+    try:
+        interlock_marker.write_clean_exit_marker()
+    except Exception as exc:
+        print(f"{MARKER_LINE}: write failed: {type(exc).__name__}: {exc}")
+        return EXIT_FAILED
+    print(f"{MARKER_LINE}: written")
+    return EXIT_OK
 
 
 if __name__ == "__main__":

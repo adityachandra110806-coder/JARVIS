@@ -695,7 +695,31 @@ class MissionRunner:
         # can refuse semantics it does not implement, instead of quietly
         # executing a different graph than the one plan_safety approved.
         self.plan_budget = plan_budget if plan_budget is not None else PlanBudget()
-        self.ledger = ledger if ledger is not None else IdempotencyLedger(ledger_path(rt))
+        if ledger is None:
+            # F-093 R1 (WP-C): the runtime's ledger factory (R1: the state
+            # writer's ledger verbs; legacy: IdempotencyLedger at ledger_path).
+            # (no getattr() in this module: test_there_is_exactly_one_dispatch_boundary)
+            try:
+                factory = rt.ledger_factory
+            except AttributeError:
+                factory = None
+            if callable(factory):
+                ledger = factory()
+            else:
+                # REVIEW-C2 L-2: an R1 runtime (state directory set) never
+                # opens a local ledger; same refusal as
+                # jarvis_platform.__main__.runner_ledger.
+                try:
+                    state = rt.state
+                except AttributeError:
+                    state = None
+                if isinstance(state, str) and state:
+                    from core.state_protocol import StateWriterRefused
+                    raise StateWriterRefused(
+                        "R1_LEDGER_FACTORY_MISSING",
+                        "R1 runtime without a ledger_factory: refusing to open a local ledger")
+                ledger = IdempotencyLedger(ledger_path(rt))
+        self.ledger = ledger
         self.approver = approver
         self.health_check = health_check
         self.recovery_dispatcher = recovery_dispatcher
@@ -1656,7 +1680,7 @@ class MissionRunner:
                 else RecoveryGuard(service=service)  # class default policy only
             )
             guard.use_reservation_store(
-                os.path.join(self.rt.data, RECOVERY_GUARD_FILENAME)
+                os.path.join(_state_dir(self.rt), RECOVERY_GUARD_FILENAME)
             )
             self._guards[service] = guard
         return self._guards[service]
@@ -1830,4 +1854,14 @@ def ledger_path(rt: Any) -> str:
     milestone does not change `Runtime`. The path lives here instead of being
     re-chosen by each caller.
     """
-    return os.path.join(rt.data, LEDGER_FILENAME)
+    return os.path.join(_state_dir(rt), LEDGER_FILENAME)
+
+
+def _state_dir(rt: Any) -> str:
+    """F-093 R1 (CONTRACT-B6-R1 WP-C): protected runtime stores live under
+    ``rt.state`` (JARVIS_STATE) when it is set, else under ``rt.data``."""
+    try:
+        state = rt.state
+    except AttributeError:
+        state = None
+    return state if isinstance(state, str) and state else rt.data

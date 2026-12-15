@@ -1,0 +1,279 @@
+#!/usr/bin/python3 -I
+"""jarvis-state-tripwire: one-way HALT on AppArmor denials of the state writer.
+
+F-093 R1 (CONTRACT-B6-R1 section 6 WP-E). Root oneshot, run every 60 s by
+jarvis-state-tripwire.timer. Only meaningful with AppArmor enforced.
+
+It reads the journal's kernel and audit transports (``journalctl -o json
+_TRANSPORT=kernel + _TRANSPORT=audit``) after the cursor stored
+in ``/var/lib/jarvis-tripwire/cursor`` (root 0600 in a root 0700 directory; the
+whole current boot when there is no cursor yet). It alerts on:
+
+* an AppArmor ``DENIED`` record for ``profile="jarvis-state"`` (or a child
+  ``jarvis-state//...``) whose operation is in the security set: exec, mmap with
+  exec, signal send, ptrace, network, any unix-socket denial (the profile allows
+  only its own seqpacket sockets), or a write/append/create/delete/link to a
+  path the profile does not grant;
+* a kernel audit-loss or rate-limit notice (``audit_lost=``, ``rate limit
+  exceeded``, ``backlog limit exceeded``, ``hold queue overflow``, ``callbacks
+  suppressed``), because a lost record could have been a denial;
+* a journal it cannot read or a line it cannot parse (fail closed).
+
+Allowlist, exactly: ``getattr`` denials on a disconnected path for inherited
+stdout/stderr (``pipe:[n]``, ``socket:[n]``) or ``/dev/null``. Other
+``jarvis-state`` denials (for example a plain read) are reported as
+``JARVIS-TRIPWIRE-NOTE`` and do not halt.
+
+On an alert: if HALT is absent it is created ``root:root 0644`` and fsynced
+with its directory (an existing HALT is never modified), each alert prints
+``JARVIS-TRIPWIRE-ALERT``, and the exit status is 1. One-way: nothing here
+removes HALT. With AppArmor absent it prints ``tripwire: NOT APPLICABLE
+(AppArmor absent)`` and exits 0 without claiming PASS.
+
+``--dry-run`` prints what it would do and writes nothing (no HALT, no cursor).
+``--assume-halt-absent`` is accepted only together with ``--dry-run`` (alone:
+exit 2). ``--since-boot`` ignores the stored cursor and reads the whole current
+boot (proof runs). ``--journal-input FILE`` reads journal JSON lines from a file
+instead of running journalctl (tests). Every root path is a parameter.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+
+TAG_ALERT = "JARVIS-TRIPWIRE-ALERT"
+TAG_NOTE = "JARVIS-TRIPWIRE-NOTE"
+PROFILE = "jarvis-state"
+JOURNALCTL = "/usr/bin/journalctl"
+
+_KV = re.compile(r'(\w+)=("([^"]*)"|\S+)')
+_LOSS = re.compile(
+    r"audit_lost=|audit: rate limit exceeded|audit: backlog limit exceeded|"
+    r"hold queue overflow|callbacks suppressed|audit: printk limit exceeded"
+)
+_INHERITED = re.compile(r"^(pipe|socket):\[\d+\]$")
+_WRITE_MASK = set("wacdl")
+_NET_OPS = {"create", "connect", "bind", "listen", "accept", "sendmsg", "recvmsg",
+            "getsockopt", "setsockopt", "shutdown", "getsockname", "getpeername"}
+
+
+def fields(message: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for m in _KV.finditer(message):
+        out[m.group(1)] = m.group(3) if m.group(3) is not None else m.group(2)
+    return out
+
+
+def classify(message: str) -> tuple[str, str] | None:
+    """('alert'|'note', reason) for one kernel message, or None if irrelevant."""
+    if _LOSS.search(message):
+        return ("alert", "audit-loss or rate-limit notice")
+    if 'apparmor="DENIED"' not in message:
+        return None
+    f = fields(message)
+    profile = f.get("profile", "")
+    if profile != PROFILE and not profile.startswith(PROFILE + "//"):
+        return None
+    op = f.get("operation", "")
+    cls = f.get("class", "")
+    denied = f.get("denied_mask") or f.get("requested_mask", "")
+    name = f.get("name", "")
+    info = f.get("info", "")
+    if (op == "getattr" and "disconnected path" in info
+            and (name in ("/dev/null", "dev/null") or _INHERITED.match(name))):
+        return None  # the exact allowlist
+    if op == "exec" or (cls == "file" and "x" in denied and op != "file_mmap"):
+        return ("alert", f"exec denied: {name}")
+    if op == "file_mmap" and ("m" in denied or "x" in denied):
+        return ("alert", f"mmap with exec denied: {name}")
+    if op == "signal" and "send" in denied:
+        return ("alert", f"signal send denied: {f.get('signal', '')} peer={f.get('peer', '')}")
+    if op == "ptrace" or cls == "ptrace":
+        return ("alert", f"ptrace denied: peer={f.get('peer', '')}")
+    if cls == "unix" or f.get("family") == "unix":
+        return ("alert", f"unix socket {op} denied: addr={f.get('addr', '')} peer_addr={f.get('peer_addr', '')}")
+    if cls == "net" or (op in _NET_OPS and "family" in f):
+        return ("alert", f"network {op} denied: family={f.get('family', '')}")
+    if _WRITE_MASK & set(denied):
+        return ("alert", f"write to a non-granted path denied: {name} ({denied})")
+    return ("note", f"{op or 'unknown'} denied: {name}")
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="jarvis-state-tripwire", allow_abbrev=False)
+    p.add_argument("--halt-file", default="/etc/jarvis/HALT")
+    p.add_argument("--cursor", default="/var/lib/jarvis-tripwire/cursor")
+    p.add_argument("--apparmor-enabled-file", default="/sys/module/apparmor/parameters/enabled")
+    p.add_argument("--journal-input", default=None)
+    p.add_argument("--since-boot", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--assume-halt-absent", action="store_true")
+    return p
+
+
+def apparmor_enabled(path: str) -> bool:
+    """True/False from the kernel flag; absent file = AppArmor absent. Any other read
+    failure raises OSError (the caller alerts: unreadable is not "absent")."""
+    try:
+        with open(path, encoding="ascii") as fh:
+            return fh.read().strip() == "Y"
+    except FileNotFoundError:
+        return False
+    except UnicodeDecodeError as exc:
+        raise OSError(f"{path}: {exc}") from exc
+
+
+def read_cursor(path: str) -> str | None:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(f"cursor {path} is not a regular file")
+    if os.name == "posix" and st.st_mode & 0o077:
+        raise OSError(f"cursor {path} is group/other accessible")
+    with open(path, encoding="ascii") as fh:
+        cur = fh.read().strip()
+    return cur or None
+
+
+def write_cursor(path: str, cursor: str) -> None:
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        os.write(fd, cursor.encode("ascii") + b"\n")
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+
+
+def journal_command(cursor: str | None) -> list[str]:
+    """Kernel and audit transports (auditd, when running, takes audit records away from
+    printk). No -k: it implies -b and would skip records after the cursor in an earlier boot."""
+    cmd = [JOURNALCTL, "-o", "json", "--no-pager", "-q", "_TRANSPORT=kernel", "+", "_TRANSPORT=audit"]
+    cmd += ["--after-cursor", cursor] if cursor else ["-b"]
+    return cmd
+
+
+def journal_lines(args: argparse.Namespace, cursor: str | None) -> list[str]:
+    if args.journal_input is not None:
+        with open(args.journal_input, encoding="utf-8") as fh:
+            return fh.read().splitlines()
+    cmd = journal_command(cursor)
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          timeout=50, check=False)
+    if proc.returncode != 0:
+        raise OSError(f"journalctl exit {proc.returncode}: "
+                      f"{proc.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    return proc.stdout.decode("utf-8", "replace").splitlines()
+
+
+def ensure_halt(halt_file: str) -> str:
+    """Create HALT root:root 0644 if absent; never modify an existing one."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(halt_file, flags, 0o644)
+    except FileExistsError:
+        return "present (untouched)"
+    try:
+        if hasattr(os, "fchown") and hasattr(os, "geteuid") and os.geteuid() == 0:
+            os.fchown(fd, 0, 0)
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o644)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    if os.name == "posix":
+        dfd = os.open(os.path.dirname(halt_file) or ".", os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    return "created"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return 2 if exc.code else 0
+    if args.assume_halt_absent and not args.dry_run:
+        print("tripwire: --assume-halt-absent is accepted only with --dry-run", file=sys.stderr)
+        return 2
+    alerts: list[str] = []
+    try:
+        enabled = apparmor_enabled(args.apparmor_enabled_file)
+    except OSError as exc:
+        enabled = True                      # unreadable is not "absent": alert below
+        alerts.append(f"apparmor state unreadable: {exc}")
+    if not enabled:
+        print("tripwire: NOT APPLICABLE (AppArmor absent)")
+        return 0
+
+    notes: list[str] = []
+    last_cursor: str | None = None
+    try:
+        cursor = None if args.since_boot else read_cursor(args.cursor)
+        lines = journal_lines(args, cursor)
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
+        alerts.append(f"journal unreadable: {exc}")
+        lines = []
+    for raw in lines:
+        if not raw.strip():
+            continue
+        try:
+            entry = json.loads(raw)
+            message = entry.get("MESSAGE", "")
+            if isinstance(message, list):  # journald sends non-UTF-8 text as a byte list
+                message = bytes(message).decode("utf-8", "replace")
+            if not isinstance(message, str):
+                raise ValueError("MESSAGE is not text")
+        except (ValueError, TypeError, AttributeError) as exc:
+            alerts.append(f"unparsable journal line: {exc}")
+            continue
+        if isinstance(entry.get("__CURSOR"), str):
+            last_cursor = entry["__CURSOR"]
+        verdict = classify(message)
+        if verdict is None:
+            continue
+        kind, reason = verdict
+        (alerts if kind == "alert" else notes).append(reason)
+
+    for reason in notes:
+        print(f"{TAG_NOTE} {reason}")
+    if alerts:
+        halt_absent = args.assume_halt_absent or not os.path.lexists(args.halt_file)
+        if args.dry_run:
+            for reason in alerts:
+                print(f"{TAG_ALERT} (dry run) {reason}")
+            print(f"would create {args.halt_file}" if halt_absent
+                  else f"would leave existing {args.halt_file} untouched")
+            return 1
+        try:
+            halt = ensure_halt(args.halt_file)
+        except OSError as exc:
+            halt = f"COULD NOT CREATE ({exc}); assert HALT by hand now"
+        for reason in alerts:
+            print(f"{TAG_ALERT} {reason}; HALT {halt}")
+        # Advance only once HALT is known to be in place: a failed creation must alert again.
+        if halt in ("created", "present (untouched)") and last_cursor is not None and not args.since_boot:
+            write_cursor(args.cursor, last_cursor)
+        return 1
+    if args.dry_run:
+        print("tripwire: no alert (dry run; nothing written)")
+        return 0
+    if last_cursor is not None and not args.since_boot:
+        write_cursor(args.cursor, last_cursor)
+    print("tripwire: no alert since the last cursor")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

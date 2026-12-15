@@ -536,7 +536,9 @@ def test_preflight_unbound_switch_still_refuses_relative_path(target, name, stat
 def _child_env(state_env, **overrides):
     child = dict(os.environ)
     child.update(overrides)
-    child["PYTHONPATH"] = str(ENGINE_ROOT)
+    # Keep any caller PYTHONPATH (the CQ-11 proof supplies pytest only that way), as d9d8215 does.
+    extra = os.environ.get("PYTHONPATH")
+    child["PYTHONPATH"] = os.pathsep.join([str(ENGINE_ROOT)] + ([extra] if extra else []))
     return child
 
 

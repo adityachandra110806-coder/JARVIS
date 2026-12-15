@@ -109,6 +109,26 @@ class TripPersistenceError(RuntimeError):
         self.result = result
 
 
+def process_latch(reason):
+    """Set the process-wide halt latch (set-once, never cleared).
+
+    Shared by KillSwitch and any other in-process safety reader. A missing or
+    empty reason still latches, with a fixed reason.
+    """
+    global _LATCH_REASON
+    if type(reason) is not str or not reason:
+        reason = "process latch requested without a reason"
+    with _LATCH_LOCK:
+        if _LATCH_REASON is None:
+            _LATCH_REASON = reason
+
+
+def process_latch_reason():
+    """The process latch reason, or None while the latch is unset."""
+    with _LATCH_LOCK:
+        return _LATCH_REASON
+
+
 def _snapshot(conn, current):
     schema = conn.execute(
         "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"
@@ -405,10 +425,7 @@ class KillSwitch:
             return SafetyStatus(False, [], "armed")
 
     def _latch(self, reason):
-        global _LATCH_REASON
-        with self._lock:
-            if _LATCH_REASON is None:
-                _LATCH_REASON = reason
+        process_latch(reason)
 
     def assert_running(self, context: str = "") -> None:
         """Call at the top of the initiative loop and before every task dispatch."""

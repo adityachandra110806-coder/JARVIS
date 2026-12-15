@@ -274,12 +274,31 @@ def supervise(payload: dict, rt: Any = None) -> dict:
     preflight = rt.preflight()
     if not preflight["go"]:
         return {"preflight": preflight, "dispatched": False}
-    from core.route_entrypoint import PayloadExecutableConfigError, _validate_executable_payload
+    from core.route_entrypoint import (
+        PayloadExecutableConfigError, _is_service_step, _validate_executable_payload,
+        codex_disabled,
+    )
     try:
         _validate_executable_payload(payload)
     except PayloadExecutableConfigError as exc:
         return {"status": "refused", "dispatched": False, "cli_exit": 3,
                 "error": {"code": exc.code, "fields": exc.fields}}
+    # F-093 R1 (CONTRACT-B6-R1 5.2, WP-C): F-108 stores are not reachable
+    # through the state writer, so R1 refuses before any F-108 store opens
+    # (Decision 42 freeze). Order: R1 first, then Codex-disabled.
+    from core.route_entrypoint import r1_mode
+    if r1_mode(rt):
+        return {"status": "refused", "dispatched": False,
+                "code": "F108_NOT_AVAILABLE_IN_R1", "refused": "F108_NOT_AVAILABLE_IN_R1",
+                "reason": "F-108 supervision is not available in R1 mode",
+                "preflight": preflight}
+    # Owner Decision 49: Codex-disabled mode refuses a non-service step here,
+    # after the F-105 check and before any F-108 store is opened.
+    if codex_disabled(rt) and not _is_service_step(payload.get("step")):
+        return {"status": "refused", "dispatched": False,
+                "code": "F108_CODEX_DISABLED", "refused": "CODEX_DISABLED",
+                "reason": "Codex dispatch is disabled on this host (Decision 49)",
+                "preflight": preflight}
     attempt_id = "unallocated"
     try:
         with _connect(rt.data) as connection:

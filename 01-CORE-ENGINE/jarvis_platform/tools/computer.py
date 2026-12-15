@@ -24,9 +24,10 @@ Honest limits:
   * SendInput is subject to UIPI: input into an elevated window from a non-elevated process is
     silently dropped by Windows. A locked or secure desktop cannot be captured or driven.
   * Kill switch: `configure(kill_switch=rt.kill_switch)` binds the runtime's own KillSwitch. If
-    nothing is bound, a core.safety.KillSwitch is built from the same environment the Runtime uses
-    (JARVIS_HALT_FILE / JARVIS_SAFETY_DB / JARVIS_DATA), so the halt file and the persisted safety DB
-    flag are both seen; only another object's in-memory latch is not (the DB write is).
+    nothing is bound, `core.safety_reader.switch_for_environment()` builds one (a KillSwitch in
+    legacy mode, the K-2 SafetyReader in F-093 R1 mode) with only the explicit JARVIS_HALT_FILE /
+    JARVIS_SAFETY_DB overrides, so the halt file and the persisted safety DB flag are both seen;
+    only another object's in-memory latch is not (the DB write is).
 """
 from __future__ import annotations
 
@@ -268,11 +269,13 @@ def _kill_switch() -> Any:
     if _KS is not None:
         return _KS
     if _DEFAULT_KS is None:
-        from core.safety import KillSwitch
-        home = os.environ.get("JARVIS_HOME", "/srv/jarvis")
-        data = os.environ.get("JARVIS_DATA", os.path.join(home, "data"))
-        _DEFAULT_KS = KillSwitch(db_path=os.environ.get("JARVIS_SAFETY_DB", os.path.join(data, "jarvis_safety.db")),
-                                 halt_file=os.environ.get("JARVIS_HALT_FILE", "/etc/jarvis/HALT"))
+        # F-093 R1 (CONTRACT-B6-R1 W16): SafetyReader in R1 mode, KillSwitch in legacy mode, built
+        # with ONLY the explicit JARVIS_SAFETY_DB / JARVIS_HALT_FILE overrides. The old `<data>`
+        # default db override latched on every B6 host (pre-existing defect). R1 required without
+        # JARVIS_STATE, or an undetermined mode, reads as halted.
+        from core.safety_reader import switch_for_environment
+        _DEFAULT_KS = switch_for_environment(os.environ.get("JARVIS_SAFETY_DB"),
+                                             os.environ.get("JARVIS_HALT_FILE"))
     return _DEFAULT_KS
 
 

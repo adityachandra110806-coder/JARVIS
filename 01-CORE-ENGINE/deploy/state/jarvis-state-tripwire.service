@@ -1,0 +1,25 @@
+# JARVIS state-writer AppArmor tripwire (F-093 R1, CONTRACT-B6-R1). Install under /usr/local/lib/systemd/system.
+# NOT AUTHORIZED for deployment until F-093/F-094 are reviewed, merged and verified. Do not enable.
+# Root oneshot. A security DENIED record for profile jarvis-state, or a kernel audit-loss or rate-limit notice,
+# creates /etc/jarvis/HALT if it is absent (never modifies an existing HALT). One-way: nothing here removes HALT.
+# Only meaningful with AppArmor enforced; with AppArmor absent it prints NOT APPLICABLE and never claims PASS.
+[Unit]
+Description=JARVIS state-writer AppArmor tripwire (F-093 R1)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /srv/jarvis/app/deploy/state/jarvis-state-tripwire
+StateDirectory=jarvis-tripwire
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/jarvis
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

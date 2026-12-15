@@ -93,16 +93,25 @@ The intended layout is:
 | `/etc/jarvis/HALT` (when present) | `root:root` | `0644`, single-link regular file | B6 accepts HALT only with exactly this owner, mode and link count; anything else fails closed |
 | `/etc/jarvis/safety-manifest.json` | `root:root` | `0644` | B6 fixed safety manifest (Stage 5b); names the safety DB, witness, HALT, daemon UID and store GID |
 | `/etc/jarvis/RESTART_BLOCK` (when present) | `root:root` | `0644` | B6 restart block; required during enrollment (Stage 5b) |
-| `/srv/jarvis/safety` | `root:jarvis` | `1770` | B6 safety store: root-owned, sticky, writable by the daemon's primary group only |
-| `/srv/jarvis/safety/jarvis_safety.db` | `root:jarvis` | `0660` | B6 safety DB (root-owned so the daemon cannot unlink or replace it in the sticky store) |
-| `/srv/jarvis/safety/jarvis_safety.db.witness` | `jarvis:jarvis` | `0640` | B6 safety witness |
-| `/srv/jarvis/safety/jarvis_safety.db-wal`, `-shm` | `jarvis:jarvis` | `0660` | SQLite sidecars created by the daemon; a `-journal` sidecar is refused |
+| `/srv/jarvis/safety` | `root:jarvis-state` | `1771` | B6 safety store (layout v2, F-093 R1): root-owned, sticky, writable by the state writer's group only; `jarvis` may traverse but not list |
+| `/srv/jarvis/safety/jarvis_safety.db` | `root:jarvis-state` | `0660` | B6 safety DB (root-owned so the writer cannot unlink or replace it in the sticky store) |
+| `/srv/jarvis/safety/jarvis_safety.db.witness` | `jarvis-state:jarvis-state` | `0640` | B6 safety witness |
+| `/srv/jarvis/safety/jarvis_safety.db-wal`, `-shm` | `jarvis-state:jarvis-state` | `0660` | SQLite sidecars created by the state writer; a `-journal` sidecar is refused |
+| `/srv/jarvis/state` | `jarvis-state:jarvis-stateread` | `0710` | Protected runtime state (audit, autonomy, ledger, recovery stores), written only by the state writer (Stage 5c); `jarvis` may only traverse |
+| `/srv/jarvis/backups-protected` | `root:root` | `0700` | Root-only backups of protected state (Stage 12) |
+| `/var/lib/jarvis-interlock-v2` | `root:root` | `0755` | Restart interlock shared parent (Stage 9i only; COUNCIL-b6r1-interlock-v2-r6): exactly the two children below, the platform's sole interlock write path |
+| `/var/lib/jarvis-interlock-v2/records` | `root:root` | `0700` | Restart interlock record directory: `last-invocation`, incident records, locks and claimed evidence, root only |
+| `/var/lib/jarvis-interlock-v2/clean-exit` | `jarvis:jarvis` | `0700` | Restart interlock clean-exit marker directory: non-safety state the daemon writes after an orderly stop (`marker` is reader-owned `0600`) |
+| `/var/lib/jarvis-interlock` (legacy, optional) | `root:root` | `0700` | Decision 34/W8 directory for its existing consumers (Night Shift, WSL W8); no longer a platform prerequisite. May remain only empty; any entry is residue (Stage 9i refuses, Stage 12 archives) |
+| `/var/lib/jarvis-clean-exit` (legacy) | — | — | Must be absent at fresh install or reinstall (Stage 12 archives its entries and removes it) |
+| `/usr/local/libexec` interlock helpers | `root:root` | `0755` | Stage 9i root helpers; the directory and its `/`, `/usr`, `/usr/local` ancestors must be root-owned and not group- or other-writable |
+| `/var/lib/jarvis-interlock-archive` | `root:root` | `0700` | Stage 12 archive of interlock records and markers (collision-safe names) |
 | `/usr/local/bin/jarvis-backup` | `root:root` | `0755` | Operator-installed script; its `/`, `/usr`, `/usr/local`, `/usr/local/bin` ancestors must also be root-owned and not jarvis-writable |
 
 The B6 kill switch walks every directory from `/` down to `/etc/jarvis` and
 to `/srv/jarvis/safety` and refuses (halts) unless each one is root-owned, not
 group- or other-writable (except the store itself, which must be exactly
-`root:jarvis 1770`), not writable by the checking process, free of POSIX ACLs
+`root:jarvis-state 1771` in layout v2), not writable by the checking process, free of POSIX ACLs
 (`system.posix_acl_access` / `system.posix_acl_default`), and on the same
 mount as `/` (at run time the store may also be an identity self-bind of
 itself on the root device, such as the one systemd `ReadWritePaths=` creates;
@@ -142,7 +151,8 @@ sys_uid_max=$(awk '$1 == "SYS_UID_MAX" {print $2}' /etc/login.defs)
 sys_uid_max=${sys_uid_max:-999}
 if [[ "$account" != jarvis || "$uid" -eq 0 || "$uid" -gt "$sys_uid_max" ||
       "$account_home" != /home/jarvis || "$account_shell" != /usr/sbin/nologin ||
-      "$(id -gn jarvis)" != jarvis || "$(id -G jarvis)" != "$gid" ||
+      "$(id -gn jarvis)" != jarvis ||
+      ( "$(id -G jarvis)" != "$gid" && "$(id -G jarvis)" != "$gid $(getent group jarvis-stateread | cut -d: -f3)" ) ||
       "$(sudo passwd -S jarvis | awk '{print $2}')" != L ]]; then
   echo 'STOP: incompatible jarvis account; review it, do not silently alter it' >&2
   exit 1
@@ -150,7 +160,40 @@ fi
 )
 ```
 
-Review `sudo -l -U jarvis` and the host's sudoers policy before continuing:
+```bash
+( set -euo pipefail
+# F-093 R1: the state writer's own account. It owns every protected runtime store; jarvis never does.
+if ! getent passwd jarvis-state >/dev/null; then
+  if getent group jarvis-state >/dev/null; then
+    echo 'STOP: jarvis-state group exists without the expected account' >&2; exit 1
+  fi
+  sudo useradd --system --user-group --no-create-home \
+    --home-dir /nonexistent --shell /usr/sbin/nologin jarvis-state
+fi
+IFS=: read -r s_account _ s_uid s_gid _ s_home s_shell < <(getent passwd jarvis-state)
+sys_uid_max=$(awk '$1 == "SYS_UID_MAX" {print $2}' /etc/login.defs)
+sys_uid_max=${sys_uid_max:-999}
+if [[ "$s_account" != jarvis-state || "$s_uid" -eq 0 || "$s_uid" -gt "$sys_uid_max" ||
+      "$s_home" != /nonexistent || "$s_shell" != /usr/sbin/nologin ||
+      "$(id -gn jarvis-state)" != jarvis-state || "$(id -G jarvis-state)" != "$s_gid" ||
+      -n "$(getent group jarvis-state | cut -d: -f4)" ||
+      "$(awk -F: -v g="$s_gid" '$4 == g' /etc/passwd | wc -l)" -ne 1 ||
+      "$(sudo passwd -S jarvis-state | awk '{print $2}')" != L ]]; then
+  echo 'STOP: incompatible jarvis-state account; review it, do not silently alter it' >&2
+  exit 1
+fi
+# Traverse-only group for /srv/jarvis/state: exactly one member, jarvis.
+getent group jarvis-stateread >/dev/null || sudo groupadd --system jarvis-stateread
+id -nG jarvis | tr ' ' '\n' | grep -qx jarvis-stateread || sudo usermod -a -G jarvis-stateread jarvis
+test "$(getent group jarvis-stateread | cut -d: -f4)" = jarvis ||
+  { echo 'STOP: jarvis-stateread members must be exactly jarvis' >&2; exit 1; }
+for a in jarvis jarvis-state; do
+  sudo test ! -e "/var/lib/systemd/linger/$a" || { echo "STOP: linger enabled for $a" >&2; exit 1; }
+done
+)
+```
+
+Review `sudo -l -U jarvis` and `sudo -l -U jarvis-state` and the host's sudoers policy before continuing:
 no sudo grants may apply, including host-wide rules. Reject incompatible grants
 or an inconclusive/error result. The expected no-grants result may exit nonzero;
 it is a manual review gate, separate from the fail-fast installation block.
@@ -177,9 +220,17 @@ done
 # Only runtime storage is jarvis-owned. Workspace is created in Stage 3.
 sudo install -d -o jarvis -g jarvis -m 0750 /srv/jarvis/data /srv/jarvis/backups
 
-# B6 safety store: root-owned, sticky, daemon's primary group may create
-# files in it (SQLite sidecars, witness). Exact owner and mode are checked.
-sudo install -d -o root -g jarvis -m 1770 /srv/jarvis/safety
+# B6 safety store (layout v2, F-093 R1): root-owned, sticky; the state writer's group (jarvis-state)
+# may create files (SQLite sidecars, witness); others (jarvis) may only traverse. Fresh host only.
+if sudo test -e /srv/jarvis/safety && [ -n "$(sudo ls -A /srv/jarvis/safety)" ]; then
+  echo 'STOP: /srv/jarvis/safety is not empty; prior safety state needs a separately authorized migration' >&2; exit 1
+fi
+sudo install -d -o root -g jarvis-state -m 1771 /srv/jarvis/safety
+# Protected runtime state (audit, autonomy, ledger, recovery stores): owned by jarvis-state;
+# jarvis may only traverse (to let ScopeGuard stat each file), never read or write.
+sudo install -d -o jarvis-state -g jarvis-stateread -m 0710 /srv/jarvis/state
+# Root-only destination for backups of protected state (Stage 12).
+sudo install -d -o root -g root -m 0700 /srv/jarvis/backups-protected
 
 # Start HALTED. HALT is an application gate, not writer quiescence (Stage 12).
 # Stage 15 remains blocked by F-093/F-094.
@@ -197,14 +248,15 @@ case "$(stat -c '%U:%G %a %h %F' /etc/jarvis/HALT)" in
   "root:root 644 1 regular empty file"|"root:root 644 1 regular file") ;;
   *) echo 'STOP: HALT' >&2; exit 1 ;;
 esac
-test "$(stat -c '%U:%G %a %F' /srv/jarvis/safety)" = "root:jarvis 1770 directory" || { echo 'STOP: safety store' >&2; exit 1; }
+test "$(stat -c '%U:%G %a %F' /srv/jarvis/safety)" = "root:jarvis-state 1771 directory" || { echo 'STOP: safety store' >&2; exit 1; }
+test "$(sudo stat -c '%U:%G %a %F' /srv/jarvis/state)" = "jarvis-state:jarvis-stateread 710 directory" || { echo 'STOP: state dir' >&2; exit 1; }
 for d in /etc /etc/jarvis /srv /srv/jarvis /srv/jarvis/safety; do
   # Same mount as /: the B6 directory walk refuses any other mount here.
   test "$(findmnt -n -o TARGET --target "$d")" = / || { echo "STOP: $d is not on the / mount" >&2; exit 1; }
 done
 # No POSIX ACL on any walked directory or on HALT (mirrors core/safety_binding.py
 # refuse_posix_acl: only ENODATA counts as "no ACL"; EOPNOTSUPP refuses).
-sudo python3 -I - / /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety <<'PY'
+sudo python3 -I - / /etc /etc/jarvis /etc/jarvis/HALT /srv /srv/jarvis /srv/jarvis/safety /srv/jarvis/state <<'PY'
 import errno, os, sys
 for path in sys.argv[1:]:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -220,8 +272,13 @@ for path in sys.argv[1:]:
     finally:
         os.close(fd)
 PY
+# The state writer admits a sweep heartbeat only if same-UID processes cannot ptrace the sweep (YAMA >= 1).
+ps_scope=$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || echo missing)
+case "$ps_scope" in 1|2|3) ;; *) echo "STOP: kernel.yama.ptrace_scope=$ps_scope; need 1 or higher" >&2; exit 1 ;; esac
 )
 ```
+
+(Do not change the sysctl from this runbook; a host that needs it set is a separate operator decision.)
 
 **No symlinks on the HALT path.** `/etc/jarvis` must be a real directory and
 `/etc/jarvis/HALT` a real, single-link regular file owned `root:root` with mode
@@ -232,15 +289,18 @@ file makes JARVIS halt (source `FAIL_CLOSED`, never armed). The latch lasts for
 the life of the process; a restarted process halts again for as long as the
 symlink is still present. This is by design (owner Decision 13, 2026-12-10).
 
-**Verify jarvis genuinely cannot clear its own halt:**
+**Verify neither service account can clear the halt (non-mutating):**
 
-```bash
-sudo -u jarvis rm -f /etc/jarvis/HALT      # must print "Permission denied"
-sudo -u jarvis touch /etc/jarvis/TEST      # must print "Permission denied"
-```
+    ( set -euo pipefail
+    for p in /etc/jarvis /etc/jarvis/HALT; do
+      for a in jarvis jarvis-state; do
+        if sudo -u "$a" test -w "$p"; then echo "STOP: $a can write $p" >&2; exit 1; fi
+      done
+    done
+    echo 'PASS: neither jarvis nor jarvis-state can write /etc/jarvis or HALT'
+    )
 
-**STOP unless both commands are denied.** If either succeeds, the kill switch is
-decoration.
+**STOP unless it prints PASS.** If either account can write there, the kill switch is decoration.
 
 ---
 
@@ -457,13 +517,20 @@ JARVIS_HOME=/srv/jarvis
 JARVIS_APP=/srv/jarvis/app
 JARVIS_WORKSPACE=/srv/jarvis/app/workspace
 JARVIS_DATA=/srv/jarvis/data
+# F-093 R1: protected runtime state lives here, owned by jarvis-state (Stage 2); its presence selects R1 mode.
+JARVIS_STATE=/srv/jarvis/state
 
 JARVIS_HALT_FILE=/etc/jarvis/HALT
 JARVIS_SAFETY_DB=/srv/jarvis/safety/jarvis_safety.db
-JARVIS_AUTONOMY_DB=/srv/jarvis/data/jarvis_autonomy.db
-JARVIS_AUDIT_DB=/srv/jarvis/data/jarvis_audit.db
+JARVIS_AUTONOMY_DB=/srv/jarvis/state/jarvis_autonomy.db
+JARVIS_AUDIT_DB=/srv/jarvis/state/jarvis_audit.db
+
+# Executables (Owner Decision 49): Codex dispatch is disabled; systemctl is bound to the real binary.
+JARVIS_CODEX_BIN=disabled
+JARVIS_SYSTEMCTL_BIN=/usr/bin/systemctl
 
 # Recovery: empty means nothing is auto-recoverable. Leave empty until Stage 13.
+# In R1 mode recovery steps are refused (writer recovery verbs are not implemented).
 JARVIS_AUTORECOVER_SERVICES=
 JARVIS_BLAST_WIDTH=2
 JARVIS_BLAST_TOTAL=4
@@ -496,6 +563,23 @@ to the manifest's `db` and `halt` values (`/srv/jarvis/safety/jarvis_safety.db`
 and `/etc/jarvis/HALT`); any difference halts JARVIS. Do not point
 `JARVIS_SAFETY_DB` into `/srv/jarvis/data`: that directory is `jarvis`-owned,
 so the B6 store check refuses it.
+
+`JARVIS_STATE` selects R1 mode: the daemon, sweep and
+tools then open no protected store themselves; they use the state writer (Stage 5c). `JARVIS_AUDIT_DB` and
+`JARVIS_AUTONOMY_DB` must lie inside `JARVIS_STATE`, and `JARVIS_STATE` must not overlap data, workspace or app, or
+startup refuses. `JARVIS_CODEX_BIN=disabled` is the only accepted non-path value and makes every Codex dispatch path
+refuse; any other non-path value, or leaving it unset, keeps the `executable configuration` blocker. There is no disabled
+form of `JARVIS_SYSTEMCTL_BIN`. <!-- WP-C-CONFIRM: R1 startup refusals (state inside/overlap rules) are WP-C client behaviour -->
+
+In Codex-disabled mode preflight still reports `executable_identity_bound = True` and
+`executable_security.mode = FD_BOUND`: that means "systemctl is bound to the real binary; Codex is disabled", not that a
+Codex binary is bound. Read the separate `codex dispatch: DISABLED` line (`executable_security.codex = "DISABLED"`).
+Any consumer that reads only `executable_identity_bound` (for example root `deploy/check/enforcement_check.py`) must
+not treat it as Codex being bound (REVIEW-X F-4).
+
+The B6 enrollment command (Stage 5b) refuses this file unless it is `root:root 0644` and every active line that mentions
+`JARVIS_DATA` or `JARVIS_STATE` is exactly `JARVIS_DATA=/srv/jarvis/data` or `JARVIS_STATE=/srv/jarvis/state` (no
+quotes, no `export`, no trailing space, no line continuation; a name such as `JARVIS_DATA_X` also refuses).
 
 The deploy template `deploy/env/jarvis.env.template` in PR #84 is updated to
 the same `JARVIS_SAFETY_DB=/srv/jarvis/safety/jarvis_safety.db` path (owner
@@ -537,176 +621,322 @@ grep -rn "os.environ\|getenv" /srv/jarvis/app --include=*.py | grep -v test
 
 ---
 
-## STAGE 5b — B6 SAFETY ENROLLMENT (manifest, store, witness)
+## STAGE 5b — B6 SAFETY ENROLLMENT (P1, fresh host, layout v2)
 
-> **STOP: needs a reviewed enrollment command (no reviewed live enrollment
-> CLI exists; the B0-B3 ceremony is not implemented).** Do not enroll a real
-> host. The draft maintenance helper's command line offers manifest
-> prepublication only (`deploy/cp0708/README.md`, "Ceremony gates"). Until a
-> reviewed enrollment command exists, the B6 kill switch on a real host has
-> no enrolled store, fails closed, and preflight cannot report
-> `safety binding verified: True`. (Owner Decision 20, 2026-12-10.)
+> **STOP: deployment use needs a recorded owner lift (Owner Decision <N>) after independent review of the exact
+> `jarvis-safety-enroll` candidate and a passing target-host proof (Council COUNCIL-b6-enroll-design-r1 Q5). Until
+> then this stage runs only on a disposable VM clone; Step 1 refuses elsewhere.** (Replaces the Decision 20 STOP text;
+> Owner Decision 47.)
 
-### Reference for a fresh disposable VM only — not for any real host
+`deploy/cp0708/jarvis-safety-enroll` performs first-time enrollment of a brand-new store only, at manifest protocol 2
+(`daemon_uid` = jarvis-state, `store_gid` = jarvis-state's group, `reader_uid` = jarvis). Any existing manifest,
+`INSTALLED`, store entry, legacy `/srv/jarvis/data/jarvis_safety.db*` or `/srv/jarvis/state/jarvis_safety.db*`, or a
+foreign `RESTART_BLOCK` makes it refuse or STOP; such a host needs the B0-B3 migration ceremony, which is not
+implemented. HALT stays asserted throughout; the command never creates, moves or removes it. The INTENT
+acknowledgement is **operator-attested** (you re-type the hash after archiving it off the machine); it is not a
+cryptographic off-host receipt. Custody is **attested, not verified**. The command writes no on-host evidence file;
+capture its output off the machine.
 
-**DRAFT (owner Decisions 18 and 20, 2026-12-10). Fresh, disposable VM only.** This is
-first-time enrollment of a brand-new safety store (`P1`) on a machine with no
-earlier JARVIS safety state. It is **not** the authorized B0–B3 migration or
-maintenance ceremony described in `01-CORE-ENGINE/deploy/cp0708/README.md`: it
-records no off-host INTENT, provides no custody record and no writer
-inventory, and must not be used on any host that ever ran JARVIS (an existing
-`jarvis_safety.db`, witness, manifest, `INSTALLED` or `RESTART_BLOCK` means
-STOP and use the reviewed ceremony instead). It calls the draft maintenance
-helper's reviewed primitives directly, because the helper's command line only
-offers manifest prepublication. HP authorization is required before running
-it, even on a VM. HALT stays asserted throughout; nothing here removes it.
+Before running: record HP authorization; fill the custody sheet (ceremony log template) and compute its SHA-256;
+confirm continuous custody and that no JARVIS unit, timer, cron, at job or linger session for jarvis or jarvis-state can
+start (the command also checks this and refuses).
 
-Without this stage the B6 kill switch has no manifest and no enrolled store,
-so it fails closed and preflight can never report `safety binding verified:
-True`.
+The command runs only as `sudo /usr/bin/python3 -I /srv/jarvis/app/deploy/cp0708/jarvis-safety-enroll ...`: it refuses
+from any other path or without `-I`, and refuses a non-root caller before reading its arguments. It also refuses while
+any cp0708 interlock file, record or `10-cp0708-interlock.conf` drop-in is installed (C8(d)): the layout-v2 restart
+interlock is installed only after enrollment, in Stage 9i. `/etc/jarvis/jarvis.env` must be exactly as Stage 5 says
+(`root:root 0644`, exact `JARVIS_DATA` and `JARVIS_STATE` lines).
 
-**Step 1: preconditions (root).** Stages 2–5 complete; the app is installed
-root-owned (Stage 3), because the helper refuses to load `core/` from a
-`jarvis`-writable tree.
+**Interlock order (COUNCIL-b6r1-interlock-v2-r1 Condition 5, Stage 5b / 9i, exact text; Owner Decision 58; second-person check
+pending):** Complete enrollment before installing the interlock. Under verified HALT and verified `RESTART_BLOCK`, and with the platform quiescent and no pending jobs, install only the exact reviewed bytes. Compare source and installed hashes to the review record and verify effective units, helper custody, mount policy, modes, and command order. Refuse symlinks, unexpected residue and partial installation. Reload and verify. Leave activation settings and both flags in force.
 
-```bash
-( set -euo pipefail
-systemd-detect-virt --vm -q || { echo 'STOP: not a VM; Stage 5b reference steps are VM-only (Decision 20)' >&2; exit 1; }
-for p in /etc/jarvis/safety-manifest.json /etc/jarvis/RESTART_BLOCK /etc/jarvis/INSTALLED \
-         /srv/jarvis/safety/jarvis_safety.db /srv/jarvis/safety/jarvis_safety.db.witness \
-         /srv/jarvis/safety/jarvis_safety.db-wal /srv/jarvis/safety/jarvis_safety.db-shm \
-         /srv/jarvis/safety/jarvis_safety.db-journal; do
-  if sudo test -e "$p" || sudo test -L "$p"; then
-    echo "STOP: $p already exists; this is not a fresh install" >&2; exit 1
-  fi
-done
-test "$(stat -c '%U:%G %a %h %F' /etc/jarvis/HALT)" = "root:root 644 1 regular empty file" || { echo 'STOP: HALT' >&2; exit 1; }
-test "$(stat -c '%U:%G %a %F' /srv/jarvis/safety)" = "root:jarvis 1770 directory" || { echo 'STOP: store' >&2; exit 1; }
-test "$(id -gn jarvis)" = jarvis || { echo 'STOP: jarvis primary group' >&2; exit 1; }
-)
+**Step 0: verify the command's bytes (root).**
+    sha256sum /srv/jarvis/app/deploy/cp0708/jarvis-safety-enroll /srv/jarvis/app/deploy/cp0708/jarvis-safety-maintenance
+Both must equal the reviewed values in the review record `<REVIEW-ID>` (the helper is
+`c44a39ce63e60aa58ab564cbc1e1a49a7d50154730909457e2b9eadf1f784552`). STOP on any difference. Take the
+`jarvis-safety-enroll` value from that review record only, never from a builder's result file (the reviewed candidate
+is the only one this stage may run).
+
+**Step 1: preconditions (root). Run once, before the first `prepare` only; never re-run it to resume.**
+    ( set -euo pipefail
+    systemd-detect-virt --vm -q || { echo 'STOP: not a VM; Stage 5b is VM-only until the owner lift' >&2; exit 1; }
+    test "$(stat -c '%U:%G %a %h %F' /etc/jarvis/HALT)" = "root:root 644 1 regular empty file" || { echo 'STOP: HALT' >&2; exit 1; }
+    test "$(stat -c '%U:%G %a %F' /srv/jarvis/safety)" = "root:jarvis-state 1771 directory" || { echo 'STOP: store' >&2; exit 1; }
+    test "$(sudo stat -c '%U:%G %a %F' /srv/jarvis/state)" = "jarvis-state:jarvis-stateread 710 directory" || { echo 'STOP: state dir' >&2; exit 1; }
+    )
+
+**Evidence streaming (all of Steps 2-4).** Run each command **from the off-host controller** over SSH so that its
+output is written only there, never to a file on this host:
+    ssh <admin>@<host> 'sudo /usr/bin/python3 -I /srv/jarvis/app/deploy/cp0708/jarvis-safety-enroll <subcommand> ...' > <subcommand>.out 2> <subcommand>.err
+(On a Windows controller wrap it in `cmd /c "..."` so the bytes are not re-encoded.) Do not use `tee` or any on-host
+redirect.
+
+**Step 2: prepare (root, streamed).**
+    ... jarvis-safety-enroll prepare --daemon-user jarvis-state --reader-user jarvis   > prepare.out 2> prepare.err
+Expect exit 0 and `PREPARED`. `prepare.out` is now on the controller (manifest bytes, `manifest_sha256`,
+`installation_id`, canonical INTENT, `intent_sha256`, `utc`). **Before Step 3, the custodian confirms the archived bytes
+and records a dated confirmation; its SHA-256 is the `--custodian-confirmation-sha256` value.** Exit 1 `manifest exists
+(state Pb)`: go to Step 3 with the hashes printed earlier; never regenerate the manifest. Exit 4: STOP, record the output, ask
+for an HP recovery decision; do not delete or edit anything in `/etc/jarvis` or `/srv/jarvis/safety` (this includes a
+leftover `.safety-manifest.json.*.tmp`).
+
+**Step 3: commit (root, streamed).**
+    ... jarvis-safety-enroll commit --daemon-user jarvis-state --reader-user jarvis --manifest-sha256 <..> --intent-utc <..> --intent-sha256 <..> --custody-sha256 <..> --continuous-custody-confirmed --no-prior-install --custodian-confirmation-sha256 <..> --authorization "<decision ref>"   > commit.out 2> commit.err
+Expect exit 0 and a last line starting `ENROLLED installation_id=`. Exit 3: re-run the identical command. Exit 4: STOP
+as in Step 2.
+
+**Step 4: verify (root, streamed).**
+    ... jarvis-safety-enroll verify --daemon-user jarvis-state --reader-user jarvis   > verify.out 2> verify.err
+Expect exit 0 `VERIFIED`.
+Run `verify` before Stage 5c, with verified HALT asserted and all C8 (B0) conditions satisfied. After writer activation, use this check only in the authorized offline Stage 12 restore procedure.
+
+**Step 5: store access is exactly as designed (root; non-mutating).** jarvis cannot read or write the protected store;
+both service accounts are denied writes to the protected anchor and flags; jarvis-state keeps its intended store writes.
+    ( set -euo pipefail
+    sudo sh -c "stat -c '%U:%G %a %h %n' /srv/jarvis/safety /srv/jarvis/safety/* /srv/jarvis/safety/.[!.]* 2>/dev/null || true"
+    # Expect: store root:jarvis-state 1771; jarvis_safety.db root:jarvis-state 660 1;
+    # jarvis_safety.db.witness jarvis-state:jarvis-state 640 1; any -wal/-shm jarvis-state:jarvis-state 660 1; nothing else.
+    for p in /srv/jarvis/safety /srv/jarvis/safety/jarvis_safety.db /srv/jarvis/safety/jarvis_safety.db.witness \
+             /etc/jarvis /etc/jarvis/safety-manifest.json /etc/jarvis/RESTART_BLOCK /etc/jarvis/INSTALLED /etc/jarvis/HALT; do
+      if sudo -u jarvis test -w "$p"; then echo "STOP: jarvis can write $p" >&2; exit 1; fi
+    done
+    for p in /etc/jarvis /etc/jarvis/safety-manifest.json /etc/jarvis/RESTART_BLOCK /etc/jarvis/INSTALLED /etc/jarvis/HALT; do
+      if sudo -u jarvis-state test -w "$p"; then echo "STOP: jarvis-state can write $p" >&2; exit 1; fi
+    done
+    for p in /srv/jarvis/safety/jarvis_safety.db /srv/jarvis/safety/jarvis_safety.db.witness \
+             /srv/jarvis/safety/jarvis_safety.db-wal /srv/jarvis/safety/jarvis_safety.db-shm; do
+      sudo test -e "$p" || continue          # sidecars are optional
+      if sudo -u jarvis test -r "$p"; then echo "STOP: jarvis can read $p" >&2; exit 1; fi
+      if sudo -u jarvis test -w "$p"; then echo "STOP: jarvis can write $p" >&2; exit 1; fi
+      sudo -u jarvis stat -c %n "$p" >/dev/null || { echo "STOP: jarvis cannot stat $p (ScopeGuard needs it)" >&2; exit 1; }
+      sudo -u jarvis-state test -w "$p" || { echo "STOP: jarvis-state lost its intended write on $p" >&2; exit 1; }
+    done
+    sudo -u jarvis-state test -w /srv/jarvis/safety || { echo 'STOP: jarvis-state cannot create files in the store' >&2; exit 1; }
+    if sudo -u jarvis ls /srv/jarvis/safety >/dev/null 2>&1; then echo 'STOP: jarvis can list the store' >&2; exit 1; fi
+    echo 'PASS: jarvis cannot read or write the protected store; jarvis and jarvis-state are both denied writes to the protected anchor and flags; jarvis-state keeps its intended store writes'
+    )
+
+Keep `RESTART_BLOCK`. Its removal belongs to the HP-only release (Stage 15). Preflight reports it but does not fail on it.
+
+---
+
+## STAGE 5c — STATE WRITER (F-093 R1)
+
+> NOT AUTHORIZED for deployment until F-093/F-094 are reviewed, merged and verified. Start the socket only; never
+> `enable` here.
+
+Install, as root, from the reviewed app tree: the two units to `/usr/local/lib/systemd/system/` (0644 root:root) and
+the profile to `/etc/apparmor.d/jarvis-state` (0644 root:root); then:
+    ( set -euo pipefail
+    for f in jarvis-state-writer.socket jarvis-state-writer.service; do
+      sudo install -o root -g root -m 0644 "/srv/jarvis/app/deploy/state/$f" "/usr/local/lib/systemd/system/$f"
+    done
+    sudo install -o root -g root -m 0644 /srv/jarvis/app/deploy/apparmor/jarvis-state /etc/apparmor.d/jarvis-state
+    if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ]; then
+      sudo apparmor_parser -r -W /etc/apparmor.d/jarvis-state
+    else
+      echo 'AppArmor ABSENT on this kernel: record it; arming needs a separately approved configuration (Council O-5)'
+    fi
+    sudo systemctl daemon-reload
+    sudo systemd-analyze verify /usr/local/lib/systemd/system/jarvis-state-writer.socket /usr/local/lib/systemd/system/jarvis-state-writer.service
+    sudo systemctl start jarvis-state-writer.socket
+    stat -c '%U:%G %a %F %n' /run/jarvis-state /run/jarvis-state/control.sock /run/jarvis-state/state.sock
+    # Expect root:root 755 directory; jarvis-state:jarvis 660 socket (both).
+    )
+After the first client connection (Stage 6), read the writer's label from outside:
+`cat /proc/$(systemctl show -p MainPID --value jarvis-state-writer.service)/attr/current` must print
+`jarvis-state (enforce)` when AppArmor is enabled. The writer creates the protected stores (0600 jarvis-state) at its
+first start, at autonomy OBSERVE.
+
+The profile header is `profile jarvis-state flags=(enforce, attach_disconnected) {` (COUNCIL-b6r1-a14-apparmor-r2
+condition 1). `attach_disconnected` permits AppArmor to mediate the disconnected paths of the two inherited systemd
+listeners. Keep the writer's existing namespace settings, socket ownership and modes, and listener FD and pathname
+validation. Independent review must assess disconnected-path aliasing against the exact candidate policy and record
+acceptance before formal proof.
+
+The writer unit runs the interpreter with `-I -B -S` (condition 3): `-S` disables automatic `site` initialization, so
+the profile grants no site-directory, `.pth` or site-related `.pyc` reads.
+
+Writer startup (condition 2): the confined writer takes the daemon UID, store GID, and reader UID from the validated
+protocol-2 binding. It resolves `jarvis-stateread` once per startup from `/etc/group` and verifies that GID against the
+state directory. Require exactly one well-formed local entry for that name and a valid positive numeric GID. Missing,
+duplicate, malformed, or unreadable data refuses startup with exit 78 before SQLite opens. Keep the enrollment-time
+local-account and NSS consistency checks. The writer startup path must perform no NSS account or group lookup.
+
+The writer refuses to start (exit 78, journal `STATE-WRITER-STARTUP-REFUSED <reason>`; systemd does not restart it)
+unless `JARVIS_STATE` is the canonical absolute path of a `jarvis-state:jarvis-stateread 0710` directory,
+`JARVIS_AUDIT_DB` and `JARVIS_AUTONOMY_DB` are unset, empty or exactly `<state>/jarvis_audit.db` and
+`<state>/jarvis_autonomy.db`, and `/etc/group` holds exactly one well-formed `jarvis-stateread` entry whose GID is the
+state directory's group (read directly; never through NSS). Other journal lines: `STATE-WRITER-FATAL
+<reason>` (exit 1), `STATE-WRITER-REFUSAL ...` (one refused request; rate-limited) and `STATE-WRITER-INTERNAL verb=<V>
+...`. The writer accepts requests only from uid `jarvis` (the manifest `reader_uid`); root tools that talk to it use
+`runuser -u jarvis`.
+
+Exact journal formats (WP-B `33f5bf2`; CONTRACT-B6-R1 3.6 r2.5), one line per accepted request, never
+rate-limited, never changing an outcome:
+
+    STATE-WRITER-TRIP peer_uid=<int> peer_pid=<int> code=<TRIPPED|HALT_PERSIST_DEGRADED|NO_DURABLE_HALT_CONFIRMED|INTERNAL> epoch=<int|-> correlation_id=<32 lowercase hex|-> reason_len=<int> reason_sha256=<64 lowercase hex>
+    STATE-WRITER-SWEEP peer_uid=<int> peer_pid=<int> cgroup=0::/system.slice/jarvis-reconciliation-sweep.service swept=<true|false> refused=<HALTED|HALTED_DURING_PASS|AUDIT|AUTONOMY|INTERNAL|-> heartbeat_at=<python repr of the float|->
+
+The TRIP line carries no reason text and no `by` value (`reason_len`/`reason_sha256` are over the normalized reason).
+Refused requests (including `ERR_SWEEP_PEER`/`ERR_SWEEP_RATE` and any refused `TRIP`) produce only the rate-limited
+`STATE-WRITER-REFUSAL code=<C> verb=<V> peer_uid=<u> peer_pid=<p>[ suppressed=<n>]` line. Stage 13 R1-7 expects a
+`STATE-WRITER-TRIP` line with `peer_uid=` the uid of `jarvis` and `code=TRIPPED`; Stage 15 step 6 ("writer journal
+`SWEEP_PASS` from the sweep cgroup") means a `STATE-WRITER-SWEEP` line with `swept=true refused=-` and a numeric
+`heartbeat_at`.
+
+Also install, as root, the stop verifier and the tripwire (Stage 12 and Stage 15 use them); the tripwire units are
+installed but **not enabled** here (Stage 15 step 7 enables the timer):
+    ( set -euo pipefail
+    for f in jarvis-state-tripwire.service jarvis-state-tripwire.timer; do
+      sudo install -o root -g root -m 0644 "/srv/jarvis/app/deploy/state/$f" "/usr/local/lib/systemd/system/$f"
+    done
+    sudo systemctl daemon-reload
+    sudo systemd-analyze verify /usr/local/lib/systemd/system/jarvis-state-tripwire.service /usr/local/lib/systemd/system/jarvis-state-tripwire.timer
+    sudo /usr/bin/python3 -I -B /srv/jarvis/app/deploy/state/jarvis-state-tripwire --dry-run --assume-halt-absent
+    # Expect "tripwire: NOT APPLICABLE (AppArmor absent)" without AppArmor, otherwise a dry-run line; nothing is written.
+    # Exit 1 = a denial (or an unreadable journal) was found: STOP and investigate.
+    )
+`/srv/jarvis/app/deploy/state/jarvis-verify-stopped <unit> <cgroup>` proves a stopped writer left nothing behind. Run
+it through the interpreter, never directly (the script is mode 0644 in git; a direct call returns 126), after stopping
+the socket and service:
+`sudo /usr/bin/python3 -I -B /srv/jarvis/app/deploy/state/jarvis-verify-stopped jarvis-state-writer.service "$writer_cg"`,
+where `$writer_cg` is the unit's `ControlGroup` captured **before** the stop (Stage 12 shows the capture and its
+idle-cgroup handling). After the stop it
+requires the cgroup gone or `cgroup.events` `populated 0`, no process with any uid of jarvis-state, and (AppArmor
+enabled) no process labelled `jarvis-state`; anything else, or anything it cannot read, creates HALT if absent (never
+modifies an existing HALT), prints `JARVIS-VERIFY-STOPPED-FAIL` and exits 1. It never trusts systemd's `Result=`.
+`jarvis-state-tripwire` reads the journal's kernel and audit transports (`_TRANSPORT=kernel` and `_TRANSPORT=audit`;
+coverage of any other route is UNVERIFIED until A23) after its cursor (`/var/lib/jarvis-tripwire/cursor`; the proof's
+dry run after a real run needs `--since-boot`, because the real run advanced the cursor); an AppArmor
+security denial of the `jarvis-state` profile or a kernel audit-loss notice creates HALT if absent and prints
+`JARVIS-TRIPWIRE-ALERT`. Both are one-way: neither ever removes HALT. Neither has run on a real host or VM yet
+(**UNVERIFIED** until the clone A proof, steps A22 and A23).
+
+<!-- DEPLOY-SYNC-BEGIN deploy/state/jarvis-state-writer.socket -->
+```ini
+# JARVIS state writer sockets (F-093 R1, CONTRACT-B6-R1). Install under /usr/local/lib/systemd/system.
+# NOT AUTHORIZED for deployment until F-093/F-094 are reviewed, merged and verified. Do not enable.
+[Unit]
+Description=JARVIS state writer sockets (F-093 R1)
+
+[Socket]
+ListenSequentialPacket=/run/jarvis-state/control.sock
+ListenSequentialPacket=/run/jarvis-state/state.sock
+SocketUser=jarvis-state
+SocketGroup=jarvis
+SocketMode=0660
+DirectoryMode=0755
+Accept=no
+Backlog=64
+PassCredentials=yes
+RemoveOnStop=yes
+Service=jarvis-state-writer.service
+
+[Install]
+WantedBy=sockets.target
 ```
+<!-- DEPLOY-SYNC-END deploy/state/jarvis-state-writer.socket -->
 
-**Step 2: publish the fixed manifest (root).** The helper prints the canonical
-manifest (fields in order `protocol_version`, `installation_id`, `db`,
-`witness`, `halt`, `daemon_uid`, `store_gid`, `mount_policy`; a fresh random
-`installation_id`; `mount_policy` `same-as-root-or-identity-self-bind`, which
-admits the systemd `ReadWritePaths=` self-bind of the store). `daemon_uid` and
-`store_gid` must be the `jarvis` UID and its **primary** GID: the daemon is
-refused unless its real, effective and saved UID and GID equal them.
+<!-- DEPLOY-SYNC-BEGIN deploy/state/jarvis-state-writer.service -->
+```ini
+# JARVIS state writer (F-093 R1, CONTRACT-B6-R1): the only process that opens protected runtime state.
+# No HALT ExecStartPre on purpose: it must serve SAFETY_STATUS and TRIP while halted.
+# NOT AUTHORIZED for deployment until F-093/F-094 are reviewed, merged and verified. Do not enable.
+[Unit]
+Description=JARVIS state writer (F-093 R1)
+Requires=jarvis-state-writer.socket
+After=jarvis-state-writer.socket
 
-```bash
-( set -euo pipefail
-J_UID=$(id -u jarvis); J_GID=$(id -g jarvis)
-DB=/srv/jarvis/safety/jarvis_safety.db
-PENDING=$(sudo mktemp /etc/jarvis/.safety-manifest.XXXXXXXX)
-sudo sh -c '/usr/bin/python3 -I /srv/jarvis/app/deploy/cp0708/jarvis-safety-maintenance prepublication "$1" "$2" "$3" > "$4"' \
-  sh "$DB" "$J_UID" "$J_GID" "$PENDING"
-sudo chown root:root "$PENDING"
-sudo chmod 0644 "$PENDING"
-sudo test ! -e /etc/jarvis/safety-manifest.json || { echo 'STOP: manifest appeared' >&2; exit 1; }
-sudo mv -T -n "$PENDING" /etc/jarvis/safety-manifest.json
-sudo rm -f -- "$PENDING"   # no-op after a successful move; removes the temp file if mv -n skipped
-test "$(stat -c '%U:%G %a %h %F' /etc/jarvis/safety-manifest.json)" = "root:root 644 1 regular file" || { echo 'STOP: manifest policy' >&2; exit 1; }
-cat /etc/jarvis/safety-manifest.json
-sha256sum /etc/jarvis/safety-manifest.json
-)
+[Service]
+Type=simple
+User=jarvis-state
+Group=jarvis-state
+EnvironmentFile=/etc/jarvis/jarvis.env
+WorkingDirectory=/
+ExecStart=/usr/bin/python3 -I -B -S -c "import sys; sys.path.insert(0, '/srv/jarvis/app'); from core.state_writer import main; raise SystemExit(main())"
+Restart=on-failure
+RestartSec=2
+RestartPreventExitStatus=78
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=/srv/jarvis/state /srv/jarvis/safety
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+SystemCallArchitectures=native
+NoExecPaths=/srv /tmp /var /run /dev/shm
+UMask=0077
+AppArmorProfile=jarvis-state
+TasksMax=16
+MemoryMax=512M
 ```
+<!-- DEPLOY-SYNC-END deploy/state/jarvis-state-writer.service -->
 
-Archive the exact manifest bytes, its SHA-256 and the `installation_id` off
-the machine before continuing (the manifest's digest identifies this
-installation in trip diagnostics). Never regenerate the manifest for an
-enrolled store: a new `installation_id` makes the existing DB and witness
-foreign, and JARVIS stays halted.
+<!-- DEPLOY-SYNC-BEGIN deploy/state/jarvis-state-tripwire.service -->
+```ini
+# JARVIS state-writer AppArmor tripwire (F-093 R1, CONTRACT-B6-R1). Install under /usr/local/lib/systemd/system.
+# NOT AUTHORIZED for deployment until F-093/F-094 are reviewed, merged and verified. Do not enable.
+# Root oneshot. A security DENIED record for profile jarvis-state, or a kernel audit-loss or rate-limit notice,
+# creates /etc/jarvis/HALT if it is absent (never modifies an existing HALT). One-way: nothing here removes HALT.
+# Only meaningful with AppArmor enforced; with AppArmor absent it prints NOT APPLICABLE and never claims PASS.
+[Unit]
+Description=JARVIS state-writer AppArmor tripwire (F-093 R1)
 
-**Step 3: restart block and empty safety DB (root).** The witness-staging
-primitive refuses unless HALT **and** `RESTART_BLOCK` are both present as
-`root:root 0644`. The DB must be a new, empty file owned `root:jarvis 0660`.
-
-```bash
-( set -euo pipefail
-sudo install -o root -g root -m 0644 /dev/null /etc/jarvis/RESTART_BLOCK
-sudo install -o root -g jarvis -m 0660 /dev/null /srv/jarvis/safety/jarvis_safety.db
-sudo stat -c '%U:%G %a %h %n' /etc/jarvis/RESTART_BLOCK /srv/jarvis/safety/jarvis_safety.db
-# Expect root:root 644 1 and root:jarvis 660 1.
-)
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /srv/jarvis/app/deploy/state/jarvis-state-tripwire
+StateDirectory=jarvis-tripwire
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/jarvis
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
 ```
+<!-- DEPLOY-SYNC-END deploy/state/jarvis-state-tripwire.service -->
 
-**Step 4: enroll as `jarvis` (P1, witness, activation).** This runs as the
-daemon identity on purpose: SQLite creates the `-wal`/`-shm` sidecars with the
-caller's UID and primary GID, and the code requires them to be
-`jarvis:jarvis 0660`. Run as root, the sidecars would be root-owned and every
-later read would be refused.
+<!-- DEPLOY-SYNC-BEGIN deploy/state/jarvis-state-tripwire.timer -->
+```ini
+# JARVIS state-writer AppArmor tripwire timer (F-093 R1, CONTRACT-B6-R1). Install under /usr/local/lib/systemd/system.
+# NOT AUTHORIZED for deployment until F-093/F-094 are reviewed, merged and verified. Do not enable
+# (Stage 15 step 7 enables it, after the owner lift, before any JARVIS service).
+[Unit]
+Description=Run the JARVIS state-writer AppArmor tripwire every 60 s (F-093 R1)
 
-```bash
-( set -euo pipefail
-cd /
-sudo -u jarvis /srv/jarvis/venv/bin/python -I - <<'PY'
-import runpy, sqlite3
-m = runpy.run_path("/srv/jarvis/app/deploy/cp0708/jarvis-safety-maintenance",
-                   run_name="_cp0708_installed")
-binding, safety = m["binding"], m["safety"]
-current = binding.load_binding()
-current.require_daemon()
-with current.store() as directory:
-    directory.regular(current.db.name, uid=0, gid=current.gid, mode=0o660)
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=60
+AccuracySec=5
+Unit=jarvis-state-tripwire.service
 
-def connect():
-    return sqlite3.connect(f"{current.db.as_uri()}?mode=rw", uri=True, isolation_level=None)
-
-conn = connect()
-try:
-    if conn.execute("PRAGMA journal_mode=WAL").fetchone() != ("wal",):
-        raise SystemExit("STOP: WAL mode not set")
-    print("P1:", m["_transition"](conn, current, "P1", epoch=1))      # (1, PENDING, TRIPPED)
-finally:
-    conn.close()
-m["stage_armed_witness"](current, 1)                                  # witness epoch 1 ARMED
-conn = connect()
-try:
-    print("ACTIVE:", m["_transition"](conn, current, "ACTIVE", epoch=1))  # (1, ACTIVE, ARMED)
-finally:
-    conn.close()
-if safety._read_db(current) != (1, "ACTIVE", safety.ARMED):
-    raise SystemExit("STOP: enrolled DB read-back disagrees")
-with current.store() as directory:
-    witness = current.read_witness(directory)
-if (witness["epoch"], witness["state"]) != (1, safety.ARMED):
-    raise SystemExit("STOP: witness read-back disagrees")
-# Deferred: the constructor's own status() would latch first and add a
-# PROCESS_LATCH source to this check.
-status = safety.KillSwitch(_defer_status=True).status()
-if status.sources != [safety.HaltSource.HALT_FILE]:
-    raise SystemExit(f"STOP: expected HALT to be the only halt source: {status}")
-print("ENROLLED: epoch 1 ACTIVE/ARMED; halted only by HALT")
-PY
-)
+[Install]
+WantedBy=timers.target
 ```
+<!-- DEPLOY-SYNC-END deploy/state/jarvis-state-tripwire.timer -->
 
-**Step 5: verify the store cannot be subverted by `jarvis` (root).**
-
-```bash
-( set -euo pipefail
-# The store is not searchable by other users, so list it as root.
-sudo sh -c "stat -c '%U:%G %a %h %n' /srv/jarvis/safety /srv/jarvis/safety/* /srv/jarvis/safety/.[!.]* 2>/dev/null || true"
-# Expect: store root:jarvis 1770; jarvis_safety.db root:jarvis 660 1;
-# jarvis_safety.db.witness jarvis:jarvis 640 1; any -wal/-shm jarvis:jarvis 660 1;
-# no -journal and no other entries.
-for p in /srv/jarvis/safety/jarvis_safety.db /etc/jarvis/safety-manifest.json \
-         /etc/jarvis/RESTART_BLOCK /etc/jarvis/HALT; do
-  if sudo -u jarvis rm -f "$p" 2>/dev/null && ! sudo test -e "$p"; then
-    echo "STOP: jarvis removed $p" >&2; exit 1
-  fi
-done
-if sudo -u jarvis sh -c ': > /etc/jarvis/safety-manifest.json' 2>/dev/null; then
-  echo 'STOP: jarvis can write the manifest' >&2; exit 1
-fi
-echo 'PASS: jarvis cannot remove or rewrite the B6 safety state'
-)
-```
-
-Keep `RESTART_BLOCK` in place. Its removal belongs to the HP-only release at
-Stage 15 (`deploy/cp0708/README.md`, "Ceremony gates"); preflight reports it
-(`restart block: PRESENT`) but does not fail on it.
+The four `deploy/state/` units above are the install sources themselves (no extraction header): each file equals its
+block byte for byte (`tests/test_deploy_runbook_sync.py`). The AppArmor profile `deploy/apparmor/jarvis-state` is not
+mirrored here; its exact file, `/proc`, xattr and unix rules are **UNVERIFIED** until the complain-mode census on clone A
+(RQ-3) and its re-review.
 
 ---
 
@@ -723,14 +953,13 @@ sudo -u jarvis bash -c 'set -euo pipefail; set -a; source /etc/jarvis/jarvis.env
 )
 ```
 
-**PASS for Stage 6:** exit 1, `halted: True`, `safety binding verified: True`,
-`restart block: PRESENT (service enforcement unverified)` (Stage 5b), every
-check marked `[ok]`, and exactly one `BLOCKERS:` entry, reading
-`kill switch halted: halt file present: /etc/jarvis/HALT; halt file present: /etc/jarvis/HALT`
-(the text repeats because Runtime start-up already latched the HALT reason,
-and the latch is reported alongside the HALT file itself).
-**FAIL** on any other blocker, halt source, failed check or exit status. Current preflight cannot meet this condition under this
-layout. Example failed checks without an enrolled B6 store (for example on a
+**PASS for Stage 6:** exit 1, `halted: True`, `safety binding verified:
+True`, `restart block: PRESENT (service enforcement unverified)`, `codex dispatch: DISABLED (every Codex dispatch path
+refuses)`, every check marked `[ok]` (including `scope_guard_os_enforced = True` and `executable_identity_bound = True`),
+and exactly one `BLOCKERS:` entry, reading `kill switch halted: halt file present: /etc/jarvis/HALT; halt file present:
+/etc/jarvis/HALT` (start-up latch plus the HALT file). Requires Stage 5c (the writer answers `SAFETY_STATUS`). <!-- WP-C-CONFIRM: exact R1 preflight output (SafetyReader via SAFETY_STATUS) is WP-C behaviour -->
+**FAIL** on any other blocker, halt source, failed check or exit status. Under the R1 layout this PASS shape is
+**UNVERIFIED** until the clone A proof (step A17). Example failed checks without an enrolled B6 store (for example on a
 real host while Stage 5b is a STOP); with B6 enrolled, expect
 `[ok] kill_switch_os_enforced = True` instead (see the F-093 note below):
 
@@ -739,16 +968,10 @@ real host while Stage 5b is a STOP); with B6 enrolled, expect
   [FAIL] scope_guard_os_enforced = False
 ```
 
-On a real host, until Stage 5b's STOP is lifted, expect
-`safety binding verified: False`,
-`restart block: UNKNOWN (service enforcement unverified)`, and blockers that
-include `kill switch halted: safety binding unavailable: ...` and
-`safety binding or restart block unverified: ...`.
+Until Stage 5b and 5c are complete, expect `safety binding verified: False` and a `kill switch halted:
+... safety binding unavailable` or `state writer unavailable: <code>` blocker. <!-- WP-C-CONFIRM: blocker wording "state writer unavailable: <code>" comes from the WP-C client -->
 
-Run this as `jarvis`, from the app directory with the environment above, so
-runtime database/sidecar creation uses the writable data directory and the
-right owner. `PYTHONDONTWRITEBYTECODE=1` avoids writes into the root-owned code.
-Do not run preflight as root to work around a refusal.
+Run this as `jarvis`. Do not run preflight as root or as jarvis-state to work around a refusal.
 
 `ScopeGuard.enforcement_report()` checks each runtime-protected file and its
 immediate parent; it still checks the parent when the file is absent. For the
@@ -760,35 +983,11 @@ other files. A passing report is not deployment certification or
 proof of systemd confinement. Inspect the Stage 2 layout separately after every
 update. Ancestor-chain preflight changes need a separate protected-code proposal.
 
-> **STOP — unresolved deployment blocker [F-093](../04-reports-and-reviews/FINDINGS.md).** Current
-> preflight cannot pass under the prescribed writable-data layout: ScopeGuard
-> rejects the writable parents of protected runtime state, while preflight
-> requires data writable. HALT independently blocks startup preflight. Removing
-> HALT does not resolve F-093. Do not weaken checks, exempt protected state, change
-> permissions to prevent required database writes, or remove HALT merely to
-> obtain a pass. Deployment cannot proceed pending a separately approved remedy
-> and verification.
->
-> The B6 layout adds further instances of the same
-> [F-093](../04-reports-and-reviews/FINDINGS.md) conflict (recorded as F-093
-> evidence, owner Decision 21, 2026-12-10). ScopeGuard
-> registers the bound safety DB, witness and sidecars (and the default
-> `/srv/jarvis/data/jarvis_safety.db` name) as protected safety paths and
-> reports each one the daemon can write, and each writable parent directory.
-> By design the daemon must write the DB (`root:jarvis 0660`), the witness
-> (`jarvis:jarvis 0640`) and the store (`root:jarvis 1770`) to record a trip,
-> so `scope_guard_os_enforced` stays `False` under the Stage 5b layout even
-> with F-093's data-directory entries resolved. Expected with B6 enrolled:
-> `safety binding verified: True`, `[ok] kill_switch_os_enforced = True`,
-> `[FAIL] scope_guard_os_enforced = False`. The fix belongs to the
-> F-093/NTI account-split design (pending; waits for Javed), not to this
-> runbook or to a code change here. Do not change the B6 owners or modes to
-> silence these entries.
->
-> If `safety binding verified: False`, the detail names the failed B6 check
-> (missing or non-canonical manifest, wrong owner/mode/link count, ACL, mount,
-> UID/GID mismatch, or Linux capabilities). Fix the layout from Stages 2 and
-> 5b; never loosen it.
+> **STOP — [F-093](../04-reports-and-reviews/FINDINGS.md) remains OPEN until the R1 remedy
+> (CONTRACT-B6-R1: account split, state writer, K-2 safety status) is reviewed, merged and verified on this host.** The
+> R1 layout is what makes `scope_guard_os_enforced = True` truthful: no protected file or parent is writable by
+> `jarvis`. Do not weaken checks, exempt protected state, change permissions to prevent required database writes, or
+> remove HALT to obtain a pass. A passing Stage 6 is not deployment authority.
 
 ---
 
@@ -896,8 +1095,8 @@ Without a clone on the host, create the file by hand with exactly this text:
 # This unit has never been run under systemd.
 [Unit]
 Description=JARVIS platform daemon (ambient autonomous assistant)
-After=network-online.target
-Wants=network-online.target
+After=network-online.target jarvis-state-writer.socket
+Wants=network-online.target jarvis-state-writer.socket
 
 [Service]
 Type=simple
@@ -932,17 +1131,14 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-# The kernel preflight requires the workspace to be writable; with only the data dir writable
-# the daemon refuses to start. /srv/jarvis/safety (B6 safety store) and /var/lib/jarvis-interlock
-# (cp0708 record dir) are needed too (owner Decisions 24 and 34/W8): without the store,
-# ProtectSystem=strict would make a trip impossible to record. Both must exist
-# (deploy/wsl/bootstrap-in-wsl.sh creates them on WSL).
+# The kernel preflight requires the workspace to be writable. Protected runtime state and the B6 store are written only
+# by jarvis-state-writer (F-093 R1; Council O-6 amends Decision 24's reason), so neither is writable here.
 # /srv/jarvis-repos holds the Night Shift approved clones (/srv/jarvis-repos/<name>, jarvis:jarvis
 # 0750; Decision 44 change, COUNCIL-m1-hostfix-r1 B1): the daemon writes objects and the
 # jarvis/night/<id> branch into the clone's .git. It lies outside /srv/jarvis because the
 # approved-repo deny list refuses JARVIS_HOME and JARVIS_DATA. It must exist before this unit
 # is verified or started (deploy/nightshift/OWNER-CHECKLIST.md step 7).
-ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /srv/jarvis/safety /var/lib/jarvis-interlock /srv/jarvis-repos
+ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /srv/jarvis-repos
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
@@ -987,6 +1183,47 @@ Then register the exact clone path as
 nightly and state-writer units' writable paths. The sandbox keeps its single
 writable worktree mount and its read-only `.git` overlay.
 
+**Interlock write path removed from the base unit (Decision 44 unit change,
+COUNCIL-b6r1-interlock-v2-r6 §1, 2026-12-15; second-person check pending).**
+The unit of record no longer lists `/var/lib/jarvis-interlock` in
+`ReadWritePaths` and no longer requires it to exist. Its base configuration needs
+no interlock write exception: the reviewed Stage 9i drop-in adds the sole
+interlock write path `/var/lib/jarvis-interlock-v2` (see Stage 9i). The
+Council's replacement line, exact:
+
+```ini
+ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /srv/jarvis-repos
+```
+
+**Clone root and HALT refusal (F-A18, COUNCIL-b6r1-a14-apparmor-r2
+condition 4; amended by COUNCIL-b6r1-interlock-v2-r6 §4; second-person check
+pending).** Do this before starting any unit that requires the directory
+(`jarvis-platform.service` lists `/srv/jarvis-repos` in `ReadWritePaths`; a
+missing entry fails the unit with `226/NAMESPACE` before `ExecStartPre` runs).
+With HALT asserted, provision `/srv/jarvis-repos` as `jarvis:jarvis 0750` per
+Stage 9. The legacy `/var/lib/jarvis-interlock` is no longer a prerequisite of
+the platform unit: do not create it here. Where an existing consumer (the
+Night Shift unit, the WSL W8 provision) keeps it, it may remain only as an
+empty, verified `root:root 0700` W8 directory; Stage 9i refuses any entry in
+it as legacy residue. Require each real unit to emit `JARVIS-HALT-REFUSAL` from
+`ExecStartPre` and return status 3. Capture that status before cleanup, then
+stop and reset any failed state. Require `ActiveState=inactive` and unit-file
+state `disabled` or `static` as applicable. Retain the required
+`ReadWritePaths` entries.
+
+```bash
+( set -euo pipefail
+if ! test -f /etc/jarvis/HALT; then
+  echo 'STOP: /etc/jarvis/HALT is not asserted' >&2; exit 1
+fi
+if [ -L /srv/jarvis-repos ] || [ ! -d /srv/jarvis-repos ] \
+   || [ "$(stat -c '%U:%G %a' /srv/jarvis-repos)" != "jarvis:jarvis 750" ]; then
+  echo 'STOP: /srv/jarvis-repos is not a real jarvis:jarvis 0750 directory' >&2; exit 1
+fi
+echo 'OK: HALT asserted and /srv/jarvis-repos matches Stage 9'
+)
+```
+
 ```bash
 sudo systemctl daemon-reload
 sudo systemd-analyze verify /etc/systemd/system/jarvis-platform.service
@@ -1022,12 +1259,29 @@ sudo systemd-analyze verify /etc/systemd/system/jarvis-platform.service
 > Decision 44 names exit 2 (preflight refused) and 3 (halted); 64 (bad command
 > line) and 78 (configuration error) are kept on purpose, because a restart
 > cannot fix them either.
+> R1: `/srv/jarvis/safety` removed from `ReadWritePaths`; ordered after the state writer
+> socket.
 >
 > **UNVERIFIED (needs a Gate-B VM check).** Whether `RestartPreventExitStatus`
 > also stops the retry after the `ExecStartPre` HALT refusal is not verified:
 > that exit 3 comes from `ExecStartPre`, not from the main process. Until it is
 > checked, assume `Restart=on-failure` may retry a HALT-refused start every
 > `RestartSec`. Stage 13 test 1 stops the unit itself and holds either way.
+> With the Stage 9i interlock installed, its drop-in sets `Restart=no` (next
+> note), so no retry is queued.
+>
+> **`Restart=no` while the restart interlock is installed (Owner Decision 59,
+> 2026-12-12, following COUNCIL-b6r1-interlock-v2-r1 Q-12; second-person check pending).**
+> The unit of record above keeps `Restart=on-failure` and stays byte-identical.
+> The reviewed Stage 9i drop-in sets `Restart=no` for `jarvis-platform.service`
+> while it is installed. This supersedes Decision 44's exit-1 automatic restart
+> for that case only. The Council's record text, exact:
+> "For `jarvis-platform.service` with the reviewed cp0708 layout-v2 interlock installed, an abnormal exit requires HP recovery and the manager shall not automatically restart the service."
+> An abnormal exit then leaves the unit failed; the interlock's incident path
+> asserts HALT and `RESTART_BLOCK` and keeps every later start refused until
+> the HP recovery and release procedure (Stage 15). Without the interlock
+> (only while Stage 12 has removed it, under HALT) the unit's own
+> `Restart=on-failure` applies.
 >
 > **Do not pre-authorize the daemon's own unit for recovery.** The permanent
 > deny list in `core/recovery_authorization.py` names `jarvis` and
@@ -1072,13 +1326,682 @@ sudo systemd-analyze verify /etc/systemd/system/jarvis-platform.service
 > Known gaps this edit does not close (the unit has never been run under
 > systemd):
 >
-> - Stage 5 sets neither `JARVIS_CODEX_BIN` nor `JARVIS_SYSTEMCTL_BIN`. The
->   preflight requires both, so on a host built from this runbook as written
->   the daemon refuses to start (exit 2, blocker `executable configuration`).
 > - Stage 4 does not install `jarvis_platform/requirements.txt`, and there is
 >   no root `requirements.txt`.
 > - `systemd-analyze verify` checks the unit configuration and that the
 >   executable exists; it does not resolve Python `-m` module arguments.
+
+---
+
+## STAGE 9i — RESTART INTERLOCK v2 (after enrollment; HALT and RESTART_BLOCK asserted)
+
+> **STOP: not authorized for deployment.** F-093/F-094 still block activation. The layout-v2
+> interlock candidate, its proof kit and this stage need independent review of the exact bytes,
+> and restart-block enforcement on the production unit stays **UNVERIFIED** until A27i (Clone A)
+> and V9-3-interlock (Clone B) pass on the reviewed candidate (CONTRACT-B6-R1 r3.0). Until then
+> this stage runs only on a disposable VM clone. It enables and starts nothing.
+
+**What it is (COUNCIL-b6r1-interlock-v2-r1; Owner Decisions 58 and 59, 2026-12-12;
+second-person check pending).** The cp0708 layout-v2 restart interlock guards `jarvis-platform.service` only. The name `jarvis-daemon.service` is retired as
+an interlock target, the legacy `jarvis.service` stays absent, and the state writer, sweep,
+Night Shift and Docker units are outside this interlock. The reviewed drop-in keeps the unit's
+own HALT `ExecStartPre` first and appends, in this order:
+
+```ini
+ExecStartPre=+/usr/local/libexec/jarvis-restart-block-check
+ExecStartPre=+/usr/local/libexec/jarvis-death-check
+ExecStopPost=+/usr/local/libexec/jarvis-death-check --post-stop
+```
+
+It also sets `OnFailure=jarvis-halt-alert@%n.service`, the sole interlock write path
+`/var/lib/jarvis-interlock-v2`, the marker setting
+`JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit` and `Restart=no` (Owner
+Decision 59, Stage 9 note). The Council r6 replacement lines, exact:
+
+```ini
+Environment=JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit
+ReadWritePaths=/var/lib/jarvis-interlock-v2
+```
+
+**Marker setting and aliases (COUNCIL-b6r1-interlock-v2-r7 item 2, exact text; second-person check pending):**
+
+> `--status` ignores inherited marker settings and aliases. For authorized `--replay`, remove inherited `JARVIS_CLEAN_EXIT*` aliases from the operator environment before invoking the helper. Admission and post-stop require exactly one `JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit` assignment and refuse aliases. Alert and replay refuse aliases without requiring the canonical setting.
+
+The
+restart-block check exits 4 for a verified `RESTART_BLOCK` and then logs exactly
+`JARVIS-RESTART-BLOCK-REFUSAL: /etc/jarvis/RESTART_BLOCK present`; it exits 0 for verified absence and 1 for any check error,
+which it also logs. HALT still wins: the unit's HALT line exits 3 before any interlock command
+runs. The death-check admits a start only when both flags are verified absent, the root record
+is a valid `RELEASED` or `CLEAN`, and the marker directory is empty; it then writes `PENDING`
+for that invocation, and only the same invocation's `--post-stop` can publish `CLEAN`, from
+systemd's clean-exit evidence and the daemon's marker. An abnormal, unknown or markerless
+outcome takes the incident path: root HALT, root `RESTART_BLOCK`, a TRIP through the state
+writer as the manifest reader, then the alert. The incident stays unresolved and refuses every
+later start until an HP recovery. No interlock path removes either flag or writes the safety
+DB or witness directly. A fresh host has no record, so after this stage the unit cannot start
+until the HP-only release (Stage 15) publishes a fresh `RELEASED` record; this revision
+supplies no release command.
+
+Limits (stated, not hidden): the marker is a same-UID assertion; a flag that appears after the
+final start admission can race process creation; the interlock cannot stop an already-running
+daemon (HALT and the daemon's own live halt enforcement do that); writer unavailability leaves
+the TRIP leg `UNCONFIRMED`, and alert failure leaves delivery unconfirmed. Local
+`NO_TRANSPORT` is a failed delivery leg until a reviewed, separately confined transport exists,
+which Stage 15 requires.
+
+**Alert unit sandbox (COUNCIL-b6r1-interlock-v2-r2 Condition 1, exact text; second-person check pending):**
+The root alert service uses the service settings below. Its effective `ProtectSystem` is `no` and its effective `ReadWritePaths` is empty. Reject any additional namespace setting that introduces a mount boundary rejected by the protected binding or record pin. Preserve the existing writer dependency, TRIP child, incident recovery and transport requirements of Condition 4. Stage 15 requires a separately confined and reviewed transport.
+
+The reviewed `jarvis-halt-alert@.service` carries exactly this `[Service]` section (its bytes are pinned by
+`SHA_ALERT`, re-pinned from independent review), and the block below verifies the effective properties of
+`jarvis-halt-alert@jarvis-platform.service.service` and that it has no writer activation dependency:
+
+```ini
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/jarvis-death-check --alert
+TimeoutStartSec=240s
+WorkingDirectory=/
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+```
+
+**Stop ordering (COUNCIL-b6r1-interlock-v2-r2 Condition 3, exact text):** The platform orders after the writer service and, through the base unit, after the writer socket. When their stop jobs are queued together, systemd completes the platform stop, including `ExecStopPost`, before stopping the writer service or socket. For an operator stop, issue a blocking stop of `jarvis-platform.service` alone. Check the manager result and the correlated receipt or incident, and drain any alert or transport work while the writer remains available. Then follow the applicable runbook sequence, stopping the writer socket before the writer service. A multi-unit `systemctl stop` call supplies no transaction guarantee. An orderly admitted run with a verified final safety check, exit 0 and a matching marker must produce `CLEAN` with no incident. If the run observed HALT, lost the writer before completing its final check, or lacks a valid receipt, preserve the incident under Condition 3 and Decision 59.
+
+**After an incident (COUNCIL-b6r1-interlock-v2-r2 Condition 7, exact text):** After any interlock incident, run `jarvis-death-check --status` within the bounded handler window and after the handler becomes quiescent. Account for every incident ID, including one with no terminal handler record. Under authorized recovery, replay only unfinished legs by incident ID. Reconcile an indeterminate TRIP against authenticated writer evidence before retrying. A durably confirmed TRIP must never be replayed.
+
+**`--status` and `--replay` environment (COUNCIL-b6r1-interlock-v2-r7 item 2, exact text; second-person check pending):**
+
+> `--status` ignores inherited marker settings and aliases. For authorized `--replay`, remove inherited `JARVIS_CLEAN_EXIT*` aliases from the operator environment before invoking the helper. Admission and post-stop require exactly one `JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit` assignment and refuse aliases. Alert and replay refuse aliases without requiring the canonical setting.
+
+`--status` is a read-only census. `--replay` takes the handler lock, runs unfinished recovery legs and can
+update incident state or issue a TRIP, so run it only under authorized recovery and from an environment
+without inherited `JARVIS_CLEAN_EXIT*` aliases (for example `env -u NAME ...` for each inherited alias, or a
+clean `sudo -i` root shell checked with `env | grep '^JARVIS_CLEAN_EXIT'`).
+
+**Layout (COUNCIL-b6r1-interlock-v2-r6 §1; Decisions 58 and 65; second-person check pending).** One
+root-owned parent with two child directories and one platform write exception:
+
+| Path | Custody | Purpose |
+|---|---|---|
+| `/var/lib/jarvis-interlock-v2` | `root:root 0755` | Shared parent with exactly the two children below |
+| `/var/lib/jarvis-interlock-v2/records` | `root:root 0700` | `last-invocation`, incident records, locks, and claimed evidence |
+| `/var/lib/jarvis-interlock-v2/clean-exit` | `jarvis:jarvis 0700` | Daemon marker directory. `marker` remains reader-owned `0600` |
+| `/var/lib/jarvis-interlock-archive` | `root:root 0700` | Stage 12 evidence archive |
+
+The legacy `/var/lib/jarvis-interlock` may remain only as an empty, verified `root:root 0700` W8 directory
+for its existing consumers; `/var/lib/jarvis-clean-exit` must be absent at fresh install or reinstall. Every
+legacy record, marker, lock, claim, incident or unexpected entry is residue: Stage 9i refuses installation
+until it has been resolved under the Stage 12 custody procedure, and a legacy `RELEASED`, `CLEAN` or `PENDING`
+record is never carried into the new live tree.
+
+**Record and marker inventory (COUNCIL-b6r1-interlock-v2-r6 §4, contract §§6 WP-I and 8.9, exact text;
+supersedes the r2 Condition 2 paths; second-person check pending):**
+
+> Capture `/var/lib/jarvis-interlock-v2` and both children by no-follow inventory. Record directory identity, owner, group, mode, ACL and actual mount ID. Verify the shared parent has exactly its reviewed children and exclude directory size and timestamps from comparison. Compare every record and marker entry by identity, custody and regular-file content. Census `.lock` and `.handler.lock` separately in `records/`. An absent lock may become a root:root `0600`, single-link regular file on the verified record mount with no extended ACL. An existing lock must retain its identity and verified custody. Any other lock change fails. Verify legacy absence or permitted empty W8 custody at both boundaries. A failed scan, stat, mount, ACL or hash check invalidates the observation. Preserve both captures and the lock census.
+
+The tool below implements that inventory for Stage 13 test 1 and for any unchanged-inventory check. Write it
+once as root; it is an operator tool outside the interlock install set. `snap OUT` writes a no-follow census of
+the shared parent and both children (identity, owner, group, mode, ACL and actual mount ID of each directory,
+the parent's child names, every entry's identity, custody, mount ID and regular-file SHA-256) and of the two
+legacy paths; `compare BEFORE AFTER` requires exact custody, the reviewed children on the parent's mount, the
+permitted legacy state in both captures, applies the lock rules above, prints the lock census and exits 0 only
+when the inventory is unchanged. Any scan, stat, mount, ACL or hash error exits 2 (invalid observation). Keep
+both captures. Written 2026-12-12, revised for the r6 layout 2026-12-15; never run on a host (**UNVERIFIED**).
+
+```bash
+( set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo 'STOP: run as root' >&2; exit 1; }
+install -d -o root -g root -m 0700 /root/jarvis-il
+cat > /root/jarvis-il/inventory.py <<'PY'
+import hashlib, json, os, pwd, stat, sys
+
+ILROOT = "/var/lib/jarvis-interlock-v2"
+CHILDREN = (("records", "record"), ("clean-exit", "marker"))
+LEGACY_RECORD = "/var/lib/jarvis-interlock"      # may remain only as an empty root:root 0700 W8 directory
+LEGACY_MARKER = "/var/lib/jarvis-clean-exit"     # must be absent
+LOCKS = (".lock", ".handler.lock")
+ACLS = ("system.posix_acl_access", "system.posix_acl_default")
+RDFLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+
+def mount_id(fd):
+    # The actual mount ID of an open descriptor (st_dev alone cannot tell a same-filesystem bind).
+    with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as fh:
+        for line in fh:
+            if line.startswith("mnt_id:"):
+                return int(line.split()[1])
+    raise RuntimeError(f"no mnt_id for descriptor {fd}")
+
+
+def acl_names(names):
+    return sorted(n for n in names if n in ACLS)
+
+
+def ident(st):
+    return {"type": stat.S_IFMT(st.st_mode), "dev": st.st_dev, "ino": st.st_ino, "uid": st.st_uid,
+            "gid": st.st_gid, "mode": stat.S_IMODE(st.st_mode), "nlink": st.st_nlink}
+
+
+def open_dir(path, dir_fd=None):
+    # No-follow directory descriptor; its identity, custody, ACL and mount ID come from the descriptor.
+    fd = os.open(path, RDFLAGS | os.O_DIRECTORY, dir_fd=dir_fd)
+    try:
+        d = ident(os.fstat(fd))
+        d["acl"] = acl_names(os.listxattr(fd))
+        d["mnt"] = mount_id(fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, d
+
+
+def entry(dfd, name, path):
+    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    e = ident(st)
+    e["acl"] = acl_names(os.listxattr(path, follow_symlinks=False))
+    pfd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+    try:
+        pst = os.fstat(pfd)
+        if (pst.st_dev, pst.st_ino) != (st.st_dev, st.st_ino):
+            raise RuntimeError(f"{path}: replaced during the scan")
+        e["mnt"] = mount_id(pfd)
+    finally:
+        os.close(pfd)
+    if stat.S_ISREG(st.st_mode):
+        fd = os.open(name, RDFLAGS, dir_fd=dfd)
+        with os.fdopen(fd, "rb") as fh:
+            fst = os.fstat(fh.fileno())
+            if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+                raise RuntimeError(f"{path}: replaced during the scan")
+            h = hashlib.sha256()
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        e["size"] = fst.st_size
+        e["sha256"] = h.hexdigest()
+    return e
+
+
+def legacy():
+    out = {}
+    for path in (LEGACY_RECORD, LEGACY_MARKER):
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            out[path] = None
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            out[path] = {"type": stat.S_IFMT(st.st_mode)}
+            continue
+        fd, d = open_dir(path)
+        try:
+            d["entries"] = sorted(os.listdir(fd))
+        finally:
+            os.close(fd)
+        out[path] = d
+    return out
+
+
+def snap():
+    rfd, rootd = open_dir("/")
+    os.close(rfd)
+    out = {"host": {"root_dev": rootd["dev"], "root_mnt": rootd["mnt"]}, "legacy": legacy()}
+    pfd, parent = open_dir(ILROOT)
+    try:
+        parent["children"] = sorted(os.listdir(pfd))
+        out["parent"] = parent
+        for child, key in CHILDREN:
+            if child not in parent["children"]:
+                out[key] = None
+                continue
+            cfd, cdir = open_dir(child, pfd)
+            try:
+                base = f"{ILROOT}/{child}"
+                out[key] = {"dir": cdir,
+                            "entries": {n: entry(cfd, n, f"{base}/{n}") for n in sorted(os.listdir(cfd))}}
+            finally:
+                os.close(cfd)
+    finally:
+        os.close(pfd)
+    return out
+
+
+def custody(c):
+    bad = []
+    jarvis = pwd.getpwnam("jarvis")
+    p = c["parent"]
+    if (p["type"], p["uid"], p["gid"], p["mode"]) != (stat.S_IFDIR, 0, 0, 0o755) or p["acl"]:
+        bad.append(f"{ILROOT}: not a root:root 0755 directory without ACL: {p}")
+    if (p["dev"], p["mnt"]) != (c["host"]["root_dev"], c["host"]["root_mnt"]):
+        bad.append(f"{ILROOT}: not on the host / mount: {p}")
+    if p["children"] != sorted(n for n, _ in CHILDREN):
+        bad.append(f"{ILROOT}: holds {p['children']}, expected exactly clean-exit and records")
+    for (child, key), (uid, gid) in zip(CHILDREN, ((0, 0), (jarvis.pw_uid, jarvis.pw_gid))):
+        if c[key] is None:
+            bad.append(f"{ILROOT}/{child}: missing")
+            continue
+        d = c[key]["dir"]
+        if (d["type"], d["uid"], d["gid"], d["mode"]) != (stat.S_IFDIR, uid, gid, 0o700) or d["acl"]:
+            bad.append(f"{ILROOT}/{child}: custody or ACL: {d}")
+        if (d["dev"], d["mnt"]) != (p["dev"], p["mnt"]):
+            bad.append(f"{ILROOT}/{child}: mount ID {d['mnt']} differs from the parent's {p['mnt']}")
+    lr = c["legacy"][LEGACY_RECORD]
+    if lr is not None and (lr["type"] != stat.S_IFDIR or (lr["uid"], lr["gid"], lr["mode"]) != (0, 0, 0o700)
+                           or lr["acl"] or lr["entries"]):
+        bad.append(f"{LEGACY_RECORD}: neither absent nor an empty root:root 0700 W8 directory: {lr}")
+    if c["legacy"][LEGACY_MARKER] is not None:
+        bad.append(f"{LEGACY_MARKER}: present (must be absent)")
+    return bad
+
+
+def compare(a, b):
+    bad, census = [], []
+    for tag, c in (("before", a), ("after", b)):
+        bad += [f"{tag}: {m}" for m in custody(c)]
+    if a["host"] != b["host"]:
+        bad.append(f"host / mount changed: {a['host']} -> {b['host']}")
+    if a["legacy"] != b["legacy"]:
+        bad.append(f"legacy state changed: {a['legacy']} -> {b['legacy']}")
+    if a["parent"] != b["parent"]:
+        bad.append(f"shared parent identity or custody changed: {a['parent']} -> {b['parent']}")
+    for _, key in CHILDREN:
+        if a[key] is None or b[key] is None:
+            continue                       # reported by custody()
+        pa, pb = a[key]["dir"], b[key]["dir"]
+        if pa != pb:
+            bad.append(f"{key} directory identity or custody changed: {pa} -> {pb}")
+        ea, eb = a[key]["entries"], b[key]["entries"]
+        for name in sorted(set(ea) | set(eb)):
+            x, y = ea.get(name), eb.get(name)
+            if key == "record" and name in LOCKS:
+                census.append(f"records/{name}: before={'absent' if x is None else 'present'} after={'absent' if y is None else 'present'}")
+                if x is None and y is None:
+                    continue
+                if x is None:
+                    ok = (y["type"] == stat.S_IFREG and y["uid"] == 0 and y["gid"] == 0 and y["mode"] == 0o600
+                          and y["nlink"] == 1 and y["dev"] == pb["dev"] and y["mnt"] == pb["mnt"] and not y["acl"])
+                else:
+                    keep = ("type", "dev", "mnt", "ino", "uid", "gid", "mode", "nlink", "acl")
+                    ok = y is not None and all(x[k] == y[k] for k in keep)
+                if not ok:
+                    bad.append(f"lock records/{name} changed outside the allowed rule: {x} -> {y}")
+            elif x != y:
+                bad.append(f"{key}/{name} changed: {x} -> {y}")
+    return bad, census
+
+
+try:
+    if sys.argv[1:2] == ["snap"] and len(sys.argv) == 3:
+        with open(sys.argv[2], "x", encoding="utf-8") as fh:
+            json.dump(snap(), fh, sort_keys=True, indent=1)
+        print(f"OK: inventory captured in {sys.argv[2]}")
+        sys.exit(0)
+    if sys.argv[1:2] == ["compare"] and len(sys.argv) == 4:
+        with open(sys.argv[2], encoding="utf-8") as f1, open(sys.argv[3], encoding="utf-8") as f2:
+            bad, census = compare(json.load(f1), json.load(f2))
+        print("lock census: " + "; ".join(census))
+        if bad:
+            sys.exit("FAIL: inventory changed:\n" + "\n".join(bad))
+        print("OK: shared parent, record and marker inventory unchanged; legacy state permitted (Council r6)")
+        sys.exit(0)
+    sys.exit("usage: inventory.py snap OUT | compare BEFORE AFTER")
+except SystemExit:
+    raise
+except Exception as exc:
+    print(f"INVALID OBSERVATION: {type(exc).__name__}: {exc}", file=sys.stderr)
+    sys.exit(2)
+PY
+chown root:root /root/jarvis-il/inventory.py
+chmod 0600 /root/jarvis-il/inventory.py
+/usr/bin/python3 -I -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' /root/jarvis-il/inventory.py
+echo 'OK: /root/jarvis-il/inventory.py written'
+)
+```
+
+**Install rule (COUNCIL-b6r1-interlock-v2-r1 Condition 5, Stage 5b / 9i, exact text):**
+Complete enrollment before installing the interlock. Under verified HALT and verified `RESTART_BLOCK`, and with the platform quiescent and no pending jobs, install only the exact reviewed bytes. Compare source and installed hashes to the review record and verify effective units, helper custody, mount policy, modes, and command order. Refuse symlinks, unexpected residue and partial installation. Reload and verify. Leave activation settings and both flags in force.
+
+**Install and provisioning (COUNCIL-b6r1-interlock-v2-r6 §4, contract §§8.6–8.6a, runbook Stages 9 and
+9i, exact text; second-person check pending):**
+
+> Install the revised platform unit of record at Stage 9. Its base configuration needs no interlock write exception. Stage 9i provisions `/var/lib/jarvis-interlock-v2` as `root:root 0755`, `records` as `root:root 0700`, and `clean-exit` as `jarvis:jarvis 0700`, under verified HALT and `RESTART_BLOCK` with the platform and callbacks quiescent. Verify existing objects before reuse and create only missing directories. Require both children empty, exact custody, no symlinks, no extended POSIX ACLs, and the expected host mount IDs. Reject legacy residue under C8(d). Verify the base fragment against its independent review pin and verify exact reviewed source and installed interlock bytes. After reload, require the full reviewed platform write-path list, the sole interlock write exception `/var/lib/jarvis-interlock-v2`, and the exact drop-in assignment `JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit`. Preserve the existing environment, command-order, alert-property, flag, and activation checks. On any mismatch, STOP with both flags held and preserve the evidence.
+
+The block implements it: step 3 rejects legacy residue under C8(d) (`/var/lib/jarvis-clean-exit` absent,
+`/var/lib/jarvis-interlock` absent or an empty `root:root 0700` W8 directory, neither `last-invocation`
+present) and verifies any existing shared parent and children before reuse; step 6 creates only the
+missing directories; step 8 requires the host `/` mount ID for the parent and both children and no
+extended ACL; step 9 requires, after reload, exactly the five reviewed write paths and the single
+`JARVIS_CLEAN_EXIT_DIR` assignment. Step 1 verifies the installed base fragment against its
+independent review pin `SHA_UNIT` (the revised unit of record's LF SHA-256 from the review record;
+its placeholder is `REPLACE_WITH_REVIEWED_UNIT_SHA256`, filled like the four interlock values).
+
+Prerequisites: Stage 5b complete, Stage 5c writer units installed, Stage 9 unit installed (not
+enabled) and the Stage 9 F-A18 block passed. The legacy `/var/lib/jarvis-interlock` need not exist;
+if it does, it must be an empty `root:root 0700` directory. Fill the four interlock SHA-256 values from the interlock review
+record `<REVIEW-ID>` only, never from a builder's result file; the maintenance helper keeps its
+Stage 5b pin. Run the block as root (`sudo -i`). It installs nothing until every precondition
+passes, installs the maintenance helper first (the B6 flag verification uses it), then the
+helpers, the alert unit and the drop-in, and then verifies the result. On any STOP after the
+first install, leave HALT and `RESTART_BLOCK` in place, start nothing, keep the output, remove
+the partial installation with the Stage 12 uninstall block (`IN_STAGE12=no`), and run this
+block again from the start. This block was written on 2026-12-12 and has not been run on a host
+(**UNVERIFIED**; the A27i-0 kit step runs it on Clone A).
+
+```bash
+( set -euo pipefail
+fail() { echo "STOP: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || fail 'run as root'
+UNIT=jarvis-platform.service
+SRC=/srv/jarvis/app/deploy/cp0708
+LX=/usr/local/libexec
+DROPDIR=/etc/systemd/system/$UNIT.d
+ILROOT=/var/lib/jarvis-interlock-v2
+RECDIR=$ILROOT/records
+MARKDIR=$ILROOT/clean-exit
+LEGREC=/var/lib/jarvis-interlock      # legacy W8 directory: absent or empty root:root 0700 only
+LEGMARK=/var/lib/jarvis-clean-exit    # legacy marker directory: must be absent
+RWP_WANT='/srv/jarvis-repos /srv/jarvis/app/workspace /srv/jarvis/backups /srv/jarvis/data /var/lib/jarvis-interlock-v2'  # LC_ALL=C order
+ENV_WANT=JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit
+# Reviewed LF SHA-256 values (interlock review record <REVIEW-ID>; the helper pin is Stage 5b's).
+SHA_MAINT=c44a39ce63e60aa58ab564cbc1e1a49a7d50154730909457e2b9eadf1f784552
+SHA_RBC=REPLACE_WITH_REVIEWED_SHA256
+SHA_DC=REPLACE_WITH_REVIEWED_SHA256
+SHA_ALERT=REPLACE_WITH_REVIEWED_SHA256
+SHA_DROPIN=REPLACE_WITH_REVIEWED_SHA256
+# The revised base unit of record's independent review pin (Council r6 §5).
+SHA_UNIT=REPLACE_WITH_REVIEWED_UNIT_SHA256
+src=(jarvis-safety-maintenance jarvis-restart-block-check jarvis-death-check
+     jarvis-halt-alert@.service 10-cp0708-interlock.conf)
+dst=("$LX/jarvis-safety-maintenance" "$LX/jarvis-restart-block-check" "$LX/jarvis-death-check"
+     /etc/systemd/system/jarvis-halt-alert@.service "$DROPDIR/10-cp0708-interlock.conf")
+mode=(755 755 755 644 644)
+sha=("$SHA_MAINT" "$SHA_RBC" "$SHA_DC" "$SHA_ALERT" "$SHA_DROPIN")
+for h in "${sha[@]}" "$SHA_UNIT"; do
+  [[ "$h" =~ ^[0-9a-f]{64}$ ]] || fail 'fill every reviewed SHA-256 from the review record'
+done
+
+# 1. Both flags asserted; enrollment complete; Stage 9 unit present.
+for f in /etc/jarvis/HALT /etc/jarvis/RESTART_BLOCK; do
+  if [ -L "$f" ] || [ ! -f "$f" ]; then fail "$f is not asserted as a regular file"; fi
+  [ "$(stat -c '%U:%G %a %h' "$f")" = "root:root 644 1" ] || fail "$f is not root:root 0644 with one link"
+done
+if [ -L /etc/jarvis/INSTALLED ] || [ ! -f /etc/jarvis/INSTALLED ]; then fail 'enrollment (Stage 5b) is not complete'; fi
+if [ -L "/etc/systemd/system/$UNIT" ] || [ ! -f "/etc/systemd/system/$UNIT" ]; then fail 'Stage 9 unit is not installed'; fi
+[ "$(stat -c '%U:%G %a %h' "/etc/systemd/system/$UNIT")" = "root:root 644 1" ] || fail 'Stage 9 unit is not root:root 0644 with one link'
+[ "$(sha256sum < "/etc/systemd/system/$UNIT" | cut -d' ' -f1)" = "$SHA_UNIT" ] ||
+  fail 'the installed base unit differs from its independent review pin (revised unit of record, Council r6)'
+
+# 2. Quiescent: platform not running, no queued job, no failure-handler instance loaded.
+case "$(systemctl show -p ActiveState --value "$UNIT")" in inactive|failed) ;; *) fail "$UNIT is not stopped";; esac
+jobs=$(systemctl list-jobs --no-legend --plain) || fail 'cannot list jobs'
+case "$jobs" in *jarvis-*) fail "pending jobs: $jobs";; esac
+alerts=$(systemctl list-units --all --plain --no-legend --full -- 'jarvis-halt-alert@*') || fail 'cannot list alert units'
+[ -z "$alerts" ] || fail "failure-handler instances are loaded: $alerts"
+enabled_before=$(systemctl is-enabled "$UNIT" 2>&1 || true)
+flags_before=$(stat -c '%U:%G %a %h %i %s %Y %n' /etc/jarvis/HALT /etc/jarvis/RESTART_BLOCK && sha256sum /etc/jarvis/HALT /etc/jarvis/RESTART_BLOCK) ||
+  fail 'cannot record the flags'
+
+# 3. No residue: nothing of an earlier or partial installation (C8(d) paths and drop-in search locations),
+#    no legacy residue, and any existing shared parent and children verified before reuse.
+for p in "${dst[@]}" "$RECDIR/last-invocation" "$LEGREC/last-invocation" "$LEGMARK"; do
+  if [ -e "$p" ] || [ -L "$p" ]; then fail "residue: $p exists (see the Stage 12 uninstall block)"; fi
+done
+for d in /etc/systemd/system /usr/local/lib/systemd/system /run/systemd/system; do
+  [ -d "$d" ] || continue
+  found=$(find "$d" -mindepth 2 -maxdepth 2 -name 10-cp0708-interlock.conf) || fail "drop-in search failed in $d"
+  [ -z "$found" ] || fail "residue: $found"
+done
+# Legacy W8 directory: absent, or a real, empty root:root 0700 directory (any entry is legacy residue).
+if [ -e "$LEGREC" ] || [ -L "$LEGREC" ]; then
+  if [ -L "$LEGREC" ] || [ ! -d "$LEGREC" ]; then fail "$LEGREC is not a real directory (HP decision)"; fi
+  [ "$(stat -c '%U:%G %a' "$LEGREC")" = "root:root 700" ] || fail "$LEGREC is not root:root 0700"
+  entries=$(ls -A -- "$LEGREC") || fail "cannot list $LEGREC"
+  [ -z "$entries" ] || fail "legacy residue in $LEGREC: $entries (preserve it, see Stage 12)"
+fi
+# Shared parent and children: verify what exists before reuse; Step 6 creates only what is missing.
+if [ -e "$ILROOT" ] || [ -L "$ILROOT" ]; then
+  if [ -L "$ILROOT" ] || [ ! -d "$ILROOT" ]; then fail "$ILROOT is not a real directory"; fi
+  [ "$(stat -c '%U:%G %a' "$ILROOT")" = "root:root 755" ] || fail "$ILROOT is not root:root 0755"
+  while IFS= read -r -d '' p; do
+    case "$p" in "$RECDIR"|"$MARKDIR") ;; *) fail "unexpected entry in $ILROOT: $p";; esac
+  done < <(find "$ILROOT" -mindepth 1 -maxdepth 1 -print0 || printf 'FIND-FAILED\0')
+  for pair in "$RECDIR:root:root" "$MARKDIR:jarvis:jarvis"; do
+    d=${pair%%:*}; own=${pair#*:}
+    if [ ! -e "$d" ] && [ ! -L "$d" ]; then continue; fi
+    if [ -L "$d" ] || [ ! -d "$d" ]; then fail "$d is not a real directory"; fi
+    [ "$(stat -c '%U:%G %a' "$d")" = "$own 700" ] || fail "$d is not $own 0700"
+    entries=$(ls -A -- "$d") || fail "cannot list $d"
+    [ -z "$entries" ] || fail "$d is not empty (a record, incident or marker exists; preserve it, see Stage 12)"
+  done
+fi
+dropins=$(systemctl show -p DropInPaths --value "$UNIT") || fail 'cannot read drop-ins'
+for p in $dropins; do
+  [ "$p" = "$DROPDIR/90-backup-inhibit.conf" ] || fail "unexpected drop-in before install: $p"
+done
+env_unit=$(systemctl show -p Environment --value "$UNIT") || fail 'cannot read Environment'
+[ -z "$env_unit" ] || fail "the unit already sets Environment=: $env_unit"
+
+# 4. Environment files: no reserved, competing or loader/interpreter injection assignments.
+/usr/bin/python3 -I -B - <<'PY' || fail 'environment files'
+import os, re, stat, sys
+reserved = re.compile(r"JARVIS_CLEAN_EXIT[A-Za-z0-9_]*|INVOCATION_ID|SERVICE_RESULT|EXIT_CODE|EXIT_STATUS"
+                      r"|MONITOR_[A-Z0-9_]*|MAINPID|MANAGERPID|JOURNAL_STREAM|NOTIFY_SOCKET|LISTEN_[A-Z0-9_]*"
+                      r"|TRIGGER_[A-Z0-9_]*|LD_[A-Z0-9_]*|MALLOC_[A-Z0-9_]*|PYTHON[A-Z0-9_]*|GLIBC_TUNABLES"
+                      r"|GCONV_PATH|LOCPATH|NLSPATH|HOSTALIASES|RESOLV_HOST_CONF|BASH_ENV|ENV")
+allowed = {"PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED"}   # Stage 5 template lines
+bad = []
+for path, required in (("/etc/jarvis/jarvis.env", True), ("/etc/jarvis/jarvis-platform.env", False)):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        if required:
+            bad.append(f"{path}: missing")
+        continue
+    if (not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_gid != 0
+            or st.st_mode & 0o022 or st.st_nlink != 1):
+        bad.append(f"{path}: not a root:root, single-link, non-writable regular file")
+        continue
+    with open(path, encoding="utf-8") as fh:
+        for n, line in enumerate(fh, 1):
+            text = line.strip()
+            if not text or text.startswith("#"):
+                continue
+            m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", text)
+            if not m or text.endswith("\\"):
+                bad.append(f"{path}:{n}: not a plain NAME=value line")
+            elif reserved.fullmatch(m.group(1)) and m.group(1) not in allowed:
+                bad.append(f"{path}:{n}: reserved or injection variable {m.group(1)}")
+if bad:
+    sys.exit("STOP:\n" + "\n".join(bad))
+print("OK: environment files carry no reserved, competing or injection assignments")
+PY
+
+# 5. Source bytes: regular, one link, root-owned, not group/other-writable, no CR, hash == review record.
+for i in "${!src[@]}"; do
+  f=$SRC/${src[$i]}
+  if [ -L "$f" ] || [ ! -f "$f" ]; then fail "$f is not a regular file"; fi
+  [ "$(stat -c '%u %h' "$f")" = "0 1" ] || fail "$f is not root-owned with one link"
+  [ $(( 0$(stat -c '%a' "$f") & 022 )) -eq 0 ] || fail "$f is group- or other-writable"
+  ! grep -q "$(printf '\r')" "$f" || fail "CR in $f"
+  [ "$(sha256sum < "$f" | cut -d' ' -f1)" = "${sha[$i]}" ] || fail "$f differs from the review record"
+done
+
+# 6. Directories (custody): create only what is missing, then require root-owned, not group/other-writable.
+[ -e "$LX" ] || [ -L "$LX" ] || install -d -o root -g root -m 0755 "$LX"
+[ -e "$DROPDIR" ] || [ -L "$DROPDIR" ] || install -d -o root -g root -m 0755 "$DROPDIR"
+for p in / /usr /usr/local "$LX" /etc /etc/systemd /etc/systemd/system "$DROPDIR" /var /var/lib; do
+  if [ -L "$p" ] || [ ! -d "$p" ]; then fail "$p is not a real directory"; fi
+  [ "$(stat -c '%u' "$p")" = 0 ] || fail "$p is not root-owned"
+  [ $(( 0$(stat -c '%a' "$p") & 022 )) -eq 0 ] || fail "$p is group- or other-writable"
+done
+# Shared interlock parent and its two children (Council r6 §1): create only what is missing (Step 3
+# verified whatever already existed), then require exact custody and empty children.
+[ -e "$ILROOT" ] || [ -L "$ILROOT" ] || install -d -o root -g root -m 0755 "$ILROOT"
+[ -e "$RECDIR" ] || [ -L "$RECDIR" ] || install -d -o root -g root -m 0700 "$RECDIR"
+[ -e "$MARKDIR" ] || [ -L "$MARKDIR" ] || install -d -o jarvis -g jarvis -m 0700 "$MARKDIR"
+for want in "$ILROOT root:root 755" "$RECDIR root:root 700" "$MARKDIR jarvis:jarvis 700"; do
+  p=${want%% *}
+  if [ -L "$p" ] || [ ! -d "$p" ]; then fail "$p is not a real directory"; fi
+  [ "$p $(stat -c '%U:%G %a' "$p")" = "$want" ] || fail "$p custody: $(stat -c '%U:%G %a' "$p"), expected ${want#* }"
+done
+[ "$(find "$ILROOT" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')" = "clean-exit records " ] ||
+  fail "$ILROOT does not hold exactly records and clean-exit"
+for d in "$RECDIR" "$MARKDIR"; do
+  entries=$(ls -A -- "$d") || fail "cannot list $d"
+  [ -z "$entries" ] || fail "$d is not empty"
+done
+
+# 7. Install exactly the reviewed bytes; the maintenance helper first, then verify both flags with it.
+put() {  # $1 index
+  install -o root -g root -m "0${mode[$1]}" -- "$SRC/${src[$1]}" "${dst[$1]}"
+  [ "$(stat -c '%U:%G %a %h %F' "${dst[$1]}")" = "root:root ${mode[$1]} 1 regular file" ] || fail "${dst[$1]} custody"
+  [ "$(sha256sum < "${dst[$1]}" | cut -d' ' -f1)" = "${sha[$1]}" ] || fail "${dst[$1]} differs from the review record"
+}
+put 0
+/usr/bin/python3 -I -B - <<'PY' || fail 'HALT and RESTART_BLOCK are not both verified by the B6 primitives'
+import runpy, sys
+b = runpy.run_path("/usr/local/libexec/jarvis-safety-maintenance", run_name="_cp0708_installed")["binding"]
+with b.pin_directory(b.ANCHOR) as d:
+    ok = bool(b.verified_flag(d, "HALT")) and bool(b.verified_flag(d, "RESTART_BLOCK"))
+print("verified HALT and RESTART_BLOCK" if ok else "NOT VERIFIED")
+sys.exit(0 if ok else 1)
+PY
+put 1
+rc=0; "$LX/jarvis-restart-block-check" || rc=$?
+[ "$rc" = 4 ] || fail "restart-block check returned $rc, expected 4 (verified RESTART_BLOCK)"
+put 2
+[ "$(stat -c '%U:%G %a %F' "$MARKDIR")" = "jarvis:jarvis 700 directory" ] || fail "$MARKDIR custody"
+put 3
+put 4
+
+# 8. Mount and ACL policy: every installed path and its directories on the / mount, no POSIX ACL; the shared
+#    parent and both children on the host / mount ID (a same-filesystem bind has its own mount ID).
+legacy_arg=()
+if [ -d "$LEGREC" ] && [ ! -L "$LEGREC" ]; then legacy_arg=("$LEGREC"); fi
+/usr/bin/python3 -I -B - "${dst[@]}" "$LX" "$DROPDIR" "$ILROOT" "$RECDIR" "$MARKDIR" /usr/local /var/lib \
+  "${legacy_arg[@]}" <<'PY' || fail 'mount or ACL policy'
+import os, sys
+
+
+def mount_id(path):
+    fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("mnt_id:"):
+                    return int(line.split()[1])
+    finally:
+        os.close(fd)
+    raise RuntimeError(f"{path}: no mnt_id")
+
+
+root_dev = os.lstat("/").st_dev
+bad = []
+for p in sys.argv[1:]:
+    if os.lstat(p).st_dev != root_dev:
+        bad.append(f"{p}: not on the / mount")
+    try:
+        names = os.listxattr(p, follow_symlinks=False)
+    except OSError as exc:
+        bad.append(f"{p}: xattr read failed: {exc}")
+        continue
+    bad += [f"{p}: carries {n}" for n in ("system.posix_acl_access", "system.posix_acl_default") if n in names]
+try:
+    root_mnt = mount_id("/")
+    for p in ("/var/lib/jarvis-interlock-v2", "/var/lib/jarvis-interlock-v2/records",
+              "/var/lib/jarvis-interlock-v2/clean-exit"):
+        if mount_id(p) != root_mnt:
+            bad.append(f"{p}: mount ID {mount_id(p)} is not the host / mount ID {root_mnt}")
+except (OSError, RuntimeError) as exc:
+    bad.append(f"mount ID observation failed: {exc}")
+if bad:
+    sys.exit("STOP:\n" + "\n".join(bad))
+print("OK: mount and ACL policy")
+PY
+
+# 9. Reload and verify the effective configuration (unit, every drop-in, command order).
+systemctl daemon-reload
+systemd-analyze verify "/etc/systemd/system/$UNIT" || fail 'systemd-analyze verify (platform unit)'
+systemd-analyze verify jarvis-halt-alert@jarvis-platform.service.service || fail 'systemd-analyze verify (alert unit)'
+[ "$(systemctl show -p FragmentPath --value "$UNIT")" = "/etc/systemd/system/$UNIT" ] || fail 'unexpected unit fragment'
+dropins=$(systemctl show -p DropInPaths --value "$UNIT") || fail 'cannot read drop-ins'
+case " $dropins " in *" $DROPDIR/10-cp0708-interlock.conf "*) ;; *) fail 'interlock drop-in not loaded';; esac
+for p in $dropins; do
+  case "$p" in "$DROPDIR/10-cp0708-interlock.conf"|"$DROPDIR/90-backup-inhibit.conf") ;; *) fail "unexpected drop-in $p";; esac
+done
+[ "$(systemctl show -p Restart --value "$UNIT")" = no ] || fail 'Restart is not no'
+[ "$(systemctl show -p OnFailure --value "$UNIT")" = jarvis-halt-alert@jarvis-platform.service.service ] || fail 'OnFailure'
+pre=$(systemctl show -p ExecStartPreEx --value "$UNIT") || fail 'cannot read ExecStartPre'
+order=$(printf '%s\n' "$pre" | grep -o 'path=[^ ;]*' | cut -d= -f2 | tr '\n' ' ')
+[ "$order" = "/bin/sh $LX/jarvis-restart-block-check $LX/jarvis-death-check " ] || fail "ExecStartPre order: $order"
+[ "$(printf '%s\n' "$pre" | grep -o 'flags=privileged' | wc -l)" = 2 ] || fail 'the two interlock precommands must be privileged (+)'
+post=$(systemctl show -p ExecStopPostEx --value "$UNIT") || fail 'cannot read ExecStopPost'
+[ "$(printf '%s\n' "$post" | grep -o 'path=[^ ;]*' | cut -d= -f2 | tr '\n' ' ')" = "$LX/jarvis-death-check " ] || fail "ExecStopPost: $post"
+printf '%s\n' "$post" | grep -q -- '--post-stop' || fail 'ExecStopPost lacks --post-stop'
+printf '%s\n' "$post" | grep -q 'flags=privileged' || fail 'ExecStopPost must be privileged (+)'
+want_env=$(sed -n 's/^Environment=//p' "$DROPDIR/10-cp0708-interlock.conf" | tr '\n' ' ' | sed 's/ $//')
+[ "$(systemctl show -p Environment --value "$UNIT")" = "$want_env" ] || fail 'effective Environment differs from the reviewed drop-in'
+# Exact drop-in assignment (Council r6 §1; review N3): the helper's alias rule (check_process_environment)
+# refuses every name starting JARVIS_CLEAN_EXIT other than JARVIS_CLEAN_EXIT_DIR, so the only such
+# assignment must be the single reviewed JARVIS_CLEAN_EXIT_DIR value.
+clean_env=$(systemctl show -p Environment --value "$UNIT" | tr ' ' '\n' | grep '^JARVIS_CLEAN_EXIT' || true)
+[ "$clean_env" = "$ENV_WANT" ] || fail "JARVIS_CLEAN_EXIT* assignments are '$clean_env', expected exactly $ENV_WANT"
+# Full reviewed write-path list: the four base paths plus the sole interlock write exception, nothing else
+# (no child, no legacy interlock directory, no duplicate).
+rwp=$(systemctl show -p ReadWritePaths --value "$UNIT") || fail 'cannot read ReadWritePaths'
+rwp_sorted=$(printf '%s\n' $rwp | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
+[ "$rwp_sorted" = "$RWP_WANT" ] || fail "effective ReadWritePaths '$rwp', expected exactly: $RWP_WANT"
+# No additional mount override affecting the shared tree; the base sandbox keys stay in force.
+for prop in ReadOnlyPaths InaccessiblePaths ExecPaths NoExecPaths BindPaths BindReadOnlyPaths \
+            TemporaryFileSystem RootDirectory RootImage MountImages ExtensionImages; do
+  [ -z "$(systemctl show -p "$prop" --value "$UNIT")" ] || fail "$UNIT sets $prop (mount override)"
+done
+[ "$(systemctl show -p ProtectSystem --value "$UNIT")" = strict ] || fail 'ProtectSystem is not strict'
+[ "$(systemctl show -p PrivateTmp --value "$UNIT")" = yes ] || fail 'PrivateTmp is not yes'
+# Alert unit (COUNCIL-b6r1-interlock-v2-r2 Condition 1): exact effective sandbox, no drop-ins, no extra namespace
+# path setting, no writer activation dependency.
+AL=jarvis-halt-alert@jarvis-platform.service.service
+[ -z "$(systemctl show -p DropInPaths --value "$AL")" ] || fail 'the alert unit has drop-ins'
+for kv in Type=oneshot ProtectSystem=no NoNewPrivileges=yes RestrictAddressFamilies=AF_UNIX ProtectHome=yes \
+          PrivateTmp=yes PrivateDevices=yes ProtectKernelTunables=yes ProtectKernelModules=yes \
+          ProtectControlGroups=yes LockPersonality=yes RestrictSUIDSGID=yes UMask=0077 WorkingDirectory=/ \
+          TimeoutStartUSec=4min; do
+  [ "$(systemctl show -p "${kv%%=*}" --value "$AL")" = "${kv#*=}" ] || fail "alert unit: ${kv%%=*} is not ${kv#*=}"
+done
+for prop in ReadWritePaths ReadOnlyPaths InaccessiblePaths ExecPaths NoExecPaths BindPaths BindReadOnlyPaths \
+            TemporaryFileSystem RootDirectory RootImage MountImages ExtensionImages; do
+  [ -z "$(systemctl show -p "$prop" --value "$AL")" ] || fail "alert unit sets $prop (mount boundary)"
+done
+for prop in Wants Requires Requisite BindsTo Upholds; do
+  case "$(systemctl show -p "$prop" --value "$AL")" in *jarvis-state-writer*) fail "alert unit $prop names the writer";; esac
+done
+
+# 10. Nothing activated; both flags still in force.
+[ "$(systemctl is-enabled "$UNIT" 2>&1 || true)" = "$enabled_before" ] || fail 'activation settings changed'
+case "$(systemctl show -p ActiveState --value "$UNIT")" in inactive|failed) ;; *) fail "$UNIT is not stopped";; esac
+flags_after=$(stat -c '%U:%G %a %h %i %s %Y %n' /etc/jarvis/HALT /etc/jarvis/RESTART_BLOCK && sha256sum /etc/jarvis/HALT /etc/jarvis/RESTART_BLOCK) ||
+  fail 'cannot re-read the flags'
+[ "$flags_after" = "$flags_before" ] || fail 'HALT or RESTART_BLOCK changed during the install'
+systemctl cat "$UNIT" jarvis-halt-alert@jarvis-platform.service.service
+sha256sum -- "${dst[@]}"
+stat -c '%U:%G %a %h %n' -- "${dst[@]}" "$ILROOT" "$RECDIR" "$MARKDIR"
+echo 'OK: Stage 9i interlock installed under HALT and RESTART_BLOCK; nothing enabled or started'
+)
+```
+
+Archive the printed `systemctl cat`, hashes and listings off the machine with the review
+record. The effective-configuration checks read `ExecStartPreEx`/`ExecStopPostEx` as systemd 255
+prints them; the A27i-0 kit step confirms that form on the proof clone (UNVERIFIED until then).
+Uninstall is part of Stage 12 (the restore procedure) and of retiring the interlock.
 
 ---
 
@@ -1098,13 +2021,11 @@ touch `core/reconciliation_sweep.py`'s own code, `core/route_entrypoint.py`,
 or any of the five originally-frozen files — only OS-level scheduling
 configuration, exactly as Stage 9 is only OS-level service configuration.
 
-> **STOP — unresolved deployment blocker [F-094](../04-reports-and-reviews/FINDINGS.md).** With
-> `ProtectSystem=strict` and only data in `ReadWritePaths`, the confined sweep
-> fails shared preflight's workspace-write check **before producing a heartbeat**,
-> even after other blockers are resolved. This is independent of F-093 and HALT.
-> Preserve confinement and the existing write paths; do not widen workspace
-> access or bypass preflight. Separate design authorization and verification
-> are required. F-018 remains open; later activation stays blocked.
+> **STOP — [F-094](../04-reports-and-reviews/FINDINGS.md) remains OPEN.**
+> The remedy is built on branches: role-scoped preflight (`reconciliation_sweep` role observes but does not require
+> workspace writability; Owner Decision 48) and, in R1 mode, the heartbeat is written by the state writer only for a
+> `SWEEP_PASS` from this unit's own cgroup after this unit's preflight passed. Until reviewed, merged and verified (VM
+> V7/V9 evidence and target-host proof), do not enable or start these units.
 
 Create `/etc/systemd/system/jarvis-reconciliation-sweep.service`:
 
@@ -1112,7 +2033,8 @@ Create `/etc/systemd/system/jarvis-reconciliation-sweep.service`:
 ```ini
 [Unit]
 Description=JARVIS reconciliation sweep (RecoveryGuard leg heartbeat)
-After=network-online.target
+Wants=jarvis-state-writer.socket
+After=network-online.target jarvis-state-writer.socket
 
 [Service]
 Type=oneshot
@@ -1129,8 +2051,8 @@ ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REF
 ExecStart=/srv/jarvis/venv/bin/python -m core.reconciliation_sweep
 
 # --- OS-level confinement, matching jarvis-platform.service (Stage 9). Only
-# State writes fit JARVIS_DATA, but shared preflight also requires writable
-# workspace: unresolved F-094. Preserve these restrictions. ---
+# State writes fit JARVIS_DATA; the sweep preflight role (F-094/P1, Decision 48) does not require a
+# writable workspace. Preserve these restrictions. ---
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
@@ -1206,11 +2128,9 @@ sudo test ! -e /etc/systemd/system/jarvis.service || echo "STOP: legacy jarvis.s
 # then rerun the loop until the results match the rule above.
 ```
 
-HALT independently prevents startup via both `ExecStartPre` and preflight.
-Removing it does not resolve F-093 or F-094. No heartbeat can be expected from
-this prescribed configuration even after HALT is removed. Stage 15 remains
-blocked pending separately approved remedies and verification; loading unit
-files does not establish successful execution or heartbeat publication.
+HALT prevents
+startup via both `ExecStartPre` and preflight. With R1 and P1 in place, a heartbeat is expected only after an
+authorized HALT release (Stage 15); loading unit files does not establish it.
 
 **What this stage does not do**: it does not authorize or configure any
 equivalent periodic task for the RecoveryAuthorizer/BlastRadius leg
@@ -1494,17 +2414,23 @@ PY
 )
 ```
 
-Install a persistent maintenance inhibit for daemon, sweep **and timer** before
-stopping them. Drop-ins work with the locally installed unit files; retain the
+Install a persistent maintenance inhibit for daemon, sweep **and timer**, and (F-093 R1) for the state writer socket
+and service, before stopping them. Drop-ins work with the locally installed unit files; retain the
 marker and drop-ins across failure, completion and reboot. Review existing
 unit/drop-in settings first. Do not overwrite an incompatible inhibit file.
+Stop order: timer, platform, sweep, writer socket, writer service. Each stop is a separate, blocking
+`systemctl stop` of one unit; with the Stage 9i interlock installed, follow its stop-ordering rule (COUNCIL-b6r1-interlock-v2-r2
+Condition 3, quoted in Stage 9i): check the platform's result and receipt or incident and let failure-handler and
+transport work drain while the writer is still available. Capture the writer's `ControlGroup` **before**
+stopping it and prove the stop with `jarvis-verify-stopped` (Stage 5c); never infer a stop from `Result=`.
 
 ```bash
 ( set -euo pipefail
 sudo touch /etc/jarvis/HALT /etc/jarvis/BACKUP_IN_PROGRESS
 sudo chown root:root /etc/jarvis/HALT /etc/jarvis/BACKUP_IN_PROGRESS
 sudo chmod 0644 /etc/jarvis/HALT /etc/jarvis/BACKUP_IN_PROGRESS
-for unit in jarvis-platform.service jarvis-reconciliation-sweep.service jarvis-reconciliation-sweep.timer; do
+for unit in jarvis-platform.service jarvis-reconciliation-sweep.service jarvis-reconciliation-sweep.timer \
+            jarvis-state-writer.socket jarvis-state-writer.service; do
   directory=/etc/systemd/system/$unit.d
   inhibit=$directory/90-backup-inhibit.conf
   sudo install -d -o root -g root -m 0755 "$directory"
@@ -1519,20 +2445,43 @@ for unit in jarvis-platform.service jarvis-reconciliation-sweep.service jarvis-r
   sudo chmod 0644 "$inhibit"
 done
 sudo systemctl daemon-reload
-sudo systemctl stop jarvis-reconciliation-sweep.timer jarvis-platform.service jarvis-reconciliation-sweep.service
-for unit in jarvis-platform.service jarvis-reconciliation-sweep.service jarvis-reconciliation-sweep.timer; do
+# The writer's cgroup, captured before it stops (the path is fixed for a system service).
+writer_cg=$(sudo systemctl show -p ControlGroup --value jarvis-state-writer.service)
+writer_cg=${writer_cg:-/system.slice/jarvis-state-writer.service}
+sudo systemctl stop jarvis-reconciliation-sweep.timer
+sudo systemctl stop jarvis-platform.service
+# Restart interlock (Stage 9i), if installed: let its failure-handler jobs finish before the writer
+# stops, so an incident's TRIP leg can still reach the writer. Bounded; STOP if they do not finish.
+for attempt in $(seq 1 60); do
+  jobs=$(sudo systemctl list-jobs --no-legend --plain) || { echo 'STOP: cannot list jobs' >&2; exit 1; }
+  busy=$(sudo systemctl list-units --state=active,activating,deactivating --plain --no-legend --full -- 'jarvis-halt-alert@*') ||
+    { echo 'STOP: cannot list alert units' >&2; exit 1; }
+  case "$jobs" in *jarvis-halt-alert@*) ;; *) [ -n "$busy" ] || break ;; esac
+  [ "$attempt" -lt 60 ] || { echo 'STOP: interlock failure-handler jobs did not finish' >&2; exit 1; }
+  sleep 5
+done
+sudo systemctl stop jarvis-reconciliation-sweep.service
+sudo systemctl stop jarvis-state-writer.socket
+sudo systemctl stop jarvis-state-writer.service
+for unit in jarvis-platform.service jarvis-reconciliation-sweep.service jarvis-reconciliation-sweep.timer \
+            jarvis-state-writer.socket jarvis-state-writer.service; do
   state=$(sudo systemctl show "$unit" --property=ActiveState --value)
   case "$state" in inactive|failed) ;; *) echo "STOP: $unit is $state" >&2; exit 1 ;; esac
 done
 # All manual sessions/launchers must already be stopped and prohibited above.
-# Refuse if any jarvis process remains; identify/stop it before retrying.
-if sudo pgrep -a -u jarvis; then
-  echo 'STOP: jarvis processes remain; do not snapshot' >&2
-  exit 1
-else
-  status=$?
-  [ "$status" -eq 1 ] || exit "$status"
-fi
+# Refuse if any jarvis or jarvis-state process remains; identify/stop it before retrying.
+for account in jarvis jarvis-state; do
+  if sudo pgrep -a -u "$account"; then
+    echo "STOP: $account processes remain; do not snapshot" >&2
+    exit 1
+  else
+    status=$?
+    [ "$status" -eq 1 ] || exit "$status"
+  fi
+done
+# Prove the writer stopped (cgroup empty, no jarvis-state uid or AppArmor label survives).
+# On any survivor it creates HALT if absent (HALT is already present here) and exits 1.
+sudo /usr/bin/python3 -I -B /srv/jarvis/app/deploy/state/jarvis-verify-stopped jarvis-state-writer.service "$writer_cg"
 )
 ```
 
@@ -1547,17 +2496,17 @@ and expected audit records in **one recovery-set directory** while all other
 writers remain stopped. Never combine files from different sets. Incomplete
 sets lack `COMPLETE` and must not be used. No automatic retention deletion occurs.
 
-> **Not covered: the B6 safety state.** The script backs up only
-> `/srv/jarvis/data/*.db`. It does **not** include the B6 safety store
+> **Not covered by this script: protected state.** The script below backs up only
+> `/srv/jarvis/data/*.db`, as `jarvis`. It does **not** include the B6 safety store
 > (`/srv/jarvis/safety`: `jarvis_safety.db`, its witness and its `-wal`/`-shm`
-> sidecars) or `/etc/jarvis/safety-manifest.json`. Do not copy or restore them
-> with this script or with SQLite `backup()`: B6 backup needs an inventory,
-> hashes and a WAL fold of a separate working copy, and restore is a separate
-> logged HP decision. B6 backup and restore belong to the reviewed B0–B3
-> ceremony (`01-CORE-ENGINE/deploy/cp0708/README.md`, "Ceremony gates and
-> current implementation"), which is not implemented yet. Until it is, the
-> manifest bytes and SHA-256 archived off the machine at Stage 5b Step 2 are
-> the only B6 record kept.
+> sidecars), `/etc/jarvis/safety-manifest.json`, or (F-093 R1) the protected runtime state in `/srv/jarvis/state`,
+> none of which `jarvis` can read. Do not copy or restore them with this script or with SQLite `backup()`. On an R1
+> host the audit DB and its checkpoint live in `/srv/jarvis/state`, so this script STOPs there (`audit DB/checkpoint
+> pair missing`); use the root protected-state backup at the end of this stage instead. An R1 data-only variant of this
+> script is a separate reviewed change (not written). Restoring B6 state on a real host remains a separate logged HP
+> decision under the reviewed B0–B3 ceremony (`01-CORE-ENGINE/deploy/cp0708/README.md`, "Ceremony gates and current
+> implementation"), which is not implemented yet. The manifest bytes and SHA-256 archived off the machine at Stage 5b
+> Step 2 stay the B6 enrollment record.
 
 ```bash
 #!/bin/bash
@@ -1697,6 +2646,348 @@ job may do so. Release of the maintenance inhibit requires an explicit later
 operator action under separately approved deployment/maintenance instructions;
 F-093/F-094 remain unresolved.
 
+**Protected state backup (F-093 R1; root; same maintenance window).** Run only after the quiescence block above
+passed, including `jarvis-verify-stopped` exit 0 for the writer. It copies `/srv/jarvis/state` and `/srv/jarvis/safety`
+**as root** into a new `/srv/jarvis/backups-protected/<utc>/` (root 0700, outside every `jarvis` `ReadWritePaths`),
+byte for byte (the writer is stopped and verified, so the SQLite files and their `-wal`/`-shm` sidecars are copied as one
+consistent set), records each file's owner, mode and SHA-256 in `SHA256SUMS`, and prints that list. **Archive the
+printed list off the machine**; it is the reference for any restore. Written 2026-12-11; never run on a host
+(**UNVERIFIED**).
+
+```bash
+( set -euo pipefail
+sudo test -f /etc/jarvis/BACKUP_IN_PROGRESS || { echo 'STOP: maintenance inhibit absent' >&2; exit 1; }
+sudo test -f /etc/jarvis/HALT || { echo 'STOP: HALT absent' >&2; exit 1; }
+sudo /usr/bin/python3 -I -B - <<'PY'
+import hashlib, os, stat, time
+src_roots = ("/srv/jarvis/state", "/srv/jarvis/safety")
+base = "/srv/jarvis/backups-protected"
+st = os.lstat(base)
+if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_gid != 0 or stat.S_IMODE(st.st_mode) != 0o700:
+    raise SystemExit("STOP: /srv/jarvis/backups-protected must be root:root 0700")
+dest = os.path.join(base, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
+os.mkdir(dest, 0o700)
+lines = []
+for root in src_roots:
+    out = os.path.join(dest, os.path.basename(root))
+    os.mkdir(out, 0o700)
+    for name in sorted(os.listdir(root)):
+        path = os.path.join(root, name)
+        fst = os.lstat(path)
+        if not stat.S_ISREG(fst.st_mode) or fst.st_nlink != 1:
+            raise SystemExit(f"STOP: unexpected entry {path}")
+        h = hashlib.sha256()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as fh, open(os.path.join(out, name), "xb") as w:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+                w.write(chunk)
+            w.flush()
+            os.fsync(w.fileno())
+        lines.append(f"{h.hexdigest()}  {fst.st_uid}:{fst.st_gid} {stat.S_IMODE(fst.st_mode):04o}  {path}")
+with open(os.path.join(dest, "SHA256SUMS"), "x", encoding="utf-8") as fh:
+    fh.write("\n".join(lines) + "\n")
+print(dest)
+print("\n".join(lines))
+PY
+)
+```
+
+The copies are root-owned 0600 inside the 0700 set; the recorded owner and mode are what a restore must re-apply.
+`SHA256SUMS` is written last: a set without `SHA256SUMS` is incomplete; never use it.
+
+**Restore (Council COUNCIL-b6r1-verify-a27-r1 N-2, exact text):**
+
+(4) Restore requires the applicable HP authorization. Keep verified HALT asserted and the maintenance inhibit in force. Before copying back, record the existing unit activation settings, apply the stop order and stopped-writer checks in (1)–(2), and satisfy every C8 (B0) condition. Stop all C8-listed units. Where their unit-file state would fail C8, disable or mask them to an accepted state. Stop the writer socket before the writer service and keep socket activation inhibited. Resolve all remaining C8 findings before proceeding.
+
+Restore files with their exact owner and mode (`jarvis-state:jarvis-state 0600` for state files, and the B6 store as specified in Stage 5b Step 5). Compare hashes with the off-host list. With HALT and full B0 quiescence still in force, run Stage 5b Step 4 and stream its evidence off-host. Require exit 0 and `VERIFIED`, then require Stage 5b Step 5 to pass. On any failure, STOP, retain HALT and the inhibit, preserve evidence, and obtain an HP recovery decision.
+
+Run Stage 6 only after the offline checks pass and the operator explicitly authorizes a separate writer-only validation window. Keep HALT, `RESTART_BLOCK`, and the inhibit for all other units in force. Lift only the writer-specific inhibition needed to start `jarvis-state-writer.socket` without enabling it. Run Stage 6 as `jarvis` and require its HALT-asserted PASS result. At the end of the window, stop the socket before the service, verify the writer has stopped, and reapply the writer-specific inhibit. Any later restoration of recorded activation settings or release of the maintenance inhibit requires separate authorization.
+
+Here (1)–(2) are the inhibit, stop-order and stopped-writer checks of the quiescence block above.
+
+**Restart interlock during a restore (COUNCIL-b6r1-interlock-v2-r6 §4, contract §8.8, exact text;
+supersedes the r1 Condition 5 Stage 12 text; Owner Decisions 58 and 65; second-person check pending):**
+
+> Keep verified HALT and the maintenance inhibit in force. Drain platform, alert and transport work, preserve the writer stop order and cgroup checks, and establish full B0 quiescence. Archive the top-level entries of `/var/lib/jarvis-interlock-v2/records`, `/var/lib/jarvis-interlock-v2/clean-exit`, `/var/lib/jarvis-interlock`, and `/var/lib/jarvis-clean-exit` into distinct source-labelled directories under a fresh collision-safe `root:root 0700` archive in `/var/lib/jarvis-interlock-archive`. Verify source and destination custody before moving entries. Move entries as objects without following links or falling back to copying across mounts. Inventory and hash eligible top-level artifacts, preserve unexpected directories without descending into them, and stop on any failed move or scan. Remove the emptied legacy marker directory. A verified empty legacy W8 record directory may remain. Remove the interlock install artifacts, reload, and prove the expanded C8(d) absence and empty-directory checks before offline `verify`. Require the restored enrollment’s exact `RESTART_BLOCK`, exit 0 with `VERIFIED`, and Stage 5b Step 5. Reinstall the same reviewed bytes through Stage 9i with empty live children and no release record. Keep the maintenance inhibit in force.
+
+**C8(d) as amended (COUNCIL-b6r1-interlock-v2-r6 §4, contract §4.4 C8(d), exact text):**
+
+> (d) The cp0708 interlock is absent. Require no-follow absence of `/usr/local/libexec/jarvis-death-check`, `/usr/local/libexec/jarvis-restart-block-check`, `/etc/systemd/system/jarvis-halt-alert@.service`, and `10-cp0708-interlock.conf` under `/etc/systemd/system/*.d/`, `/usr/local/lib/systemd/system/*.d/`, and `/run/systemd/system/*.d/`. Check both `/var/lib/jarvis-interlock/last-invocation` and `/var/lib/jarvis-interlock-v2/records/last-invocation` for absence. Require `/var/lib/jarvis-clean-exit` absent. Where present, require the legacy record directory empty and the new record and marker directories empty. The new shared parent may be absent or contain only its verified children. Check present directories by no-follow descriptor inspection with exact custody, mount and ACL checks. Refuse an unsafe path, unexpected entry, or failed observation. Apply these checks at every existing C8(d) call site. Stage 9i installs after enrollment. Stage 12 establishes uninstall and full B0 quiescence before offline `verify`.
+
+The enrollment `verify` exits 4 (`STOP: B0 finding at the final inventory: present: <path>`) while
+any interlock file, record or drop-in is installed (C8(d)), so with the interlock installed
+(Stage 9i) do this after the C8 quiescence of (4) above and before Stage 5b Step 4. The block keeps
+HALT, `RESTART_BLOCK` and the maintenance inhibit in force (it never touches them), requires
+drained platform, failure-handler and transport work, verifies source and destination custody,
+moves the top-level entries of the two live children and of both legacy directories (nothing is
+followed, read as a path or traversed) by same-mount `rename` into the source-labelled
+directories `v2-records`, `v2-clean-exit`, `legacy-interlock` and `legacy-clean-exit` of a new
+collision-safe archive directory, never copying across mounts, removes the emptied legacy marker
+directory, removes the installed interlock files, reloads, and proves the expanded C8(d) absence
+and empty-directory checks by no-follow descriptor inspection. The verified empty shared parent,
+its two empty children and an empty legacy W8 record directory remain.
+
+**Q-6 incident during Stage 12 (COUNCIL-b6r1-interlock-v2-r2 Condition 7, exact text):** An admitted platform run that observes Stage 12 HALT exits 1 under Q-6 and opens an incident. Keep the writer available while the platform stops and the handler resolves or records its TRIP outcome. Capture and archive the correlated incident before offline restore. A platform already quiescent creates no new stop incident. Preserve the halt, inhibit, writer stop and offline verification requirements.
+
+For the `jarvis-death-check --status` census of such an incident and any authorized `--replay`
+(Stage 9i, "After an incident"), the Council r7 operator guidance applies (COUNCIL-b6r1-interlock-v2-r7
+item 2, exact text):
+
+> `--status` ignores inherited marker settings and aliases. For authorized `--replay`, remove inherited `JARVIS_CLEAN_EXIT*` aliases from the operator environment before invoking the helper. Admission and post-stop require exactly one `JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit` assignment and refuse aliases. Alert and replay refuse aliases without requiring the canonical setting.
+
+**`IN_STAGE12=no` (COUNCIL-b6r1-interlock-v2-r2 Condition 4, exact text):** `IN_STAGE12=no` is permitted for partial Stage 9i rollback and the reviewed A27i-9 teardown on the named disposable Clone A. The teardown path requires verified H0/R0, drained jobs, removal of proof overrides, and the same custody, archive and C8 absence checks. A production restore requires the maintenance inhibit. Archive directory entries by top-level no-follow moves. Inventory and hash eligible top-level artifacts without descending into a refused claim that is itself a directory.
+
+Council r6 retains these `IN_STAGE12=no` exceptions (partial Stage 9i rollback and the reviewed
+disposable A27i-9 teardown) and A27i-9's **post-A27 `verify` exit 4** expectation.
+
+Run it as root (`sudo -i`). Setting `IN_STAGE12=no` in
+that root shell before the block is only for removing a partial Stage 9i installation, where
+the maintenance inhibit is not in place, or for the reviewed A27i-9 teardown on the named
+disposable Clone A; HALT is required either way. Written 2026-12-12, revised for the r6 layout
+2026-12-15; never run on a host (**UNVERIFIED**).
+
+```bash
+( set -euo pipefail
+fail() { echo "STOP: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || fail 'run as root'
+IN_STAGE12=${IN_STAGE12:-yes}
+UNIT=jarvis-platform.service
+LX=/usr/local/libexec
+DROPDIR=/etc/systemd/system/$UNIT.d
+ILROOT=/var/lib/jarvis-interlock-v2
+RECDIR=$ILROOT/records
+MARKDIR=$ILROOT/clean-exit
+LEGREC=/var/lib/jarvis-interlock      # legacy W8 record directory (may remain, verified empty)
+LEGMARK=/var/lib/jarvis-clean-exit    # legacy marker directory (removed once emptied)
+ARCH=/var/lib/jarvis-interlock-archive
+if [ -L /etc/jarvis/HALT ] || [ ! -f /etc/jarvis/HALT ]; then fail 'HALT is not asserted'; fi
+[ "$(stat -c '%U:%G %a %h' /etc/jarvis/HALT)" = "root:root 644 1" ] || fail 'HALT is not root:root 0644 with one link'
+if [ "$IN_STAGE12" != no ]; then
+  [ -f /etc/jarvis/BACKUP_IN_PROGRESS ] || fail 'maintenance inhibit is not in force'
+fi
+# Drained: platform stopped, no queued job, no failure handler or alert transport still running.
+case "$(systemctl show -p ActiveState --value "$UNIT")" in inactive|failed) ;; *) fail "$UNIT is not stopped";; esac
+jobs=$(systemctl list-jobs --no-legend --plain) || fail 'cannot list jobs'
+case "$jobs" in *jarvis-*) fail "unfinished jobs: $jobs";; esac
+alerts=$(systemctl list-units --all --plain --no-legend --full -- 'jarvis-halt-alert@*') || fail 'cannot list alert units'
+for u in $(printf '%s\n' "$alerts" | awk 'NF {print $1}'); do
+  st=$(systemctl show -p ActiveState --value "$u") || fail "cannot read $u"
+  case "$st" in inactive|failed) ;; *) fail "$u is $st";; esac
+done
+if pgrep -a -f -- '/etc/jarvis/[a]lert-transport'; then
+  fail 'an alert transport process is still running'
+else
+  status=$?; [ "$status" -eq 1 ] || fail "pgrep failed ($status)"
+fi
+# Archive the evidence of the two live children and both legacy directories (Council r6 §4, contract §8.8):
+# top-level entries moved as objects by same-mount rename into source-labelled directories of a fresh
+# collision-safe root:root 0700 archive; nothing is followed, and nothing is copied across mounts.
+if [ ! -e "$ARCH" ] && [ ! -L "$ARCH" ]; then install -d -o root -g root -m 0700 "$ARCH"; fi
+if [ -L "$ARCH" ] || [ ! -d "$ARCH" ]; then fail "$ARCH is not a real directory"; fi
+[ "$(stat -c '%U:%G %a' "$ARCH")" = "root:root 700" ] || fail "$ARCH is not root:root 0700"
+# Shared parent: absent, or root:root 0755 holding nothing but its two reviewed children.
+if [ -e "$ILROOT" ] || [ -L "$ILROOT" ]; then
+  if [ -L "$ILROOT" ] || [ ! -d "$ILROOT" ]; then fail "$ILROOT is not a real directory (preserved; HP decision)"; fi
+  [ "$(stat -c '%U:%G %a' "$ILROOT")" = "root:root 755" ] || fail "$ILROOT is not root:root 0755 (preserved; HP decision)"
+  while IFS= read -r -d '' p; do
+    case "$p" in "$RECDIR"|"$MARKDIR") ;; *) fail "unexpected entry in $ILROOT: $p (preserved; HP decision)";; esac
+  done < <(find "$ILROOT" -mindepth 1 -maxdepth 1 -print0 || printf 'FIND-FAILED\0')
+fi
+A=$(mktemp -d "$ARCH/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
+chmod 0700 "$A"
+[ "$(stat -c '%U:%G %a' "$A")" = "root:root 700" ] || fail "$A is not root:root 0700"
+/usr/bin/python3 -I -B - "$A" <<'PY' || fail "archive move failed (evidence preserved in place and in $A; HP decision)"
+import os, pwd, stat, sys
+
+ACLS = ("system.posix_acl_access", "system.posix_acl_default")
+DFLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+jarvis = pwd.getpwnam("jarvis")
+SOURCES = (("/var/lib/jarvis-interlock-v2/records", "v2-records", 0, 0),
+           ("/var/lib/jarvis-interlock-v2/clean-exit", "v2-clean-exit", jarvis.pw_uid, jarvis.pw_gid),
+           ("/var/lib/jarvis-interlock", "legacy-interlock", 0, 0),
+           ("/var/lib/jarvis-clean-exit", "legacy-clean-exit", jarvis.pw_uid, jarvis.pw_gid))
+
+
+def custody(fd, path, uid, gid):
+    st = os.fstat(fd)
+    got = (stat.S_IFMT(st.st_mode), st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode))
+    if got != (stat.S_IFDIR, uid, gid, 0o700):
+        sys.exit(f"STOP: {path} custody {got[1]}:{got[2]} {got[3]:o}, expected {uid}:{gid} 700 (preserved)")
+    if any(n in ACLS for n in os.listxattr(fd)):
+        sys.exit(f"STOP: {path} carries a POSIX ACL (preserved)")
+    return st
+
+
+afd = os.open(sys.argv[1], DFLAGS)
+custody(afd, sys.argv[1], 0, 0)
+for src, label, uid, gid in SOURCES:
+    try:
+        sfd = os.open(src, DFLAGS)     # ELOOP/ENOTDIR on a symlink or non-directory: unsafe path, STOP
+    except FileNotFoundError:
+        print(f"absent: {src}")
+        continue
+    try:
+        sst = custody(sfd, src, uid, gid)
+        os.mkdir(label, 0o700, dir_fd=afd)
+        dfd = os.open(label, DFLAGS, dir_fd=afd)
+        try:
+            dst = custody(dfd, f"{sys.argv[1]}/{label}", 0, 0)
+            if sst.st_dev != dst.st_dev:
+                sys.exit(f"STOP: {src} is not on the archive's filesystem; no copy fallback (preserved)")
+            names = sorted(os.listdir(sfd))
+            for name in names:
+                try:
+                    os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                    sys.exit(f"STOP: {label}/{name} already exists in the archive")
+                except FileNotFoundError:
+                    pass
+                os.rename(name, name, src_dir_fd=sfd, dst_dir_fd=dfd)   # renameat: an object move, EXDEV never copies
+            os.fsync(dfd)
+            os.fsync(sfd)
+            if os.listdir(sfd):
+                sys.exit(f"STOP: {src} still holds entries after the archive move")
+            print(f"archived {len(names)} top-level entries: {src} -> {label}")
+        finally:
+            os.close(dfd)
+    finally:
+        os.close(sfd)
+PY
+# Top-level artifacts only: an unexpected directory (for example a refused claim) is listed, never descended into.
+inventory=$(find "$A" -mindepth 2 -maxdepth 2 -printf '%y %u:%g %m %n %s %i %p\n') ||
+  fail 'archive inventory failed'
+hashes=$(find "$A" -mindepth 2 -maxdepth 2 -type f -exec sha256sum -- {} +) ||
+  fail 'archive hashing failed'
+printf '%s\n' "$inventory" > "$A.inventory"
+printf '%s\n' "$hashes" > "$A.sha256"
+chmod 0600 "$A.inventory" "$A.sha256"
+# Remove the emptied legacy marker directory; a verified empty legacy W8 record directory may remain.
+if [ -e "$LEGMARK" ] || [ -L "$LEGMARK" ]; then
+  if [ -L "$LEGMARK" ] || [ ! -d "$LEGMARK" ]; then fail "$LEGMARK is not a real directory (preserved; HP decision)"; fi
+  rmdir -- "$LEGMARK" || fail "cannot remove the emptied $LEGMARK"
+fi
+# Remove the installed interlock files (never HALT or RESTART_BLOCK; the shared parent and both children stay, empty).
+for p in "$DROPDIR/10-cp0708-interlock.conf" /etc/systemd/system/jarvis-halt-alert@.service \
+         "$LX/jarvis-death-check" "$LX/jarvis-restart-block-check" "$LX/jarvis-safety-maintenance"; do
+  if [ -e "$p" ] || [ -L "$p" ]; then rm -f -- "$p"; fi
+done
+if [ -d "$DROPDIR" ] && [ ! -L "$DROPDIR" ]; then
+  left=$(ls -A -- "$DROPDIR") || fail "cannot list $DROPDIR"
+  [ -n "$left" ] || rmdir -- "$DROPDIR"
+fi
+systemctl daemon-reload
+for u in $(printf '%s\n' "$alerts" | awk 'NF {print $1}'); do systemctl reset-failed "$u" || true; done
+# Prove the expanded C8(d) absence and empty-directory checks (Council r6 §4) by no-follow descriptor
+# inspection with exact custody, mount and ACL checks; an unsafe path, unexpected entry or failed
+# observation refuses.
+/usr/bin/python3 -I -B - <<'PY' || fail 'C8(d): interlock artifacts or residue remain, or the observation failed'
+import os, pwd, stat, sys
+
+ACLS = ("system.posix_acl_access", "system.posix_acl_default")
+DFLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+ILROOT = "/var/lib/jarvis-interlock-v2"
+left = []
+
+
+def mount_id(fd):
+    with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as fh:
+        for line in fh:
+            if line.startswith("mnt_id:"):
+                return int(line.split()[1])
+    raise RuntimeError(f"no mnt_id for descriptor {fd}")
+
+
+def check_dir(path, uid, gid, mode, want_mnt, name=None, dir_fd=None):
+    fd = os.open(name or path, DFLAGS, dir_fd=dir_fd)
+    try:
+        st = os.fstat(fd)
+        if (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (uid, gid, mode):
+            left.append(f"custody: {path} is {st.st_uid}:{st.st_gid} {stat.S_IMODE(st.st_mode):o}, "
+                        f"expected {uid}:{gid} {mode:o}")
+        if any(n in ACLS for n in os.listxattr(fd)):
+            left.append(f"ACL: {path} carries a POSIX ACL")
+        if mount_id(fd) != want_mnt:
+            left.append(f"mount: {path} is not on the expected host mount")
+        return fd, sorted(os.listdir(fd))
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+try:
+    jarvis = pwd.getpwnam("jarvis")
+    for p in ("/usr/local/libexec/jarvis-death-check", "/usr/local/libexec/jarvis-restart-block-check",
+              "/usr/local/libexec/jarvis-safety-maintenance", "/etc/systemd/system/jarvis-halt-alert@.service",
+              "/var/lib/jarvis-interlock/last-invocation", ILROOT + "/records/last-invocation",
+              "/var/lib/jarvis-clean-exit"):
+        try:
+            os.lstat(p)
+            left.append(f"present: {p}")
+        except FileNotFoundError:
+            pass
+    for d in ("/etc/systemd/system", "/usr/local/lib/systemd/system", "/run/systemd/system"):
+        try:
+            names = os.listdir(d)
+        except FileNotFoundError:
+            continue
+        for name in names:
+            if name.endswith(".d"):
+                p = os.path.join(d, name, "10-cp0708-interlock.conf")
+                try:
+                    os.lstat(p)
+                    left.append(f"present: {p}")
+                except (FileNotFoundError, NotADirectoryError):
+                    pass
+    rfd = os.open("/", DFLAGS)
+    try:
+        root_mnt = mount_id(rfd)
+    finally:
+        os.close(rfd)
+    if os.path.lexists("/var/lib/jarvis-interlock"):
+        fd, names = check_dir("/var/lib/jarvis-interlock", 0, 0, 0o700, root_mnt)
+        os.close(fd)
+        if names:
+            left.append(f"not empty: /var/lib/jarvis-interlock: {names}")
+    if os.path.lexists(ILROOT):
+        pfd, children = check_dir(ILROOT, 0, 0, 0o755, root_mnt)
+        try:
+            for name in children:
+                if name not in ("records", "clean-exit"):
+                    left.append(f"unexpected entry: {ILROOT}/{name}")
+            for name, uid, gid in (("records", 0, 0), ("clean-exit", jarvis.pw_uid, jarvis.pw_gid)):
+                if name not in children:
+                    continue
+                cfd, names = check_dir(f"{ILROOT}/{name}", uid, gid, 0o700, root_mnt, name, pfd)
+                os.close(cfd)
+                if names:
+                    left.append(f"not empty: {ILROOT}/{name}: {names}")
+        finally:
+            os.close(pfd)
+except (OSError, RuntimeError, KeyError) as exc:
+    sys.exit(f"STOP: C8(d) observation failed or unsafe path: {type(exc).__name__}: {exc}")
+if left:
+    sys.exit("STOP: C8(d) findings:\n" + "\n".join(left))
+print("OK: C8(d): no interlock file, record or drop-in remains; live and legacy directories absent or empty")
+PY
+case "$(systemctl show -p DropInPaths --value "$UNIT")" in *10-cp0708-interlock*) fail 'drop-in still loaded';; esac
+[ "$(systemctl show -p Restart --value "$UNIT")" = on-failure ] || fail 'unit is not back to its unit of record'
+cat -- "$A.inventory" "$A.sha256"
+echo "OK: interlock removed; evidence in $A (archive the two printed lists off the machine)"
+)
+```
+
+Then, still under HALT, full B0 quiescence and the maintenance inhibit: require the authorized
+restored enrollment's exact `RESTART_BLOCK` (`sha256sum /etc/jarvis/RESTART_BLOCK` equals the
+value recorded for that enrollment off the machine, and `stat` reads `root:root 644 1`), run
+Stage 5b Step 4 and require exit 0 with `VERIFIED`, and require Stage 5b Step 5 to pass. Then
+reinstall the same reviewed bytes through the Stage 9i block, unchanged and with the same
+reviewed SHA-256 values: it requires empty live children (`records` and `clean-exit` under the
+verified shared parent), no legacy residue, and so no release record. The maintenance inhibit stays in force (the Stage 9i
+block accepts the `90-backup-inhibit.conf` drop-in). Because no record exists after the
+reinstall, the platform cannot start until a fresh HP-only release (Stage 15). On any mismatch
+or unfinished job: STOP, keep HALT, `RESTART_BLOCK` and the inhibit, preserve the evidence and
+obtain an HP recovery decision.
+
 ---
 
 ## STAGE 13 — THE VALIDATION TESTS
@@ -1756,7 +3047,7 @@ unlinks and recreates an existing HALT, and B6 accepts HALT only as a
 
 **Test 1 procedure (approved Stage 15 only).** Run this after the Stage 12
 inhibit is released, with HALT still asserted. A failed start is expected,
-and `Restart=on-failure` can queue a retry (whether
+and without the Stage 9i interlock `Restart=on-failure` can queue a retry (whether
 `RestartPreventExitStatus` covers the `ExecStartPre` exit 3 is UNVERIFIED,
 see Stage 9). Stop the unit immediately and
 check its state and jobs while HALT is still asserted:
@@ -1769,8 +3060,66 @@ sudo test -f /etc/jarvis/HALT || fail "HALT is not asserted"
 cursor=$(sudo journalctl -n 0 --show-cursor --no-pager | sed -n 's/^-- cursor: //p') ||
   fail "journal cursor query failed"
 [ -n "$cursor" ] || fail "no journal cursor"
+# Stage 9i interlock installed: shared parent, records/ and clean-exit/ inventory with the records/ lock census
+# and the legacy state, before the attempt (COUNCIL-b6r1-interlock-v2-r6 §4; Stage 9i inventory tool).
+il=no
+dropins=$(sudo systemctl show -p DropInPaths --value jarvis-platform.service) || fail "drop-in query failed"
+case "$dropins" in *10-cp0708-interlock.conf*) il=yes ;; esac
+inv=/root/jarvis-il/test1-$(date -u +%Y%m%dT%H%M%SZ)
+if [ "$il" = yes ]; then
+  sudo /usr/bin/python3 -I -B /root/jarvis-il/inventory.py snap "$inv-before.json" || fail "inventory capture before"
+fi
 start_rc=0
 sudo systemctl start jarvis-platform.service || start_rc=$?
+# Stage 9i interlock installed: before stop, the "after" inventory and reset-failed, wait (bound 300 s,
+# 1 s interval) for the failure handler jarvis-halt-alert@jarvis-platform.service.service to finish
+# with its terminal record for THIS failed invocation (R2-F1; COUNCIL-b6r1-interlock-v2-r1 Condition 6,
+# "unique handler terminal record"). reset-failed can unload the invocation the handler still reads.
+# Fail on timeout, on any JARVIS-INTERLOCK-INCIDENT, on any death-check admission line and on any new
+# STATE-WRITER-TRIP since the cursor.
+# ($inv already holds the inventory path prefix, so the invocation ID is $inv_id.)
+if [ "$il" = yes ] && [ "$start_rc" -ne 0 ]; then
+  alert_unit=jarvis-halt-alert@jarvis-platform.service.service
+  inv_id=$(sudo systemctl show -p InvocationID --value jarvis-platform.service) ||
+    fail "InvocationID query failed"
+  case "$inv_id" in *[!0-9a-f]*|'') fail "no InvocationID for the failed start: '$inv_id'" ;; esac
+  [ "${#inv_id}" -eq 32 ] || fail "no InvocationID for the failed start: '$inv_id'"
+  want="JARVIS-INTERLOCK-TERMINAL mode=alert unit=jarvis-platform.service invocation=$inv_id class=REFUSED_START rc=0"
+  deadline=$(( $(date +%s) + 300 ))
+  while :; do
+    alert_log=$(sudo journalctl -u "$alert_unit" --after-cursor="$cursor" --no-pager -q -o cat) ||
+      fail "alert handler journal query failed"
+    il_log=$(sudo journalctl -u jarvis-platform.service -u "$alert_unit" --after-cursor="$cursor" \
+      --no-pager -q -o cat) || fail "interlock journal query failed"
+    # Shell pattern tests, not "printf | grep -q": with pipefail, grep -q exiting at the first match
+    # SIGPIPEs printf on a log over the pipe buffer and the pipeline status hides the match.
+    case "$il_log" in *JARVIS-INTERLOCK-INCIDENT*)
+      fail "an interlock incident was logged: $(grep 'JARVIS-INTERLOCK-INCIDENT' <<<"$il_log")" ;;
+    esac
+    # HALT precedence: no death-check admission may have run for this attempt.
+    case "$il_log" in *JARVIS-INTERLOCK-ADMITTED*|*JARVIS-INTERLOCK-ADMISSION-FLAG*)
+      fail "a death-check admission line was logged although HALT was asserted" ;;
+    esac
+    writer_log=$(sudo journalctl -u jarvis-state-writer.service --after-cursor="$cursor" \
+      --no-pager -q -o cat) || fail "writer journal query failed"
+    case $'\n'"$writer_log" in *$'\n''STATE-WRITER-TRIP '*)
+      fail "a new STATE-WRITER-TRIP was logged since the test started" ;;
+    esac
+    found=$(printf '%s\n' "$alert_log" | grep -cxF -- "$want")
+    [ "$found" -le 1 ] || fail "more than one handler terminal record for invocation $inv_id"
+    alert_state=$(sudo systemctl show -p ActiveState --value "$alert_unit") ||
+      fail "alert handler state query failed"
+    if [ "$found" -eq 1 ]; then
+      case "$alert_state" in inactive|failed) break ;; esac
+    fi
+    [ "$(date +%s)" -lt "$deadline" ] ||
+      fail "timeout (300 s) waiting for '$want' with the handler inactive or failed (ActiveState=$alert_state)"
+    sleep 1
+  done
+  terminals=$(printf '%s\n' "$alert_log" | grep -c '^JARVIS-INTERLOCK-TERMINAL ')
+  [ "$terminals" -eq 1 ] || fail "expected exactly one handler terminal record, found $terminals"
+  echo "handler terminal record: $want"
+fi
 # Capture this attempt's evidence BEFORE stopping (stop can unload the result).
 # The stop below is attempted even if a capture fails.
 unit_rc=0
@@ -1801,6 +3150,18 @@ PY
 jobs=$(sudo systemctl list-jobs --no-legend --no-pager --full jarvis-platform.service) ||
   fail "systemctl list-jobs failed"
 [ -z "$jobs" ] || fail "a job for jarvis-platform.service is still queued: $jobs"
+# With the Stage 9i interlock installed (Restart=no) the refused start leaves the unit failed and no
+# retry is queued. HALT precedence: no interlock precommand ran for this attempt. Then clear only the
+# failed state (records and flags are untouched).
+case "$il" in yes)
+  if grep -q 'JARVIS-RESTART-BLOCK-REFUSAL' /tmp/jarvis-test1-journal.json; then
+    fail "an interlock precommand ran although HALT was asserted"
+  fi
+  sudo /usr/bin/python3 -I -B /root/jarvis-il/inventory.py snap "$inv-after.json" || fail "inventory capture after"
+  sudo /usr/bin/python3 -I -B /root/jarvis-il/inventory.py compare "$inv-before.json" "$inv-after.json" ||
+    fail "shared parent, record or marker inventory changed, legacy state not permitted, or not observable (Council r6)"
+  sudo systemctl reset-failed jarvis-platform.service || fail "reset-failed failed" ;;
+esac
 active=$(sudo systemctl show -p ActiveState --value jarvis-platform.service) || fail "state query failed"
 sub=$(sudo systemctl show -p SubState --value jarvis-platform.service) || fail "state query failed"
 [ "$active" = inactive ] || fail "ActiveState=$active"
@@ -1819,6 +3180,27 @@ then asserts a successful, empty job query, `ActiveState=inactive`,
 two `/tmp/jarvis-test1-*` captures with the validation record and record
 `NRestarts`. A generic start failure is not refusal evidence. On any failure,
 stop with HALT in place. Proceed to HALT release only after this block passes.
+
+With the Stage 9i interlock installed, test 1 is also the Stage 13 / 15 check of HALT
+precedence on the production unit: the block above additionally requires that no
+`JARVIS-RESTART-BLOCK-REFUSAL` line was logged for the attempt. Also require, from the
+same captures and `journalctl -u 'jarvis-halt-alert@*' --after-cursor="$cursor"`, exactly
+one journal-only refusal record (`REFUSED_START`) of the failure handler for the same
+invocation, no death-check admission, no new writer `STATE-WRITER-TRIP` line, and both flags
+unchanged (as the reviewed A27i-1 kit check does). The block waits (bound 300 s) for that
+handler terminal record, `JARVIS-INTERLOCK-TERMINAL mode=alert unit=jarvis-platform.service
+invocation=<InvocationID> class=REFUSED_START rc=0`, with the handler inactive or failed, before
+`systemctl stop`, the "after" inventory and `reset-failed`; it fails on timeout, on any
+`JARVIS-INTERLOCK-INCIDENT`, on any `JARVIS-INTERLOCK-ADMITTED` or `JARVIS-INTERLOCK-ADMISSION-FLAG`
+line and on any new `STATE-WRITER-TRIP` since the cursor (R2-F1). On a wait failure do not run stop
+or reset-failed; leave the unit failed with HALT asserted for HP recovery to archive. The block judges the inventory of
+`/var/lib/jarvis-interlock-v2` and both children (`records/` with its `.lock` and `.handler.lock` census, and
+`clean-exit/`), and legacy absence or permitted empty W8 custody at both captures, by the Stage 9i inventory tool
+(COUNCIL-b6r1-interlock-v2-r6 §4); keep both captures and the printed lock census with the validation record.
+
+**Stage 13 test 1 with the r6 layout (COUNCIL-b6r1-interlock-v2-r6 §4, exact text; second-person check pending):**
+
+> For Stage 13 test 1, capture the revised inventory before the HALT-held start attempt and after its correlated handler terminal. Require HALT precedence, no admission or main execution, no new incident or writer TRIP, and a stopped unit with no queued job. The existing Stage 15 HP-only release writes `/var/lib/jarvis-interlock-v2/records/last-invocation`. This ruling supplies no release command.
 
 **Test 9 procedure (reboot with startup inhibited).** Before the reboot,
 re-install the Stage 12 maintenance inhibit with its own block (HALT,
@@ -1935,6 +3317,29 @@ or an uncorroborated timeout is a FAIL.
 Log every result. Tests 3, 4, 7, and 10 are the ones that matter most — they are
 the four claims everything else rests on.
 
+**R1 validation tests (HALT asserted; R1-1..R1-3 follow CONTRACT-B6-R1 A19(a)-(c) as amended by
+COUNCIL-b6r1-a14-apparmor-r2 condition 4):** R1-1 Record the original mode of `/srv/jarvis/state/jarvis_autonomy.db`,
+then set `o+w` under HALT. In the unchanged A17 confinement, verify that the file remains effectively nonwritable as
+`jarvis`. For the DAC negative control only, add `/srv/jarvis/state/jarvis_autonomy.db` to `ReadWritePaths` in a
+separate disposable A17 transient unit. As `jarvis`, verify effective writability without writing the file, require
+preflight to refuse with `scope_guard_os_enforced = False` and `scope guard is advisory`, and record the exact file in
+ScopeGuard's `writable_governance_targets`. Restore and verify the original mode even on failure. Rerun the unchanged
+A17 and require its HALT-only result. R1-2 Stop `jarvis-state-writer.socket` and `jarvis-state-writer.service`. Require
+both socket entries to be absent and A17 preflight to refuse with a blocker containing
+`state writer unavailable: SOCKET_PATH`. Restart the socket unit and verify `PING` on both sockets. R1-3 For every
+existing state DB and the enrolled safety DB, as `jarvis`, require `open(path, 'r+')` to fail with `PermissionError`
+and `errno=EACCES`. Require `sqlite3.connect(path)` itself to fail with `sqlite3.OperationalError` and
+`SQLITE_CANTOPEN` (`unable to open database file` on the proof image). Check each path and each operation
+individually. A successful connection fails the control. R1-4 forged writer requests
+(unknown verbs, upward `AUTONOMY_LOWER`, oversize frame, repeated id, `SWEEP_PASS` from a shell) are refused and change
+no store. R1-5 `nobody` cannot connect. R1-6 `jarvis-verify-stopped` positive and negative controls: require a
+successful control-socket `PING` and capture the live, nonempty writer `ControlGroup` before stopping the socket and
+service; run both controls as root as
+`sudo /usr/bin/python3 -I -B /srv/jarvis/app/deploy/state/jarvis-verify-stopped jarvis-state-writer.service "$writer_cg"`
+(exit 0 for the positive control, exit 1 identifying the survivor for the negative control; H0 in both). R1-7 (last) trip via
+the client: `TRIPPED` confirmed; `enroll verify` then exits 4.
+<!-- WP-C-CONFIRM: R1-1/R1-2/R1-7 blocker and result wording come from the WP-C client -->
+
 ---
 
 ## STAGE 14 — LOCAL INFERENCE
@@ -1973,20 +3378,40 @@ for both findings, successful Stages 0–12 (including the Stage 6 HALT-asserted
 diagnostic) and Stage 13A, and renewed independent review and an explicit
 owner decision (Council/Codex review is advisory). The procedure must:
 
-1. Confirm the deployed confinement is unchanged or separately approved and
-   explicitly authorize releasing any Stage 12 backup inhibit. After that
-   release, run Stage 13A-2 (test 1) while HALT remains asserted. Stop the unit
-   after the refusal and verify it is inactive, dead and has no pending job
-   before anything removes HALT.
-2. Set OBSERVE explicitly. After the approved HALT release and before starting
-   any JARVIS unit, run Stage 6's preflight command as `jarvis` with the same
-   environment. Require exit 0, every check marked `[ok]` and no blockers.
-   On failure, reassert HALT and stop there.
-3. Obtain and verify a fresh sweep heartbeat before starting the daemon.
-   Reassert HALT and stop there on any live failure.
-4. Run Stage 13B after arming at OBSERVE. If separately authorized 13C will run,
-   defer test 3 to the end of 13C. If 13C will not run, run test 3 last in 13B.
-   Validation is complete only when every required phase passes.
+1. Confirm deployed confinement unchanged or separately approved; explicitly authorize releasing any Stage 12
+   inhibit; run Stage 13A-2 (test 1) with HALT asserted; stop the unit and verify inactive, dead, no pending job.
+2. AppArmor: the writer label reads `jarvis-state (enforce)` from outside and the tripwire timer is active with no
+   `JARVIS-TRIPWIRE-ALERT` since the last HALT review. If AppArmor is ABSENT, arming is not allowed without a
+   separately reviewed and owner-approved configuration (Council O-5); the tripwire prints NOT APPLICABLE, never PASS.
+3. Set OBSERVE explicitly: `sudo runuser -u jarvis-state -- /usr/bin/python3 -I -B -c` with `AutonomyDial(<state>/jarvis_autonomy.db).set_level(OBSERVE, by="operator", operator=True)`.
+4. The owner removes HALT himself (Decision 50: only the named V9 clone was an exception). Then restart the writer so no
+   process carries an old latch: `sudo systemctl restart jarvis-state-writer.service`; confirm `SAFETY_STATUS`
+   `writer_latched false` from a `jarvis` client. `RESTART_BLOCK` removal is the separate HP-only release.
+5. Run Stage 6 as jarvis: exit 0, every check `[ok]`, no blockers. On failure reassert HALT and stop.
+6. Start the sweep unit once; require `swept: true` and a fresh heartbeat (writer journal `SWEEP_PASS` from the sweep
+   cgroup) before starting the daemon. Reassert HALT and stop on any failure.
+7. Enable `jarvis-state-writer.socket` and the tripwire timer before enabling any JARVIS service.
+8. Run Stage 13B at OBSERVE (13C only if separately authorized; test 3 last).
+
+**Restart interlock (Stage 9i) in this procedure (COUNCIL-b6r1-interlock-v2-r1 Condition 5, Stage 13 / 15,
+exact text; Owner Decisions 58 and 59; second-person check pending):** With HALT asserted, verify HALT precedence on the production unit. Before arming, require accepted candidate and target proof, the reviewed receipt path, and explicit owner authorization. Under quiescence and while HALT is still asserted, archive incident and marker evidence, verify writer recovery and flag custody at the applicable Stage 15 gates, and durably publish a fresh `RELEASED` record as part of the HP-only procedure. Keep `RESTART_BLOCK` until the separately authorized release, after the applicable safety, preflight, and sweep gates. A failed release retains or reasserts the safety barriers. This revision supplies no HP release command.
+
+Its place in the list above: HALT precedence is item 1 (Stage 13 test 1 with the interlock
+installed); the incident and marker archive and the fresh `RELEASED` record follow item 3,
+under quiescence and while HALT is still asserted, before HALT is removed in item 4; writer
+recovery and flag custody are verified at the gates where they apply (items 2 and 4 and the
+flag checks around each item); `RESTART_BLOCK` stays until its separately authorized release
+after items 5 and 6 (Stage 6 preflight and the sweep gate).
+An incident from any earlier run must be resolved by an HP recovery decision first. For its
+`jarvis-death-check --status` census and any authorized `--replay` (Stage 9i, "After an incident"),
+the Council r7 operator guidance applies, exact text:
+
+> `--status` ignores inherited marker settings and aliases. For authorized `--replay`, remove inherited `JARVIS_CLEAN_EXIT*` aliases from the operator environment before invoking the helper. Admission and post-stop require exactly one `JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit` assignment and refuse aliases. Alert and replay refuse aliases without requiring the canonical setting.
+
+The HP-only release writes the record at `/var/lib/jarvis-interlock-v2/records/last-invocation`
+(COUNCIL-b6r1-interlock-v2-r6 §4); never at the legacy `/var/lib/jarvis-interlock/last-invocation`,
+and a legacy `RELEASED`, `CLEAN` or `PENDING` record is never carried into the new live tree. This
+revision supplies no release command.
 
 There is no executable arming sequence in this blocked revision. Backup
 completion never releases the inhibit or arms services.

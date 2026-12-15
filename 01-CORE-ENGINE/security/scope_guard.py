@@ -100,6 +100,12 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
                                    # by the Director as part of establishing A1's trust
                                    # boundary, deliberately BEFORE the selector was
                                    # implemented -- not by the selector's own code.
+    "core/state_protocol.py",     # added (F-093 R1, CONTRACT-B6-R1 WP-C): state-writer protocol
+    "core/state_writer.py",       # added (F-093 R1): the only owner of protected runtime state
+    "core/state_client.py",       # added (F-093 R1): jarvis-side client of the state writer
+    "core/safety_reader.py",      # added (F-093 R1, K-2): jarvis-side safety status reader
+    "security/exec_verify.py",    # added (Council CQ-5, Decision 49): executable binding and
+                                   # the Codex-disabled mode that preflight trusts
 )
 
 FORBIDDEN_PATTERNS = (

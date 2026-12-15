@@ -100,6 +100,7 @@ def test_no_go_descriptor_preflight_cli_exit_two_no_child(monkeypatch, capsys):
     assert route.main() == 2
     report = json.loads(capsys.readouterr().out)["preflight"]
     assert report["checks"]["executable_identity_bound"] is False
-    assert report["executable_security"] == {"mode": "REFUSED", "residual_risk": "NONE_EXECUTED"}
+    assert report["executable_security"] == {"mode": "REFUSED", "residual_risk": "NONE_EXECUTED",
+                                             "codex": "REFUSED"}
     assert "executable configuration: FD_EXEC_UNAVAILABLE" in report["blockers"]
     child.assert_not_called()

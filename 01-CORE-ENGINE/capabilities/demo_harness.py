@@ -44,8 +44,39 @@ from core.plan_safety import PlanBudget, validate_plan_graph
 from capabilities.local_dispatcher import LocalDispatcher
 
 
+HARNESS_LEGACY_ONLY = "HARNESS_LEGACY_ONLY"
+
+
+class HarnessRefusedInR1(RuntimeError):
+    """The capability harnesses run in legacy mode only (F-093 R1, CONTRACT-B6-R1 W9/W10): they
+    raise autonomy as a stand-in operator and open their own idempotency ledger, which R1 mode
+    never allows (an operator raise is not available over the state socket)."""
+
+    code = HARNESS_LEGACY_ONLY
+
+
+def refuse_in_r1(label: str, rt: Any = None) -> None:
+    """Refuse unless this process is in legacy mode and ``rt`` (when given) is a legacy runtime.
+    R1 is required when JARVIS_STATE is set or the safety manifest is protocol 2; an undetermined
+    mode also refuses. Called before any file, store or autonomy change."""
+    from core import state_client
+    try:
+        r1 = state_client.r1_required()
+    except state_client.R1Undetermined as exc:
+        raise HarnessRefusedInR1(f"{HARNESS_LEGACY_ONLY}: {label} refused: R1 mode could not be "
+                                 f"determined ({exc})") from None
+    if r1:
+        raise HarnessRefusedInR1(f"{HARNESS_LEGACY_ONLY}: {label} refused: R1 mode is required on "
+                                 "this host (JARVIS_STATE set or a protocol-2 safety manifest)")
+    if rt is not None and (getattr(rt, "state_client", None) is not None
+                           or getattr(rt, "state", None)):
+        raise HarnessRefusedInR1(f"{HARNESS_LEGACY_ONLY}: {label} refused: the runtime is in R1 "
+                                 "mode")
+
+
 def build_throwaway_runtime(root: str) -> Runtime:
-    """Build an advisory-only runtime under a fresh, caller-owned root."""
+    """Build an advisory-only runtime under a fresh, caller-owned root (legacy mode only)."""
+    refuse_in_r1("build_throwaway_runtime")
     from pathlib import Path
     from runpy import run_path
     from types import FunctionType, SimpleNamespace
@@ -169,6 +200,7 @@ def _demo_approver(step: Dict[str, Any], reasons: List[str]):
 def run_project(
     rt: Runtime, steps: List[Dict[str, Any]], approver=None
 ) -> "MissionReport":  # noqa: F821
+    refuse_in_r1("demo harness", rt)
     if rt.autonomy is None or rt.audit is None:
         # Startup left the runtime stores unopened (Runtime.__init__ found a
         # store blocker). Refuse before changing autonomy or dispatching. An

@@ -143,6 +143,20 @@ SOURCE_ARTIFACTS: Sequence[SourceArtifact] = (
                     "silencing tests is a governance change"),
     SourceArtifact("configs/objectives.json", Classification.PROTECTED,
                     "A1's objective-eligibility authority source"),
+    SourceArtifact("core/state_protocol.py", Classification.PROTECTED,
+                    "F-093 R1 (CONTRACT-B6-R1): the closed state-writer verb set, "
+                    "framing, caps and credential parsing"),
+    SourceArtifact("core/state_writer.py", Classification.PROTECTED,
+                    "F-093 R1: the only process that opens protected runtime state"),
+    SourceArtifact("core/state_client.py", Classification.PROTECTED,
+                    "F-093 R1: every jarvis-side protected write and read goes "
+                    "through this client"),
+    SourceArtifact("core/safety_reader.py", Classification.PROTECTED,
+                    "F-093 R1 (K-2): the jarvis-side safety status that replaces "
+                    "KillSwitch in R1 mode"),
+    SourceArtifact("security/exec_verify.py", Classification.PROTECTED,
+                    "Council CQ-5 / Decision 49: executable identity binding and the "
+                    "Codex-disabled mode that preflight trusts"),
 )
 
 # tools/registry.py is deliberately NOT in SOURCE_ARTIFACTS: it is the stale
@@ -196,11 +210,14 @@ RUNTIME_ARTIFACTS: Sequence[RuntimeArtifact] = (
         "repo-wide search). Its persistent files are objections.sqlite3, "
         "objection_state.sqlite3, objections.checkpoint, "
         "objections.checkpoint.lock, and the F-015 durable pending record "
-        "objections.pending (staged via objections.pending.tmp). It has no production storage_dir binding to "
-        "resolve a path from. Council explicitly forbade inventing a "
-        "production location for an unwired component -- do not activate "
-        "C-4 to make this resolvable. Revisit if/when Council authorizes "
-        "production activation.",
+        "objections.pending (staged via objections.pending.tmp). Council CQ-9 "
+        "(CONTRACT-B6-R1): its production binding is $JARVIS_DATA/objections "
+        "(jarvis_platform/__main__.py). Classification stays UNRESOLVED: its "
+        "database, checkpoint, lock and pending records remain outside the R1 "
+        "state writer and outside the protected-state claim; processes running "
+        "as jarvis can alter this evidence; its protection decision is carried "
+        "forward under F-002, and any use of it as a gate or trusted audit "
+        "source requires prior review.",
     ),
     RuntimeArtifact(
         "decision_ledger", Classification.UNRESOLVED,
@@ -252,7 +269,11 @@ def safety_protected_paths(bound: Optional[safety_binding.SafetyBinding]) -> Lis
 
 
 def resolve_runtime_protected_paths(data_dir: str) -> List[str]:
-    """Absolute paths for every PROTECTED runtime artifact resolvable from data_dir."""
+    """Absolute paths for every PROTECTED runtime artifact resolvable from data_dir.
+
+    F-093 R1 (CONTRACT-B6-R1): in R1 mode the caller passes JARVIS_STATE as
+    ``data_dir``, so every runtime artifact resolves under the state
+    directory; the resolver itself is unchanged."""
     paths = []
     for artifact in RUNTIME_ARTIFACTS:
         if artifact.classification is Classification.PROTECTED and artifact.resolve is not None:
