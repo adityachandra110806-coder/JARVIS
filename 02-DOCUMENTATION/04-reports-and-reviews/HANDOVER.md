@@ -1,5 +1,7 @@
 # JARVIS HANDOVER
 
+> **Current status (pointer added 2026-12-15, JV-MNT-614):** this file is a historical record that stops at 2026-11-28. For the dated current status of the repository, audited at commit `5eaf45d`, read [`CURRENT-STATUS-2026-12-15.md`](../../CURRENT-STATUS-2026-12-15.md). Nothing below this line was changed by adding this pointer.
+
 **Written:** 2026-08-15, in a fresh Claude Code session against the `jarvis-h0`
 repository on the operator's Windows development machine.
 
