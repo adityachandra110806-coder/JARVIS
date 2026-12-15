@@ -1,5 +1,7 @@
 # CR-4 — F-075: extract the four independent path-containment implementations into one shared helper, or accept the current self-aware duplication as documented risk?
 
+> **SUPERSEDED as a statement of current status (banner added 2026-12-15, JV-MNT-614 stale-document rule).** This document is a historical record of its own date. What it says exists, is open, is verified or is not built may no longer be true. The 2026-12-15 audit lists this council request as resolved but unmarked; this file does not record its resolution and must not be read as an open question. For current status read [`CURRENT-STATUS-2026-12-15.md`](../../CURRENT-STATUS-2026-12-15.md). The scope of this banner is current-status claims only; the text below is unchanged and stays the record of what was written at the time.
+
 ## Question
 
 Should the four independently-implemented symlink/traversal-escape containment checks

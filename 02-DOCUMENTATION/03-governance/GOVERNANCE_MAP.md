@@ -1,5 +1,7 @@
 # Governance Map
 
+> **SUPERSEDED as a statement of current status (banner added 2026-12-15, JV-MNT-614 stale-document rule).** This document is a historical record of its own date. What it says exists, is open, is verified or is not built may no longer be true. For current status read [`CURRENT-STATUS-2026-12-15.md`](../../CURRENT-STATUS-2026-12-15.md). The scope of this banner is current-status claims only; the text below is unchanged and stays the record of what was written at the time.
+
 **Status:** Documentation-only index. Created 2026-08-23 during the
 JARVIS PRE-CAMPAIGN GOVERNANCE REPAIR phase. Records what this repository
 actually establishes as authoritative vs. secondary vs. historical — it does

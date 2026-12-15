@@ -1,5 +1,7 @@
 # ORCHESTRATION BOUNDARY
 
+> **SUPERSEDED as a statement of current status (banner added 2026-12-15, JV-MNT-614 stale-document rule).** This document is a historical record of its own date. What it says exists, is open, is verified or is not built may no longer be true. For current status read [`CURRENT-STATUS-2026-12-15.md`](../../CURRENT-STATUS-2026-12-15.md). The scope of this banner is current-status claims only; the text below is unchanged and stays the record of what was written at the time.
+
 **Status:** decided and implemented, 2026-08-15. **Updated 2026-08-18:** the
 H0 certification campaign (`MASTER_PROMPT.md`, repo root) closed all five
 blockers this document's §4b/§14.3 (via `HANDOVER.md`) left open — see

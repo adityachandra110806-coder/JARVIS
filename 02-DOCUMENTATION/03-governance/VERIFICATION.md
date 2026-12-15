@@ -1,5 +1,7 @@
 # VERIFICATION OF THE REMEDIATION PLAN
 
+> **SUPERSEDED as a statement of current status (banner added 2026-12-15, JV-MNT-614 stale-document rule).** This document is a historical record of its own date. What it says exists, is open, is verified or is not built may no longer be true. For current status read [`CURRENT-STATUS-2026-12-15.md`](../../CURRENT-STATUS-2026-12-15.md). The scope of this banner is current-status claims only; the text below is unchanged and stays the record of what was written at the time.
+
 **Verdict: do not execute Blocks 3 and 4 as written.** Block 1 is correct in
 intent and defective in five specifics. Block 2 is sound. Block 4 would
 regress working subsystems.

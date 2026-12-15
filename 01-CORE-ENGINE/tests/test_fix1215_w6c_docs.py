@@ -55,3 +55,44 @@ def test_mnt614_handover_links_the_status_file_near_the_top():
     top = "\n".join(head.split("\n")[:6])
     assert STATUS_NAME in top and AUDITED_COMMIT in top and "2026-12-15" in top
     assert STATUS in list(_link_targets(handover, top)), "the link resolves to the status file"
+
+
+# === THEME stale (JV-*-1505..1852 stale-document rule)
+STALE_DOCS = [
+    *(f"02-DOCUMENTATION/02-capabilities/{n}.md" for n in (
+        "C11A-IMAGE-1.0", "C12A-VIDEO-1.0", "C2-CODEEXEC-1.0", "C3-PROJECTEXEC-1.0",
+        "C4-MESSAGING-1.0", "C5-FS-1.0", "C6-RESEARCH-1.0", "C9-SCHEDULING-1.0")),
+    "02-DOCUMENTATION/01-contracts/ORCHESTRATION_BOUNDARY.md",
+    "02-DOCUMENTATION/03-governance/GOVERNANCE_MAP.md",
+    "02-DOCUMENTATION/03-governance/VERIFICATION.md",
+    "02-DOCUMENTATION/03-governance/VERIFICATION_2.md",
+    "02-DOCUMENTATION/04-reports-and-reviews/SESSION_HANDOFF_2026-08-22.md",
+    "02-DOCUMENTATION/04-reports-and-reviews/TRUTH_FIRST_CAMPAIGN_REPORT_2026-08-23.md",
+    "02-DOCUMENTATION/04-reports-and-reviews/REVIEW_INDEX.md",
+    *(f"02-DOCUMENTATION/05-council-requests/CR-{n}.md" for n in (1, 2, 3, 4)),
+    "04-AUDIT-AND-VERIFICATION/REPO_MAP.md",
+    "04-AUDIT-AND-VERIFICATION/IMPORT_GRAPH.md",
+    "04-AUDIT-AND-VERIFICATION/ENTRY_POINTS.md",
+]
+
+
+def test_stale_doc_inventory_covers_every_capability_spec_and_council_request():
+    listed = {Path(rel).name for rel in STALE_DOCS}
+    for folder in ("02-capabilities", "05-council-requests"):
+        for path in (DOCS / folder).glob("*.md"):
+            assert path.name in listed, f"{path.name} is not in the stale-document inventory"
+    for path in (DOCS / "03-governance").glob("VERIFICATION*.md"):
+        assert path.name in listed
+
+
+@pytest.mark.parametrize("rel", STALE_DOCS)
+def test_stale_doc_carries_superseded_banner_linking_current_status(rel):
+    path = REPO / rel
+    lines = _read(path).split("\n")
+    assert lines[0].startswith("# ")
+    # Directly under the title; a file that also carries the historical banner has both there.
+    banner = next((line for line in lines[1:6]
+                   if line.startswith("> **SUPERSEDED as a statement of current status")), "")
+    assert banner, f"{rel}: no SUPERSEDED banner directly under the title"
+    assert "2026-12-15" in banner and "JV-MNT-614" in banner
+    assert STATUS in list(_link_targets(path, banner)), f"{rel}: banner link does not resolve"
