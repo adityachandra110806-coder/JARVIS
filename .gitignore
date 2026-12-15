@@ -43,3 +43,13 @@ htmlcov/
 /.claude/settings.local.json
 /.claude/worktrees/
 /.claude/scheduled_tasks.lock
+
+# pytest basetemp directories created inside the tree (JV-SEC-1904: one such
+# directory, 01-CORE-ENGINE/jarvis-workbuildp6b-tmp/, was once committed with
+# test databases and a test-made token). Directory names only, anchored, so no
+# source file can match.
+/01-CORE-ENGINE/jarvis-work*-tmp/
+/01-CORE-ENGINE/pytest-tmp*/
+/01-CORE-ENGINE/pytest-of-*/
+/pytest-tmp*/
+/pytest-of-*/

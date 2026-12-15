@@ -172,3 +172,46 @@ def test_no_halt_removal_checks_use_the_extended_scan_and_exact_results():
     channel = _read(ENGINE / "tests/platform/approval/test_approval_channel_p.py")
     assert 'st.status(cid) == "approved" or st.status(cid) == "spent"' not in channel
     assert '    assert st.status(cid) == "approved"\n' in channel
+
+
+# === THEME gitignore (JV-SEC-1904)
+IGNORED_BASETEMP_PATHS = (
+    "01-CORE-ENGINE/jarvis-workbuildp6b-tmp/test_cors0/a.db",
+    "01-CORE-ENGINE/jarvis-workbuildp7-tmp/test_x0/s.db",
+    "01-CORE-ENGINE/pytest-tmp/test_x0/token",
+    "01-CORE-ENGINE/pytest-tmp-w1/test_x0/a.db",
+    "01-CORE-ENGINE/pytest-of-someone/pytest-0/a.db",
+    "pytest-tmp/test_x0/a.db",
+    "pytest-of-someone/pytest-0/a.db",
+)
+TRACKED_SOURCE_LOCATIONS = (
+    "01-CORE-ENGINE/tests/test_new_file.py",
+    "01-CORE-ENGINE/tests/platform/api/test_new_file.py",
+    "01-CORE-ENGINE/jarvis_platform/api/new_module.py",
+    "01-CORE-ENGINE/core/new_module.py",
+    "01-CORE-ENGINE/tools/pytest_tmp_helper.py",
+    "01-CORE-ENGINE/campaigns/new-campaign/notes.md",
+    "02-DOCUMENTATION/04-reports-and-reviews/NEW-REPORT.md",
+    "deploy/nightshift/new-script.sh",
+)
+
+
+def _check_ignore(rel):
+    if shutil.which("git") is None or not (REPO / ".git").exists():
+        pytest.skip("needs git and the repository checkout")
+    from tests._hermetic_git import hermetic_git_env
+
+    p = subprocess.run(["git", "check-ignore", "-q", "--no-index", rel], cwd=str(REPO),
+                       env=hermetic_git_env(), capture_output=True, text=True, timeout=120)
+    assert p.returncode in (0, 1), p.stderr
+    return p.returncode == 0
+
+
+@pytest.mark.parametrize("rel", IGNORED_BASETEMP_PATHS)
+def test_in_tree_basetemp_locations_are_ignored(rel):
+    assert _check_ignore(rel), f"{rel} is not ignored"
+
+
+@pytest.mark.parametrize("rel", TRACKED_SOURCE_LOCATIONS)
+def test_ordinary_source_locations_stay_outside_the_ignore_patterns(rel):
+    assert not _check_ignore(rel), f"{rel} would be ignored"
