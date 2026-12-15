@@ -493,6 +493,13 @@ def test_sync_refuses_empty_key(monkeypatch):
 def test_vision_look_is_tier3_and_file_describe_unchanged():
     by = {t["action"]: t["tier"] for t in all_tools()}
     assert by["vision.look"] == 3
+
+
+@pytest.mark.xfail(strict=True, reason="JV-SEC-505: file-based vision tools were raised to tier 1 "
+                                       "(workspace image content goes to a remote API); this is "
+                                       "the retired tier-0 expectation")
+def test_vision_file_describe_tier0_pin_retired_by_sec505():
+    by = {t["action"]: t["tier"] for t in all_tools()}
     assert by["vision.describe_image"] == 0 and by["vision.describe_video"] == 0
 
 
