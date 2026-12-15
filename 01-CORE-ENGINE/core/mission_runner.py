@@ -116,6 +116,7 @@ from core.f108_errors import UncertainDispatch
 import hashlib
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass
 from enum import Enum
@@ -452,6 +453,11 @@ def _is_nonempty_str(value: Any) -> bool:
     return isinstance(value, str) and value.strip() != ""
 
 
+# JV-SEC-1050: the only characters an explicit step_id may contain. ASCII only
+# (no re.ASCII needed: the class names no \w / \d shorthand).
+_STEP_ID_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+
+
 def validate_step(step: Any, index: int) -> None:
     """Raise MalformedStep unless every field a gate will read has the right shape.
 
@@ -472,6 +478,15 @@ def validate_step(step: Any, index: int) -> None:
             f"{where}: step_id must be a non-empty string, got {step['step_id']!r}. "
             f"A falsy value would silently fall back to the positional default and "
             f"could collide with another step's id."
+        )
+    if "step_id" in step and _STEP_ID_PATTERN.fullmatch(step["step_id"]) is None:
+        # JV-SEC-1050: a step_id is model-authored and is shown to the human at
+        # the approval point; a newline, control or escape character in it could
+        # forge the lines the human reads. `fullmatch`, not `match`: `$` would
+        # accept a trailing newline.
+        raise MalformedStep(
+            f"{where}: step_id must match [A-Za-z0-9._:-]{{1,64}}, got "
+            f"{step['step_id']!r}."
         )
 
     if "action" in step and not isinstance(step["action"], str):
