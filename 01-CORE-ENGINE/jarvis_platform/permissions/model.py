@@ -104,10 +104,13 @@ def check(principal: Principal, action: Action, resource: str,
         for g in role.grants:
             if not g.matches(action, resource):
                 continue
-            if g.scope is not None and g.scope not in principal.scopes:
-                continue
+            # JV-GOV-1062: a matching explicit deny applies whether or not the principal holds
+            # the grant's scope (a scoped deny used to be skipped for an unscoped principal).
+            # The scope filter below is for allows only, so this can only add denials.
             if g.effect == "deny":
                 return deny(f"explicit deny by role {role.name}")
+            if g.scope is not None and g.scope not in principal.scopes:
+                continue
             allow_hit = allow_hit or role.name
     if allow_hit is None:
         return deny("default deny: no matching grant")
