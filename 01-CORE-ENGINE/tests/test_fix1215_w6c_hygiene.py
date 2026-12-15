@@ -215,3 +215,33 @@ def test_in_tree_basetemp_locations_are_ignored(rel):
 @pytest.mark.parametrize("rel", TRACKED_SOURCE_LOCATIONS)
 def test_ordinary_source_locations_stay_outside_the_ignore_patterns(rel):
     assert not _check_ignore(rel), f"{rel} would be ignored"
+
+
+# === THEME dns (JV-MNT-1008)
+DNS_REPRO = ENGINE / "campaigns" / "T2-remediation" / "repro_dns_rebinding.py"
+
+
+@pytest.mark.parametrize("argv", [[], ["--live"]], ids=["plain", "live-flag"])
+def test_retired_dns_rebinding_repro_exits_before_any_network_or_worker(argv, monkeypatch, capsys):
+    text = _read(DNS_REPRO)
+    assert "SUPERSEDED" in text.split('"""')[1][:400], "the notice leads the docstring"
+    touched = []
+
+    def guard(name):
+        def refuse(*a, **k):
+            touched.append(name)
+            raise AssertionError(f"retired repro reached {name}")
+        return refuse
+
+    monkeypatch.setattr(socket, "socket", guard("socket.socket"))
+    monkeypatch.setattr(socket, "create_connection", guard("socket.create_connection"))
+    monkeypatch.setattr(socket, "getaddrinfo", guard("socket.getaddrinfo"))
+    monkeypatch.setattr(threading.Thread, "start", guard("threading.Thread.start"))
+    monkeypatch.setattr(subprocess, "Popen", guard("subprocess.Popen"))
+    monkeypatch.setattr(sys, "argv", [str(DNS_REPRO), *argv])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    with pytest.raises(SystemExit) as exc:
+        runpy.run_path(str(DNS_REPRO), run_name="__main__")
+    assert exc.value.code not in (0, None), "direct invocation must exit nonzero"
+    assert touched == []
+    assert "SUPERSEDED" in capsys.readouterr().err
