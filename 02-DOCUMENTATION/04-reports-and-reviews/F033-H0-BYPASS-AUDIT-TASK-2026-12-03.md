@@ -17,7 +17,7 @@ from new ones.
 
 ## 2. Pinned tree
 
-All work is pinned to master **`aec1c87`** (re-pinned 2026-12-04 from the original `b42e31e`
+All work is pinned to master **`aec1c87`** (superseded by section 9) (re-pinned 2026-12-04 from the original `b42e31e`
 after the R-crosscheck-docs-prs-1204-r1b review). Paths are relative to `01-CORE-ENGINE/`. If
 master moves before the audit runs, re-pin and re-list the entry points and sinks below first.
 
@@ -142,3 +142,23 @@ the dispatcher sinks through `MissionRunner`), not as direct sinks. Also `core/c
   parts of it but stays accountable for the result.
 - **Reviewer of this task and of the results:** Javed (second-person check).
 - **Not authorized by this file:** any code change, any remedy, or closing F-033.
+
+## 9. Re-scope (2026-12-15)
+
+Added under Council ruling COUNCIL-fix1215-w5 item 3 (finding JV-GOV-1752). Sections 1 to 8 are kept as history; where they disagree with this section, this section applies. This is still a task definition: it records no audit result and closes nothing.
+
+- **New pin.** The audit is re-pinned to **`5eaf45d`** (the PR #94 head, branch `b6r1/integration-final`). The `aec1c87` tree has no `jarvis_platform/`, which is now the main production path (`jarvis_platform/__main__.py:172-175` builds the mission engine and `MissionRunner`). If the PR #94 head moves before the audit runs, re-pin again and refresh both censuses first.
+- **Scope added.** Everything under `jarvis_platform/` is in scope, including the platform tools that are registered for every task (cross-reference findings JV-GOV-1704 and JV-GOV-101), and the registered tools in `core/tool_registry.py`.
+- **Censuses are the auditor's job.** The auditor re-runs the entry-point census and the sink census at `5eaf45d`. The lists in sections 2 and 4 are the `aec1c87` starting point only. This re-scope did not run either census.
+- **Census candidates.** A search for `__name__ == "__main__"` at `5eaf45d` finds six paths that section 4 does not list. The auditor classifies each one:
+
+  | Path (relative to `01-CORE-ENGINE/`) | Line | Candidate class |
+  |---|---|---|
+  | `core/state_writer.py` | 1381 | entry-point candidate |
+  | `jarvis_platform/__main__.py` | 370 | entry-point candidate |
+  | `jarvis_platform/tools/_containment_boot.py` | 1065 | entry-point candidate |
+  | `jarvis_platform/tools/app_builder.py` | 53 | entry-point candidate |
+  | `jarvis_platform/workspace/approved_repos.py` | 538 | entry-point candidate |
+  | `jarvis_platform/sim/scenarios.py` | 430 | simulation reference: the match is inside fixture text (a string that the scenario writes out as a small test server), not a `__main__` guard of the module itself |
+
+- **Owner and reviewer** are as in section 8: the directing Claude session stays accountable, and the second-person reviewer reviews the task and its results.
