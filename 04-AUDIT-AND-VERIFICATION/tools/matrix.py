@@ -4,7 +4,7 @@ import os
 A = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 R = json.load(open(os.path.join(A, "index.json"), encoding="utf-8"))["records"]
 NP = json.load(open(os.path.join(A, "graph.json"), encoding="utf-8"))["non_py_refs"]
-HAND = open(r"C:\Users\DELL\Downloads\jarvis-h0\HANDOVER.md", encoding="utf-8").read()
+HAND = open(r"C:\Users\<user>\Downloads\jarvis-h0\HANDOVER.md", encoding="utf-8").read()
 stay = {"CLAUDE.md", "HANDOVER.md", "FINDINGS.md", "pytest.ini", ".gitignore"}
 arch = {"ORCHESTRATION_BOUNDARY.md", "A5_CONTRACT.md", "GOVERNANCE_MAP.md"}
 gov = {"REVIEW_INDEX.md", "REMEDIATION_STATE.md"}

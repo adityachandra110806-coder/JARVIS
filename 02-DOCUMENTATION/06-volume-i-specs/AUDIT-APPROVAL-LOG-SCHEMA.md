@@ -1,6 +1,6 @@
 # Volume I spec: Audit and approval log schema
 
-Status: **Fixed from day one** (canonical document: "the approval log schema ... must be Fixed from day one, because it's the audit trail that makes every future action reviewable"; the UI above it is Disposable). Draft for owner review; Second-person check: pending (Javed). Based on `01-CORE-ENGINE/core/audit_log.py`.
+Status: **Fixed from day one** (canonical document: "the approval log schema ... must be Fixed from day one, because it's the audit trail that makes every future action reviewable"; the UI above it is Disposable). Draft for owner review; Second-person check: pending (second-person reviewer). Based on `01-CORE-ENGINE/core/audit_log.py`.
 
 ## Stable interface
 

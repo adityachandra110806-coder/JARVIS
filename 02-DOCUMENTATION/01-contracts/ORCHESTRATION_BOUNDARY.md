@@ -602,8 +602,8 @@ rooted at `JARVIS_APP`. `JARVIS_WORKSPACE` is a separate directory. In the
 current runtime environment they are not nested:
 
 ```
-JARVIS_APP       = C:/Users/DELL/Downloads/jarvis-h0        <- ScopeGuard root
-JARVIS_WORKSPACE = C:/Users/DELL/jarvis-runtime/workspace   <- outside that root
+JARVIS_APP       = C:/Users/<user>/Downloads/jarvis-h0        <- ScopeGuard root
+JARVIS_WORKSPACE = C:/Users/<user>/jarvis-runtime/workspace   <- outside that root
 ```
 
 `ScopeGuard.check_path()` ends with an unconditional workspace-escape check
@@ -806,5 +806,5 @@ document that does not exist:
 - No planner, model provider, event bus, daemon loop, recovery-state
   persistence, `configs/services.yaml`, or real tool execution was added. Those
   remain absent, as `HANDOVER.md` §6 describes them.
-- The halt file at `C:\Users\DELL\jarvis-runtime\halt\HALT` was not removed,
+- The halt file at `C:\Users\<user>\jarvis-runtime\halt\HALT` was not removed,
   modified, or bypassed. The tests use their own temporary halt paths.

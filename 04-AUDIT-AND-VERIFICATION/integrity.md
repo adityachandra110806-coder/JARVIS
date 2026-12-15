@@ -20,7 +20,7 @@ The baseline files are in `baseline/`.
 - **Python:** `PYTHONDONTWRITEBYTECODE=1`. Every analysis script lived in `tools/` in this directory and read repository files as text. **No repository module was imported or executed.**
 - **Not run:** pytest, any project CLI or service.
 - **Databases:** no database was opened.
-- **Writes:** none into the repository. All artifacts went to `C:\Users\DELL\Downloads\jarvis-audit-2026-09-25\`.
+- **Writes:** none into the repository. All artifacts went to `C:\Users\<user>\Downloads\jarvis-audit-2026-09-25\`.
 - **HANDOVER.md:** not edited during the audit.
 
 ## Final verification (Phase 12)

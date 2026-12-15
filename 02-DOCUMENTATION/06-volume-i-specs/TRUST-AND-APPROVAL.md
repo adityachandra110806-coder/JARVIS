@@ -1,6 +1,6 @@
 # Volume I spec: Trust and approval tiers 0-3
 
-Status: **Fixed** (canonical document: "Trust Engine API" is Fixed; section 5.6 defines the tiers). Draft for owner review; Second-person check: pending (Javed).
+Status: **Fixed** (canonical document: "Trust Engine API" is Fixed; section 5.6 defines the tiers). Draft for owner review; Second-person check: pending (second-person reviewer).
 
 ## Tiers (canonical section 5.6)
 

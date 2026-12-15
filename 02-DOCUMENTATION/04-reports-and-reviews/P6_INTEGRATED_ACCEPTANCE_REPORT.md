@@ -50,7 +50,7 @@ Findings, in brief:
 
 ## 2. Canonical baseline
 
-- **Working tree:** `C:\Users\DELL\Downloads\jarvis-h0` (confirmed via `pwd`).
+- **Working tree:** `C:\Users\<user>\Downloads\jarvis-h0` (confirmed via `pwd`).
 - **Branch:** `master`.
 - **HEAD:** `a1328aa69b77dfec85925aae2a59157b80c647c7` ("HANDOVER.md/FINDINGS.md: SS147 -- F-041
   CLOSED") — unchanged for this entire session; nothing has been committed.

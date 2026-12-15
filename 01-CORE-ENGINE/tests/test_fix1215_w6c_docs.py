@@ -186,3 +186,101 @@ def test_gov1802_known_violations_sit_beside_the_affected_invariants():
     perm = _read(SPECS / "PERMISSION.md").split("\n")
     idx = next(i for i, line in enumerate(perm) if line.startswith("5. **Tier 3 never runs"))
     assert "Known violation" in perm[idx + 1] and "JV-SEC-102" in perm[idx + 1]
+
+
+# === THEME redact (JV-SEC-1504, JV-SEC-1555, JV-SEC-1808, JV-MNT-1718, JV-MNT-1907)
+_TEXT_EXT = {".md", ".py", ".yaml", ".yml", ".txt", ".log", ".sh", ".ps1"}
+_PROFILE = re.compile(r"(?i)(C:[\\/]+Users[\\/]+|/mnt/c/Users/|C--Users-|pytest-of-)DELL\b")
+_HOME = re.compile(r"/home/(aditya|javed)\b", re.I)
+_UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+_GROUPS = re.compile(r"groups=\d+\(")
+# Tracked files that still carry the local profile path at this commit and that this wave did
+# not own (campaign records and campaign evidence). They are listed so that the scan stays
+# exact everywhere else; removing an entry here is the test for redacting that file.
+PROFILE_PATH_PENDING = {
+    "01-CORE-ENGINE/.campaign/evidence/concurrency-recovery-evidence.jsonl",
+    "01-CORE-ENGINE/.campaign/evidence/wsl-linux-execution-evidence.jsonl",
+    "01-CORE-ENGINE/campaigns/A5-advancement/reviews/baseline_suite_run_20260914.log",
+    "01-CORE-ENGINE/campaigns/A5-advancement/reviews/independent-reviewer-round-1.md",
+    "01-CORE-ENGINE/campaigns/A5-advancement/reviews/independent-reviewer-round-2.md",
+    "01-CORE-ENGINE/campaigns/A5-advancement/reviews/independent-reviewer-round-3.md",
+    "01-CORE-ENGINE/campaigns/A5-advancement/reviews/independent-reviewer-round-4.md",
+    "01-CORE-ENGINE/campaigns/B2-tool-registry/HUMAN-PRINCIPAL-DEC-1.md",
+    "01-CORE-ENGINE/campaigns/C4-disagree-loudly/HUMAN-PRINCIPAL-DEC-1.md",
+    "01-CORE-ENGINE/campaigns/F020-F049-authentication/"
+    "ASTRA-F020-F049-INDEPENDENT-SECURITY-ASSESSMENT.md",
+    "01-CORE-ENGINE/campaigns/defect-remediation-2026-09-20/pending-review-SS205/REVIEW_BRIEF.md",
+    "01-CORE-ENGINE/campaigns/defect-remediation-2026-09-20/pending-review-SS205/REVIEW_RESULT.md",
+    "01-CORE-ENGINE/campaigns/defect-remediation-2026-09-20/pending-review-SS205/"
+    "REVIEW_RESULT_round2.md",
+}
+
+
+def _doc_files():
+    for root in (DOCS, AUDIT):
+        for path in sorted(root.rglob("*")):
+            if path.is_file() and path.suffix.lower() in _TEXT_EXT:
+                if path.name != "HARDWARE_RUNBOOK.md":  # owned by another fix wave
+                    yield path
+
+
+def _hits(pattern, files):
+    out = []
+    for path in files:
+        for no, line in enumerate(_read(path).split("\n"), 1):
+            if pattern.search(line):
+                out.append(f"{path.relative_to(REPO).as_posix()}:{no}")
+    return out
+
+
+def test_redaction_scan_documentation_has_no_personal_profile_or_home_path():
+    files = list(_doc_files())
+    assert len(files) > 60, "the scan must see the documentation tree"
+    assert _hits(_PROFILE, files) == []
+    assert _hits(_HOME, files) == []
+
+
+def test_redaction_scan_documentation_has_no_resumable_session_ids():
+    files = [p for p in _doc_files() if p.suffix.lower() == ".md"]
+    assert _hits(_UUID, files) == []
+
+
+def test_redaction_shell_history_and_group_membership_details_are_gone():
+    handover = DOCS / "04-reports-and-reviews" / "HANDOVER.md"
+    assert _hits(_GROUPS, [handover]) == []
+    assert _hits(re.compile(r"bash_history"), [handover]) == []
+    text = _read(handover)
+    # The technical record is preserved.
+    assert "previously had working sudo and used it to build `/srv/jarvis` from scratch" in text
+    assert "is a member of the `sudo` group" in text
+    assert not re.search(r"`aditya`", text)
+
+
+def test_redaction_volume_i_specs_do_not_name_the_reviewer():
+    assert _hits(re.compile(r"(?i)\b(javed|aditya)\b"), sorted(SPECS.glob("*.md"))) == []
+
+
+def test_mnt1907_tracked_file_scan_for_the_profile_path_is_clear_outside_the_pending_list():
+    roots = [REPO / "deploy", REPO / "apps", ENGINE / "tests", ENGINE / "capabilities",
+             ENGINE / "campaigns", ENGINE / ".campaign", ENGINE / "tools", ENGINE / "core",
+             ENGINE / "security", ENGINE / "infrastructure", ENGINE / "jarvis_platform",
+             ENGINE / "deploy", ENGINE / "configs"]
+    files = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for path in root.rglob("*"):
+            if "node_modules" in path.parts or "__pycache__" in path.parts:
+                continue
+            if path.is_file() and path.suffix.lower() in _TEXT_EXT | {".jsonl", ".json"}:
+                files.append(path)
+    hit_files = set()
+    for path in files:
+        try:
+            text = path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        # JSON text escapes the backslash, so match both spellings there.
+        if _PROFILE.search(text) or re.search(r"(?i)Users\\\\DELL\b", text):
+            hit_files.add(path.relative_to(REPO).as_posix())
+    assert hit_files <= PROFILE_PATH_PENDING, sorted(hit_files - PROFILE_PATH_PENDING)

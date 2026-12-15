@@ -3,7 +3,7 @@ import json
 import os
 
 A = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPO = r"C:\Users\DELL\Downloads\jarvis-h0"
+REPO = r"C:\Users\<user>\Downloads\jarvis-h0"
 idx = json.load(open(os.path.join(A, "index.json"), encoding="utf-8"))
 R = idx["records"]
 g = json.load(open(os.path.join(A, "graph.json"), encoding="utf-8"))

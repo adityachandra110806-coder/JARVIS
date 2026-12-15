@@ -4,7 +4,7 @@
 
 This file records the brief the Human Principal gave on 2026-09-25 for resuming the audit. It is a condensed copy of the rules, not the original text.
 
-MISSION: a strictly read-only forensic census of the JARVIS H0 repo (C:\Users\DELL\Downloads\jarvis-h0), plus a dead-code, legacy, duplicate and drift register and a reorganization blueprint. It must record where everything is, what uses what, what is governed, and what is uncertain. It must NOT modify, delete, move, rename, refactor or implement anything. Recommendations are records, not authorization.
+MISSION: a strictly read-only forensic census of the JARVIS H0 repo (C:\Users\<user>\Downloads\jarvis-h0), plus a dead-code, legacy, duplicate and drift register and a reorganization blueprint. It must record where everything is, what uses what, what is governed, and what is uncertain. It must NOT modify, delete, move, rename, refactor or implement anything. Recommendations are records, not authorization.
 
 ## HARD RULES
 - Zero repo mutation. No new files in the repo, no git state changes, no commits or branches, no installs, no config/test/doc edits.

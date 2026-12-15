@@ -1,6 +1,6 @@
 # Volume I spec: Event bus envelope
 
-Status: **Fixed** (canonical document lists "Event Bus transport" as Fixed). Draft for owner review; Second-person check: pending (Javed). **No event bus is built** (true when written; no longer true at `5eaf45d`, see "Known divergences" at the end of this file); the repository uses a Dispatcher/Coordinator/DecisionLedger design instead (see CLAUDE.md). This spec fixes the envelope so any future transport carries the same contract. It authorizes no implementation.
+Status: **Fixed** (canonical document lists "Event Bus transport" as Fixed). Draft for owner review; Second-person check: pending (second-person reviewer). **No event bus is built** (true when written; no longer true at `5eaf45d`, see "Known divergences" at the end of this file); the repository uses a Dispatcher/Coordinator/DecisionLedger design instead (see CLAUDE.md). This spec fixes the envelope so any future transport carries the same contract. It authorizes no implementation.
 
 ## Envelope (stable interface)
 

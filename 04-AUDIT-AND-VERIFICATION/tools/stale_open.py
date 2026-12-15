@@ -3,7 +3,7 @@ import os
 import re
 import subprocess
 
-REPO = r"C:\Users\DELL\Downloads\jarvis-h0"
+REPO = r"C:\Users\<user>\Downloads\jarvis-h0"
 env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
 
 

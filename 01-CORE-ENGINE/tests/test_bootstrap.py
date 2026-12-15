@@ -7,7 +7,7 @@ including when its `os.geteuid` crash was fixed in commit `62f478f`, which
 shipped without a regression test. This file adds one.
 
 Everything here runs against a throwaway environment. The real runtime at
-C:/Users/DELL/jarvis-runtime is never read, written, or halted by these tests.
+C:/Users/<user>/jarvis-runtime is never read, written, or halted by these tests.
 """
 
 import os

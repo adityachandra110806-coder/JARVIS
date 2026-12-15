@@ -1,6 +1,6 @@
 # Volume I spec: Permission model
 
-Status: **Fixed** (canonical document lists "permission model" as Fixed). Draft for owner review; Second-person check: pending (Javed). Describes the existing H0 gates; adds no new mechanism.
+Status: **Fixed** (canonical document lists "permission model" as Fixed). Draft for owner review; Second-person check: pending (second-person reviewer). Describes the existing H0 gates; adds no new mechanism.
 
 ## Stable interface
 
