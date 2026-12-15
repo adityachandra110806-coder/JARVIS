@@ -16,7 +16,8 @@ an injected gate):
     are the API's own: the bearer token, the 1..page-size batch limit, a HALT refusal, the HMAC
     signature of every change before any is applied, an integer-timestamp refusal, and one audit
     row for the batch (a failed audit write refuses the batch; a runtime with no audit log at
-    all is a separate finding, JV-GOV-507, fixed in api/server.py and not here).
+    all is a separate finding, JV-GOV-507, which is OPEN: it is blocked on api/server.py and
+    is not fixed here or on any branch; until then such a sync write is applied unaudited).
 The lazily built module store is created once, under a lock shared with configure().
 
 Audit 2026-12-10 (FIX-P4B):
