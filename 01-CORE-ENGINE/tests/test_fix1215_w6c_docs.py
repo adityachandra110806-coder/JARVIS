@@ -309,3 +309,60 @@ def test_audit_readme_documents_the_limits_of_the_generated_json_files():
     n = notes["MNT-1965"]
     assert "`path_refs`" in n and "regex artefacts" in n and "dangling" in n
     assert (AUDIT / "graph.json").is_file() and (AUDIT / "index.json").is_file()
+
+
+# === THEME records (JV-GOV-2224, JV-*-2028, JV-REL-2242, JV-GOV-1752)
+def test_gov2224_dated_correction_follows_the_stale_statement():
+    path = DOCS / "03-governance" / "PRODUCT-SCOPE-AND-LIFECYCLE-2026-11-28.md"
+    lines = _read(path).split("\n")
+    idx = next(i for i, line in enumerate(lines)
+               if "The PR #1 real Linux Gate B hold and B4 host deferral still apply." in line)
+    assert lines[idx + 1] == ""
+    note = lines[idx + 2]
+    assert note.startswith("> **Dated correction (2026-12-15, JV-GOV-2224")
+    assert "2026-11-29" in note and "b592535" in note and "2026-12-04" in note
+    assert "Scope: PR #1 only" in note and "Scope: the Gate B requirement for PR #1 only" in note
+    # Source agreement: the register records both decisions the note cites.
+    findings = _read(DOCS / "04-reports-and-reviews" / "FINDINGS.md")
+    assert "fix merged in PR #1 (`b592535`)" in findings
+    assert "are the official Gate B for PR #1 / F-092" in findings
+
+
+def test_2028_f021_note_records_the_discrepancy_and_keeps_the_disposition():
+    findings = _read(DOCS / "04-reports-and-reviews" / "FINDINGS.md")
+    note = next(line for line in findings.split("\n")
+                if line.startswith("- 2026-12-15: **Note keyed to row F-021"))
+    assert "JV-*-2028" in note and "read once at bootstrap" in note and "CLAUDE.md" in note
+    assert "is retained" in note
+    row = next(line for line in findings.split("\n") if line.startswith("| F-021 |"))
+    assert "`ACCEPTED RISK`" in row, "the F-021 disposition is unchanged"
+    assert "step-dispatch `Runtime()` construction" in row
+    # Both citations resolve.
+    assert "read once at bootstrap" in _read(REPO / "CLAUDE.md")
+
+
+def test_rel2242_flake_is_registered_with_resolving_node_and_deferred_diagnosis():
+    findings = _read(DOCS / "04-reports-and-reviews" / "FINDINGS.md")
+    entry = next(line for line in findings.split("\n")
+                 if line.startswith("- 2026-12-15: **Registered JV-REL-2242"))
+    node = "test_distinct_recoveries_racing_for_global_budget_dispatch_only_one"
+    assert node in entry and "tests/test_mission_runner.py" in entry
+    assert f"def {node}(" in _read(ENGINE / "tests" / "test_mission_runner.py")
+    assert "1 run in 20" in entry and "fails closed" in entry
+    assert "`outcome.reason`" in entry and "at least 100" in entry and "Linux" in entry
+
+
+def test_gov1752_f033_scoping_correction_cites_old_pin_pr94_and_platform_paths():
+    path = DOCS / "04-reports-and-reviews" / "F033-H0-BYPASS-AUDIT-TASK-2026-12-03.md"
+    text = _read(path)
+    note = next(line for line in text.split("\n")
+                if line.startswith("> **Scoping correction (2026-12-15, JV-GOV-1752"))
+    assert "`aec1c87`" in note and "old pin" in note
+    assert "PR #94 at `5eaf45d`" in note
+    assert "audit itself remains pending" in note
+    paths = re.findall(r"`(jarvis_platform/[^`]*)`", note)
+    assert len(paths) >= 10
+    for rel in paths:
+        assert (ENGINE / rel).exists(), f"platform path {rel} does not resolve"
+    assert text.index(note) < text.index("## 3. Definition"), "the note sits in the pin section"
+    assert "**Status:** TASK DEFINITION, not an audit result." in text
