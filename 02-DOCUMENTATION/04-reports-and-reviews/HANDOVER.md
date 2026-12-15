@@ -20435,7 +20435,9 @@ The original 13-row patch is **not** approved verbatim. Final Council acceptance
   - **Open, recorded (not resolved):**
     - C-1 is still open.
     - The EVIDENCE_INDEX.md mtime (18:33) postdates its draft-2 review; unverified whether the content changed. It also still needs the F-092 lifecycle fix (scope ruling (a)).
-    - Checklist item 5 (F-095) does not mention the scope deferral.## SS342 -- Session resume 2026-09-28: Codex credits RETURNED; queue dispatched
+    - Checklist item 5 (F-095) does not mention the scope deferral.
+
+## SS342 -- Session resume 2026-09-28: Codex credits RETURNED; queue dispatched
 
 - Probe (--effort low) returned OK. HEAD 1b883e4, tree unchanged vs SS341.
 - Claim-map/checklist successor drafts present (BLOCKER_CLAIM_MAP.next-DRAFT.md, A5-FINISH-CHECKLIST.next-DRAFT.md); read, NOT yet promoted.
@@ -20959,3 +20961,10 @@ The original 13-row patch is **not** approved verbatim. Final Council acceptance
 - Commits after SS389: cf556b8 through 87aaf21 (git log 1a06c5d..87aaf21, 30 commits). 24 cite a Council ruling in the subject line; 17813b2 cites its authorizing ruling (B19-1) only in the body; cf556b8 (records commit) and the 2026-11-26/27 layout commits b409d6d, 2da722a, 7f122ca and 87aaf21 cite no ruling. A subject citation is not always the authorizing ruling: read the full message (for example, 6b179c0's subject cites B26-1, and its body says B27-1 authorized the commit).
 - Since 2026-11-26 (commit b409d6d) this file is 02-DOCUMENTATION/04-reports-and-reviews/HANDOVER.md; code paths in earlier entries are relative to 01-CORE-ENGINE/.
 - This entry grants no authority and changes no decision.
+
+## SS391 -- Pointer (2026-12-15)
+
+- This section is a discovery pointer only. It backfills nothing.
+- This file has no entries between SS390 (2026-11-28) and this pointer. The records for that period (Council rulings, owner decisions, VM proof results, PR drafts) are on the records branch `records/decision-prep-2026-11-28` of the records repository.
+- The current state as of 2026-12-15 (commit `5eaf45d`, PR #94) is in `STATUS-2026-12-15.md` at the repository root. For current state, read that file before this one; a newer dated `STATUS-*.md` supersedes it.
+- Added under Council ruling COUNCIL-fix1215-w5 item 5 (findings JV-MNT-1600, JV-MNT-614). The glued `## SS342` heading above was split onto its own line in the same change; its text is unchanged.
