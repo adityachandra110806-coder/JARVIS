@@ -159,7 +159,7 @@ def test_heal_only_config_service():
     assert res["ok"] and "reviewed_by" not in res
     assert ["systemctl", "restart", "jarvis"] in run.calls
     with pytest.raises(TypeError):          # the API no longer takes a self-asserted reviewer
-        a.heal("jarvis", "javed")
+        a.heal("jarvis", "bob")
 
 
 def test_scale_and_provision_rules():

@@ -19,9 +19,9 @@ def test_happy_path_single_use(tmp_path):
     cid, body = proposed(st)
     assert st.status(cid) == "pending"
     dec = approve(st, cid)
-    assert dec.decision == "approved" and dec.principal == "aditya"
+    assert dec.decision == "approved" and dec.principal == "alice"
     ok, did, principal = consume(st, cid, body)
-    assert ok and did == dec.decision_id and principal == "aditya"
+    assert ok and did == dec.decision_id and principal == "alice"
     assert consume(st, cid, body) == (False, "already spent", None)
 
 
@@ -215,7 +215,7 @@ def test_decide_auth_failure_writes_nothing(tmp_path):
 def test_decide_revoked_enrollment(tmp_path):
     st, _ = make_store(tmp_path)
     cid, _ = proposed(st)
-    stale = Enrollment({1001: ("aditya", 1)}, {"aditya": 2})
+    stale = Enrollment({1001: ("alice", 1)}, {"alice": 2})
     with pytest.raises(AuthenticationError):
         approve(st, cid, enrollment=stale)
 

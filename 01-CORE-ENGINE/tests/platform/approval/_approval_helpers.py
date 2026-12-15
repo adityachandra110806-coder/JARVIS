@@ -26,7 +26,7 @@ def make_body(**over):
     return b
 
 
-ENROLL = Enrollment({1001: ("aditya", 1)}, {"aditya": 1})
+ENROLL = Enrollment({1001: ("alice", 1)}, {"alice": 1})
 
 
 def make_store(tmp_path, clock=None, boot="boot1", epoch="e1", name="a.db"):

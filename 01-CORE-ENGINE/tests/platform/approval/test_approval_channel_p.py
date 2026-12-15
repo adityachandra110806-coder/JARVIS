@@ -26,7 +26,7 @@ def server(tmp_path, halt=lambda: False, verbs=None):
 
 def other_enrollment(uid):
     from jarvis_platform.approval.decide import Enrollment
-    return Enrollment({uid: ("aditya", 1)}, {"aditya": 1})
+    return Enrollment({uid: ("alice", 1)}, {"alice": 1})
 
 
 def loop_transport(srv, uid=UID):
@@ -52,7 +52,7 @@ def test_end_to_end_via_loopback_transport(tmp_path):
     approve(st, cid)
     ap = BrokerApprover(cid, t, expected_uid=UID, supported=True)
     ok, did, principal = ap(context=make_body())
-    assert ok and principal == "aditya" and did.startswith("dec_")
+    assert ok and principal == "alice" and did.startswith("dec_")
     assert ap(context=make_body())[0] is False  # replay
 
 
@@ -151,7 +151,7 @@ def test_real_socket_end_to_end(tmp_path):
         approve(st, cid, uid=me + 1, enrollment=other_enrollment(me + 1))
         ap = BrokerApprover(cid, t, expected_uid=me)
         ok, did, principal = ap(context=make_body())
-        assert ok and principal == "aditya"
+        assert ok and principal == "alice"
         assert ap(context=make_body())[0] is False
     finally:
         srv.stop()
