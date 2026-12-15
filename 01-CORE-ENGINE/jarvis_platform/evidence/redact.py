@@ -19,11 +19,15 @@ from typing import Iterable, List, Optional, Tuple
 REDACTED = "[REDACTED]"
 LABEL = "best-effort pattern redaction, not a guarantee"
 
-_SECRET_ENV_NAME = re.compile(r"(?i)(secret|token|api_?key|passw(or)?d|credential|private_?key)")
+# JV-SEC-954: a name ending in _URL / _DSN (DATABASE_URL, REDIS_URL, SENTRY_DSN) is a secret name
+# too: such values routinely carry credentials.
+_SECRET_ENV_NAME = re.compile(r"(?i)(secret|token|api_?key|passw(or)?d|credential|private_?key"
+                              r"|[_\-](?:url|dsn)$)")
 _MIN_ENV_VALUE = 8
 
-_NAME = (r"[A-Za-z0-9_.\-]*(?:api[_\-]?key|secret|token|passw(?:or)?d|credential|private[_\-]?key|"
-         r"access[_\-]?key)[A-Za-z0-9_.\-]*")
+_NAME = (r"(?:[A-Za-z0-9_.\-]*(?:api[_\-]?key|secret|token|passw(?:or)?d|credential|private[_\-]?key|"
+         r"access[_\-]?key)[A-Za-z0-9_.\-]*"
+         r"|[A-Za-z0-9_.\-]*[A-Za-z0-9][_\-](?:url|dsn))")
 
 # (pattern, replacement). Order matters: whole blocks first, then shaped tokens, then name=value.
 _PATTERNS: List[Tuple["re.Pattern[str]", str]] = [
@@ -43,7 +47,8 @@ _PATTERNS: List[Tuple["re.Pattern[str]", str]] = [
     (re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}"), REDACTED),              # Slack
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), REDACTED),                    # Google API key
     (re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), REDACTED),  # JWT
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://[^\s/:@]+:)[^\s/@]+@"), r"\1" + REDACTED + "@"),
+    # credentials in a URI; the user part may be empty (redis://:password@host), JV-SEC-954
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://[^\s/:@]*:)[^\s/@]+@"), r"\1" + REDACTED + "@"),
     # name='quoted value' / "name": "quoted value" (the whole quoted value, spaces included)
     (re.compile(r"(?i)(\b" + _NAME + r"\b[\"']?\s*[=:]\s*)([\"'])[^\"'\r\n]{4,}\2"), r"\1\2" + REDACTED + r"\2"),
     # name=value / name: value / "name": "value" (value is 6+ chars and not a plain number)
