@@ -119,6 +119,12 @@ class AutonomyDial:
                     f"refusing to raise autonomy {current.name} -> {level.name} "
                     f"without an operator. Use request_raise() to propose it."
                 )
+            if level == current and not operator:
+                # JV-GOV-307: a no-op lower changes nothing, so it must not
+                # overwrite the provenance (set_by/set_at) of the preceding
+                # change, e.g. an operator raise.
+                conn.execute("ROLLBACK")
+                return current
             conn.execute(
                 "INSERT INTO autonomy_state (id, level, set_at, set_by) VALUES (1,?,?,?) "
                 "ON CONFLICT(id) DO UPDATE SET level=excluded.level, "
