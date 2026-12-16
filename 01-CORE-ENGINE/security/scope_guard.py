@@ -126,6 +126,10 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
     "jarvis_platform/approval/protocol.py",
     "jarvis_platform/approval/server.py",
     "jarvis_platform/approval/store.py",
+    "core/objection.py",          # added (F-002 Track 2B / F-038): ObjectionLog is
+                                   # opened in production (JARVIS_DATA/objections)
+    "core/objection_entrypoint.py",  # added (F-002 Track 2B): the objection
+                                     # recording entrypoint and read-only --verify
 )
 
 FORBIDDEN_PATTERNS = (
