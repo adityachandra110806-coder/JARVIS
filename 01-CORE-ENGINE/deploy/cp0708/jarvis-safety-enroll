@@ -112,7 +112,14 @@ INTERLOCK_DIRS = (
 )
 POSIX_ACL_XATTRS = ("system.posix_acl_access", "system.posix_acl_default")
 INTERLOCK_DROPIN = "10-cp0708-interlock.conf"
-UNIT_DIRS = ("etc/systemd/system", "usr/local/lib/systemd/system", "run/systemd/system")
+# JV-MNT-703 (COUNCIL-fix1215-w6a item 14): every system-manager unit load location (control,
+# transient, generator, attached, local and vendor), scanned on the filesystem so a drop-in the
+# manager has not loaded yet is found too.
+UNIT_DIRS = ("etc/systemd/system.control", "run/systemd/system.control", "run/systemd/transient",
+             "run/systemd/generator.early", "etc/systemd/system", "etc/systemd/system.attached",
+             "run/systemd/system", "run/systemd/system.attached", "run/systemd/generator",
+             "usr/local/lib/systemd/system", "usr/lib/systemd/system", "lib/systemd/system",
+             "run/systemd/generator.late")
 INTENT_FIELDS = ("event", "operation", "installation_id", "host_key", "utc", "manifest_sha256")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()

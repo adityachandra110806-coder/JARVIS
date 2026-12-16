@@ -327,6 +327,45 @@ def test_mnt702_activation_only_inventory_skips_the_file_route_checks(tmp_path):
                                activation_only=True) == []
 
 
+# --------------------------------------------------------------------------- item 14: JV-MNT-703
+
+ACCOUNTS = {"daemon_uid": 1000, "reader_uid": 1001, "store_gid": 1000, "reader_gid": 1001,
+            "daemon_user": "jarvis-state", "reader_user": "jarvis"}
+
+
+def _quiet_systemctl(args):
+    if args[0] == "show":
+        return 0, "LoadState=not-found\nActiveState=inactive\nUnitFileState=\n"
+    return 0, ""
+
+
+@pytest.mark.parametrize("base", ["run/systemd/system.control", "etc/systemd/system.control",
+                                  "run/systemd/transient", "run/systemd/generator",
+                                  "run/systemd/generator.early", "run/systemd/generator.late",
+                                  "usr/lib/systemd/system", "lib/systemd/system",
+                                  "etc/systemd/system.attached", "run/systemd/system.attached"])
+def test_mnt703_interlock_dropin_in_any_systemd_load_location_is_a_b0_finding(tmp_path, base):
+    E = load_enroll()
+    (tmp_path / "proc").mkdir()
+    dropin = tmp_path / "root" / base / "jarvis-platform.service.d" / "10-cp0708-interlock.conf"
+    dropin.parent.mkdir(parents=True)
+    dropin.write_bytes(b"[Service]\n")
+    findings = E._writer_inventory(tmp_path / "proc", _quiet_systemctl, tmp_path / "root",
+                                   accounts=ACCOUNTS)
+    assert any("cp0708 interlock drop-in" in f and base in f.replace("\\", "/") for f in findings), findings
+
+
+def test_mnt703_clean_fixture_has_no_finding(tmp_path):
+    E = load_enroll()
+    (tmp_path / "proc").mkdir()
+    for base in E.UNIT_DIRS:
+        (tmp_path / "root" / base / "jarvis-platform.service.d").mkdir(parents=True)
+    assert E._writer_inventory(tmp_path / "proc", _quiet_systemctl, tmp_path / "root",
+                               accounts=ACCOUNTS) == []
+    for want in ("etc/systemd/system", "usr/local/lib/systemd/system", "run/systemd/system"):
+        assert want in E.UNIT_DIRS          # the existing locations stay
+
+
 # --------------------------------------------------------------------------- item 24: JV-SEC-308
 
 
