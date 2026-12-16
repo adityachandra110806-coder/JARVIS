@@ -95,7 +95,9 @@ Process hygiene, per the explicit owner authorization for this module
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
@@ -109,6 +111,10 @@ from security.exec_verify import ExecutableBinding, ExecutableRefusal
 #: not even as a constructor option, because nothing in this module's
 #: authorized scope calls for it.
 _ALLOWED_SANDBOX_MODES = ("read-only", "workspace-write")
+
+# JV-SEC-854: the reviewed model-ID shape and the F-108 timeout ceiling.
+_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
+_TIMEOUT_CEILING_S = 86400.0
 
 #: Characters of stdout/stderr kept, on EITHER outcome. Both the raised
 #: error's message (failure) and the returned result dict (success) flow
@@ -192,10 +198,23 @@ class CodexCliDispatcher:
                 f"'danger-full-access' and any approval-bypass flag are "
                 f"never offered by this dispatcher."
             )
-        if self.timeout_seconds is None or self.timeout_seconds <= 0:
+        # JV-SEC-854: finite, positive and below the F-108 ceiling (the same
+        # strict 0 < t < 86400 bound as core.f108_supervision); NaN and
+        # infinity used to pass the bare `<= 0` check.
+        t = self.timeout_seconds
+        if (isinstance(t, bool) or not isinstance(t, (int, float))
+                or not 0 < t < _TIMEOUT_CEILING_S or not math.isfinite(t)):
             raise ValueError(
-                "CodexCliDispatcher: timeout_seconds must be a positive "
-                "number — there is no 'no timeout' option."
+                "CodexCliDispatcher: timeout_seconds must be a finite positive "
+                f"number below {_TIMEOUT_CEILING_S:.0f} — there is no 'no timeout' option."
+            )
+        # JV-SEC-854: the model ID reaches argv, so a leading hyphen (an
+        # option) or any other character outside the reviewed set is refused.
+        if self.model is not None and (
+                not isinstance(self.model, str) or _MODEL_ID.fullmatch(self.model) is None):
+            raise ValueError(
+                "CodexCliDispatcher: model must be 1-64 characters, start with a "
+                "letter or digit, and use only letters, digits, '.', '_', ':' or '-'."
             )
         workdir_real = os.path.realpath(self.workdir)
         app_root_real = os.path.realpath(self.app_root)
