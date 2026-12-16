@@ -41,13 +41,13 @@ def decompose(plan: Dict[str, Any], max_steps_per_task: int = 3,
                 branched[i] = True
         if i + 1 < n and not branched[i]:
             preds[i + 1].add(i)
-    # group only consecutive steps forming a pure chain (single pred = previous, no branching)
+    # group only consecutive steps forming a pure chain (single pred = previous, no branching).
+    # JV-MNT-959: two always-true predicates (a successor count compared with zero, and _only_succ) were
+    # removed; in a forward-only DAG a link a->b with preds[b] == {a} is safe to merge.
     groups: List[List[int]] = []
     for i in range(n):
         if (groups and len(groups[-1]) < max_steps_per_task and preds[i] == {i - 1}
-                and not branched[i - 1]
-                and sum(1 for j in range(n) if i in preds[j] or False) >= 0
-                and _only_succ(i - 1, i, steps, n)):
+                and not branched[i - 1]):
             groups[-1].append(i)
         else:
             groups.append([i])
@@ -62,10 +62,6 @@ def decompose(plan: Dict[str, Any], max_steps_per_task: int = 3,
             tuple(f"task-{d}" for d in deps)))
     _check_tasks(tasks, budget)
     return tasks
-
-
-def _only_succ(a: int, b: int, steps, n) -> bool:
-    return True  # in a forward-only DAG a chain link a->b with preds[b]=={a} is safe to merge
 
 
 def _check_tasks(tasks: List[Task], budget: PlanBudget) -> None:

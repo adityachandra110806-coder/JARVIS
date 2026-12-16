@@ -241,7 +241,24 @@ def data_dir(env: Optional[dict] = None) -> str:
     return e.get("JARVIS_DATA") or os.path.join(e.get("JARVIS_HOME") or "/srv/jarvis", "data")
 
 
+def _is_posix() -> bool:
+    return os.name != "nt"
+
+
 def cli_actor() -> str:
+    """The audit actor of a CLI verb. JV-MNT-108: on POSIX it is the account of the EFFECTIVE
+    uid (the passwd database), never LOGNAME / USER / USERNAME (getpass.getuser() reads those
+    first, so the audit actor could be chosen from the environment). A failed lookup is
+    `cli:unknown`; it never falls back to the environment. Windows keeps getpass.getuser()."""
+    if _is_posix():
+        try:
+            import pwd
+            name = pwd.getpwuid(os.geteuid()).pw_name
+            if not isinstance(name, str) or not name:
+                return "cli:unknown"
+            return f"cli:{name}"[:200]
+        except Exception:
+            return "cli:unknown"
     try:
         return f"cli:{getpass.getuser()}"[:200]
     except Exception:

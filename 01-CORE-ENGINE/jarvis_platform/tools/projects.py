@@ -68,9 +68,13 @@ def run(params: dict) -> dict:
     with scope:
         mid = engine.create(goal)
         plan_rec = engine.plan(mid, {"project": True})
-        rec = engine.run(mid, {"project": True}) if params.get("execute", True) else plan_rec
-    out = {"ok": True, "mission_id": mid, "state": getattr(getattr(rec, "state", None), "value",
-                                                           str(getattr(rec, "state", "")))}
+        execute = bool(params.get("execute", True))
+        rec = engine.run(mid, {"project": True}) if execute else plan_rec
+    state = getattr(getattr(rec, "state", None), "value", str(getattr(rec, "state", "")))
+    # JV-BUG-409: `ok` follows the sub-mission. Execution asked for: only DONE is ok. Plan only
+    # (execute=False): only PLANNED is ok. A failed / cancelled / unknown state is never ok.
+    want = "done" if execute else "planned"
+    out = {"ok": str(state).strip().lower() == want, "mission_id": mid, "state": state}
     out.update(info)
     return out
 

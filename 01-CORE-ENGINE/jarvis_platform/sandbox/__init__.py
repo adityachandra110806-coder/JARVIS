@@ -89,8 +89,20 @@ _cached: Optional[SandboxRunner] = None
 _negative_until = 0.0
 
 
+# JV-SEC-208: keys of /etc/jarvis/jarvis-sandbox-image.env (deploy/nightshift/
+# build-sandbox-image.sh) and the marker the Night Shift drop-in sets (20-nightshift.conf).
+# Any of them present = the Night Shift path, which requires a valid recorded image id.
+NIGHT_SHIFT_PIN_KEYS = ("JARVIS_SANDBOX_REQUIRE_PIN", "JARVIS_SANDBOX_IMAGE_ID",
+                        "JARVIS_SANDBOX_BASE_IMAGE", "JARVIS_SANDBOX_DOCKERFILE_SHA256")
+
+
+def night_shift_pin_required(env=None) -> bool:
+    env = os.environ if env is None else env
+    return any(k in env for k in NIGHT_SHIFT_PIN_KEYS)
+
+
 def _build_runner(env=None) -> Optional[SandboxRunner]:
-    from .docker import DockerRunner, detect_engine
+    from .docker import IMAGE_ID_RE, DockerRunner, detect_engine
     env = os.environ if env is None else env
     found = detect_engine(env)
     if found is None:
@@ -106,6 +118,20 @@ def _build_runner(env=None) -> Optional[SandboxRunner]:
             kw["pids_limit"] = int(env["JARVIS_SANDBOX_PIDS"])
         image = env.get("JARVIS_SANDBOX_IMAGE") or DEFAULT_IMAGE
         runner = DockerRunner(engine_path=path, engine_kind=kind, image=image, **kw)
+        if night_shift_pin_required(env):
+            # JV-SEC-208: Night Shift launches only the recorded, verified immutable image id
+            want = env.get("JARVIS_SANDBOX_IMAGE_ID") or ""
+            if not IMAGE_ID_RE.match(want):
+                _log.warning("night shift sandbox refused: the recorded image id "
+                             "JARVIS_SANDBOX_IMAGE_ID is missing or malformed")
+                return None
+            got = runner.image_id()
+            if got != want:
+                _log.warning("night shift sandbox refused: image %r resolves to %r, not the "
+                             "recorded id %r", image, got, want)
+                return None
+            image = want                 # launch by id: a moved tag cannot change the argv
+            runner = DockerRunner(engine_path=path, engine_kind=kind, image=image, **kw)
         if kind == "podman" and runner.engine_security().get("rootless") is True:
             # rootless Podman: keep the daemon's uid inside the container so /work is writable
             runner = DockerRunner(engine_path=path, engine_kind=kind, image=image,
@@ -269,6 +295,22 @@ def verify_runner_rootless(runner, env=None, in_docker_group=None, now=None) -> 
     if rootless is not True:
         return {"status": "UNVERIFIED", "ok": False, "cached": False,
                 "detail": f"not verified rootless: {detail}"}
+    # JV-SEC-209: affirmative evidence of seccomp with the engine's active default profile on
+    # the same endpoint, or no sandbox work is admitted (a custom profile is DEFERRED).
+    sprobe = getattr(runner, "engine_seccomp", None)
+    if not callable(sprobe):
+        return {"status": "UNVERIFIED", "ok": False, "cached": False,
+                "detail": "the runner cannot report whether its engine enforces seccomp"}
+    try:
+        ssec = sprobe()
+    except Exception as exc:   # noqa: BLE001 - fail closed
+        return {"status": "CHECK_FAILED", "ok": False, "cached": False,
+                "detail": f"seccomp check failed: {type(exc).__name__}"}
+    if not isinstance(ssec, dict) or ssec.get("seccomp") is not True:
+        sdetail = str(ssec.get("detail", "")) if isinstance(ssec, dict) else "no usable answer"
+        return {"status": "UNVERIFIED", "ok": False, "cached": False,
+                "detail": f"seccomp not verified (default profile required): {sdetail}"}
+    detail = f"{detail}; {ssec.get('detail', '')}"
     try:
         fp_after = endpoint_fingerprint(runner, env)
     except Exception:          # noqa: BLE001

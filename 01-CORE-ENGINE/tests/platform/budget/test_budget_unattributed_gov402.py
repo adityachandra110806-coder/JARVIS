@@ -190,11 +190,15 @@ def test_failed_or_usage_less_attempt_releases_only_its_own_reservation(tmp_path
         silent = Prov(usage=None)                   # the API reported no usage
         assert metered(guard, silent, task).complete("s", "u") == "ok"
         assert reservations(guard) == held and reserved(guard) == 0.5
-        assert spent(guard) == 0.0
+        # COUNCIL-fix1215-w15 item 5 (JV-GOV-406): inside a task, a SENT attempt whose usage is
+        # unknown is charged its reserved bound (4 attempts here); outside a task nothing is
+        # reserved per attempt, so nothing is charged. Either way the day slot is reconciled.
+        charged = spent(guard)
+        assert (charged > 0.0) if task else (charged == 0.0)
     finally:
         gate.set()
         t.join(20)
-    assert reservations(guard) == [] and spent(guard) == pytest.approx(COST)
+    assert reservations(guard) == [] and spent(guard) == pytest.approx(COST + charged)
     guard.close()
 
 

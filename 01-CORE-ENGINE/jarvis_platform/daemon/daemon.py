@@ -26,7 +26,65 @@ class DaemonHaltedAtStart(DaemonRefused):
     """Startup refused because the kill switch is already halted (CLI exit code 3)."""
 
 
+class DaemonAlreadyRunning(DaemonRefused):
+    """Startup refused: another queue-owning daemon holds this data directory's lock, or the
+    lock could not be taken (JV-REL-1053 R-1). Nothing was reaped or recovered."""
+
+
 COOLDOWN_FILE = "initiative_cooldowns.json"
+# JV-REL-1053 R-1 (COUNCIL-fix1215-w10 item 9): the single-instance lock file of the queue-owning
+# daemon, in its data directory. The OS lock on it is what counts, not the file's existence: the
+# file is never deleted, and a lock dies with the process that holds it.
+LOCK_FILE = "daemon.lock"
+
+
+class _InstanceLock:
+    """An exclusive, non-blocking OS lock on one file: fcntl.flock on POSIX, msvcrt.locking
+    (byte 0) on Windows. Held while this object is alive and not released; the OS drops it when
+    the process dies. The descriptor is not inherited by child processes started with exec
+    (Python opens it non-inheritable)."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        self._fd: Optional[int] = os.open(path, flags, 0o600)   # OSError: the caller refuses
+        try:
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(self._fd, 0, os.SEEK_SET)
+                msvcrt.locking(self._fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BaseException:
+            fd, self._fd = self._fd, None
+            os.close(fd)
+            raise
+
+    def release(self) -> None:
+        fd, self._fd = getattr(self, "_fd", None), None
+        if fd is None:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        except Exception:
+            pass                     # closing the descriptor releases the lock too
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    __del__ = release                # a dropped daemon object does not keep the directory locked
+# JV-REL-1053: the owner this (queue-owning) daemon records on the missions it runs, and the
+# reason given to the ones a restart finds still RUNNING / REVISING.
+MISSION_OWNER = "daemon"
+INTERRUPTED_BY_RESTART = "interrupted by restart"
 
 
 class JarvisDaemon:
@@ -84,6 +142,7 @@ class JarvisDaemon:
         self._started = False
         self._authorized = False   # set only by authorize_missions() (standalone API: preflight, no loop)
         self._stopped = False
+        self._instance_lock: Optional[_InstanceLock] = None   # JV-REL-1053 R-1; taken by start()
         # Notice cooldowns survive a restart: keep them in the kernel data dir when there is one.
         data_dir = getattr(rt, "data", None)
         if (self.initiative is not None and isinstance(data_dir, str)
@@ -381,8 +440,58 @@ class JarvisDaemon:
             return "daemon not started: strict preflight has not passed"
         return None
 
+    def _lock_dir(self) -> Optional[str]:
+        """The directory the single-instance lock lives in: the one that holds this daemon's
+        queue database (production: JARVIS_DATA, which also holds the missions DB and the process
+        ledger). With an in-memory queue, the runtime's data directory. None when there is
+        neither (in-process test doubles: nothing on disk is shared with another process)."""
+        qpath = getattr(self.queue, "path", None)
+        if isinstance(qpath, str) and qpath and qpath != ":memory:" and not qpath.startswith("file:"):
+            return os.path.dirname(os.path.abspath(qpath))
+        data = getattr(self.rt, "data", None)
+        return data if isinstance(data, str) and data else None
+
+    def _acquire_instance_lock(self) -> None:
+        """JV-REL-1053 R-1 (COUNCIL-fix1215-w10 item 9): take the exclusive OS lock on this
+        daemon's data directory BEFORE controller takeover, reaping, or queue and mission
+        recovery. All of those assume that the previous queue-owning daemon is dead; the lock is
+        what makes that true. FAIL CLOSED: when another daemon holds the lock, or the lock file
+        cannot be opened or locked, DaemonAlreadyRunning is raised and nothing else has been
+        done: no ledger, no reaper, no queue or mission row touched. The refusal is audited; the
+        status snapshot is NOT rewritten (it belongs to the daemon that is running)."""
+        if self._instance_lock is not None:
+            return                                   # this object already holds it
+        folder = self._lock_dir()
+        if folder is None:
+            return
+        path = os.path.join(folder, LOCK_FILE)
+        try:
+            self._instance_lock = _InstanceLock(path)
+        except Exception as exc:
+            why = (f"another daemon holds the data directory lock, or it could not be taken "
+                   f"({type(exc).__name__}): {path}")
+            self.state.preflight_blockers = [why[:300]]
+            self.state.set_phase("refused")
+            self._audit("refused", "deny", why)
+            raise DaemonAlreadyRunning(why) from None
+
+    def _release_instance_lock(self) -> None:
+        lock, self._instance_lock = self._instance_lock, None
+        if lock is not None:
+            lock.release()
+
     def start(self) -> None:
-        """Preflight (read-only), halt check, crash recovery, identity recall."""
+        """Single-instance lock, preflight (read-only), halt check, crash recovery, identity
+        recall. The lock (JV-REL-1053 R-1) is kept until stop() has finished; a start that fails
+        for any reason releases it."""
+        self._acquire_instance_lock()
+        try:
+            self._start_locked()
+        except BaseException:
+            self._release_instance_lock()
+            raise
+
+    def _start_locked(self) -> None:
         self._take_controller_role()   # Council S1: ledger + this daemon's own containers only
         self._reap_leftovers()   # WP-05: before the halt check, so a refused start reaps too
         self._sandbox_engine()   # Phase 4: in the state / snapshot also when the start is refused
@@ -397,6 +506,7 @@ class JarvisDaemon:
         n =self.queue.interrupt_running("daemon restarted while running; not re-run without operator")
         if n:
             self._audit("recovered", "info", f"{n} item(s) left RUNNING marked INTERRUPTED; not re-run")
+        self._recover_missions()
         if self.identity is not None:
             self.state.recalled = self.identity.recall()
             self.state.greeting = self.identity.greeting()
@@ -412,6 +522,39 @@ class JarvisDaemon:
         self._refresh_queue_view()
         self._publish("daemon.started", {"interrupted": n, "greeting": self.state.greeting})
         self._snapshot_out()
+
+    def _recover_missions(self) -> int:
+        """JV-REL-1053: a mission this daemon was running when it died stays `running` (or
+        `revising`) in the missions DB for ever: nothing will ever move it. At start, such
+        missions OWNED BY THIS CONTROLLER (owner column = MISSION_OWNER, or named by one of this
+        daemon's own queue rows) become FAILED with the reason "interrupted by restart", and one
+        audit row records them. Missions of another controller (the standalone API runs its own)
+        and every terminal record are not touched. Not re-run. Never raises; a store without the
+        recovery call (in-process test doubles) is skipped.
+
+        Known limits (COUNCIL-fix1215-w10 item 9, R-2 ACCEPT-RISK):
+        * a mission started in-process through the API of a `daemon --api` process, outside the
+          queue, has no owner and no queue row names it. It is outside queue recovery: a restart
+          leaves it RUNNING / REVISING, so it can remain stale.
+        * a recovery error is audited (`daemon.mission_recovery_failed`, deny) and startup
+          CONTINUES: the stale missions then stay as they were until a later start.
+        Start() holds the data-directory lock (R-1) while this runs, so no live queue-owning
+        daemon's missions can be failed here."""
+        fail = getattr(getattr(self.engine, "store", None), "fail_interrupted", None)
+        if not callable(fail):
+            return 0
+        try:
+            ids = fail(MISSION_OWNER, INTERRUPTED_BY_RESTART, also_ids=self.queue.mission_ids())
+        except Exception as exc:
+            self._audit("mission_recovery_failed", "deny",
+                        f"stale missions could not be marked FAILED: {type(exc).__name__}")
+            return 0
+        if ids:
+            self._audit("missions_recovered", "info",
+                        f"{len(ids)} mission(s) left RUNNING/REVISING marked FAILED "
+                        f"({INTERRUPTED_BY_RESTART}); not re-run: " + ", ".join(ids[:8])
+                        + (" ..." if len(ids) > 8 else ""))
+        return len(ids)
 
     def _take_controller_role(self) -> None:
         """Queue-owning daemon start only (Council COUNCIL-m1-safety-r1 S1): write tracked
@@ -447,8 +590,11 @@ class JarvisDaemon:
             n = procs.reap_leftovers()
             errs = procs.drain_errors() if n else []
         except Exception as exc:
+            # JV-REL-1054: a reap that cannot be verified refuses the start (leftover process
+            # groups of a previous daemon may still run; their ledger entries are kept)
             self._audit("reap_failed", "deny", f"leftover process check failed: {type(exc).__name__}")
-            return
+            raise DaemonRefused(f"leftover process reap could not be verified: "
+                                f"{type(exc).__name__}: {str(exc)[:160]}") from None
         if n:
             self._audit("reaped", "info", f"{n} leftover process tree(s) of a previous daemon killed"
                         + (f"; errors={len(errs)}: " + " | ".join(e[:100] for e in errs[-3:]) if errs else ""))
@@ -471,6 +617,14 @@ class JarvisDaemon:
         return self._stop.is_set()
 
     def stop(self) -> None:
+        """Shutdown. The single-instance lock (JV-REL-1053 R-1) is released last, also when a
+        shutdown step raises: a successor may start only after this daemon is done."""
+        try:
+            self._stop_locked()
+        finally:
+            self._release_instance_lock()
+
+    def _stop_locked(self) -> None:
         self._stopped = True
         self._halt_watch(False)
         # A halt stays visible: `status` and the API must say "halted", not "stopped".
@@ -589,6 +743,10 @@ class JarvisDaemon:
         try:
             mid = self.engine.create(item.goal)
             self.queue.set_mission(item.id, mid)
+            try:   # JV-REL-1053: mark the mission as this daemon's (restart recovery reads it)
+                self.engine.store.set_owner(mid, MISSION_OWNER)
+            except Exception:
+                pass   # the queue row above names it too; recovery also goes by that
             self.state.set_current({"queue_id": item.id, "goal": item.goal, "mission_id": mid})
             # WP-02 task intake: a task submitted with a repo/budget carries them to the mission as
             # context["task"] = {"id", "repo", "budget"} (read by the workspace, budget and report

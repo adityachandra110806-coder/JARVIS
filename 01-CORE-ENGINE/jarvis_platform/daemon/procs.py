@@ -386,7 +386,9 @@ def configure_ledger(path: Optional[str]) -> None:
         _ledger_path, _ledger_lines = (path if isinstance(path, str) and path else None), 0
 
 
-def _ledger_read(path: str) -> List[Dict[str, Any]]:
+def _ledger_read(path: str, strict: bool = False) -> List[Dict[str, Any]]:
+    """strict (JV-REL-1054, the start-up reap): a ledger that exists but cannot be read raises
+    OSError instead of reading as empty (an unread ledger is an unverified reap)."""
     out: List[Dict[str, Any]] = []
     try:
         with open(path, encoding="utf-8") as f:
@@ -400,8 +402,11 @@ def _ledger_read(path: str) -> List[Dict[str, Any]]:
                 if (isinstance(pid, int) and not isinstance(pid, bool) and pid > 1
                         and pgid == pid and isinstance(token, str) and token):
                     out.append(e)
-    except OSError:
+    except FileNotFoundError:
         pass
+    except OSError:
+        if strict:
+            raise
     return out
 
 
@@ -427,7 +432,24 @@ def _ledger_add(task_id: str, pid: int, pgid: Optional[int], token: Optional[str
             f.write(json.dumps({"task": task_id, "pid": pid, "pgid": pgid, "token": token}) + "\n")
         _ledger_lines += 1
     except OSError as exc:
+        # JV-REL-1054: a tracked child whose ledger entry cannot be persisted would be invisible
+        # to the next daemon's reap: refused (register() fails, spawn kills the child)
         _note(f"process ledger not written: {exc}")
+        raise ProcessTrackingUnavailable(f"process ledger entry not persisted: {type(exc).__name__}") from None
+
+
+def _group_alive(pgid: int) -> bool:
+    """JV-REL-1054: does the process group still exist? (signal 0; no killpg = cannot tell: True)"""
+    killpg = getattr(os, "killpg", None)
+    if killpg is None:
+        return True
+    try:
+        killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def reap_leftovers() -> int:
@@ -441,15 +463,21 @@ def reap_leftovers() -> int:
         return 0
     own = getattr(os, "getpgid", lambda _p: None)(0)
     t = _Task(LEFTOVER)
-    for e in _ledger_read(path):
+    entries = _ledger_read(path, strict=True)      # unreadable: raises (start refused)
+    for e in entries:
         if e["pid"] not in (os.getpid(), own) and _ledger_live(e):
             t.groups[e["pid"]] = (e["pgid"], e["token"])
     n = _kill_posix([t], TERM_GRACE_S) if t.groups else 0
-    try:
-        if os.path.exists(path):
-            open(path, "w", encoding="utf-8").close()
-    except OSError as exc:
-        _note(f"process ledger not emptied: {exc}")
+    # JV-REL-1054: entries whose process still lives after the kill are KEPT in the ledger and
+    # the reap is reported unverified (the daemon refuses to start)
+    left = [e for e in entries if e["pid"] in t.groups and _ledger_live(e) and _group_alive(e["pgid"])]
+    if left or os.path.exists(path):
+        with open(path, "w", encoding="utf-8") as f:   # OSError: not verified, start refused
+            f.writelines(json.dumps(e) + "\n" for e in left)
+    if left:
+        raise ProcessTrackingUnavailable(
+            f"{len(left)} leftover process group(s) of a previous daemon survived the reap: "
+            "kept in the ledger")
     return n
 
 

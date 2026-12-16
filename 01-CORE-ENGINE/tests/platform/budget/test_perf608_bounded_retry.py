@@ -102,7 +102,9 @@ def test_transient_failure_is_retried_then_succeeds(tmp_path, _seams, err):
     g, mp = metered(tmp_path, client)
     assert mp.plan("g") == {"goal": "g", "steps": []}
     assert client.calls == 2 and _seams == [1.0]
-    assert g.usage("T")["calls"] == 1 and g.usage("T")["tokens"] == 150   # one metered success
+    # COUNCIL-fix1215-w15 item 5: the failed (sent, usage unknown) attempt is charged its reserved
+    # bound; the success is reconciled to its reported usage
+    assert g.usage("T")["calls"] == 2 and g.usage("T")["tokens"] > 150
 
 
 def test_two_transient_failures_then_success_uses_both_retries(tmp_path, _seams):
@@ -110,7 +112,7 @@ def test_two_transient_failures_then_success_uses_both_retries(tmp_path, _seams)
     g, mp = metered(tmp_path, client)
     assert mp.complete("s", "u") == PLAN_TEXT
     assert client.calls == 3 and _seams == [1.0, 2.0]      # jittered backoff, growing
-    assert g.usage("T")["calls"] == 1
+    assert g.usage("T")["calls"] == 3                      # w15 item 5: every attempt accounted
 
 
 def test_retry_delay_is_jittered_and_bounded(monkeypatch):
@@ -132,21 +134,21 @@ def test_exhaustion_after_two_retries_raises_the_transient_error(tmp_path, _seam
         mp.plan("g")
     assert type(ei.value).__name__ == "ProviderTransient"
     assert client.calls == 3 and _seams == [1.0, 2.0]      # 1 attempt + at most 2 retries
-    assert g.usage("T")["calls"] == 0                      # failed attempts reported no usage
+    assert g.usage("T")["calls"] == 3                      # w15 item 5: each sent attempt charged
 
 
 def test_each_attempt_is_metered_once(tmp_path):
     class Recording(CallMeter):
         log = []
 
-        def before(self):
-            task = super().before()
+        def before(self, bound=None):
+            task = super().before(bound)
             self.log.append("before")
             return task
 
-        def record(self, task, provider, model, usage):
+        def record(self, task, provider, model, usage, sent=True):
             self.log.append(("record", usage))
-            return super().record(task, provider, model, usage)
+            return super().record(task, provider, model, usage, sent=sent)
 
     client = Client(RateLimitError("a"), InternalServerError("b"))
     g, mp = metered(tmp_path, client)
@@ -206,9 +208,9 @@ def test_retry_budget_checked_each_attempt(tmp_path, _seams):
     g, mp = None, None
 
     def spend(n):       # another call of the same task uses the budget up while attempt 1 runs
-        g.record_usage("T", "claude", "m", 500, 0, 0.0)
+        g.record_usage("T", "claude", "m", 10_000, 0, 0.0)
     client = Client(*[RateLimitError("x") for _ in range(5)], on_call=spend)
-    g, mp = metered(tmp_path, client, max_tokens=400)
+    g, mp = metered(tmp_path, client, max_tokens=10_000)
     with pytest.raises(BudgetExceeded):
         mp.plan("g")
     assert client.calls == 1                               # the retry was refused before it was made
@@ -265,7 +267,7 @@ def test_metered_complete_retries_through_the_active_meter(tmp_path, _seams):
     set_active_meter(CallMeter(g, lambda: "T", PriceTable()))
     client = Client(OverloadedError("x"))
     assert U.metered_complete(ClaudeProvider(client=client), "s", "u") == PLAN_TEXT
-    assert client.calls == 2 and g.usage("T")["calls"] == 1
+    assert client.calls == 2 and g.usage("T")["calls"] == 2   # w15 item 5: failed attempt charged
 
 
 def test_sdk_clients_are_built_with_implicit_retries_off(monkeypatch):

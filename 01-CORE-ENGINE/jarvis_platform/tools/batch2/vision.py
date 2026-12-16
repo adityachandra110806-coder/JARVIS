@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import mimetypes
 import os
+import stat
 from typing import Any, Callable, List, Optional
 
 from ._common import fail, ok, safe, tool
@@ -12,6 +13,10 @@ from jarvis_platform.infra.secrets import get_secret
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
 MAX_FRAMES = 8
+# JV-SEC-1057: untrusted workspace media is size-capped BEFORE it is read or decoded in the daemon.
+MAX_IMAGE_BYTES = 20 * 1024 * 1024       # 20 MiB
+MAX_VIDEO_BYTES = 200 * 1024 * 1024      # 200 MiB
+VIDEO_SUFFIXES = (".mp4", ".m4v", ".mov", ".avi", ".mkv", ".webm", ".mpg", ".mpeg")
 
 
 def media_type(path: str) -> str:
@@ -19,6 +24,35 @@ def media_type(path: str) -> str:
     if mt not in ("image/jpeg", "image/png", "image/gif", "image/webp"):
         raise ValueError("unsupported image type")
     return mt
+
+
+def check_media_file(path: str, limit: int, what: str) -> int:
+    """JV-SEC-1057: the size of `path`, after checking (os.stat only: nothing is opened, read or
+    decoded) that it is a regular file of at most `limit` bytes. ValueError otherwise."""
+    st = os.stat(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{what} is not a regular file: refused")
+    if st.st_size > limit:
+        raise ValueError(f"{what} too large: {st.st_size} bytes (limit {limit} bytes): refused")
+    return st.st_size
+
+
+def read_bounded(path: str, limit: int, what: str = "image") -> bytes:
+    """Read at most `limit` bytes; a file that holds more (it grew after the size check) is
+    refused, never truncated and sent."""
+    with open(path, "rb") as f:
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{what} too large: more than {limit} bytes: refused")
+    return data
+
+
+def video_type(path: str) -> str:
+    """The lower-case suffix of an accepted video file name; ValueError for anything else."""
+    suffix = os.path.splitext(path)[1].lower()
+    if suffix not in VIDEO_SUFFIXES:
+        raise ValueError("unsupported video type")
+    return suffix
 
 
 def image_block(data: bytes, mt: str) -> dict:
@@ -78,10 +112,15 @@ class Vision:
         return "".join(getattr(b, "text", "") for b in msg.content)
 
     def describe_image(self, path: str, question: str = "Describe this image.") -> str:
-        with open(path, "rb") as f:
-            return self.ask([image_block(f.read(), media_type(path))], question)
+        # JV-SEC-1057: type, then size (stat), then a bounded read; all before any provider work
+        mt = media_type(path)
+        check_media_file(path, MAX_IMAGE_BYTES, "image")
+        return self.ask([image_block(read_bounded(path, MAX_IMAGE_BYTES, "image"), mt)], question)
 
     def video_frames(self, path: str, n: int = 4) -> List[bytes]:
+        # JV-SEC-1057: type and size are checked before OpenCV is imported or opens the file
+        video_type(path)
+        check_media_file(path, MAX_VIDEO_BYTES, "video")
         import cv2  # lazy
         cap = cv2.VideoCapture(path)
         try:
@@ -155,10 +194,16 @@ def _look(p: dict) -> dict:
 
 
 TOOLS = [
-    tool("vision.describe_image", 0, ["vision", "fs.read"], _img, "Describe an image file via Claude vision."),
-    tool("vision.describe_video", 0, ["vision", "fs.read"], _vid, "Sample frames from a video and describe."),
+    # JV-SEC-505: tier 1, not 0. The file stays workspace-contained, but its content leaves the
+    # machine for a remote API; both descriptions say so.
+    tool("vision.describe_image", 1, ["vision", "fs.read"], _img,
+         "Describe a workspace image file: the image content is sent to the remote vision API "
+         f"(tier 1; at most {MAX_IMAGE_BYTES // (1024 * 1024)} MiB)."),
+    tool("vision.describe_video", 1, ["vision", "fs.read"], _vid,
+         "Describe a workspace video file: sampled frames are sent to the remote vision API "
+         f"(tier 1; at most {MAX_VIDEO_BYTES // (1024 * 1024)} MiB)."),
     # tier 3 (audit 2026-12-10): a live camera frame leaves the machine for a remote API, so a human
-    # approves each capture. File-based describe_* stay tier 0 (workspace-contained paths only).
+    # approves each capture.
     tool("vision.look", 3, ["vision", "camera"], _look,
          "Capture a webcam frame and send it to the remote vision API (tier 3, needs approval)."),
 ]

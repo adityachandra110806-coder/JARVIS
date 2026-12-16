@@ -159,6 +159,38 @@ class ResearchError(RuntimeError):
     pass
 
 
+# JV-SEC-1607: the address classes this guard denies, written out (IANA special-purpose
+# registries), so they do not depend on the interpreter's ipaddress tables. Every listed
+# network was verified fully denied by the predicate below on Python 3.12.10 before this list
+# existed, except fec0::/10 and 3fff::/20 (ruled additions). 192.0.0.9 and 192.0.0.10
+# (globally reachable anycast) and 192.88.99.0/24 (F-040's documented limitation, closed by the
+# Council with no blocklist change) are deliberately left out.
+_DENY_NETWORKS = {
+    4: tuple(ipaddress.ip_network(n) for n in (
+        "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+        "172.16.0.0/12", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15",
+        "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+        "192.0.0.8/32", "192.0.0.11/32"))
+    + tuple(ipaddress.ip_network("192.0.0.0/24").address_exclude(
+        ipaddress.ip_network("192.0.0.8/30"))),
+    6: tuple(ipaddress.ip_network(n) for n in (
+        "::/96",             # unspecified, loopback and the deprecated IPv4-compatible form
+        "64:ff9b::/96", "64:ff9b:1::/48",   # NAT64 translation prefixes
+        "100::/64",          # discard-only
+        "2001::/32",         # Teredo
+        "2001:2::/48",       # benchmarking
+        "2001:10::/28",      # deprecated ORCHID
+        "2001:db8::/32",     # documentation
+        "2002::/16",         # 6to4
+        "3fff::/20",         # documentation (RFC 9637)
+        "5f00::/16",         # SRv6 SIDs
+        "fc00::/7",          # unique local
+        "fe80::/10",         # link-local
+        "fec0::/10",         # deprecated site-local (RFC 3879)
+        "ff00::/8")),        # multicast
+}
+
+
 def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
     # Classify IPv4-mapped IPv6 by its embedded IPv4 address on every runtime.
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
@@ -177,6 +209,10 @@ def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
     # verified, so it establishes neither routability nor exposure or its absence.
     # See campaigns/T2-remediation/G0-design-F040.md for the full investigation
     # and Section 4 for reassessment triggers for this documented limitation.
+    # JV-SEC-1607: the explicit list first; the ipaddress predicates stay as a second net (OR),
+    # so no previously denied address becomes allowed.
+    if any(ip in net for net in _DENY_NETWORKS[ip.version]):
+        return True
     return (
         ip.is_private
         or ip.is_loopback

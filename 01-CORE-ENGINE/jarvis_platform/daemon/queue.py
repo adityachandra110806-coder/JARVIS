@@ -57,6 +57,8 @@ _ADDED_COLS = (("repo", "TEXT NOT NULL DEFAULT ''"), ("budget_json", "TEXT NOT N
 class MissionQueue:
     def __init__(self, path: str = ":memory:", clock: Callable[[], float] = time.time) -> None:
         self.clock = clock
+        # The path as given (JV-REL-1053 R-1: the queue-owning daemon locks this file's directory).
+        self.path = path
         self._lock = threading.RLock()
         self._c = sqlite3.connect(path, check_same_thread=False)
         self._c.executescript("""
@@ -148,6 +150,12 @@ class MissionQueue:
         with self._lock:
             self._c.execute("UPDATE queue SET mission_id=? WHERE id=?", (mission_id, item_id))
             self._c.commit()
+
+    def mission_ids(self) -> List[str]:
+        """Every mission id this queue's rows name (JV-REL-1053: the queue owner's missions)."""
+        with self._lock:
+            return [r[0] for r in self._c.execute(
+                "SELECT mission_id FROM queue WHERE mission_id != '' ORDER BY id").fetchall()]
 
     def finish(self, item_id: int, state: QState, reason: str = "") -> None:
         if state in (QState.QUEUED, QState.RUNNING):

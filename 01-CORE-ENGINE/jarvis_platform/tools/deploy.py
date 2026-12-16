@@ -7,7 +7,8 @@ import shutil
 
 from security import path_containment as pc
 
-from ._common import ToolError, check_tree, confine, contained, need, run_cmd, workspace, workspace_root
+from ._common import (CHILD_ENV_SSH, ToolError, check_tree, child_env, confine, contained, need, run_cmd,
+                      workspace, workspace_root)
 
 _runner = None
 _HOST = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$")
@@ -43,10 +44,16 @@ def ssh(params: dict) -> dict:
         raise ToolError("source_dir is not a directory")
     check_tree(src, "source_dir")   # scp -r follows symlinks
     target, rpath = need(params, "target"), need(params, "remote_path")
-    if not _HOST.match(target) or not _RPATH.match(rpath) or ".." in rpath:
+    # JV-SEC-506 (CWE-88): the WHOLE target and the WHOLE remote path must match (fullmatch: `$`
+    # alone also accepts a trailing newline); a user or host part beginning with `-` is refused
+    # (scp/ssh would read it as an option), and `--` ends option parsing before the operands.
+    if (not _HOST.fullmatch(target) or not _RPATH.fullmatch(rpath) or ".." in rpath
+            or target.startswith("-") or target.split("@", 1)[1].startswith("-")):
         raise ToolError("bad ssh target or remote path")
-    argv = ["scp", "-r", "-o", "BatchMode=yes", src + os.sep + ".", f"{target}:{rpath}"]
-    return run_cmd(argv, timeout=float(min(params.get("timeout", 120), 600)), runner=_runner)
+    argv = ["scp", "-r", "-o", "BatchMode=yes", "--", src + os.sep + ".", f"{target}:{rpath}"]
+    # JV-SEC-210: scp gets the allowlisted env plus the SSH agent socket, never the API key
+    return run_cmd(argv, timeout=float(min(params.get("timeout", 120), 600)), runner=_runner,
+                   env=child_env(CHILD_ENV_SSH))
 
 
 TOOLS = [

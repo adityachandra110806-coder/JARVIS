@@ -175,22 +175,22 @@ class FakeHttp:
     def __init__(self):
         self.posts = []
 
-    def get(self, url, headers=None, timeout=0):
+    def get(self, url, headers=None, timeout=0, **kw):
         assert headers["Authorization"] == "Bearer tok"
         return Resp([{"entity_id": "light.k", "state": "on"}, {"entity_id": "lock.f", "state": "locked"}])
 
-    def post(self, url, headers=None, json=None, timeout=0):
+    def post(self, url, headers=None, json=None, timeout=0, **kw):
         self.posts.append((url, json))
         return Resp([])
 
 
 def test_smarthome():
     h = FakeHttp()
-    smarthome.configure(smarthome.HomeAssistant("http://ha", "tok", h))
+    smarthome.configure(smarthome.HomeAssistant("https://ha", "tok", h))
     by = {t["action"]: t["run"] for t in smarthome.TOOLS}
     assert len(by["smarthome.list"]({"domain": "light"})["entities"]) == 1
     assert by["smarthome.control"]({"domain": "light", "service": "turn_on", "entity_id": "light.k"})["ok"]
-    assert h.posts[0][0] == "http://ha/api/services/light/turn_on"
+    assert h.posts[0][0] == "https://ha/api/services/light/turn_on"
     assert not by["smarthome.control"]({"domain": "lock", "service": "unlock", "entity_id": "lock.f"})["ok"]
     assert by["smarthome.secure"]({"domain": "lock", "service": "unlock", "entity_id": "lock.f"})["ok"]
     assert not by["smarthome.secure"]({"domain": "light", "service": "turn_on", "entity_id": "light.k"})["ok"]
@@ -201,7 +201,7 @@ def test_smarthome():
 def test_smarthome_no_token(monkeypatch):
     monkeypatch.setattr(smarthome, "get_secret", lambda n: None)
     with pytest.raises(RuntimeError):
-        smarthome.HomeAssistant("http://ha", None, FakeHttp()).entities()
+        smarthome.HomeAssistant("https://ha", None, FakeHttp()).entities()
 
 
 # ---- sync

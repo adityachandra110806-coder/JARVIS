@@ -150,4 +150,8 @@ def test_no_usage_response_still_records_nothing(tmp_path):
     g = _guard(tmp_path)
     p = ClaudeProvider(client=Client())
     MeteredProvider(p, g, _task_of_thread, PriceTable()).complete("s", "u")
-    assert p.last_usage is None and g.usage("TA")["calls"] == 0
+    # no API usage is recorded; COUNCIL-fix1215-w15 item 5 (JV-GOV-406): the sent attempt with
+    # unknown usage is charged its reserved bound once (one row, never a reported-usage row)
+    u = g.usage("TA")
+    assert p.last_usage is None and u["calls"] == 1
+    assert u["tokens"] >= p.max_tokens               # the bound (input bound + max_tokens), not 0

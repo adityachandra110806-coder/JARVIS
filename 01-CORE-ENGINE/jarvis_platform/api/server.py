@@ -1,6 +1,17 @@
 """Local API: http.server + SSE. Never executes tools; everything goes through the
 Executive / MissionEngine / MissionRunner. No un-halt endpoint, no autonomy raise.
-/api/sync/changes reads/writes the desktop sync data store (signed changes, no tool runs)."""
+/api/sync/changes reads/writes the desktop sync data store (signed changes, no tool runs).
+
+Write inventory (JV-GOV-2182): POST /api/sync/changes is a DELIBERATE consequential write
+OUTSIDE MissionRunner (no AutonomyDial, ScopeGuard or tier check). It writes only the desktop
+sync key/value store (tools/batch2/sync.py `_s()`, an in-memory SQLite store: its contents live
+as long as this process and are lost at restart). Its actual controls: the API bearer token,
+the 1..SYNC_PAGE batch limit, the HALT refusal, the HMAC signature of every change checked before
+any is applied, the integer-timestamp refusal, the store's clock-skew check, and one audit row
+per batch (no audit log, or a failed audit write: 503, nothing applied; JV-GOV-507). Synced
+values are NOT an input of the planner, memory or executive: no module under
+jarvis_platform/planner, memory or executive may read the store, directly or through a
+platform wrapper (guard test tests/platform/api/test_fix1215_w6b_api.py)."""
 from __future__ import annotations
 
 import hmac
@@ -19,24 +30,97 @@ from urllib.parse import parse_qs, urlparse
 DEFAULT_HOST, DEFAULT_PORT = "127.0.0.1", 8765
 TOKEN_HEADER = "X-Jarvis-Token"
 MAX_BODY = 64 * 1024
+HANDLER_TIMEOUT_S = 15.0        # JV-SEC-1055: socket timeout of one connection
+MAX_HANDLERS = 32               # JV-SEC-1055: connections served at once (SSE streams included)
 MIN_TOKEN_LEN = 32
 SSE_PATTERNS = ("mission.*", "gate.*", "notice.*", "schedule.due", "initiative.notice")
 _ORIGIN_OK = re.compile(r"^(tauri://localhost|https?://tauri\.localhost|"
                         r"https?://(localhost|127\.0\.0\.1)(:\d+)?)$")
 
 
+def _price_table_status() -> dict:
+    """JV-MNT-411: the configured price table's safe error diagnostic ({"fallback", "error"})."""
+    try:
+        from jarvis_platform.budget.usage import price_table_status
+        return price_table_status()
+    except Exception as exc:   # noqa: BLE001
+        return {"fallback": True, "error": f"price table status unavailable: {type(exc).__name__}"}
+
+
+class TokenFileInsecure(RuntimeError):
+    """JV-SEC-512: the API token file's owner-only ACL could not be set or verified (Windows).
+    The API is not served with it."""
+
+
+def _acl_cmd(argv: List[str]) -> Any:
+    """Runs icacls / whoami (Windows). Module-level so a test can make it fail."""
+    import subprocess
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=30, shell=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise TokenFileInsecure(f"{argv[0]} could not run: {type(exc).__name__}") from None
+
+
+def _win_user() -> tuple:
+    """(account name, SID) of the current user, from `whoami /user`."""
+    p = _acl_cmd(["whoami", "/user", "/fo", "csv", "/nh"])
+    parts = [x.strip().strip('"') for x in (p.stdout or "").strip().split('","')]
+    if p.returncode != 0 or len(parts) != 2 or not parts[1].startswith("S-1-"):
+        raise TokenFileInsecure("the current Windows user cannot be determined")
+    return parts[0], parts[1]
+
+
+def _win_acl_entries(path: str) -> List[str]:
+    """The ACEs `icacls <path>` lists, e.g. ["DESKTOP\\dell:(F)"]."""
+    p = _acl_cmd(["icacls", path])
+    if p.returncode != 0:
+        raise TokenFileInsecure("the token file's ACL cannot be read")
+    out = []
+    for i, line in enumerate((p.stdout or "").splitlines()):
+        line = line[len(path):] if i == 0 and line.startswith(path) else line
+        line = line.strip()
+        if not line or line.lower().startswith("successfully processed"):
+            continue
+        out.append(line)
+    return out
+
+
+def _win_secure_token_file(path: str) -> None:
+    """JV-SEC-512 (Windows): owner-only ACL (inheritance removed, full control for the current
+    user only), then verified. Raises TokenFileInsecure when either step fails."""
+    name, sid = _win_user()
+    p = _acl_cmd(["icacls", path, "/inheritance:r", "/grant:r", f"*{sid}:(F)"])
+    if p.returncode != 0:
+        raise TokenFileInsecure("the token file's owner-only ACL could not be set")
+    aces = _win_acl_entries(path)
+    if len(aces) != 1 or aces[0].lower() != f"{name.lower()}:(f)":
+        raise TokenFileInsecure("the token file's ACL is not owner-only after securing it")
+
+
 def load_or_create_token(data_dir: str) -> str:
+    """The API bearer token from <data_dir>/api_token, created when absent. On Windows (where
+    0600 means nothing) the file gets a verified owner-only ACL BEFORE the token is written, and
+    an existing file is re-secured and verified before its token is reused (JV-SEC-512);
+    TokenFileInsecure when that fails: the API is not served."""
     path = os.path.join(data_dir, "api_token")
     try:
         with open(path, encoding="utf-8") as f:
             tok = f.read().strip()
         if len(tok) >= 32:
+            if os.name == "nt":
+                _win_secure_token_file(path)
             return tok
     except OSError:
         pass
     os.makedirs(data_dir, exist_ok=True)
     tok = secrets.token_urlsafe(32)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    if os.name == "nt":
+        try:
+            _win_secure_token_file(path)     # still empty: nothing is exposed if this fails
+        except BaseException:
+            os.close(fd)
+            raise
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(tok)
     try:
@@ -216,9 +300,48 @@ class ApiServer(ThreadingHTTPServer):
     # (and their tokens); only use it where it means "reuse TIME_WAIT" (POSIX).
     allow_reuse_address = os.name != "nt"
 
+    # JV-SEC-1055: at most `max_handlers` connections are served at once. The slot is taken BEFORE
+    # a handler thread is created; above the cap the connection gets a 503 and is closed without a
+    # thread. The slot is released on every exit path of the handler thread.
+    max_handlers = MAX_HANDLERS
+
     def __init__(self, addr, ctx: ApiContext):
         self.ctx = ctx
+        self._slots = threading.BoundedSemaphore(self.max_handlers)
         super().__init__(addr, _Handler)
+
+    def process_request(self, request, client_address) -> None:
+        if not self._slots.acquire(blocking=False):
+            self._refuse_busy(request)
+            return
+        try:
+            super().process_request(request, client_address)   # starts the handler thread
+        except BaseException:
+            self._slots.release()
+            self.shutdown_request(request)
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+    def _refuse_busy(self, request) -> None:
+        body = b'{"error": "server busy: too many open connections"}'
+        try:
+            request.settimeout(1.0)
+            try:
+                request.recv(MAX_BODY)        # take what the client sent, so the close is clean
+            except OSError:
+                pass
+            request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+                            b"Cache-Control: no-store\r\nConnection: close\r\nRetry-After: 1\r\n"
+                            b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+        except OSError:
+            pass
+        finally:
+            self.shutdown_request(request)
 
     def shutdown(self) -> None:
         self.ctx.stop.set()
@@ -232,6 +355,9 @@ def make_server(ctx: ApiContext, host: str = DEFAULT_HOST, port: int = DEFAULT_P
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server: ApiServer
+    # JV-SEC-1055: socket timeout per blocking read / write; a client that stalls (headers or body
+    # never completed, idle keep-alive) is dropped. SSE streams only write, and ping every 15 s.
+    timeout = HANDLER_TIMEOUT_S
 
     def log_message(self, *a: Any) -> None:
         pass
@@ -497,7 +623,7 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             lvl = c.rt.autonomy.current().name
         except Exception:
-            lvl = "OBSERVE"
+            lvl = "unavailable"   # JV-MNT-1058: an unreadable dial is not reported as OBSERVE
         return {"daemon": snap.get("phase", "unknown"), "halted": self._halted() or bool(snap.get("halted")),
                 "missions_blocked": self._missions_blocked(),
                 "preflight_blockers": list(snap.get("preflight_blockers") or []),
@@ -507,7 +633,8 @@ class _Handler(BaseHTTPRequestHandler):
                 "autonomy": lvl, "current_mission": snap.get("current_mission"),
                 "queue": {"counts": (snap.get("queue") or {}).get("counts", {}),
                           "head": (snap.get("queue") or {}).get("head", [])},
-                "notices": snap.get("notices", [])}
+                "notices": snap.get("notices", []),
+                "price_table": _price_table_status()}
 
     def _missions(self) -> list:
         e = self.ctx.engine
@@ -783,7 +910,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _audit_sync(self, decision: str, detail: str) -> bool:
         audit = getattr(self.ctx.rt, "audit", None)
         if audit is None:
-            return True     # in-process test doubles without an audit log
+            return False    # JV-GOV-507: no audit log = no sync write (503, nothing applied)
         try:
             from core.identity import EntityType, new_id
             audit.record_authorization(new_id(EntityType.CORRELATION), decision,

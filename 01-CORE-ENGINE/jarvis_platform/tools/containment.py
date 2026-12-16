@@ -55,8 +55,10 @@ WSL2/Docker or a VM) is a named resource gap, compared in OS-SANDBOX-DESIGN-1210
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -417,18 +419,63 @@ def spawn(argv: List[str], limits: Optional[Limits], **popen_kw: Any):
             job.close()
             raise
         return p, job
+    # JV-REL-1054: on POSIX the child exists before it can be registered, so it is HELD in a
+    # small gate (the same interpreter, isolated) that waits on a pipe and only then execs the
+    # payload. Registration failure closes the pipe: the gate exits 126, the payload never runs,
+    # and the child is killed and reaped.
+    exe = _posix_resolve(argv[0], popen_kw.get("env"), popen_kw.get("cwd"))
+    r, w = os.pipe()
     try:
-        p = _posix_popen(argv, limits, **popen_kw)
-    except subprocess.SubprocessError as exc:
-        raise ContainmentUnavailable(f"resource limits could not be applied: {exc}")
+        kw = dict(popen_kw)
+        kw["pass_fds"] = tuple(kw.get("pass_fds", ())) + (r,)
+        try:
+            p = _posix_popen([sys.executable, "-I", "-c", _POSIX_GATE, str(r), exe, *argv],
+                             limits, **kw)
+        except subprocess.SubprocessError as exc:
+            raise ContainmentUnavailable(f"resource limits could not be applied: {exc}")
+    except BaseException:
+        os.close(w)
+        raise
+    finally:
+        os.close(r)
     if not _track(p.pid):
+        os.close(w)                      # the gate reads EOF: exit 126, payload never started
         _kill_tree(p, None)
         try:
             p.communicate(timeout=5)
         except Exception:
             pass
         raise ContainmentUnavailable("the child could not be registered (process-tree tracking)")
+    try:
+        os.write(w, b"1")                # registered: release the payload
+    finally:
+        os.close(w)
     return p, None
+
+
+# JV-REL-1054: argv = [fd, executable, payload argv...]
+_POSIX_GATE = ("import os, sys\n"
+               "fd = int(sys.argv[1])\n"
+               "go = os.read(fd, 1)\n"
+               "os.close(fd)\n"
+               "if go != b'1':\n"
+               "    os._exit(126)\n"
+               "os.execv(sys.argv[2], sys.argv[3:])\n")
+
+
+def _posix_resolve(name: str, env: Optional[Dict[str, str]], cwd: Optional[str]) -> str:
+    """The executable the payload names, resolved the way Popen would (PATH of the child's env),
+    so a missing program still raises FileNotFoundError in the caller, before any fork."""
+    if os.sep in name:
+        path = name if os.path.isabs(name) or not cwd else os.path.join(cwd, name)
+        if not os.access(path, os.X_OK):
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory", name)
+        return name
+    found = shutil.which(name, path=(env if env is not None else os.environ).get("PATH",
+                                                                                os.defpath))
+    if not found:
+        raise FileNotFoundError(errno.ENOENT, "No such file or directory", name)
+    return found
 
 
 def _limit_hits(rc: Optional[int], stderr: str, timed_out: bool) -> List[str]:

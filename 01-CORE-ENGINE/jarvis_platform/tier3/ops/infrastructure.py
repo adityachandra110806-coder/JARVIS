@@ -45,9 +45,12 @@ def _mutation_disabled(action: str) -> None:
 def _default_runner(argv: List[str]) -> Any:
     """JV-REL-205 (COUNCIL-fix1215-w3 item 17): through daemon.procs.run, so the child is
     registered to the current task (the halt watcher's kill_all and kill_task reach it) and a
-    timeout kills its whole tree. Same text output, 30 s timeout and exit code as before."""
+    timeout kills its whole tree. Same text output, 30 s timeout and exit code as before.
+    JV-SEC-210: systemctl / docker get the allowlisted env (plus the engine / bus endpoint),
+    never the daemon's API key or other tokens."""
     from jarvis_platform.daemon import procs
-    return procs.run(argv, timeout=30)
+    from jarvis_platform.tools._common import CHILD_ENV_OPS, child_env
+    return procs.run(argv, timeout=30, env=child_env(CHILD_ENV_OPS))
 
 
 class HealthMonitor:

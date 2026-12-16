@@ -17,7 +17,7 @@ class _Http:
     def __init__(self):
         self.posts = []
 
-    def post(self, url, headers=None, json=None, timeout=0):
+    def post(self, url, headers=None, json=None, timeout=0, **kw):   # allow_redirects (JV-SEC-513)
         self.posts.append((url, json))
         return _Resp()
 
@@ -25,7 +25,7 @@ class _Http:
 @pytest.fixture
 def tools():
     h = _Http()
-    smarthome.configure(smarthome.HomeAssistant("http://ha", "tok", h))
+    smarthome.configure(smarthome.HomeAssistant("https://ha", "tok", h))
     yield {t["action"]: t["run"] for t in smarthome.TOOLS}, h
     smarthome.configure(None)
 

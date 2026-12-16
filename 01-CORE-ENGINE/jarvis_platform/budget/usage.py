@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import threading
 import time
 from typing import Any, Callable, Dict, Mapping, Optional
 
@@ -119,6 +120,23 @@ class PriceTable:
                 + output_tokens * max(e["output_per_mtok"] for e in entries)) / 1_000_000.0
 
 
+# JV-GOV-406: reservation bounds for a provider that does not declare max_tokens, and the fixed
+# per-request overhead added to the input bound (role markers, message framing).
+DEFAULT_OUTPUT_BOUND = 8192
+REQUEST_OVERHEAD_TOKENS = 64
+
+
+def _plan_system_prompt(ctx: Any) -> str:
+    """The system prompt a planner provider builds for `ctx` (for the input bound only)."""
+    try:
+        from jarvis_platform.planner.providers import (allowed_tools, build_system_prompt,
+                                                       tool_catalog_of)
+        return build_system_prompt(allowed_tools(ctx), (ctx or {}).get("lessons_block", ""),
+                                   tool_catalog_of(ctx))
+    except Exception:   # noqa: BLE001 - the context dump below still bounds the request text
+        return ""
+
+
 class CallMeter:
     """Budget check + usage record for ONE model call, wherever the call is made (the planner
     provider, the vision tool's direct Claude call, the tier-3 build roles).
@@ -150,6 +168,7 @@ class CallMeter:
         # before a retry attempt). None = no cancellation source (no daemon).
         self.cancelled = cancelled
         self.last_record_error = ""
+        self._tl = threading.local()             # JV-GOV-406: this thread's open reservation
 
     def assert_running(self) -> None:
         """Raises core.safety.SystemHalted when halted or when the kill switch cannot be read."""
@@ -165,11 +184,26 @@ class CallMeter:
             raise SystemHalted(f"kill switch unreadable ({type(exc).__name__}): metered model "
                                "call refused") from None
 
-    def before(self) -> Optional[str]:
+    def _task_cost(self, provider: str, model: str, tin: int, tout: int) -> float:
+        cost = self.prices.cost(provider, model, tin, tout)
+        return self.prices.ceiling_cost(tin, tout) if cost is None else cost
+
+    def before(self, bound: Optional[tuple] = None) -> Optional[str]:
+        """`bound` (JV-GOV-406) = (provider, model, input token bound, output token bound) of the
+        attempt about to be sent: inside a task it is RESERVED atomically (BudgetGuard.reserve,
+        which also runs the "model_call" check and the UTC-day admission) and the attempt is
+        refused before dispatch when it might overshoot a ceiling. None = the caller cannot bound
+        its call: only the plain check (as before)."""
         self.assert_running()                      # HALT: no budget check, no call, no record
         task = self.current_task() or None
+        self._tl.rid = None
         if task:
-            self.guard.check(task, "model_call")   # raises BudgetExceeded: the call is never made
+            if bound is None:
+                self.guard.check(task, "model_call")   # raises BudgetExceeded: the call is never made
+            else:
+                prov, model, tin, tout = str(bound[0]), str(bound[1]), int(bound[2]), int(bound[3])
+                self._tl.rid = self.guard.reserve(task, tin, tout,
+                                                  self._task_cost(prov, model, tin, tout))
         else:
             # JV-GOV-402 (Council fix1215 W10 item 3(iv)): a paid call with no current task gets
             # the same durable UTC-day admission and reservation. BudgetExceeded("daily_cost"):
@@ -177,14 +211,34 @@ class CallMeter:
             self.guard.admit_daily(UNATTRIBUTED)
         return task
 
-    def record(self, task: Optional[str], provider: str, model: str, usage: Any) -> None:
+    def record(self, task: Optional[str], provider: str, model: str, usage: Any,
+               sent: bool = True) -> None:
         """`usage` = {"input_tokens", "output_tokens"} as the API reported them; anything else
-        (a provider that reports no usage) records nothing.
+        (a provider that reports no usage) records nothing, unless this thread holds a
+        reservation (JV-GOV-406 / JV-REL-408): then a reported usage settles it, an attempt that
+        was sent with unknown usage is charged the reserved bound once, and an attempt known not
+        to have been sent (`sent=False`) releases it.
 
         JV-GOV-402 (W10 item 3(iv)): a usage row reconciles the day's reservation of this call
         (BudgetGuard.record_usage). An attempt that completed with no usable usage (it failed, or
-        the provider reported none) gives back its OWN reservation only: the one this thread
-        holds for this task (or for "unattributed"), never a concurrent call's."""
+        the provider reported none) and was not charged gives back its OWN day reservation only:
+        the one this thread holds for this task (or for "unattributed"), never a concurrent
+        call's."""
+        prov, model = str(provider or "unknown"), str(model or "unknown")
+        rid, self._tl.rid = getattr(self._tl, "rid", None), None
+        if rid is not None:
+            if isinstance(usage, Mapping):
+                tin, tout = int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
+                self.guard.settle(rid, prov, model, (tin, tout, self._task_cost(prov, model, tin, tout)))
+            elif sent:
+                self.guard.settle(rid, prov, model, None)
+            else:
+                self.guard.release(rid)
+                try:                       # not sent: no usage row, so give the day slot back
+                    self.guard.release_own_daily(task or UNATTRIBUTED)
+                except Exception as exc:   # the reservation then stays until its TTL (over-counted)
+                    self.last_record_error = type(exc).__name__
+            return
         if not isinstance(usage, Mapping):
             try:
                 self.guard.release_own_daily(task or UNATTRIBUTED)
@@ -192,7 +246,6 @@ class CallMeter:
                 self.last_record_error = type(exc).__name__
             return
         tin, tout = int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
-        prov, model = str(provider or "unknown"), str(model or "unknown")
         cost = self.prices.cost(prov, model, tin, tout)
         if task:
             if cost is None:
@@ -242,6 +295,19 @@ def _is_transient(exc: BaseException) -> bool:
     return isinstance(exc, ProviderTransient)
 
 
+def price_table_status(env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+    """JV-MNT-411: whether cost estimates use the configured price table or fell back to the
+    built-in prices. The running meter's table when there is one, else the environment's.
+    {"fallback": bool, "error": safe diagnostic ('' when none)}. Never raises."""
+    try:
+        meter = active_meter() if env is None else None
+        prices = meter.prices if meter is not None else PriceTable.from_env(env)
+        err = str(getattr(prices, "error", "") or "")
+    except Exception as exc:   # noqa: BLE001
+        err = f"price table unreadable: {type(exc).__name__}"
+    return {"fallback": bool(err), "error": err[:200]}
+
+
 class MeteredProvider:
     """Wraps a planner provider (ClaudeProvider / OllamaProvider / any with plan()/complete()).
 
@@ -279,28 +345,55 @@ class MeteredProvider:
         except Exception:
             return True      # cannot tell: do not spend another call
 
-    def _metered(self, call: Callable[[], Any]) -> Any:
+    def _bound(self, *texts: Any) -> Optional[tuple]:
+        """JV-GOV-406: a conservative bound of one attempt: input = UTF-8 bytes of everything the
+        request can carry (a token is at least one byte) plus a fixed overhead; output = the
+        provider's max_tokens, else DEFAULT_OUTPUT_BOUND. None for a provider that declares it
+        makes no model call (the offline FakeProvider): nothing to reserve or charge."""
+        if getattr(self.inner, "calls_a_model", True) is False:
+            return None
+        size = sum(len(json.dumps(t, default=str, ensure_ascii=False).encode("utf-8"))
+                   for t in texts)
+        out = getattr(self.inner, "max_tokens", None)
+        if isinstance(out, bool) or not isinstance(out, int) or out <= 0:
+            out = DEFAULT_OUTPUT_BOUND
+        return (getattr(self.inner, "name", "unknown"), getattr(self.inner, "model", "") or "unknown",
+                size + REQUEST_OVERHEAD_TOKENS, out)
+
+    def _metered(self, call: Callable[[], Any], bound: Optional[tuple] = None) -> Any:
+        """COUNCIL-fix1215-w15 item 5 (JV-GOV-406 x JV-PERF-608): the bounded retry loop, with
+        each attempt reserved and accounted on its own. Per attempt: HALT, then the budget and
+        the attempt's own reservation (meter.before(bound)); a cancelled mission makes no further
+        attempt; then exactly one meter.record(..., sent=) for the admitted attempt (known usage
+        reconciled, a sent attempt with unknown usage charged its reserved bound, a known
+        pre-dispatch failure released). A refused reservation raises before any call or record;
+        earlier attempts keep their charge. SDK retries stay off (providers.CLAUDE_SDK_MAX_RETRIES)."""
+        from jarvis_platform.planner.providers import ProviderNotSent   # lazy: no import cycle
         retries = 0
         while True:
-            task = self.meter.before()     # HALT, then budget: before EVERY attempt
+            task = self.meter.before(bound)   # HALT, then budget + reservation: EVERY attempt
             try:
                 self.inner.last_usage = None
             except Exception:
                 pass
+            sent = True
             try:
                 return call()
+            except ProviderNotSent:
+                sent = False   # JV-REL-408: failed before dispatch: the reservation is released
+                raise
             except Exception as exc:
                 if retries >= MAX_TRANSIENT_RETRIES or not _is_transient(exc) \
                         or self._is_cancelled():
                     raise
                 failure = exc
-            finally:                       # each attempt is metered once
+            finally:                          # each admitted attempt is accounted once
                 self.meter.record(task, getattr(self.inner, "name", "unknown"),
                                   getattr(self.inner, "model", "") or "unknown",
-                                  getattr(self.inner, "last_usage", None))
+                                  getattr(self.inner, "last_usage", None), sent=sent)
             retries += 1
             _sleep(retry_delay(retries))
-            if self._is_cancelled():       # cancelled while waiting: no further attempt
+            if self._is_cancelled():          # cancelled while waiting: no further attempt
                 raise failure
 
     @staticmethod
@@ -313,10 +406,11 @@ class MeteredProvider:
 
     def plan(self, goal: str, context: Optional[Dict[str, Any]] = None) -> dict:
         ctx = self._without_budget(context)
-        return self._metered(lambda: self.inner.plan(goal, ctx))
+        bound = self._bound(_plan_system_prompt(ctx), goal, ctx)
+        return self._metered(lambda: self.inner.plan(goal, ctx), bound)
 
     def complete(self, system: str, user: str) -> str:
-        return self._metered(lambda: self.inner.complete(system, user))
+        return self._metered(lambda: self.inner.complete(system, user), self._bound(system, user))
 
 
 def metered_complete(provider: Any, system: str, user: str) -> str:

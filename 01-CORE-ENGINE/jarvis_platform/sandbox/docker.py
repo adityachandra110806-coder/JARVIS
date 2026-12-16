@@ -114,6 +114,7 @@ FIXED_ENV = (("HOME", "/tmp"), ("TMPDIR", "/tmp"), ("PYTHONDONTWRITEBYTECODE", "
 _TASK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]{0,199}(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?"
                        r"(@sha256:[a-f0-9]{64})?$")
+IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")     # an engine image id (JV-SEC-208)
 _USER_RE = re.compile(r"^(\d{1,9})(?::(\d{1,9}))?$")
 _MEMORY_RE = re.compile(r"^[1-9]\d{0,11}[bkmg]?$")
 _CPUS_RE = re.compile(r"^\d{1,3}(\.\d{1,3})?$")
@@ -431,6 +432,58 @@ class DockerRunner:
                 "detail": "docker SecurityOptions " + ("list" if rootless else "do not list")
                           + " name=rootless"}
 
+    def image_id(self) -> Optional[str]:
+        """The immutable id (`sha256:<64 hex>`) the engine resolves self.image to, or None when
+        the engine does not answer or the answer is not such an id. Read-only (JV-SEC-208)."""
+        rc, out, _ = self._engine(["image", "inspect", "--format", "{{.Id}}", self.image])
+        val = out.strip()
+        return val if rc == 0 and IMAGE_ID_RE.match(val) else None
+
+    def engine_seccomp(self) -> Dict[str, object]:
+        """Does the engine report seccomp ENABLED with its active DEFAULT profile (JV-SEC-209)?
+        {"seccomp": True | False | None, "detail": str}. True only on affirmative evidence;
+        False = disabled, unconfined or not reported; None = no usable answer. Read-only `info`
+        query; starts no container. A custom profile is DEFERRED by the Council.
+          docker: `info --format {{json .SecurityOptions}}` lists "name=seccomp,profile=builtin"
+                  (older engines: "profile=default")
+          podman: `info --format {{json .Host.Security}}` has seccompEnabled true and a
+                  seccompProfilePath (the default profile file)"""
+        if self.engine_kind == "podman":
+            rc, out, _ = self._engine(["info", "--format", "{{json .Host.Security}}"])
+            try:
+                sec = json.loads(out) if rc == 0 else None
+            except ValueError:
+                sec = None
+            if not isinstance(sec, dict):
+                return {"seccomp": None, "detail": "podman info gave no usable answer"}
+            low = {str(k).lower(): v for k, v in sec.items()}
+            enabled, profile = low.get("seccompenabled"), low.get("seccompprofilepath")
+            if enabled is True and isinstance(profile, str) and profile.strip():
+                return {"seccomp": True,
+                        "detail": f"podman reports seccomp enabled, profile {profile.strip()}"}
+            if enabled is True:
+                return {"seccomp": False, "detail": "podman reports seccomp enabled but no "
+                                                    "active profile"}
+            return {"seccomp": False, "detail": f"podman reports seccompEnabled={enabled!r}"}
+        rc, out, _ = self._engine(["info", "--format", "{{json .SecurityOptions}}"])
+        try:
+            opts = json.loads(out) if rc == 0 else None
+        except ValueError:
+            opts = None
+        if not isinstance(opts, list) or not all(isinstance(o, str) for o in opts):
+            return {"seccomp": None, "detail": "docker info gave no usable answer"}
+        for o in opts:
+            parts = [p.strip() for p in o.split(",")]
+            if parts and parts[0] == "name=seccomp":
+                prof = next((p[len("profile="):] for p in parts[1:] if p.startswith("profile=")),
+                            "")
+                if prof in ("builtin", "default"):
+                    return {"seccomp": True,
+                            "detail": f"docker reports seccomp with profile={prof}"}
+                return {"seccomp": False,
+                        "detail": f"docker reports seccomp profile={prof or 'none'}"}
+        return {"seccomp": False, "detail": "docker SecurityOptions do not list seccomp"}
+
     def _cleanup_by_name(self, name: str) -> bool:
         """Make sure no container called `name` is left (REVIEW F6). Used when the kill-by-name
         after a timeout/interrupt did not work: the container may not have been created yet, and
@@ -583,13 +636,17 @@ class DockerRunner:
         return len(set(ids))
 
     def stop_task(self, task_id: str) -> int:
-        """Kill every running sandbox container labelled jarvis.task=<task_id>; returns the count."""
+        """Stop and remove every sandbox container labelled jarvis.task=<task_id>, in ANY state
+        (JV-REL-207: a container still in the "created" state would otherwise start after the
+        stop). The containers are killed, then force-removed; returns the number whose removal
+        the engine confirmed."""
         if not isinstance(task_id, str) or not _TASK_RE.match(task_id):
             raise ValueError(f"task_id refused: {task_id!r}")
-        ids = self._ids([SANDBOX_MARK_LABEL, f"{TASK_LABEL_KEY}={task_id}"], all_states=False)
+        ids = self._ids([SANDBOX_MARK_LABEL, f"{TASK_LABEL_KEY}={task_id}"], all_states=True)
         if not ids:
             return 0
-        _, out, _ = self._engine(["kill"] + ids)
+        self._engine(["kill"] + ids)      # a created / exited container makes kill fail: rm -f follows
+        _, out, _ = self._engine(["rm", "-f"] + ids)
         done = set(out.split())
         return sum(1 for i in ids if i in done)
 

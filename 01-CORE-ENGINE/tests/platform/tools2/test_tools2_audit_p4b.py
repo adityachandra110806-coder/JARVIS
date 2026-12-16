@@ -169,7 +169,7 @@ class _Http:
     def __init__(self):
         self.posts = []
 
-    def post(self, url, headers=None, json=None, timeout=0):
+    def post(self, url, headers=None, json=None, timeout=0, **kw):
         self.posts.append((url, json))
         return _Resp()
 
@@ -200,7 +200,7 @@ BYPASSES = [
 @pytest.mark.parametrize("call", BYPASSES)
 def test_smarthome_control_cannot_reach_tier3_targets(call):
     h = _Http()
-    smarthome.configure(smarthome.HomeAssistant("http://ha", "tok", h))
+    smarthome.configure(smarthome.HomeAssistant("https://ha", "tok", h))
     try:
         by = {t["action"]: t["run"] for t in smarthome.TOOLS}
         r = by["smarthome.control"](dict(call))
@@ -216,12 +216,12 @@ def test_smarthome_control_cannot_reach_tier3_targets(call):
 
 def test_smarthome_tier2_still_works_and_bad_shapes_refused():
     h = _Http()
-    smarthome.configure(smarthome.HomeAssistant("http://ha", "tok", h))
+    smarthome.configure(smarthome.HomeAssistant("https://ha", "tok", h))
     try:
         by = {t["action"]: t["run"] for t in smarthome.TOOLS}
         assert by["smarthome.control"]({"domain": "light", "service": "turn_on", "entity_id": "light.k",
                                         "data": {"brightness": 100}})["ok"]
-        assert h.posts[-1] == ("http://ha/api/services/light/turn_on",
+        assert h.posts[-1] == ("https://ha/api/services/light/turn_on",
                                {"brightness": 100, "entity_id": "light.k"})
         # the old `switch.toggle is tier 2` assertion that stood here is isolated below
         # (test_smarthome_switch_toggle_tier2_pin_gov502): JV-GOV-502 moved switch to tier 3
@@ -506,9 +506,16 @@ def test_sync_refuses_empty_key(monkeypatch):
 
 
 # ------------------------------------------------------------------ 6. vision.look tier
-def test_vision_look_is_tier3_and_file_describe_unchanged():
+def test_vision_look_is_tier3():
     by = {t["action"]: t["tier"] for t in all_tools()}
     assert by["vision.look"] == 3
+
+
+@pytest.mark.xfail(strict=True, reason="JV-SEC-505: file-based vision tools were raised to tier 1 "
+                                       "(workspace image content goes to a remote API); this is "
+                                       "the retired tier-0 expectation")
+def test_vision_file_describe_tier0_pin_retired_by_sec505():
+    by = {t["action"]: t["tier"] for t in all_tools()}
     assert by["vision.describe_image"] == 0 and by["vision.describe_video"] == 0
 
 

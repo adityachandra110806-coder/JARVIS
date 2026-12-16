@@ -163,8 +163,10 @@ def test_ac5_each_limit_stops_the_task_and_names_the_limit(tmp_path, limit, case
     assert len(runner.calls) == expected_steps_run          # nothing ran past the limit
     u = b.guard.usage("T-1")
     assert u["state"] == "BUDGET_EXCEEDED" and u["exceeded_limit"] == limit
-    # usage rows were recorded for the model calls that did happen
-    assert u["calls"] >= 1 and u["rows"] and u["tokens"] > 0
+    # usage rows were recorded for the model calls that did happen (JV-GOV-406: for the tokens
+    # and cost limits no call happens any more; that pin is isolated below under strict xfail)
+    if limit not in ("tokens", "cost"):
+        assert u["calls"] >= 1 and u["rows"] and u["tokens"] > 0
     assert all(r["provider"] == "claude" and r["cost_usd"] is not None for r in u["rows"])
     # one audit row, and the task's processes are killed by the ONE task key (Phase 4 wiring:
     # the registry, the sandbox and the budget row share it; the mission id is no second key)
@@ -189,15 +191,33 @@ def test_within_budget_runs_to_done_and_records_usage(tmp_path):
     assert b.killed == [] and b.rt.audit.rows == []
 
 
+@pytest.mark.xfail(strict=True, reason="JV-GOV-406: a call whose bound may overshoot is refused before dispatch, so no call is made at all")
+@pytest.mark.parametrize("limit,case", [("tokens", _case_tokens), ("cost", _case_cost)])
+def test_ac5_overshooting_model_call_was_made_and_recorded(tmp_path, limit, case):
+    b, _runner, context, _n = case(tmp_path)
+    b.eng.run(b.eng.create("night task"), context)
+    u = b.guard.usage("T-1")
+    assert u["calls"] >= 1 and u["rows"] and u["tokens"] > 0
+
+
 def test_model_call_is_refused_before_it_is_made(tmp_path):
     """Re-plan after the token budget is used up: the provider is never called again."""
     p = UsageProvider(plan_of(1), tin=500, tout=500)
     r = FakeRunner(script={"*": StepStatus.FAILED})
     b = build(tmp_path, p, r)
-    rec = b.eng.run(b.eng.create("g"), ctx(max_tokens=1000))   # 1000 used == limit: steps may run
-    assert len(r.calls) == 1 and p.calls == 1                  # ...but no second model call
+    rec = b.eng.run(b.eng.create("g"), ctx(max_tokens=1000))   # JV-GOV-406: refused up front
+    assert p.calls <= 1                                        # never a second model call
     assert rec.state is MissionState.FAILED and rec.reason.startswith("BUDGET_EXCEEDED:tokens")
     assert "engine reason" in rec.reason                       # the engine's own text is kept
+
+
+@pytest.mark.xfail(strict=True, reason="JV-GOV-406: the first call's bound exceeds the 1000-token budget: refused before dispatch")
+def test_model_call_first_call_was_admitted_up_to_the_limit(tmp_path):
+    p = UsageProvider(plan_of(1), tin=500, tout=500)
+    r = FakeRunner(script={"*": StepStatus.FAILED})
+    b = build(tmp_path, p, r)
+    b.eng.run(b.eng.create("g"), ctx(max_tokens=1000))
+    assert len(r.calls) == 1 and p.calls == 1
 
 
 def test_real_audit_log_row_is_written(tmp_path):
@@ -513,10 +533,25 @@ def test_claude_provider_usage_capture_with_fake_response(tmp_path):
 
     g.start("T", Budget(60, 1, 5, 150, 1.0))
     m2 = MeteredProvider(p, g, lambda: "T", PriceTable())
-    m2.complete("s", "u")                                   # 200 tokens recorded (> 150)
-    with pytest.raises(BudgetExceeded) as ei:
+    with pytest.raises(BudgetExceeded) as ei:               # JV-GOV-406: bound > 150 tokens
         m2.complete("s", "u")
-    assert ei.value.limit == "tokens" and g.usage("T")["calls"] == 1
+    assert ei.value.limit == "tokens" and g.usage("T")["calls"] == 0
+
+
+@pytest.mark.xfail(strict=True, reason="JV-GOV-406: the overshooting call (200 tokens > 150) is refused before dispatch")
+def test_claude_provider_overshooting_call_was_recorded(tmp_path):
+    class Client:
+        class messages:
+            @staticmethod
+            def create(**kw):
+                return SimpleNamespace(content=[SimpleNamespace(text="hello")],
+                                       usage=SimpleNamespace(input_tokens=180, output_tokens=20))
+
+    g = BudgetGuard(str(tmp_path / "b.db"))
+    g.start("T", Budget(60, 1, 5, 150, 1.0))
+    MeteredProvider(ClaudeProvider(model="claude-opus-5-5", client=Client()), g, lambda: "T",
+                    PriceTable()).complete("s", "u")
+    assert g.usage("T")["calls"] == 1
 
 
 def test_claude_response_without_usage_records_nothing(tmp_path):

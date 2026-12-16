@@ -19,9 +19,11 @@ approval) carries them.
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from ._common import fail, ok, safe, tool
 from jarvis_platform.infra.secrets import get_secret
@@ -124,11 +126,54 @@ def _never_sent(exc: BaseException) -> bool:
     return False
 
 
+DEFAULT_HA_URL = "https://homeassistant.local:8123"
+
+
+def _loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def checked_base_url(url: Any) -> str:
+    """JV-SEC-513: the bearer token is sent only over HTTPS, or over HTTP to a loopback host.
+    Raises ValueError for anything else (cleartext LAN, other schemes, credentials in the URL)."""
+    if not isinstance(url, str) or not url.strip() or any(c in url for c in "\x00\r\n "):
+        raise ValueError("Home Assistant URL refused: empty or malformed")
+    u = urlsplit(url.strip())
+    try:
+        host = u.hostname or ""
+        creds = u.username is not None or u.password is not None
+    except ValueError:
+        raise ValueError("Home Assistant URL refused: malformed") from None
+    if creds or not host:
+        raise ValueError("Home Assistant URL refused: no host, or credentials in the URL")
+    scheme = u.scheme.lower()
+    if scheme == "https" or (scheme == "http" and _loopback(host)):
+        return url.strip().rstrip("/")
+    raise ValueError("Home Assistant URL refused: use https:// (plain http only for a loopback "
+                     "host); the token must not cross the network in cleartext")
+
+
 class HomeAssistant:
     def __init__(self, base_url: Optional[str] = None, token: Optional[str] = None,
                  http: Any = None) -> None:
-        self.base = (base_url or os.environ.get("JARVIS_HA_URL", "http://homeassistant.local:8123")).rstrip("/")
+        # explicit and environment URLs are both checked (JV-SEC-513)
+        self.base = checked_base_url(base_url or os.environ.get("JARVIS_HA_URL", DEFAULT_HA_URL))
         self._token, self._http = token, http
+
+    @staticmethod
+    def _no_redirect(r: Any) -> Any:
+        """JV-SEC-513: redirects are never followed (allow_redirects=False), so the token cannot
+        be carried to another destination; a redirect answer is an error."""
+        code = getattr(r, "status_code", 200)
+        if isinstance(code, int) and 300 <= code < 400:
+            raise RuntimeError(f"Home Assistant answered a redirect (HTTP {code}): refused, "
+                               "redirects are not followed")
+        return r
 
     def _h(self) -> Dict[str, str]:
         t = self._token or get_secret("ha_token")
@@ -143,7 +188,8 @@ class HomeAssistant:
         return self._http
 
     def entities(self, domain: Optional[str] = None) -> List[Dict[str, Any]]:
-        r = self._req().get(f"{self.base}/api/states", headers=self._h(), timeout=10)
+        r = self._no_redirect(self._req().get(f"{self.base}/api/states", headers=self._h(),
+                                              timeout=10, allow_redirects=False))
         r.raise_for_status()
         rows = [{"entity_id": s["entity_id"], "state": s["state"]} for s in r.json()]
         return [s for s in rows if not domain or s["entity_id"].startswith(domain + ".")]
@@ -158,12 +204,13 @@ class HomeAssistant:
         url = f"{self.base}/api/services/{domain}/{service}"
         headers, http = self._h(), self._req()       # failures here: nothing was sent (ordinary)
         try:
-            r = http.post(url, headers=headers, json=body, timeout=10)
+            r = http.post(url, headers=headers, json=body, timeout=10, allow_redirects=False)
         except Exception as exc:
             if _never_sent(exc):
                 raise                                  # confirmed pre-send failure: ordinary
             raise OutcomeUnknown(f"{type(exc).__name__} after the request may have reached "
                                  "Home Assistant") from exc
+        r = self._no_redirect(r)                       # JV-SEC-513: a 3xx is refused (ordinary)
         status = getattr(r, "status_code", None)
         if isinstance(status, int) and not isinstance(status, bool) and status >= 500:
             raise OutcomeUnknown(f"Home Assistant answered HTTP {status}; the service call may "

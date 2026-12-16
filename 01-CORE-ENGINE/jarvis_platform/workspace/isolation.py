@@ -375,6 +375,16 @@ def _check_ws(ws: TaskWorkspace) -> None:
 
 
 # ------------------------------------------------------------------ contract API
+def _check_repo_approved(repo: str) -> None:
+    """approved_repos.check translated to IsolationError (any failure of the check refuses)."""
+    try:
+        approved_repos.check(repo)
+    except approved_repos.RepoRefused as exc:
+        raise IsolationError(str(exc)) from None
+    except Exception as exc:   # REVIEW-safety N2: any other failure of the check is a refusal too
+        raise IsolationError(f"repo check failed: {type(exc).__name__}") from None
+
+
 def prepare_task_worktree(repo_path: str, task_id: str, root: str) -> TaskWorkspace:
     """Create the isolated working copy for one task. Nothing is checked out, staged or changed in
     `repo_path`'s own working tree; refuses (IsolationError) rather than fall back."""
@@ -391,12 +401,7 @@ def prepare_task_worktree(repo_path: str, task_id: str, root: str) -> TaskWorksp
         raise IsolationError("worktree root and the task repo must not contain each other: refused")
     # Defence in depth (Decisions 39/45, REVIEW-wp03 finding 2): the always-deny list and the
     # approved-repo registry are checked again here, whatever intake decided earlier. FAIL CLOSED.
-    try:
-        approved_repos.check(repo)
-    except approved_repos.RepoRefused as exc:
-        raise IsolationError(str(exc)) from None
-    except Exception as exc:   # REVIEW-safety N2: any other failure of the check is a refusal too
-        raise IsolationError(f"repo check failed: {type(exc).__name__}") from None
+    _check_repo_approved(repo)
     os.makedirs(root, exist_ok=True)
     path = os.path.join(root, task_id)
     if os.path.lexists(path):
@@ -416,6 +421,19 @@ def prepare_task_worktree(repo_path: str, task_id: str, root: str) -> TaskWorksp
                 if _is_link(p) and not pc.is_within(pc.resolve(p), repo):
                     raise IsolationError("task directory contains a link pointing outside it: "
                                          f"{os.path.relpath(p, repo)!r} refused")
+                if _absolute_link(p):
+                    # JV-SEC-1060: an absolute link (or junction / reparse point) would still point
+                    # into the ORIGINAL directory from the copy: refused, nothing is copied
+                    raise IsolationError("task directory contains an absolute link or reparse "
+                                         f"point: {os.path.relpath(p, repo)!r} refused (copy mode "
+                                         "accepts only relative links)")
+                if os.path.islink(p) and _relative_link_leaves_copy(repo, p, os.readlink(p)):
+                    # JV-SEC-1060 (REVIEW-w3f1-w6br3 F-1): a relative link whose target climbs
+                    # above the directory top (surplus `..`, clamped at the filesystem root) can
+                    # resolve back into the ORIGINAL directory from the copy: refused
+                    raise IsolationError("task directory contains a relative link that climbs "
+                                         f"above it: {os.path.relpath(p, repo)!r} refused (copy "
+                                         "mode accepts only links that stay inside it)")
             for n in names:
                 files += 1
                 try:
@@ -527,6 +545,47 @@ def _is_link(path: str) -> bool:
     return os.path.islink(path) or os.path.isjunction(path)
 
 
+_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _absolute_link(path: str) -> bool:
+    r"""JV-SEC-1060 (copy mode): True for a junction, any other reparse point that is not a plain
+    symlink, a symlink whose target cannot be read, and a symlink with an absolute target in
+    POSIX or Windows form (/x, \x, C:x, C:\x, \\server\share, \\?\C:\x)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    if os.path.isjunction(path):
+        return True
+    if not stat.S_ISLNK(st.st_mode):
+        return bool(getattr(st, "st_file_attributes", 0) & 0x400)   # other reparse point
+    try:
+        target = os.readlink(path)
+    except (OSError, ValueError):
+        return True
+    return (target.startswith(("/", "\\")) or bool(_DRIVE_RE.match(target))
+            or os.path.isabs(target))
+
+
+def _relative_link_climbs(link_rel: str, target: str) -> bool:
+    """JV-SEC-1060 (F-1), pure and lexical: True when `target`, taken from the directory of the
+    link at `link_rel` (relative to the directory top) and normalised, leaves that top."""
+    joined = os.path.normpath(os.path.join(os.path.dirname(link_rel), target))
+    return (os.path.isabs(joined) or joined == os.pardir
+            or joined.startswith(os.pardir + os.sep))
+
+
+def _relative_link_leaves_copy(repo: str, link: str, target: str) -> bool:
+    """JV-SEC-1060 (F-1), copy mode: True when the relative `target` of `link` climbs above `repo`
+    lexically, or when its lexical normalisation and its real resolution disagree (a `..` taken
+    after a linked directory climbs further in reality than on paper). Either: refused."""
+    if _relative_link_climbs(os.path.relpath(link, repo), target):
+        return True
+    lexical = os.path.normpath(os.path.join(os.path.dirname(link), target))
+    return not pc.same_path(pc.resolve(lexical), pc.resolve(link))
+
+
 def _hash_tree(top: str, bound: _Bound) -> Dict[str, str]:
     """`{relative path: digest}` for a file (key "") or every file under a directory; {} if absent.
     Links and junctions are recorded, never followed."""
@@ -626,6 +685,36 @@ def original_fingerprint(repo_path: str) -> dict:
     fp["digest"] = hashlib.sha256(json.dumps(fp, sort_keys=True).encode("utf-8")).hexdigest()
     return fp
 
+
+FP_UNAVAILABLE, FP_INCOMPLETE, FP_COMPLETE = "unavailable", "incomplete", "complete"
+
+
+def fingerprint_evidence(repo_path: str) -> Dict[str, Any]:
+    """JV-ARCH-615: a stable digest of `original_fingerprint` for the task evidence. Never raises
+    except ScopeHalted (a HALT during the capture stops it). status: "complete" (every file
+    content-hashed), "incomplete" (bounded: some files compared by size + mtime only) or
+    "unavailable" (the capture failed; digest None)."""
+    try:
+        fp = original_fingerprint(repo_path)
+    except ScopeHalted:
+        raise
+    except Exception as exc:   # noqa: BLE001 - recorded, never fatal for the task
+        return {"status": FP_UNAVAILABLE, "digest": None,
+                "detail": f"fingerprint not captured: {type(exc).__name__}"[:200]}
+    return {"status": FP_INCOMPLETE if fp.get("not_fully_hashed") else FP_COMPLETE,
+            "digest": fp["digest"]}
+
+
+def compare_fingerprints(before: Optional[dict], after: Optional[dict]) -> Dict[str, Any]:
+    """{"before", "after", "match": True | False | None, "verified": bool}. `match` is None when
+    either digest is missing; `verified` only when both captures are complete and match."""
+    b = before if isinstance(before, dict) else {"status": FP_UNAVAILABLE, "digest": None,
+                                                 "detail": "no before-task fingerprint"}
+    a = after if isinstance(after, dict) else {"status": FP_UNAVAILABLE, "digest": None,
+                                               "detail": "no after-task fingerprint"}
+    match = (b.get("digest") == a.get("digest")) if (b.get("digest") and a.get("digest")) else None
+    return {"before": b, "after": a, "match": match,
+            "verified": match is True and b.get("status") == a.get("status") == FP_COMPLETE}
 
 # ------------------------------------------------------------------ active task scope
 _ACTIVE: contextvars.ContextVar = contextvars.ContextVar("jarvis_task_workspace", default=None)
@@ -768,7 +857,8 @@ _KEPT_NOTE = ("system halted: task directory kept for operator cleanup after HAL
               "(git -C <original_repo> worktree remove --force <path>; git worktree prune)")
 
 
-def _close_scope(ws: TaskWorkspace, halted: Optional[Callable[[], Any]] = None) -> None:
+def _close_scope(ws: TaskWorkspace, halted: Optional[Callable[[], Any]] = None,
+                 before: Optional[dict] = None) -> None:
     """End of task: capture the diff, record it, remove the directory. Never raises (the mission's
     outcome is already decided); if the diff cannot be captured the directory is KEPT.
 
@@ -819,6 +909,16 @@ def _close_scope(ws: TaskWorkspace, halted: Optional[Callable[[], Any]] = None) 
                                        release_skipped="release interrupted: " + _KEPT_NOTE)
                         else:
                             res["release_error"] = f"{type(exc).__name__}: {exc}"[:300]
+        # JV-ARCH-615: the user repository's after-task fingerprint, through the same guarded git
+        # path (HALT is checked first and at every git launch); "before" came from task_scope
+        if stopped():
+            after = {"status": FP_UNAVAILABLE, "digest": None, "detail": SCOPE_HALTED_REASON}
+        else:
+            try:
+                after = fingerprint_evidence(ws.original_repo)
+            except ScopeHalted:
+                after = {"status": FP_UNAVAILABLE, "digest": None, "detail": SCOPE_HALTED_REASON}
+        res["fingerprint"] = compare_fingerprints(before, after)
     finally:
         if token is not None:
             _CLEANUP.reset(token)
@@ -850,6 +950,12 @@ def task_scope(context: Any, mission_id: str = "",
     if _ACTIVE.get() is not None:
         raise IsolationError("a task workspace is already active in this context: refused")
     base_id, root = _task_id_of(context, mission_id), worktrees_root()
+    # JV-SEC-105: the approved-repo registry is checked BEFORE the first git call on the repo
+    # (_branch_exists below); prepare_task_worktree keeps its own check.
+    if not isinstance(repo, str) or "\x00" in repo:
+        raise IsolationError("repo path must be a non-empty string")
+    _check_repo_approved(pc.resolve(repo))
+    before = fingerprint_evidence(repo)     # JV-ARCH-615: before anything is created
     ws = None
     for n in range(1, _MAX_ATTEMPTS + 1):
         tid = base_id if n == 1 else f"{base_id}-r{n}"
@@ -864,7 +970,7 @@ def task_scope(context: Any, mission_id: str = "",
         yield ws
     finally:
         _ACTIVE.reset(token)
-        _close_scope(ws, halted)
+        _close_scope(ws, halted, before=before)
 
 
 def _branch_exists(repo_path: str, branch: str) -> bool:

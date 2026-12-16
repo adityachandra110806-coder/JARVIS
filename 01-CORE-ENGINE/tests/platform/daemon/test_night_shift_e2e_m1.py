@@ -89,6 +89,9 @@ class FakeSandboxRunner:
     def engine_security(self):   # [TEST-WAIVER] the tier-1 gate (Council S2) needs ROOTLESS
         return {"rootless": True, "detail": "fake runner: rootless (test)"}
 
+    def engine_seccomp(self):    # [TEST-WAIVER] JV-SEC-209: the gate also needs seccomp evidence
+        return {"seccomp": True, "detail": "fake runner: seccomp default profile (test)"}
+
     def stop_task(self, task_id):
         self.stopped.append(task_id)
         if task_id in self.running:

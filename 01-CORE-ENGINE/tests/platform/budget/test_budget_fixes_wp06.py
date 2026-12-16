@@ -308,15 +308,27 @@ def test_tier3_provider_role_llm_is_checked_and_recorded(tmp_path):
     assert g.usage(UNATTRIBUTED)["calls"] == 1
     g.start("T", Budget(60, 1, 5, 900, 1.0))
     task["id"] = "T"
-    llm.plan("g", {"role": "requirements"})                           # 500 tokens
-    llm.plan("g", {"role": "requirements"})                           # 1000 tokens (> 900)
     calls_before = p.calls
-    with pytest.raises(BudgetExceeded) as ei:
+    with pytest.raises(BudgetExceeded) as ei:   # JV-GOV-406: the call's bound exceeds 900 tokens
         llm.plan("g", {"role": "requirements"})
     assert ei.value.limit == "tokens" and p.calls == calls_before     # refused before the call
+    assert g.usage("T")["calls"] == 0
+
+
+@pytest.mark.xfail(strict=True, reason="JV-GOV-406: in-task calls whose bound exceeds the budget are refused before dispatch")
+def test_tier3_provider_role_llm_overshooting_calls_were_recorded(tmp_path):
+    p = RoleProvider()
+    llm = ProviderRoleLLM(p)
+    g = BudgetGuard(str(tmp_path / "b.db"))
+    g.start("T", Budget(60, 1, 5, 900, 1.0))
+    set_active_meter(CallMeter(g, lambda: "T", PriceTable()))
+    try:
+        llm.plan("g", {"role": "requirements"})
+        llm.plan("g", {"role": "requirements"})
+    finally:
+        set_active_meter(None)
     u = g.usage("T")
     assert u["calls"] == 2 and u["tokens"] == 1000
-    assert u["cost_usd"] == pytest.approx(2 * (300 * 4.0 + 200 * 20.0) / 1e6)
 
 
 def test_attach_budget_installs_the_process_meter(tmp_path):
@@ -387,6 +399,17 @@ def test_read_budget_record_is_read_only_and_honest_about_missing_rows(tmp_path)
     assert ok["found"] and ok["state"] == "RUNNING" and ok["reason"] == "" and ok["mission_id"] == ""
 
 
+@pytest.mark.xfail(strict=True, reason="JV-GOV-406: the first plan call is now refused up front, so the engine fails at planning, not revision")
+def test_reason_rewrite_engine_failure_was_at_revision(tmp_path):
+    p = UsageProvider(plan_of(1), tin=500, tout=500)
+    b = build(tmp_path, p, FakeRunner(script={"*": StepStatus.FAILED}))
+    led = b.eng.ledger = FakeLedger()
+    mid = b.eng.create("g")
+    rec = b.eng.run(mid, ctx(max_tokens=1000))
+    assert "revision failed" in rec.reason
+    assert led.get(f"{mid}:final")[0]["reason"].startswith("revision failed")
+
+
 def test_reason_rewrite_after_an_engine_failure_writes_a_ledger_correction(tmp_path):
     """'planning failed: BudgetExceeded' was already written as the ledger final record; the
     corrected cause is added so reports do not show two different causes."""
@@ -396,8 +419,7 @@ def test_reason_rewrite_after_an_engine_failure_writes_a_ledger_correction(tmp_p
     led = b.eng.ledger = FakeLedger()
     mid = b.eng.create("g")
     rec = b.eng.run(mid, ctx(max_tokens=1000))
-    assert rec.reason.startswith("BUDGET_EXCEEDED:tokens (engine reason: revision failed")
-    assert led.get(f"{mid}:final")[0]["reason"].startswith("revision failed")
+    assert rec.reason.startswith("BUDGET_EXCEEDED:tokens (engine reason: ")
     fix = led.get(f"{mid}:budget")
     assert len(fix) == 1 and fix[0]["reason"] == rec.reason and fix[0]["limit"] == "tokens"
     assert read_budget_record(mid, str(tmp_path / "platform_budget.db"))["exceeded_limit"] == "tokens"
