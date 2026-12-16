@@ -778,16 +778,15 @@ def test_halted_kill_switch_blocks_the_sandboxed_run(kernel, monkeypatch, spawn_
 
 # --------------------------------------------------------------------------- real container (E2E)
 REQUIRES_DOCKER_SKIP = ("requires_docker: no usable docker/podman engine with the JARVIS sandbox "
-                        "image (or WP-04 jarvis_platform.sandbox is not merged into this tree)")
+                        "image (jarvis_platform.sandbox.get_runner() returned None)")
 
 
 def _real_runner():
-    """The REAL WP-04 runner, or None. Never a fake: this test proves nothing against one."""
-    try:
-        import jarvis_platform.sandbox as real_sandbox
-        return real_sandbox.get_runner()
-    except Exception:
-        return None
+    """The REAL WP-04 runner, or None when get_runner() finds no usable engine. Never a fake:
+    this test proves nothing against one. JV-GOV-1301: no catch-all, so an import or
+    initialization error of the real sandbox fails the test instead of skipping it."""
+    import jarvis_platform.sandbox as real_sandbox
+    return real_sandbox.get_runner()
 
 
 @pytest.mark.requires_docker
@@ -815,6 +814,32 @@ def test_e2e_pytest_runs_unattended_inside_the_real_container(kernel, tmp_path):
         assert out.status is StepStatus.FAILED and out.error.startswith("ToolFailed:"), out
     out = kernel.run("sandbox_test_run", ["python", "-m", "pytest", "-q"])   # unbound again
     assert out.status is StepStatus.FAILED and "no task worktree is bound" in out.error
+
+
+# JV-GOV-1301 (COUNCIL-fix1215-w6c item 1): only "no usable engine" (get_runner() is None) may
+# skip the E2E test; an import or initialization error of the real sandbox must surface.
+def test_gov1301_no_engine_is_the_only_skip(monkeypatch):
+    import jarvis_platform.sandbox as real_sandbox
+    monkeypatch.setattr(real_sandbox, "get_runner", lambda: None)
+    assert _real_runner() is None
+    assert "no usable docker/podman engine" in REQUIRES_DOCKER_SKIP
+    assert "not merged" not in REQUIRES_DOCKER_SKIP
+
+
+def test_gov1301_sandbox_import_error_surfaces(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jarvis_platform.sandbox", None)
+    with pytest.raises(ImportError):
+        _real_runner()
+
+
+def test_gov1301_runner_initialization_error_surfaces(monkeypatch):
+    import jarvis_platform.sandbox as real_sandbox
+
+    def broken():
+        raise RuntimeError("gov1301 injected init failure")
+    monkeypatch.setattr(real_sandbox, "get_runner", broken)
+    with pytest.raises(RuntimeError, match="gov1301 injected"):
+        _real_runner()
 
 
 # --------------------------------------------------------------------------- Council S2 (a)
