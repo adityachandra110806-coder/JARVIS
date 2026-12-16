@@ -10,7 +10,13 @@ reads outside the workspace or of other runs' private dirs, no writes outside th
 process start, no ctypes, no unmarshalling of hand-made bytecode. NOT blocked: os.stat-style
 probing of any path (no audit event). The audit hook is defence-in-depth, NOT a boundary: code in
 the same process can bypass it (CPython bugs, memory corruption, native code); real isolation
-(OS level) is a named resource gap. The tier-3 approval gate is the real control.
+(OS level) is a named resource gap.
+
+COUNCIL-fix1215-w2 item 1 (owner Decision 71): the host path above runs ONLY behind the
+default-off trusted opt-in `_common.configure_host_containment(True)` (tests, the simulator). In
+production code_run / code_fix_loop run in the container sandbox when a registered task workspace
+applies, and are otherwise REFUSED (no registered workspace, or no usable engine): untrusted code
+runs only in the sandbox.
 """
 from __future__ import annotations
 
@@ -90,11 +96,14 @@ TOOLS = [
     {"action": "code_write", "tier": 1, "scopes": ["code.check"], "run": write,
      "description": "Syntax-check source without running it."},
     {"action": "code_run", "tier": 3, "scopes": ["proc.spawn"], "run": run,
-     "description": "Run Python source in a private run dir with resource limits; network and "
+     "description": "Run Python source. Production: only in the container sandbox of a "
+                    "registered task workspace, otherwise refused. Under the trusted test "
+                    "opt-in only: a private run dir with resource limits; network and "
                     "reads outside the workspace refused at the Python level only (bypassable: "
                     "native extensions do I/O without audit events, so only allowlisted stdlib "
                     "extensions load; containment: best-effort, NOT a security sandbox)."},
     {"action": "code_fix_loop", "tier": 3, "scopes": ["proc.spawn"], "run": loop,
-     "description": "Run, read the error, fix, retry (bounded); same containment as code_run "
-                    "(best-effort, NOT a security sandbox)."},
+     "description": "Run, read the error, fix, retry (bounded); same rule as code_run: only in "
+                    "the container sandbox of a registered task workspace, otherwise refused "
+                    "(the host path is best-effort, NOT a security sandbox, and test-only)."},
 ]

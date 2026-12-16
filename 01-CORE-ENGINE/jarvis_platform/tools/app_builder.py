@@ -19,8 +19,13 @@ trusted wiring registered with the sandbox routing, app_test and app_run run in 
 container instead ("sandbox-enforced (tested config)") through run_cmd(require_sandbox=True). With
 no usable container engine they are REFUSED; they never fall back to the host path there. A
 sandboxed app_run is registered with the process registry (procs.register(task,
-container_task=True)) and its container carries the task label, so a halt kills it. Outside a
-registered task workspace nothing changes: the best-effort host path above, labelled as such."""
+container_task=True)) and its container carries the task label, so a halt kills it.
+
+COUNCIL-fix1215-w2 item 1 (owner Decision 71): OUTSIDE a registered task workspace app_test and
+app_run are REFUSED in production ("untrusted code runs only in the sandbox"); they do not run on
+the host. The best-effort host path described above exists only behind the default-off trusted
+opt-in `_common.configure_host_containment(True)` (tests, the simulator), labelled as such, and
+even then not while a sandbox task is active. A sandboxed app_run has no host URL."""
 from __future__ import annotations
 
 import atexit
@@ -36,7 +41,8 @@ import shutil
 
 from . import containment as cm
 from ._common import (ToolError, check_tree, confine, contained_python, default_limits, isolated_env,
-                      need, pytest_config_args, run_cmd, run_dir, workspace)
+                      need, pytest_config_args, require_host_containment, run_cmd, run_dir,
+                      workspace)
 
 _runner = None
 _containment = True  # trusted wiring only (configure); never read from a step
@@ -264,6 +270,11 @@ def serve(params: dict) -> dict:
     task = _sandbox_task(d)
     if task is not None:      # Phase 4: an active task workspace -> the container, or refused
         return _serve_sandboxed(d, app, port, task)
+    if _runner is None:
+        # COUNCIL-fix1215-w2 item 1: a REAL host server (contained, or the containment=False
+        # branch below) starts only under the trusted opt-in, and never while a sandbox task is
+        # active. Refused here, before the run dir exists and before anything is spawned.
+        require_host_containment(d)
     private = run_dir("jarvis_apprun_")
     argv = contained_python([app, str(port)], private, net="loopback-listen", syspath0=d,
                             containment=_containment)
@@ -305,12 +316,16 @@ TOOLS = [
                     "refused at the Python level only (bypassable: native extensions do I/O "
                     "without audit events, so only allowlisted stdlib extensions load; containment: "
                     "best-effort, NOT a security sandbox). Inside an active task workspace: runs in "
-                    "the no-network container sandbox, or is refused when no engine is usable."},
+                    "the no-network container sandbox, or is refused when no engine is usable. "
+                    "Outside a registered task workspace: refused in production (the host path "
+                    "is a trusted test opt-in only)."},
     {"action": "app_run", "tier": 3, "scopes": ["proc.spawn", "net.listen.local"], "run": serve,
      "description": "Run the app locally on 127.0.0.1 (Python level: loopback listen only, "
                     "outbound connect refused; bypassable: native extensions do I/O without "
                     "audit events, so only allowlisted stdlib extensions load; containment: "
                     "best-effort, NOT a security sandbox). Inside an active task workspace: runs in "
                     "the no-network container sandbox (not reachable from the host; killed by a "
-                    "halt), or is refused when no engine is usable."},
+                    "halt), or is refused when no engine is usable. Outside a registered task "
+                    "workspace: refused in production (the host path, with its 127.0.0.1 URL, is "
+                    "a trusted test opt-in only)."},
 ]

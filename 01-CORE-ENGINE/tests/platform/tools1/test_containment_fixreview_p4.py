@@ -18,6 +18,10 @@ import pytest
 from jarvis_platform.tools import _common, app_builder, code, terminal
 from jarvis_platform.tools import _containment_boot as boot
 
+# COUNCIL-fix1215-w2 item 1: these tests run REAL children through the tools on the host path,
+# which production now refuses; they use the trusted, default-off opt-in fixture.
+pytestmark = pytest.mark.usefixtures("host_containment")
+
 WIN = sys.platform == "win32"
 RACE_ATTEMPTS = 2000
 

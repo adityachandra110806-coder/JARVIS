@@ -118,8 +118,15 @@ def confine(root: str, path: str) -> str:
 # a Python audit-hook policy in the child (network refused at the Python level only, no reads
 # outside the workspace or of other runs' dirs, no writes outside the private dir, no process
 # start, no ctypes; os.stat-style probing is NOT blocked) that determined code can bypass.
-# Real isolation (WSL2/Docker/namespaces/seccomp) is NOT built (named resource gap). The tier-3
-# approval gate remains the real control.
+# The audit hook is not a boundary, so the tier-3 approval gate alone is not enough for it.
+#
+# COUNCIL-fix1215-w2 item 1 (option (b); owner Decision 71, 2026-12-15): UNTRUSTED CODE RUNS ONLY
+# IN THE SANDBOX. In production every real launch of these tools that the sandbox routing
+# (sandbox/routing.py) does not run in a container is REFUSED, never run on the host: a mission
+# with no registered task workspace is refused, and so is every such action on a host with no
+# usable container engine. The best-effort host path survives only behind ONE default-off opt-in,
+# configure_host_containment(True), set by trusted wiring (tests, the simulator); it is never read
+# from a step, an environment variable or a config file, and no production wiring sets it.
 CPU_SECONDS = 20
 ADDRESS_SPACE = 512 * 1024 * 1024
 FILE_SIZE = 8 * 1024 * 1024
@@ -127,6 +134,41 @@ MAX_PROCS = 32
 MAX_OPEN_FILES = 64
 OUTPUT_CAP = 8000
 RUNS_DIR = ".jarvis_runs"
+
+_HOST_CONTAINMENT_ALLOWED = False   # trusted wiring only (configure_host_containment)
+HOST_REFUSAL = ("host-path containment is not a boundary: untrusted code runs only in the "
+                "sandbox; refused, nothing was run")
+TASK_HOST_REFUSAL = ("a sandbox task is in force, but this call was not routed to its container "
+                     "(working directory outside the task workspace, or no container form): "
+                     "untrusted code runs only in the sandbox; refused, nothing was run")
+
+
+def configure_host_containment(allowed: bool = False) -> None:
+    """TRUSTED WIRING ONLY (tests, the simulator; no production wiring calls it). Only the
+    literal True lets code_run / code_fix_loop / app_test / app_test_bound / app_run and the
+    approved pytest start a child ON THE HOST under the best-effort containment (labelled
+    "best-effort, NOT a security sandbox") when the sandbox routing does not take the call.
+    Default False: such a call is refused. Never read from a step, the environment or a file."""
+    global _HOST_CONTAINMENT_ALLOWED
+    _HOST_CONTAINMENT_ALLOWED = allowed is True
+
+
+def host_containment_allowed() -> bool:
+    return _HOST_CONTAINMENT_ALLOWED is True
+
+
+def require_host_containment(cwd: Optional[str]) -> None:
+    """The gate in front of every REAL host launch of model-written code (run_cmd's isolated
+    path with or without the containment=False override, and app_builder.serve). Raises ToolError
+    before anything is spawned unless trusted wiring opted in. Even with the opt-in it refuses
+    while a sandbox task applies to the call (`cwd` inside a registered task workspace, or an
+    active task): a task's code never reaches the host because its working directory lies
+    outside the task worktree (the terminal_admin pytest gap, C4)."""
+    from ..sandbox import routing as _sandbox_routing
+    if _sandbox_routing.run_dir_base(cwd) is not None:
+        raise ToolError(TASK_HOST_REFUSAL)
+    if _HOST_CONTAINMENT_ALLOWED is not True:
+        raise ToolError(HOST_REFUSAL)
 
 
 def isolated_env(home: str) -> Dict[str, str]:
@@ -276,7 +318,11 @@ def run_cmd(argv: List[str], cwd: Optional[str] = None, timeout: float = 30.0,
             require_sandbox: bool = False) -> Dict[str, Any]:
     """subprocess without a shell, with timeout. `runner` is injectable for tests.
 
-    isolate=True (model-written code): the child tree runs under OS resource limits
+    isolate=True (model-written code): UNTRUSTED CODE RUNS ONLY IN THE SANDBOX (COUNCIL-fix1215-w2
+    item 1). A real launch that the sandbox routing does not run in a container raises ToolError
+    ("... only in the sandbox; refused, nothing was run") unless trusted wiring called
+    configure_host_containment(True); the containment=False override does not get around that.
+    Under that opt-in the child tree runs under OS resource limits
     (tools/containment.py: Windows Job Object / POSIX rlimits) and is killed as a whole on timeout.
     FAIL CLOSED: if the limits cannot be applied this raises ToolError and nothing runs, unless
     trusted wiring code passed containment=False (never taken from a step). The result carries
@@ -301,8 +347,7 @@ def run_cmd(argv: List[str], cwd: Optional[str] = None, timeout: float = 30.0,
         # A code/test run inside a registered task workspace goes through the container sandbox
         # ("sandbox-enforced (tested config)") or is REFUSED (no engine = refusal, never the
         # host). None = not a sandbox call (no container form, or cwd outside every registered
-        # task workspace): today's best-effort path below runs unchanged, unless the caller
-        # required the sandbox.
+        # task workspace): refused by the host gate below unless trusted wiring opted in.
         from ..sandbox import routing as _sandbox_routing
         routed = _sandbox_routing.route(sandbox_argv, cwd=cwd, timeout=timeout, env=env,
                                         output_cap=OUTPUT_CAP, require=need_sandbox)
@@ -311,6 +356,12 @@ def run_cmd(argv: List[str], cwd: Optional[str] = None, timeout: float = 30.0,
         if need_sandbox:
             raise ToolError("sandbox required, but the call was not routed: refused, nothing was run")
         # --- end WP-04 hook ---
+    if isolate and runner is None:
+        # COUNCIL-fix1215-w2 item 1: a REAL host launch of model-written code, contained or with
+        # the containment=False override (which therefore cannot get around this gate). Refused
+        # before anything is spawned unless trusted wiring opted in (never inside a sandbox task).
+        require_host_containment(cwd)
+    if isolate and runner is None and containment is True:
         try:
             return cm.run(argv, cwd=cwd, timeout=timeout, env=env,
                           limits=limits or default_limits(), output_cap=OUTPUT_CAP)

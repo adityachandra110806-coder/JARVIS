@@ -46,15 +46,30 @@ def test_python_m_pytest_refused_at_tier2_allowed_at_tier3(fake_runner, monkeypa
     assert fake_runner == []
     assert ADMIN({"argv": ["python", "-m", "pytest", "-q"]})["ok"]
     argv, kw = fake_runner[0]
-    # P4 containment: same isolated pytest command, now started through the containment bootstrap
-    assert argv[:2] == [sys.executable, "-I"] and argv[2].endswith("_containment_boot.py")
-    assert argv[4:8] == ["-m", "pytest", "-p", "no:cacheprovider"]
+    # P4 containment: same isolated pytest command, now started through the containment bootstrap.
+    # JV-SEC-759: `-S` next to `-I` (no .pth / site customizer runs before the hook); every
+    # downstream offset is one higher than in the legacy argv (pinned below as a strict xfail).
+    assert argv[:3] == [sys.executable, "-I", "-S"] and argv[3].endswith("_containment_boot.py")
+    assert argv[5:9] == ["-m", "pytest", "-p", "no:cacheprovider"]
     # REVIEW-FIX-P4-38f7479 #7: pytest never reads a config file above the working directory
-    assert argv[8] == "--rootdir" and argv[10] == "-c" and argv[12] == "--confcutdir"
-    assert argv[9] == argv[13] and argv[14:] == ["-q"]
+    assert argv[9] == "--rootdir" and argv[11] == "-c" and argv[13] == "--confcutdir"
+    assert argv[10] == argv[14] and argv[15:] == ["-q"]
     assert "JARVIS_FAKE_API_KEY" not in kw["env"] and "sk-should-not-leak" not in str(kw["env"])
     with pytest.raises(ToolError, match="pytest only"):
         ADMIN({"argv": ["python", "-m", "http.server"]})
+
+
+@pytest.mark.xfail(strict=True, reason="JV-SEC-759: legacy argv pin (`-I` without `-S`, bootstrap "
+                                       "at argv[2]); the launcher now passes `-I -S`")
+def test_legacy_pytest_argv_without_dash_s_pin(fake_runner):
+    """The pre-JV-SEC-759 positional assertions, split out unchanged (including the downstream
+    offsets). They pin the old defect, so they must keep failing."""
+    assert ADMIN({"argv": ["python", "-m", "pytest", "-q"]})["ok"]
+    argv, _kw = fake_runner[0]
+    assert argv[:2] == [sys.executable, "-I"] and argv[2].endswith("_containment_boot.py")
+    assert argv[4:8] == ["-m", "pytest", "-p", "no:cacheprovider"]
+    assert argv[8] == "--rootdir" and argv[10] == "-c" and argv[12] == "--confcutdir"
+    assert argv[9] == argv[13] and argv[14:] == ["-q"]
 
 
 def test_every_terminal_command_gets_scrubbed_env(fake_runner, monkeypatch):
@@ -71,6 +86,7 @@ def test_every_terminal_command_gets_scrubbed_env(fake_runner, monkeypatch):
         assert "sk-ant-secret" not in str(kw["env"])
 
 
+@pytest.mark.usefixtures("host_containment")   # W2-A: trusted host-path opt-in
 def test_tier3_pytest_real_run_conftest_cannot_see_daemon_env(tmp_path, monkeypatch):
     """REAL subprocess: a workspace conftest.py runs (that is why this is tier 3), but the daemon's
     secret env var is not visible to it and no .pytest_cache is written."""

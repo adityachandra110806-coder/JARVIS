@@ -23,7 +23,7 @@ REPRO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "review2_repro"
 
 
 @pytest.fixture
-def box(tmp_path):
+def box(tmp_path, contained_env):
     ws, run, out = (tmp_path / n for n in ("ws", "run", "outside"))
     for d in (ws, run, out):
         d.mkdir()
@@ -35,7 +35,7 @@ def box(tmp_path):
     def go(script, *args):
         argv = containment.python_argv([str(ws / script)] + [str(a) for a in args],
                                        [str(ws)], [str(run)])
-        env = dict(os.environ, TEMP=str(run), TMP=str(run))
+        env = contained_env(run)      # JV-SEC-1254/1300: the production env, not os.environ
         return containment.run(argv, cwd=str(run), timeout=90, env=env,
                                limits=containment.Limits(), output_cap=20000)
     return type("Box", (), {"ws": ws, "run": run, "out": out, "go": staticmethod(go)})

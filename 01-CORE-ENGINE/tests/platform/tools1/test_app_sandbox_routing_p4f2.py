@@ -74,6 +74,7 @@ def use_runner(monkeypatch, runner):
 
 
 # ------------------------------------------------------------------ app_test
+@pytest.mark.usefixtures("host_containment")   # W2-A: trusted host-path opt-in
 def test_app_test_outside_a_task_workspace_keeps_the_best_effort_host_path(ws, monkeypatch):
     runner = use_runner(monkeypatch, RecordingRunner())           # an engine exists, but no task is active
     res = app_builder.test({"name": "demo"})
@@ -134,6 +135,7 @@ def test_a_result_that_does_not_attest_the_sandbox_is_discarded(ws, monkeypatch)
 
 
 # ------------------------------------------------------------------ app_run
+@pytest.mark.usefixtures("host_containment")   # W2-A: trusted host-path opt-in
 def test_app_run_outside_a_task_workspace_keeps_the_best_effort_host_path(ws, monkeypatch):
     runner = use_runner(monkeypatch, RecordingRunner(block=True))
     res = app_builder.serve({"name": "demo", "port": 9099})

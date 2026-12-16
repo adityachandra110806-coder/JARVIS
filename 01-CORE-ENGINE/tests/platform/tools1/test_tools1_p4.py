@@ -85,6 +85,7 @@ def test_documents_xlsx_pptx(tmp_path):
                                 "workspace": str(tmp_path)})["ok"]
 
 
+@pytest.mark.usefixtures("host_containment")   # W2-A: trusted host-path opt-in
 def test_code_run_and_timeout():
     assert code.run({"source": "print('hi')"})["stdout"].strip() == "hi"
     r = code.run({"source": "import time; time.sleep(5)", "timeout": 0.5})
@@ -93,6 +94,7 @@ def test_code_run_and_timeout():
         code.run({"source": "1", "timeout": 999})
 
 
+@pytest.mark.usefixtures("host_containment")   # W2-A: trusted host-path opt-in
 def test_code_fix_loop():
     code.configure(fixer=lambda s, e: "print('fixed')")
     try:

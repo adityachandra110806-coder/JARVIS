@@ -7,7 +7,10 @@ OS-SANDBOX-DESIGN-1210.md in the 2026-12-10 audit folder: a recommendation, noth
 Nothing below enforces safety on its own; the tier-3 human approval gate is the real control.
 
 Used by code_run / code_fix_loop / app_test / app_test_bound / app_run and the approved
-(terminal_admin, tier 3) `python -m pytest`. Two layers, both best-effort:
+(terminal_admin, tier 3) `python -m pytest`, but ONLY behind the default-off trusted opt-in
+`_common.configure_host_containment(True)` (COUNCIL-fix1215-w2 item 1, owner Decision 71): in
+production those tools run untrusted code in the container sandbox or refuse; this host path is
+for tests and the simulator. Two layers, both best-effort:
 
 1. OS resource limits on the child process (tree where the OS supports it; fail closed):
    * Windows: the child is created suspended, put in a Job Object (kernel32 CreateJobObjectW +
@@ -38,8 +41,16 @@ Used by code_run / code_fix_loop / app_test / app_test_bound / app_run and the a
    contacts the host over SMB).
    Audit hooks are BYPASSABLE by code in the same process (CPython bugs, memory corruption,
    native code): defence-in-depth only.
+   BROAD READ AND BYTECODE-TRUST SCOPE ON LINUX (JV-SEC-757 / JV-SEC-2122): the child may read
+   the Python installation, i.e. sys.prefix and sys.base_prefix. On a Linux system interpreter
+   that is /usr, so everything under /usr (and /usr/local) is readable and a .pyc anywhere
+   under /usr is trusted like the standard library's own. Narrowing is deferred
+   (COUNCIL-fix1215-w2 item 8).
 
-Every result carries "containment": LABEL. Real isolation (OS level: restricted token/AppContainer,
+Every result carries "containment": LABEL, and "containment_denials" with
+"containment_denials_source": DENIALS_SOURCE. The denial lines are parsed from the CHILD'S
+STDERR, which the model-written code itself writes: it can forge lines or hide real ones
+(JV-SEC-756). They are a debugging aid, never verification evidence. Real isolation (OS level: restricted token/AppContainer,
 WSL2/Docker or a VM) is a named resource gap, compared in OS-SANDBOX-DESIGN-1210.md.
 """
 from __future__ import annotations
@@ -56,6 +67,9 @@ LABEL = "best-effort, NOT a security sandbox"
 DISABLED_LABEL = "DISABLED by trusted wiring (containment=False): no limits, no policy"
 BOOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_containment_boot.py")
 MARK = "[JARVIS-CONTAINMENT] denied"
+# JV-SEC-756: where "containment_denials" comes from. The child (model-written code) writes its
+# own stderr, so the list can be forged or emptied by it.
+DENIALS_SOURCE = "child stderr (model-writable; not evidence)"
 
 
 class ContainmentUnavailable(RuntimeError):
@@ -82,7 +96,11 @@ def python_argv(target: List[str], read_roots: List[str], write_roots: List[str]
     """argv running `target` (["-m", "pytest", ...] or [script, args...]) under the bootstrap.
 
     `read_exclude`: folders refused for reads and writes except inside a write root that lies in
-    them (the workspace's .jarvis_runs: a run cannot read other runs' private dirs)."""
+    them (the workspace's .jarvis_runs: a run cannot read other runs' private dirs).
+
+    JV-SEC-759: `-S` next to `-I`, so no `.pth` file or site customizer of the interpreter runs
+    before the bootstrap installs its hook; the bootstrap restores the interpreter's own package
+    directories itself (see _containment_boot._trusted_site_dirs)."""
     if net not in ("none", "loopback-listen"):
         raise ValueError("net must be 'none' or 'loopback-listen'")
     cfg: Dict[str, Any] = {"read": list(read_roots), "write": list(write_roots), "net": net}
@@ -90,10 +108,12 @@ def python_argv(target: List[str], read_roots: List[str], write_roots: List[str]
         cfg["syspath0"] = syspath0
     if read_exclude:
         cfg["read_exclude"] = list(read_exclude)
-    return [sys.executable, "-I", BOOT, json.dumps(cfg, separators=(",", ":"))] + list(target)
+    return [sys.executable, "-I", "-S", BOOT, json.dumps(cfg, separators=(",", ":"))] + list(target)
 
 
 def denials(stderr: str) -> List[str]:
+    """Refusal lines found in the child's stderr (first 20). MODEL-WRITABLE: the child prints
+    its own stderr, so this is not evidence of what was or was not refused (DENIALS_SOURCE)."""
     out = [ln[len(MARK):].strip(" :") for ln in (stderr or "").splitlines() if ln.startswith(MARK)]
     return out[:20]
 
@@ -465,7 +485,8 @@ def run(argv: List[str], cwd: Optional[str], timeout: float, env: Optional[Dict[
                            "limits": {k: v for k, v in asdict(limits).items()
                                       if os.name == "posix" or k not in ("file_size", "open_files")},
                            "limit_hit": _limit_hits(rc, err, timed_out),
-                           "containment_denials": denials(err)}
+                           "containment_denials": denials(err),
+                           "containment_denials_source": DENIALS_SOURCE}
     if peak is not None:
         res["peak_process_memory"] = peak
     return res

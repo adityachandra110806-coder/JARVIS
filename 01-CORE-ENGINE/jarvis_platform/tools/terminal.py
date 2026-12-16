@@ -6,7 +6,7 @@ variables (API keys, tokens, JARVIS_* paths) are never inherited by a spawned co
 `python -m pytest` is TIER 3 (terminal_admin) only. pytest imports conftest.py and test modules from
 the workspace, i.e. it runs arbitrary workspace code; without a real sandbox (not built) that cannot
 be made safe at tier 2, so it is raised to the human-approved tier (fail closed). It is run as
-`<this python> -I <containment bootstrap> <policy> -m pytest -p no:cacheprovider --rootdir <cwd>
+`<this python> -I -S <containment bootstrap> <policy> -m pytest -p no:cacheprovider --rootdir <cwd>
 -c <config in cwd, or an empty one in the private dir> ...` (so no pytest.ini/tox.ini/setup.cfg/
 pyproject.toml above the working directory is ever read) with the scrubbed env (HOME/TMP pointed at
 a private per-run dir inside the workspace) under tools/containment.py -- best-effort,
@@ -14,6 +14,12 @@ NOT a security sandbox: OS resource limits on the whole child tree (fail closed)
 Python level, no reads outside the workspace (or of other runs' private dirs), writes only in the
 private run dir and the step's working directory, no process start, no ctypes (audit-hook policy:
 defence-in-depth, bypassable by determined code; os.stat-style probing is not blocked).
+COUNCIL-fix1215-w2 item 1 (owner Decision 71): that best-effort host run happens ONLY behind the
+default-off trusted opt-in `_common.configure_host_containment(True)` (tests, the simulator). In
+production the approved pytest runs in the container sandbox when its working directory lies in a
+registered task workspace, and is otherwise REFUSED (no registered workspace, no usable engine,
+or an active task whose worktree does not contain the working directory): untrusted code runs
+only in the sandbox.
 `python -m pip` is not allowed through `python -m` at any tier: installing is `pip install`
 (tier 3).
 """
@@ -110,6 +116,8 @@ def _make(table):
             if mod != "pytest":
                 raise ToolError("python -m is allowed for pytest only (terminal_admin, tier 3)")
         timeout = _timeout(params)
+        if not (prog == "python" and first == "-m"):
+            return _host_command(params, argv, prog, timeout)
         cwd = workspace(params)
         _check_path_args(argv[1:], cwd)
         if prog == "python" and first == "-m":
@@ -131,12 +139,58 @@ def _make(table):
                                sandbox_argv=["python", "-I"] + target)   # WP-04 container form
             finally:
                 shutil.rmtree(private, ignore_errors=True)
+        raise ToolError("command not in allowlist for this tier")   # unreachable: fail closed
+    return run
+
+
+def _arg_values(args: List[str]) -> List[str]:
+    """The argument values _check_path_args treats as paths (same extraction rule)."""
+    out = []
+    for a in args:
+        val = a.split("=", 1)[1] if a.startswith("--") and "=" in a else a
+        if val and not (val.startswith("-") and val is a):
+            out.append(val)
+    return out
+
+
+def _host_command(params: dict, argv: List[str], prog: str, timeout: float) -> dict:
+    """An allowlisted command run ON THE HOST (everything except the approved pytest).
+
+    JV-SEC-204 (COUNCIL-fix1215-w3 item 28): the path check below and the command that then uses
+    the same strings are a check-then-use pair, and a sandbox container mounts the task worktree
+    read-write, so code in it could swap a path in between. The whole operation, from validation
+    to command completion, therefore runs inside the worktree exclusion shared with container
+    start-up (sandbox.routing.host_admission): it is REFUSED, nothing run, while a writable
+    container owns a task worktree this command uses (its working directory or an argument lies
+    in it, or the worktree lies under the working directory) or when that occupancy is unknown,
+    and no container can start on that worktree until the command has completed. The working
+    directory is resolved WITHOUT creating it for the admission; it is created only once
+    admitted."""
+    from ..sandbox import routing as _sandbox_routing
+    root = workspace_root()
+    req = params.get("workspace")
+    if req in (None, ""):
+        pre_cwd = root
+    elif isinstance(req, str):
+        pre_cwd = pc.resolve(req, root)
+    else:
+        raise ToolError("workspace must be a non-empty string")
+    paths = [pc.resolve(os.path.expanduser(v), pre_cwd) for v in _arg_values(argv[1:])]
+    try:
+        admission = _sandbox_routing.host_admission(pre_cwd, paths)
+        admission.__enter__()
+    except _sandbox_routing.WorktreeBusy as exc:
+        raise ToolError(f"terminal command refused ({exc}): nothing was run") from None
+    try:
+        cwd = workspace(params)
+        _check_path_args(argv[1:], cwd)
         env = terminal_env()
         if prog == "git":
             argv, extra = _harden_git(argv, cwd)
             env.update(extra)
         return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=env)
-    return run
+    finally:
+        admission.__exit__(None, None, None)
 
 
 def _isolation():
@@ -183,5 +237,7 @@ TOOLS = [
      "description": "Allowlisted state-changing commands in the workspace."},
     {"action": "terminal_admin", "tier": 3, "scopes": ["proc.spawn.admin"], "run": _make(ADMIN),
      "description": "Allowlisted high-risk commands (push, install, service control, python -m pytest; "
-                    "pytest is contained: best-effort, NOT a security sandbox)."},
+                    "pytest runs only in the container sandbox of a registered task workspace "
+                    "and is otherwise refused; its host path is test-only and best-effort, NOT "
+                    "a security sandbox)."},
 ]

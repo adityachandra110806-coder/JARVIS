@@ -9,6 +9,10 @@ from jarvis_platform.tier3.build.agents import EngineeringAgent
 from jarvis_platform.tools._common import ToolError
 from jarvis_platform.tools import app_builder
 
+# COUNCIL-fix1215-w2 item 1: these tests run REAL children through the tools on the host path,
+# which production now refuses; they use the trusted, default-off opt-in fixture.
+pytestmark = pytest.mark.usefixtures("host_containment")
+
 
 @pytest.fixture
 def root(tmp_path):

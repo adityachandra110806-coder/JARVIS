@@ -24,7 +24,7 @@ REPRO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "review3_repro"
 
 
 @pytest.fixture
-def box(tmp_path):
+def box(tmp_path, contained_env):
     ws, run, out = (tmp_path / n for n in ("ws", "run", "outside"))
     for d in (ws, run, out):
         d.mkdir()
@@ -35,7 +35,7 @@ def box(tmp_path):
     def go(script, *args, net="none"):
         argv = containment.python_argv([str(ws / script)] + [str(a) for a in args],
                                        [str(ws)], [str(run)], net=net)
-        env = dict(os.environ, TEMP=str(run), TMP=str(run))
+        env = contained_env(run)      # JV-SEC-1254/1300: the production env, not os.environ
         return containment.run(argv, cwd=str(run), timeout=120, env=env,
                                limits=containment.Limits(), output_cap=20000)
     return type("Box", (), {"ws": ws, "run": run, "out": out, "go": staticmethod(go)})
@@ -241,6 +241,7 @@ def test_f4_unit_walk_events_are_reads_and_never_call_fspath(hook):
 
 
 # ------------------------------------------------------------ 5 LOW: other runs, UNC
+@pytest.mark.usefixtures("host_containment")   # W2-A: trusted host-path opt-in
 def test_f5_run_cannot_read_or_list_other_runs_private_dirs(tmp_path):
     other = tmp_path / _common.RUNS_DIR / "jarvis_code_other"
     other.mkdir(parents=True)
@@ -334,6 +335,7 @@ def test_f7_pytest_config_args(tmp_path):
     assert _common.pytest_config_args(str(cwd), str(priv))[3] == str(cwd / "pytest.ini")
 
 
+@pytest.mark.usefixtures("host_containment")   # W2-A: trusted host-path opt-in
 def test_f7_approved_pytest_never_reads_a_config_above_the_workspace(tmp_path):
     pytest.importorskip("pytest")
     from jarvis_platform.tools import terminal

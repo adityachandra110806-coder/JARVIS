@@ -167,7 +167,7 @@ def test_posix_symlink_to_an_extension_outside_the_stdlib_dir_is_refused(hook):
 
 # ---------------------------------------------------------------- real contained children
 @pytest.fixture
-def box(tmp_path):
+def box(tmp_path, contained_env):
     ws = tmp_path / "ws"
     run = ws / ".jarvis_runs" / "me"
     run.mkdir(parents=True)
@@ -176,7 +176,7 @@ def box(tmp_path):
         (ws / "probe.py").write_text(src)
         argv = containment.python_argv([str(ws / "probe.py")], [str(ws)], [str(run)],
                                        read_exclude=[str(ws / ".jarvis_runs")])
-        env = dict(os.environ, TEMP=str(run), TMP=str(run), TMPDIR=str(run))
+        env = contained_env(run)      # JV-SEC-1254/1300: the production env, not os.environ
         return containment.run(argv, cwd=str(run), timeout=120, env=env,
                                limits=containment.Limits(), output_cap=40000)
     return type("Box", (), {"ws": ws, "run": run, "go": staticmethod(go)})
@@ -232,9 +232,12 @@ def test_posix_resource_mmap_fcntl_load_but_their_dangerous_calls_stay_refused(b
 @pytest.fixture(scope="module")
 def venv_python(tmp_path_factory):
     """A venv like the deployment layout (HARDWARE_RUNBOOK Stage 4: the daemon runs from a venv
-    that holds pytest). No network: the venv is made --without-pip, and a .pth file in ITS OWN
-    site-packages points at the directories this test session's pytest was imported from (a
-    stand-in for `pip install pytest` into the venv)."""
+    that holds pytest). No network: the venv is made --without-pip, and pytest and its
+    dependencies are STAGED DIRECTLY (copied) into its site-packages from the directories this
+    test session imported them from (a stand-in for `pip install pytest` into the venv).
+    JV-SEC-759: the contained launcher passes -S, so nothing reachable only through a .pth file
+    is importable any more; the earlier .pth stand-in would not be seen."""
+    import shutil
     if not POSIX:
         pytest.skip("the Windows test session already runs from a venv (existing tests cover it)")
     d = tmp_path_factory.mktemp("venv-host") / "venv"
@@ -251,15 +254,18 @@ def venv_python(tmp_path_factory):
     import iniconfig
     import packaging
     import pluggy
-    dirs = []
     for mod in (pytest, _pytest, pluggy, iniconfig, packaging):
-        parent = os.path.dirname(os.path.dirname(os.path.abspath(mod.__file__)))
-        if os.path.basename(mod.__file__) != "__init__.py":
-            parent = os.path.dirname(os.path.abspath(mod.__file__))
-        if parent not in dirs:
-            dirs.append(parent)
-    (site / "jarvis_test_pytest.pth").write_text("\n".join(dirs) + "\n")
-    chk = subprocess.run([str(py), "-I", "-c", "import pytest"], stdin=subprocess.DEVNULL,
+        src = os.path.abspath(mod.__file__)
+        if os.path.basename(src) == "__init__.py":
+            shutil.copytree(os.path.dirname(src), site / mod.__name__,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy(src, site)
+    assert not [n for n in os.listdir(site) if n.endswith(".pth")], "no .pth stand-in any more"
+    # -I -S: importable WITHOUT the site module, i.e. really staged in the venv's own directory
+    chk = subprocess.run([str(py), "-I", "-S", "-c",
+                          "import sys; sys.path.append(%r); import pytest" % str(site)],
+                         stdin=subprocess.DEVNULL,
                          capture_output=True, text=True, timeout=120)
     if chk.returncode != 0:
         pytest.skip(f"pytest not importable in the test venv: {chk.stderr[-300:]}")
@@ -294,3 +300,21 @@ def test_posix_contained_pytest_runs_from_a_venv_and_keeps_its_refusals(venv_pyt
     assert "4 passed" in r["stdout"] and r["containment"] == LABEL, r
     assert not any("PyInterpreterState" in d or "native extension load" in d
                    for d in r["containment_denials"]), r
+
+
+def test_posix_terminal_pytest_runs_from_a_venv_under_dash_s(venv_python, tmp_path, monkeypatch):
+    """JV-SEC-759, the second real pytest path: the approved terminal_admin `python -m pytest`
+    started from a venv whose pytest is staged directly (the launcher passes -I -S)."""
+    from jarvis_platform.tools import terminal
+    root = tmp_path / "ws"
+    root.mkdir()
+    _common.configure_workspace_root(str(root))
+    monkeypatch.setattr(sys, "executable", venv_python)
+    (root / "test_t.py").write_text("import sys\n"
+                                    "def test_t():\n"
+                                    "    assert sys.flags.no_site == 1\n")
+    admin = [t["run"] for t in terminal.TOOLS if t["action"] == "terminal_admin"][0]
+    terminal.configure()
+    r = admin({"argv": ["python", "-m", "pytest", "-q"], "timeout": 100})
+    assert r["ok"], r
+    assert "1 passed" in r["stdout"] and r["containment"] == LABEL, r

@@ -253,6 +253,13 @@ class Sim:
         from jarvis_platform.tools.batch2 import (scheduling, self_improve, smarthome, sync, vision, voice,
                                                   whatsapp)
         from jarvis_platform.reflection import ReflectionEngine  # noqa: F401
+        # COUNCIL-fix1215-w2 item 1 (owner Decision 71): TEST TOOLING ONLY. The simulated world
+        # has no container engine and no registered task workspace, so its code_run / app_test /
+        # app_test_bound scenarios use the trusted, default-off host-containment opt-in (results
+        # stay labelled "best-effort, NOT a security sandbox"). close() switches it off again.
+        # Production wiring never sets it; refuse_in_r1() already keeps the simulator out of R1.
+        from jarvis_platform.tools import _common as _tools_common
+        _tools_common.configure_host_containment(True)
         self.web = self._svc("web", svc.WebSim)
         self.ha = self._svc("ha", svc.HomeAssistantSim)
         self.wa = self._svc("wa", svc.WhatsAppSim)
@@ -377,6 +384,11 @@ class Sim:
                     patch, self._b6_patch = self._b6_patch, None
                     patch.undo()
             finally:
+                try:    # the simulator's host-containment opt-in never outlives its world
+                    from jarvis_platform.tools import _common as _tools_common
+                    _tools_common.configure_host_containment(False)
+                except Exception:
+                    pass
                 for k, v in self._saved_env.items():
                     if v is None:
                         os.environ.pop(k, None)

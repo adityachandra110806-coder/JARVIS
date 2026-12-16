@@ -180,6 +180,7 @@ def test_ac6_trip_kills_child_and_grandchild_within_5s_while_the_daemon_keeps_ru
     assert d.state.phase == "halted"
 
 
+@pytest.mark.usefixtures("host_containment")   # W2-A: trusted host-path opt-in
 def test_app_run_server_stops_on_halt_while_the_daemon_process_lives(tmp_path, rt):
     """AUD-1211-006 as found: the app_run server kept listening after trip + tick."""
     with socket.socket() as s:
@@ -1000,6 +1001,7 @@ def test_windows_job_kill_reports_the_terminatejobobject_result():
     assert job.kill() is False                      # closed handle: nothing was terminated
 
 
+@pytest.mark.usefixtures("host_containment")   # W2-A: trusted host-path opt-in
 def test_uncontained_app_run_is_registered_before_it_runs(tmp_path, monkeypatch):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

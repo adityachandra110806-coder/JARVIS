@@ -20,7 +20,7 @@ REPRO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "review5_repro"
 
 
 @pytest.fixture
-def box(tmp_path):
+def box(tmp_path, contained_env):
     ws = tmp_path / "ws"
     run = ws / ".jarvis_runs" / "me"
     other = ws / ".jarvis_runs" / "other"
@@ -36,7 +36,7 @@ def box(tmp_path):
         argv = containment.python_argv([str(ws / script)] + [str(a) for a in args],
                                        [str(ws)], [str(run)],
                                        read_exclude=[str(ws / ".jarvis_runs")])
-        env = dict(os.environ, TEMP=str(run), TMP=str(run))
+        env = contained_env(run)      # JV-SEC-1254/1300: the production env, not os.environ
         return containment.run(argv, cwd=str(run), timeout=120, env=env,
                                limits=containment.Limits(), output_cap=40000)
     return type("Box", (), {"ws": ws, "run": run, "other": other, "out": out,
@@ -97,6 +97,21 @@ def test_r1_docs_say_allowlisted_extensions_are_still_c_code():
     assert "explicit allowlist of stdlib extensions" in doc
     assert "are still C code" in doc
     assert "allowlisted stdlib extensions" in " ".join(containment.__doc__.split())
+
+
+def test_box_child_env_excludes_parent_variables(box, monkeypatch):
+    """JV-SEC-1254 / JV-SEC-1300: the contained-child fixtures pass the environment production
+    passes (_common.isolated_env), not the developer's whole environment."""
+    monkeypatch.setenv("JARVIS_W2_PARENT_SEED", "parent-secret-must-not-reach-the-child")
+    (box.ws / "envprobe.py").write_text(
+        "import os\n"
+        "print('seed', os.environ.get('JARVIS_W2_PARENT_SEED'))\n"
+        "print('home', os.environ.get('HOME'))\n")
+    r = box.go("envprobe.py")
+    assert r["ok"], r
+    lines = r["stdout"].splitlines()
+    assert lines[0] == "seed None", r
+    assert lines[1] == "home " + str(box.run), r
 
 
 class _Err:
