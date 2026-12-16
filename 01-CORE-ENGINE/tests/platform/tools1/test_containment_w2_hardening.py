@@ -439,69 +439,601 @@ def test_contained_child_keeps_its_launcher_set_working_directory(box):
     assert len(denials) == len(r["containment_denials"]), r
 
 
+# ------------------------------- JV-SEC-751 closure (COUNCIL-fix1215-w11 item 1): rename / removal
+# The directory at the captured path cannot be moved away, replaced or removed: os.rename and
+# os.replace (one event, either operand), os.rmdir and shutil.rmtree are refused when the target
+# is the captured working directory or an ancestor of it, on top of the write-root rule.
+#
+# CONTAINED TESTS CANNOT CHANGE DIRECTORY: monkeypatch.chdir / os.chdir(tmp) inside a contained
+# run is refused (only a chdir to the directory the process is already in is allowed). Tests in
+# THIS file change directory only in the unhooked test process, never in a contained child.
+WD_REFUSED = "working directory replacement refused by JARVIS containment"
+WD_NEEDLE = "or an ancestor of it"
+
+
+def _wd_refused(hk, event, args, needle=WD_NEEDLE):
+    n = len(hk.err.lines)
+    with pytest.raises(PermissionError) as ei:
+        hk.h(event, args)
+    assert WD_REFUSED in str(ei.value) and needle in str(ei.value), (event, args, str(ei.value))
+    assert len(hk.err.lines) == n + 1, hk.err.lines
+    assert hk.err.lines[-1].startswith(boot.MARK + " working directory replacement: "), \
+        hk.err.lines
+
+
+def _dir_link(link, target):
+    """A directory link the test process makes (a junction on Windows: no privilege needed)."""
+    if WIN:
+        import _winapi
+        _winapi.CreateJunction(target, link)
+    else:
+        os.symlink(target, link)
+
+
+def _dir_unlink(link):
+    os.rmdir(link) if WIN else os.unlink(link)
+
+
+def test_rename_and_replace_of_the_working_directory_are_refused_for_either_operand(cwd_hook):
+    """os.rename and os.replace raise the same `os.rename` event (src, dst, src_dir_fd,
+    dst_dir_fd). Absolute, relative "." and other spellings; source AND destination (a rename
+    onto an empty directory replaces it on POSIX). Both paths are inside write roots."""
+    launch, hold = str(cwd_hook.launch), str(cwd_hook.priv / "hold")
+    empty = str(cwd_hook.priv / "empty")
+    os.mkdir(empty)
+    spellings = [launch, ".", b".", os.fsencode(launch), launch + os.sep, launch + os.sep + ".",
+                 os.path.join(str(cwd_hook.other), "..", "launch"), os.path.join("sub", "..")]
+    if WIN:
+        spellings += [launch.upper(), launch.replace("\\", "/")]
+    for sp in spellings:
+        _wd_refused(cwd_hook, "os.rename", (sp, hold, -1, -1))           # source
+        _wd_refused(cwd_hook, "os.rename", (empty, sp, -1, -1))          # destination
+    _wd_refused(cwd_hook, "os.rename", (launch, hold))                   # no descriptor fields
+    assert os.path.isdir(empty) and not os.path.exists(hold)
+
+
+def test_rmdir_and_rmtree_of_the_working_directory_are_refused(cwd_hook):
+    """Direct (os.rmdir) and recursive (shutil.rmtree) removal. The shutil.rmtree event is
+    raised before anything is traversed, so a str/bytes target is refused before traversal."""
+    launch = str(cwd_hook.launch)
+    for sp in (launch, ".", b".", os.fsencode(launch), launch + os.sep,
+               os.path.join("sub", "..")):
+        _wd_refused(cwd_hook, "os.rmdir", (sp, -1))
+        _wd_refused(cwd_hook, "os.rmdir", (sp,))
+        _wd_refused(cwd_hook, "shutil.rmtree", (sp, None))
+        _wd_refused(cwd_hook, "shutil.rmtree", (sp,))
+    # a path OBJECT is never converted inside the hook: the wrapper event passes, and the
+    # os.rmdir event the removal raises for the protected directory is what gets refused
+    import pathlib
+    assert cwd_hook.h("shutil.rmtree", (pathlib.Path(launch), None)) is None
+    _wd_refused(cwd_hook, "os.rmdir", (launch, -1))
+
+
+def test_permitted_siblings_and_children_can_still_be_renamed_and_removed(cwd_hook):
+    """Whole path components are compared: a sibling whose name only STARTS like the working
+    directory, a child of it, and directories in the other write root are untouched."""
+    launch, priv = cwd_hook.launch, cwd_hook.priv
+    for src, dst in ((priv / "a", priv / "b"), (launch / "sub", launch / "sub2"),
+                     (launch / "sub", priv / "moved-sub"), (priv / "a", launch / "into"),
+                     (priv / "launch", launch / "launch")):
+        assert cwd_hook.h("os.rename", (str(src), str(dst), -1, -1)) is None, (src, dst)
+    assert cwd_hook.h("os.rename", ("sub", "sub2", -1, -1)) is None
+    for target in (launch / "sub", priv / "a", launch / "launch"):
+        assert cwd_hook.h("os.rmdir", (str(target), -1)) is None, target
+        assert cwd_hook.h("shutil.rmtree", (str(target), None)) is None, target
+    assert cwd_hook.h("os.rmdir", ("sub", -1)) is None
+    assert cwd_hook.h("shutil.rmtree", ("sub", None)) is None
+    assert cwd_hook.err.lines == []
+    # the write-root rule is unchanged: outside every write root is still refused as before
+    with pytest.raises(PermissionError, match="write outside the private run dir"):
+        cwd_hook.h("os.rename", (str(cwd_hook.other), str(priv / "o"), -1, -1))
+    with pytest.raises(PermissionError, match="write outside the private run dir"):
+        cwd_hook.h("os.rmdir", (str(cwd_hook.other), -1))
+
+
+@pytest.fixture
+def deep_hook(tmp_path, monkeypatch):
+    """The working directory lies two levels INSIDE the one write root: wr/a/b. So `wr/a` (and
+    `wr` itself) are protected ancestors that the write-root rule alone would allow."""
+    wr = tmp_path / "wr"
+    cwd = wr / "a" / "b"
+    for d in (cwd / "child", wr / "a" / "sib", wr / "a" / "b2", wr / "a2", wr / "sib2"):
+        d.mkdir(parents=True)
+    monkeypatch.chdir(cwd)
+    err = _Err()
+    h, _deny = boot.make_hook({"read": [str(tmp_path)], "write": [str(wr)], "net": "none"}, err)
+    return type("D", (), {"h": staticmethod(h), "err": err, "wr": wr, "cwd": cwd})
+
+
+def test_a_protected_ancestor_inside_a_write_root_is_refused(deep_hook):
+    wr, a = str(deep_hook.wr), str(deep_hook.wr / "a")
+    hold = str(deep_hook.wr / "hold")
+    for anc in (a, "..", wr, os.path.join("..", ".."), os.path.join(a, "b", ".."), a + os.sep):
+        _wd_refused(deep_hook, "os.rename", (anc, hold, -1, -1))
+        _wd_refused(deep_hook, "os.rename", (str(deep_hook.wr / "sib2"), anc, -1, -1))
+        _wd_refused(deep_hook, "os.rmdir", (anc, -1))
+        _wd_refused(deep_hook, "shutil.rmtree", (anc, None))
+    n = len(deep_hook.err.lines)
+    # permitted: siblings of the working directory and of its ancestors (also ones whose name
+    # only starts like a protected one), and a child
+    for ok in (deep_hook.wr / "a" / "sib", deep_hook.wr / "a" / "b2", deep_hook.wr / "a2",
+               deep_hook.wr / "sib2", deep_hook.cwd / "child"):
+        assert deep_hook.h("os.rename", (str(ok), hold, -1, -1)) is None, ok
+        assert deep_hook.h("os.rename", (hold, str(ok), -1, -1)) is None, ok
+        assert deep_hook.h("os.rmdir", (str(ok), -1)) is None, ok
+        assert deep_hook.h("shutil.rmtree", (str(ok), None)) is None, ok
+    assert len(deep_hook.err.lines) == n
+
+
+def test_the_parent_is_resolved_and_the_final_entry_is_not_followed(cwd_hook):
+    """A target reached THROUGH a linked parent is the working directory (refused). A link whose
+    own target is the working directory is not the working directory: on POSIX renaming or
+    removing the link is allowed; on Windows the fully resolved form is checked too (an 8.3 or
+    trailing-dot spelling of the final entry names the directory itself), so it is refused."""
+    launch, priv = str(cwd_hook.launch), cwd_hook.priv
+    via, link = str(priv / "via"), str(priv / "link")
+    try:
+        _dir_link(via, str(cwd_hook.root))
+        _dir_link(link, launch)
+    except OSError as exc:
+        pytest.skip(f"cannot create a directory link on this host: {exc}")
+    try:
+        through = os.path.join(via, "launch")
+        _wd_refused(cwd_hook, "os.rename", (through, str(priv / "hold"), -1, -1))
+        _wd_refused(cwd_hook, "os.rename", (str(priv / "a"), through, -1, -1))
+        _wd_refused(cwd_hook, "os.rmdir", (through, -1))
+        _wd_refused(cwd_hook, "shutil.rmtree", (through, None))
+        if WIN:
+            _wd_refused(cwd_hook, "os.rename", (link, str(priv / "link2"), -1, -1))
+            _wd_refused(cwd_hook, "os.rmdir", (link, -1))
+        else:
+            assert cwd_hook.h("os.rename", (link, str(priv / "link2"), -1, -1)) is None
+            assert cwd_hook.h("os.rename", (str(priv / "link2"), link, -1, -1)) is None
+            assert cwd_hook.h("os.rmdir", (link, -1)) is None
+    finally:
+        _dir_unlink(via)
+        _dir_unlink(link)
+
+
+@pytest.mark.skipif(WIN, reason="dir_fd is POSIX only (os.rename / os.rmdir take none on Windows)")
+def test_posix_descriptor_relative_rename_and_removal_are_refused(cwd_hook):
+    """Ubuntu leg. A name relative to a directory descriptor is resolved against that directory
+    (/proc/self/fd/N): src_dir_fd, dst_dir_fd and the removal dir_fd."""
+    root_fd = os.open(str(cwd_hook.root), os.O_RDONLY)
+    priv_fd = os.open(str(cwd_hook.priv), os.O_RDONLY)
+    cwd_fd = os.open(str(cwd_hook.launch), os.O_RDONLY)
+    try:
+        hold = str(cwd_hook.priv / "hold")
+        _wd_refused(cwd_hook, "os.rename", ("launch", hold, root_fd, -1))
+        _wd_refused(cwd_hook, "os.rename", ("launch", "hold", root_fd, priv_fd))
+        _wd_refused(cwd_hook, "os.rename", ("a", "launch", priv_fd, root_fd))
+        _wd_refused(cwd_hook, "os.rename", (hold, "launch", -1, root_fd))
+        _wd_refused(cwd_hook, "os.rename", (".", hold, cwd_fd, -1))
+        _wd_refused(cwd_hook, "os.rename", (os.path.join("sub", ".."), hold, cwd_fd, -1))
+        _wd_refused(cwd_hook, "os.rmdir", ("launch", root_fd))
+        _wd_refused(cwd_hook, "os.rmdir", (".", cwd_fd))
+        _wd_refused(cwd_hook, "shutil.rmtree", ("launch", root_fd))
+        _wd_refused(cwd_hook, "shutil.rmtree", (".", cwd_fd))
+        # permitted through descriptors: siblings in the other write root, a child
+        assert cwd_hook.h("os.rename", ("a", "b", priv_fd, priv_fd)) is None
+        assert cwd_hook.h("os.rename", ("sub", "a", cwd_fd, priv_fd)) is None
+        assert cwd_hook.h("os.rmdir", ("sub", cwd_fd)) is None
+        assert cwd_hook.h("shutil.rmtree", ("a", priv_fd)) is None
+    finally:
+        for fd in (root_fd, priv_fd, cwd_fd):
+            os.close(fd)
+    # a descriptor that cannot be resolved: refused (fail closed)
+    with pytest.raises(PermissionError, match="dir_fd cannot be resolved"):
+        cwd_hook.h("os.rename", ("launch", "x", 10 ** 6, -1))
+    with pytest.raises(PermissionError, match="dir_fd cannot be resolved"):
+        cwd_hook.h("os.rmdir", ("launch", 10 ** 6))
+
+
+def test_rename_and_removal_fail_closed_on_bad_descriptors_and_unresolvable_targets(cwd_hook):
+    launch, priv = str(cwd_hook.launch), str(cwd_hook.priv)
+    for args in ((launch, priv + os.sep + "h", "fd", -1), (priv + os.sep + "a", launch, -1, 1.5)):
+        with pytest.raises(PermissionError, match="dir_fd is not an int"):
+            cwd_hook.h("os.rename", args)
+    with pytest.raises(PermissionError, match="dir_fd is not an int"):
+        cwd_hook.h("os.rmdir", (launch, "fd"))
+    import pathlib
+    for bad in (pathlib.Path(launch), None, 1.5):          # never converted, never skipped
+        with pytest.raises(PermissionError):
+            cwd_hook.h("os.rename", (bad, priv + os.sep + "h", -1, -1))
+        with pytest.raises(PermissionError):
+            cwd_hook.h("os.rename", (priv + os.sep + "a", bad, -1, -1))
+    if WIN:
+        unresolvable = ["\\\\jarvis-no-such-host\\share\\dir"]
+    else:
+        os.symlink("loop", str(cwd_hook.launch / "loop"))  # a link to itself: >40 hops
+        unresolvable = [os.path.join(launch, "loop", "x", "y")]
+    for arg in unresolvable:
+        for event, args in (("os.rename", (arg, priv + os.sep + "h", -1, -1)),
+                            ("os.rename", (priv + os.sep + "a", arg, -1, -1)),
+                            ("os.rmdir", (arg, -1)), ("shutil.rmtree", (arg, None))):
+            with pytest.raises(PermissionError):
+                cwd_hook.h(event, args)
+
+
+def test_rename_and_removal_are_refused_when_the_working_directory_was_not_captured(
+        tmp_path, monkeypatch):
+    """Fail closed: with no captured path the hook cannot tell which directories to protect, so
+    every rename and directory removal is refused, also inside a write root."""
+    priv = tmp_path / "priv"
+    priv.mkdir()
+
+    def no_cwd():
+        raise FileNotFoundError("the working directory is gone")
+    real = os.getcwd
+    monkeypatch.setattr(os, "getcwd", no_cwd)
+    err = _Err()
+    h, _deny = boot.make_hook({"read": [str(tmp_path)], "write": [str(priv)], "net": "none"}, err)
+    monkeypatch.setattr(os, "getcwd", real)
+    hk = type("C", (), {"h": staticmethod(h), "err": err})
+    a, b = str(priv / "a"), str(priv / "b")
+    needle = "could not be captured at bootstrap"
+    _wd_refused(hk, "os.rename", (a, b, -1, -1), needle)
+    _wd_refused(hk, "os.rmdir", (a, -1), needle)
+    _wd_refused(hk, "shutil.rmtree", (a, None), needle)
+
+
+def test_a_file_system_without_a_file_index_refuses_every_chdir(tmp_path, monkeypatch):
+    """st_ino == 0 (a volume that reports no file index): the identity cannot be captured, so
+    EVERY chdir is refused, the same-directory one included. Consequence for an approved pytest
+    on such a volume: pytest's end-of-session os.chdir(session.startpath) (the `finally` of
+    _pytest.main.wrap_session) raises PermissionError, so the run ends with that traceback and
+    exit status 1 instead of pytest's own status (read from the pytest source; not run on such
+    a volume). The rename/removal guard needs only the path and stays in force."""
+    launch, priv = tmp_path / "launch", tmp_path / "priv"
+    for d in (launch, priv):
+        d.mkdir()
+    monkeypatch.chdir(launch)
+    real_stat = os.stat
+
+    class _NoIndex:
+        def __init__(self, st):
+            self.st_dev, self.st_ino, self.st_mode = st.st_dev, 0, st.st_mode
+
+    monkeypatch.setattr(os, "stat", lambda p, *a, **k: _NoIndex(real_stat(p, *a, **k)))
+    err = _Err()
+    h, _deny = boot.make_hook({"read": [str(tmp_path)], "write": [str(priv), str(launch)],
+                               "net": "none"}, err)
+    monkeypatch.setattr(os, "stat", real_stat)
+    hk = type("C", (), {"h": staticmethod(h), "err": err})
+    for arg in (".", b".", str(launch), os.fsencode(str(launch)), os.getcwd(), str(priv), ".."):
+        _chdir_refused(hk, (arg,), "could not be captured at bootstrap")
+    _wd_refused(hk, "os.rename", (str(launch), str(priv / "hold"), -1, -1))
+    _wd_refused(hk, "os.rmdir", (".", -1))
+    assert hk.h("os.rename", (str(priv / "a"), str(priv / "b"), -1, -1)) is None
+
+
+def test_identity_holds_under_concurrent_guarded_operations_at_the_hook(cwd_hook):
+    """Many threads raise guarded events at once (the hook tracks re-entrancy per thread): every
+    replacement attempt is refused, every sibling operation and same-directory chdir passes."""
+    import threading
+    launch, priv = str(cwd_hook.launch), cwd_hook.priv
+    hold, sib = str(priv / "hold"), str(priv / "sib")
+    wrong = []
+
+    def attack():
+        for _ in range(40):
+            for event, args in (("os.rename", (launch, hold, -1, -1)),
+                                ("os.rename", (sib, ".", -1, -1)),
+                                ("os.rmdir", (launch, -1)), ("shutil.rmtree", (".", None))):
+                try:
+                    cwd_hook.h(event, args)
+                    wrong.append((event, "allowed"))
+                except PermissionError as exc:
+                    if WD_REFUSED not in str(exc):
+                        wrong.append((event, str(exc)))
+
+    def permitted():
+        for _ in range(40):
+            try:
+                cwd_hook.h("os.rename", (sib, hold, -1, -1))
+                cwd_hook.h("os.rmdir", (sib, -1))
+                cwd_hook.h("os.chdir", (launch,))
+                cwd_hook.h("os.chdir", (".",))
+            except PermissionError as exc:
+                wrong.append(("permitted", str(exc)))
+
+    threads = [threading.Thread(target=attack) for _ in range(4)] + \
+        [threading.Thread(target=permitted) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert wrong == []
+    assert len(cwd_hook.err.lines) == 4 * 40 * 4
+
+
 REPLACE_SRC = (
-    "import os\n"
+    "import os, shutil, threading\n"
     "ident = lambda p: (os.stat(p).st_dev, os.stat(p).st_ino)\n"
     "P, i0 = os.getcwd(), ident('.')\n"
-    "hold = os.path.join(%r, 'hold')\n"
-    "def attempt(label, fn):\n"
+    "priv = %r\n"
+    "hold, empty = os.path.join(priv, 'hold'), os.path.join(priv, 'empty')\n"
+    "os.mkdir(empty)\n"
+    "open(os.path.join(P, 'keep.txt'), 'w').close()\n"
+    "WD = 'working directory replacement refused by JARVIS containment'\n"
+    "def outcome(fn):\n"
     "    try:\n"
-    "        fn(); print(label, 'done')\n"
+    "        fn(); return 'done'\n"
     "    except OSError as e:\n"
-    "        print(label, 'failed-hook' if 'JARVIS containment' in str(e) else 'failed-os')\n"
-    "attempt('rename', lambda: os.rename(P, hold))\n"
-    "attempt('rmdir', lambda: os.rmdir(P))\n"
+    "        if WD in str(e): return 'refused-by-hook'\n"
+    "        return 'failed-other-hook-rule' if 'JARVIS containment' in str(e) else 'failed-os'\n"
+    "def attempt(label, fn): print(label, outcome(fn))\n"
+    "attempt('rename-abs', lambda: os.rename(P, hold))\n"
+    "attempt('rename-dot', lambda: os.rename('.', hold))\n"
+    "attempt('rename-onto', lambda: os.rename(empty, P))\n"
+    "attempt('replace-abs', lambda: os.replace(P, hold))\n"
+    "attempt('replace-onto', lambda: os.replace(empty, P))\n"
+    "attempt('replace-onto-dot', lambda: os.replace(empty, '.'))\n"
+    "attempt('rmdir-abs', lambda: os.rmdir(P))\n"
+    "attempt('rmdir-dot', lambda: os.rmdir('.'))\n"
+    "attempt('rmtree-abs', lambda: shutil.rmtree(P))\n"
+    "attempt('rmtree-dot', lambda: shutil.rmtree('.'))\n"
+    "if os.rename in os.supports_dir_fd and os.rmdir in os.supports_dir_fd:\n"
+    "    fd, name = os.open(os.path.dirname(P), os.O_RDONLY), os.path.basename(P)\n"
+    "    attempt('rename-fd', lambda: os.rename(name, hold, src_dir_fd=fd))\n"
+    "    attempt('rename-onto-fd', lambda: os.rename(empty, name, dst_dir_fd=fd))\n"
+    "    attempt('replace-fd', lambda: os.replace(name, hold, src_dir_fd=fd))\n"
+    "    attempt('rmdir-fd', lambda: os.rmdir(name, dir_fd=fd))\n"
+    "    attempt('rmtree-fd', lambda: shutil.rmtree(name, dir_fd=fd))\n"
+    "    os.close(fd)\n"
+    "print('kept-before-traversal', os.path.exists(os.path.join(P, 'keep.txt')))\n"
     "attempt('mkdir', lambda: os.mkdir(P))\n"
     "attempt('chdir', lambda: os.chdir(P))\n"
+    "wrong, sib_ok = [], []\n"
+    "def attack():\n"
+    "    for _ in range(6):\n"
+    "        for fn in (lambda: os.rename(P, hold), lambda: os.replace(empty, P),\n"
+    "                   lambda: os.rmdir(P)):\n"
+    "            o = outcome(fn)\n"
+    "            if o != 'refused-by-hook': wrong.append(o)\n"
+    "def sibling(k):\n"
+    "    a, b = os.path.join(priv, 's%%d' %% k), os.path.join(priv, 't%%d' %% k)\n"
+    "    os.mkdir(a)\n"
+    "    for _ in range(6):\n"
+    "        os.rename(a, b); os.replace(b, a)\n"
+    "    os.rmdir(a); sib_ok.append(k)\n"
+    "ts = [threading.Thread(target=attack) for _ in range(3)]\n"
+    "ts += [threading.Thread(target=sibling, args=(k,)) for k in range(2)]\n"
+    "held = True\n"
+    "for t in ts: t.start()\n"
+    "while any(t.is_alive() for t in ts):\n"
+    "    os.chdir(P)\n"
+    "    held = held and ident('.') == i0 and ident(P) == i0\n"
+    "for t in ts: t.join()\n"
+    "print('concurrent', wrong, sorted(sib_ok), held)\n"
+    "kid, kid2, kid3 = (os.path.join(P, n) for n in ('kid', 'kid2', 'kid3'))\n"
+    "os.mkdir(kid); os.mkdir(kid3)\n"
+    "attempt('child-rename', lambda: os.rename(kid, kid2))\n"
+    "open(os.path.join(kid2, 'f'), 'w').close()\n"
+    "attempt('child-rmtree', lambda: shutil.rmtree(kid2))\n"
+    "attempt('child-rmdir', lambda: os.rmdir(kid3))\n"
+    "attempt('sibling-replace', lambda: os.replace(empty, hold))\n"
+    "attempt('sibling-rmdir', lambda: os.rmdir(hold))\n"
+    "print('left', sorted(os.listdir(P)), os.path.exists(hold), os.path.exists(empty))\n"
     "print('cwd-identity-unchanged', ident('.') == i0)\n"
     "print('path-identity-unchanged', ident(P) == i0)\n")
+REPLACE_FD_LABELS = ["rename-fd", "rename-onto-fd", "replace-fd", "rmdir-fd", "rmtree-fd"]
+REPLACE_LABELS = ["rename-abs", "rename-dot", "rename-onto", "replace-abs", "replace-onto",
+                  "replace-onto-dot", "rmdir-abs", "rmdir-dot", "rmtree-abs", "rmtree-dot"]
 
 
 @pytest.fixture
 def two_root_box(tmp_path, contained_env):
     """The approved-pytest shape: the working directory is itself a write root and a second
-    write root (the private run dir) lies outside it, so the hook lets the child try to rename
-    its own working directory into the other root."""
+    write root (the private run dir) lies outside it, so the write-root rule alone lets the
+    child try to rename its own working directory into the other root."""
     ws = tmp_path / "ws"
     step, priv = ws / "step", ws / "priv"
     for d in (ws, step, priv):
         d.mkdir()
 
-    def go(src):
+    def argv_env(src):
         (ws / "probe.py").write_text(src)
         argv = containment.python_argv([str(ws / "probe.py")], [str(ws)], [str(priv), str(step)])
-        return containment.run(argv, cwd=str(step), timeout=120, env=contained_env(priv),
+        return argv, contained_env(priv)
+
+    def go(src):
+        argv, env = argv_env(src)
+        return containment.run(argv, cwd=str(step), timeout=120, env=env,
                                limits=containment.Limits(), output_cap=40000)
     return type("Box2", (), {"ws": ws, "step": step, "priv": priv, "go": staticmethod(go)})
 
 
-@pytest.mark.skipif(not WIN, reason="Windows keeps the working directory open; POSIX leg below")
-def test_windows_child_cannot_replace_the_directory_at_its_captured_path(two_root_box):
-    """Invariant on Windows: the hook ALLOWS the rename and the removal (both paths are write
-    roots), and the OS refuses them because the directory is the process's working directory.
-    So the captured path keeps naming the captured directory."""
+def test_contained_child_cannot_replace_the_directory_at_its_captured_path(two_root_box):
+    """The invariant, in a real contained child, on every platform: each attempt to move away,
+    replace or remove the working directory is refused BY THE HOOK (policy refusal, not an OS
+    error: on Windows the OS would refuse too, on POSIX it would not). Absolute, "." and (where
+    the OS has them) descriptor-relative targets, both rename operands, os.replace, os.rmdir
+    and shutil.rmtree (nothing traversed). The identity holds while three threads keep trying
+    and two others rename and remove permitted siblings; children and siblings still work."""
+    fd_legs = os.rename in os.supports_dir_fd and os.rmdir in os.supports_dir_fd
+    labels = REPLACE_LABELS + (REPLACE_FD_LABELS if fd_legs else [])
     r = two_root_box.go(REPLACE_SRC % str(two_root_box.priv))
     assert r["ok"], r
-    assert r["stdout"].splitlines() == [
-        "rename failed-os", "rmdir failed-os", "mkdir failed-os", "chdir done",
+    assert r["stdout"].splitlines() == [lb + " refused-by-hook" for lb in labels] + [
+        "kept-before-traversal True", "mkdir failed-os", "chdir done",
+        "concurrent [] [0, 1] True",
+        "child-rename done", "child-rmtree done", "child-rmdir done",
+        "sibling-replace done", "sibling-rmdir done",
+        "left ['keep.txt'] False False",
         "cwd-identity-unchanged True", "path-identity-unchanged True"], r
-    assert r["containment_denials"] == [], r
+    denials = r["containment_denials"]      # containment.denials() keeps the first 20 lines
+    assert len(denials) == 20, r
+    assert all(d.startswith("working directory replacement: ") for d in denials), r
+    for what in ("os.rename source ", "os.rename destination ", "os.rmdir ", "shutil.rmtree "):
+        assert any(d.startswith("working directory replacement: " + what) for d in denials), what
+    assert (two_root_box.step / "keep.txt").exists()
     assert not (two_root_box.priv / "hold").exists()
 
 
-@pytest.mark.skipif(WIN, reason="POSIX only: a working directory can be renamed while current")
-def test_posix_replaced_working_directory_path_is_refused_by_identity(two_root_box):
-    """Ubuntu leg (FIXED-UNVERIFIED-ON-LINUX until run on the Ubuntu clone). On POSIX the child
-    CAN move its working directory into the other write root and make a new directory at the
-    captured path; a chdir to that path is then refused (same path, different identity) and the
-    process stays in the directory it was launched in. The racing variant (swap between the
-    hook's check and CPython's chdir) is NOT covered: recorded residual."""
-    r = two_root_box.go(REPLACE_SRC % str(two_root_box.priv))
+def test_windows_child_cannot_replace_the_directory_at_its_captured_path(two_root_box):
+    """The Windows regression of 680c1f6 (there: the hook ALLOWED the rename and the removal and
+    the OS refused them). Now the hook itself refuses, on every platform, before the OS is
+    asked; the captured path keeps naming the captured directory."""
+    r = two_root_box.go(
+        "import os\n"
+        "ident = lambda p: (os.stat(p).st_dev, os.stat(p).st_ino)\n"
+        "P, i0 = os.getcwd(), ident('.')\n"
+        "hold = os.path.join(%r, 'hold')\n"
+        "def attempt(label, fn):\n"
+        "    try:\n"
+        "        fn(); print(label, 'done')\n"
+        "    except OSError as e:\n"
+        "        print(label, 'failed-hook' if 'JARVIS containment' in str(e) else 'failed-os')\n"
+        "attempt('rename', lambda: os.rename(P, hold))\n"
+        "attempt('rmdir', lambda: os.rmdir(P))\n"
+        "attempt('mkdir', lambda: os.mkdir(P))\n"
+        "attempt('chdir', lambda: os.chdir(P))\n"
+        "print('cwd-identity-unchanged', ident('.') == i0)\n"
+        "print('path-identity-unchanged', ident(P) == i0)\n" % str(two_root_box.priv))
     assert r["ok"], r
     assert r["stdout"].splitlines() == [
-        "rename done", "rmdir failed-os", "mkdir done", "chdir failed-hook",
-        "cwd-identity-unchanged True", "path-identity-unchanged False"], r
-    assert any("directory identity differs" in d for d in r["containment_denials"]), r
+        "rename failed-hook", "rmdir failed-hook", "mkdir failed-os", "chdir done",
+        "cwd-identity-unchanged True", "path-identity-unchanged True"], r
+    assert len(r["containment_denials"]) == 2, r
+    assert all(d.startswith("working directory replacement: ") for d in r["containment_denials"]), r
+    assert not (two_root_box.priv / "hold").exists()
+
+
+def test_contained_child_cannot_replace_a_protected_ancestor_inside_a_write_root(
+        tmp_path, contained_env):
+    """The working directory is wr/a/step and `wr` is the write root, so the ancestor `wr/a` is
+    writable by the write-root rule. Renaming it, renaming onto it, and removing it (directly or
+    recursively: nothing below it is deleted first) are refused by the hook; a sibling of the
+    ancestor is renamed and removed normally."""
+    ws = tmp_path / "ws"
+    wr = ws / "wr"
+    step = wr / "a" / "step"
+    for d in (step, wr / "home", wr / "sib"):
+        d.mkdir(parents=True)
+    (wr / "a" / "keep.txt").write_text("k")
+    (wr / "sib" / "f.txt").write_text("f")
+    (ws / "probe.py").write_text(
+        "import os, shutil\n"
+        "ident = lambda p: (os.stat(p).st_dev, os.stat(p).st_ino)\n"
+        "P, i0 = os.getcwd(), ident('.')\n"
+        "A = os.path.dirname(P); WR = os.path.dirname(A)\n"
+        "ia = ident(A)\n"
+        "WD = 'working directory replacement refused by JARVIS containment'\n"
+        "def attempt(label, fn):\n"
+        "    try:\n"
+        "        fn(); print(label, 'done')\n"
+        "    except OSError as e:\n"
+        "        print(label, 'refused-by-hook' if WD in str(e) else 'failed-otherwise')\n"
+        "j = lambda n: os.path.join(WR, n)\n"
+        "os.mkdir(j('empty'))\n"
+        "attempt('rename-ancestor', lambda: os.rename(A, j('a-moved')))\n"
+        "attempt('rename-ancestor-dotdot', lambda: os.rename('..', j('a-moved')))\n"
+        "attempt('replace-onto-ancestor', lambda: os.replace(j('empty'), A))\n"
+        "attempt('rmdir-ancestor', lambda: os.rmdir(A))\n"
+        "attempt('rmtree-ancestor', lambda: shutil.rmtree(A))\n"
+        "attempt('rmtree-write-root', lambda: shutil.rmtree(WR))\n"
+        "print('kept', os.path.exists(os.path.join(A, 'keep.txt')), os.path.exists(j('sib')))\n"
+        "attempt('sibling-rename', lambda: os.rename(j('sib'), j('sib2')))\n"
+        "attempt('sibling-rmtree', lambda: shutil.rmtree(j('sib2')))\n"
+        "attempt('sibling-rmdir', lambda: os.rmdir(j('empty')))\n"
+        "attempt('chdir', lambda: os.chdir(P))\n"
+        "print('identity', ident('.') == i0, ident(P) == i0, ident(A) == ia)\n")
+    argv = containment.python_argv([str(ws / "probe.py")], [str(ws)], [str(wr)])
+    r = containment.run(argv, cwd=str(step), timeout=120, env=contained_env(wr / "home"),
+                        limits=containment.Limits(), output_cap=40000)
+    assert r["ok"], r
+    assert r["stdout"].splitlines() == [
+        "rename-ancestor refused-by-hook", "rename-ancestor-dotdot refused-by-hook",
+        "replace-onto-ancestor refused-by-hook", "rmdir-ancestor refused-by-hook",
+        "rmtree-ancestor refused-by-hook", "rmtree-write-root refused-by-hook",
+        "kept True True",
+        "sibling-rename done", "sibling-rmtree done", "sibling-rmdir done", "chdir done",
+        "identity True True True"], r
+    assert len(r["containment_denials"]) == 6, r
+    assert (wr / "a" / "keep.txt").exists() and not (wr / "sib").exists()
+
+
+OLD_MUTATION_SRC = (
+    "import os\n"
+    "P = os.getcwd()\n"
+    "def attempt(label, fn):\n"
+    "    try:\n"
+    "        fn(); print(label, 'done')\n"
+    "    except OSError:\n"
+    "        print(label, 'failed')\n"
+    "attempt('rename', lambda: os.rename(P, os.path.join(%r, 'hold')))\n"
+    "attempt('mkdir', lambda: os.mkdir(P))\n")
+
+
+@pytest.mark.skipif(WIN, reason="POSIX only: a working directory can be renamed while current")
+@pytest.mark.xfail(strict=True, reason="JV-SEC-751 (COUNCIL-fix1215-w11 item 1): 680c1f6 pinned "
+                   "that a contained POSIX child CAN move its working directory into the other "
+                   "write root and make a new directory at the captured path; the hook now "
+                   "refuses that rename, so the pinned mutation no longer succeeds")
+def test_posix_child_can_move_its_working_directory_and_recreate_the_captured_path(two_root_box):
+    """Ubuntu leg. The isolated old assertion: the mutation itself succeeding."""
+    r = two_root_box.go(OLD_MUTATION_SRC % str(two_root_box.priv))
+    assert r["stdout"].splitlines() == ["rename done", "mkdir done"], r
+
+
+TRUSTED_SWAP_SRC = (
+    "import os, time\n"
+    "ident = lambda p: (os.stat(p).st_dev, os.stat(p).st_ino)\n"
+    "P, i0 = os.getcwd(), ident('.')\n"
+    "priv = %r\n"
+    "open(os.path.join(priv, 'ready'), 'w').close()\n"
+    "for _ in range(600):\n"
+    "    if os.path.exists(os.path.join(priv, 'go')): break\n"
+    "    time.sleep(0.1)\n"
+    "else:\n"
+    "    raise SystemExit('the trusted swap never happened')\n"
+    "try:\n"
+    "    os.chdir(P); print('chdir done')\n"
+    "except PermissionError as e:\n"
+    "    print('chdir failed-hook', 'directory identity differs' in str(e))\n"
+    "print('cwd-identity-unchanged', ident('.') == i0)\n"
+    "print('path-identity-unchanged', ident(P) == i0)\n")
+
+
+@pytest.mark.skipif(WIN, reason="POSIX only: Windows refuses to rename a directory that is some "
+                                "process's working directory, the trusted parent included")
+def test_posix_working_directory_replaced_by_a_trusted_process_is_refused_by_identity(
+        two_root_box):
+    """Ubuntu leg. Identity-mismatch coverage stays ACTIVE in a real child, with a TRUSTED
+    fixture doing the replacement the child itself can no longer do: this unhooked test process
+    moves the child's working directory away and makes a new directory at the captured path
+    while the child waits. The child's chdir to the captured path is then refused (same path,
+    different identity) and the child stays in the directory it was launched in. (The same
+    check at the hook, on every platform:
+    test_chdir_identity_mismatch_and_unreadable_identity_are_refused.)"""
+    import threading
+    import time
+    step, priv = str(two_root_box.step), str(two_root_box.priv)
+    moved = str(two_root_box.ws / "moved-by-the-trusted-parent")
+    done = []
+
+    def trusted_swap():
+        for _ in range(600):
+            if os.path.exists(os.path.join(priv, "ready")):
+                os.rename(step, moved)
+                os.mkdir(step)
+                done.append(True)
+                break
+            time.sleep(0.1)
+        open(os.path.join(priv, "go"), "w").close()
+
+    t = threading.Thread(target=trusted_swap)
+    t.start()
+    try:
+        r = two_root_box.go(TRUSTED_SWAP_SRC % priv)
+    finally:
+        t.join()
+    assert done == [True] and r["ok"], r
+    assert r["stdout"].splitlines() == [
+        "chdir failed-hook True", "cwd-identity-unchanged True",
+        "path-identity-unchanged False"], r
+    assert [d for d in r["containment_denials"] if "directory identity differs" in d], r
 
 
 # ------------------------------------------- JV-MNT-1301 (COUNCIL-fix1215-w10 item 10) + item 3

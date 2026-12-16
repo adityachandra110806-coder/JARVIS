@@ -97,7 +97,30 @@ Before any model-written code runs it:
         Windows 3.12.10 in the child test, not read from the CPython source; were an
         interpreter to pass the original object, it would be refused). Code that needs another
         directory (monkeypatch.chdir, a test that changes directory) does not work in
-        containment. RESIDUAL: see the limits below;
+        containment: CONTAINED TESTS CANNOT CHANGE DIRECTORY. Where the file system reports
+        no file index (st_ino == 0) the identity cannot be captured and EVERY chdir is
+        refused, the same-directory one included; pytest's own end-of-session
+        os.chdir(session.startpath) (in the `finally` of _pytest.main.wrap_session) then
+        raises PermissionError, so the run ends with that traceback and exit status 1 instead
+        of pytest's own status, and its session-finish reporting is skipped (read from the
+        pytest 9.1.1 source, not run on such a volume). Limits: see below;
+      - os.rename / os.replace / os.rmdir / shutil.rmtree of THE WORKING DIRECTORY OR ANY
+        ANCESTOR OF IT (JV-SEC-751 closure, COUNCIL-fix1215-w11 item 1): refused, on top of
+        the write-root rule above, so the directory at the captured path cannot be moved
+        away, replaced or removed, also where it (or an ancestor) lies inside a write root.
+        Either rename operand counts (on POSIX a rename ONTO an empty directory replaces
+        it); os.replace raises the os.rename event. The target is the resolved PARENT
+        directory plus the final name, the final entry NOT followed (a link to the working
+        directory is not the working directory); a target with no final name of its own
+        ("." / ".." / a root) is resolved whole. Whole path components are compared.
+        src_dir_fd / dst_dir_fd and the removal dir_fd are honoured (POSIX /proc/self/fd/N;
+        unresolvable -> refused). Refused too, fail closed: a target that cannot be
+        resolved, and every such call when the working directory path could not be captured
+        at bootstrap. On Windows the fully resolved form is checked as well (an 8.3 short
+        name or a trailing-dot spelling of the final entry names the directory itself).
+        shutil.rmtree with a str/bytes path is refused BEFORE it traverses anything; with a
+        path OBJECT (never converted here) the entries are removed one by one as before and
+        the os.rmdir of a protected directory is what gets refused;
       - import: ctypes/_ctypes (and the CPython test/subinterpreter extension modules) are refused
         by name and by file name, and a NATIVE extension module (.pyd/.so/.dll: the "import" event
         that carries a file name) loads only if its file stem is on the EXPLICIT allowlist
@@ -224,19 +247,20 @@ WHAT THIS DOES NOT DO (honest limits; this is defence-in-depth, not a boundary):
     back). On Linux, whether a direct _posixsubprocess.fork_exec raises an audit event on 3.12 is
     UNVERIFIED (the 2026-12-10 Linux runs exercised only the refusals in the test suite); the
     name is refused if it fires, and RLIMIT_NPROC is the only other limit on it.
-  * THE FIXED-WORKING-DIRECTORY CHECK IS A CHECK-THEN-USE (JV-SEC-751 residual). The hook
-    compares path and identity, then CPython calls chdir(path) itself. On Windows the process
-    keeps its working directory open, so the directory cannot be renamed or removed while it
-    is current (tested). On POSIX it can: where a second write root lies OUTSIDE the working
-    directory (the approved pytest run in a SUBDIRECTORY of the workspace root: write roots are
-    that directory and <root>/.jarvis_runs/<run>), another thread can rename the working
-    directory into the other write root and create a new directory at the captured path
-    between the check and the call. A non-racing replacement is refused (the new directory has
-    a different identity; the old inode stays pinned while it is the working directory), and a
-    racing one can only land in a directory the child itself created at the captured path,
-    inside a write root. NOT PROVEN impossible and not run on Linux: the invariant `the child
-    cannot replace the captured path` is shown by test on Windows only. An unaudited native
-    chdir bypasses the hook like everything else here.
+  * THE FIXED-WORKING-DIRECTORY CHECK IS A CHECK-THEN-USE (JV-SEC-751). The hook compares
+    path and identity, then CPython calls chdir(path) itself. What keeps the two the same:
+    on Windows the process keeps its working directory open, so the OS itself refuses to
+    rename or remove it while it is current; on every platform the hook now refuses
+    os.rename / os.replace / os.rmdir / shutil.rmtree of the captured directory and of each
+    of its ancestors (above), which are the audited calls that can put a different directory
+    at the captured path. Argued from source, shown by test on Windows; the POSIX legs are
+    FIXED-UNVERIFIED-ON-LINUX until run on Ubuntu. NOT covered:
+      - AN UNAUDITED NATIVE CALL (a rename, rmdir or chdir made by native code, or any call
+        that raises no audit event) bypasses this like everything else here;
+      - a chdir spelled THROUGH A SYMBOLIC LINK that is retargeted between the check and the
+        call (the symlink-swap race above: os.symlink is refused, so it needs links that
+        already exist inside a write root);
+      - a directory replaced by ANOTHER process (the launcher's side, not the child).
   * A read-only os.open of a relative path through dir_fd on POSIX is checked against the cwd,
     not the directory (its event does not carry dir_fd); ".." in such a path is refused.
   * Reads of the workspace root (except other runs' private dirs) and of the Python installation
@@ -625,6 +649,77 @@ def _t_chdir(args, K):
     return None
 
 
+def _t_cwd_guard(p, dfd, what, K):
+    # JV-SEC-751 closure (COUNCIL-fix1215-w11 item 1): `p` (with its dir_fd) is an operand of
+    # os.rename / os.replace or the target of os.rmdir / shutil.rmtree. Refused when it names
+    # the working directory captured at bootstrap or an ancestor of it. The target is the
+    # RESOLVED PARENT plus the final name: the final entry is not followed (the OS call does
+    # not follow it either). "." / ".." / a root have no final name of their own and are
+    # resolved whole. Anything that cannot be resolved is refused (fail closed).
+    exact, norm, fdpath, lexabs, cwd_full, sep, posix, type_, int_t, bool_t, OSErr, ValErr = K
+    kind = "working directory replacement"
+    if p is None or type_(p) is int_t or type_(p) is bool_t:
+        return (kind, what + " (target is not a path)")
+    e = exact(p)
+    if cwd_full is None:
+        return (kind, what + " " + e + " (the working directory could not be captured at "
+                      "bootstrap)")
+    base = None
+    if dfd is not None:
+        if type_(dfd) is not int_t:
+            return (kind, what + " " + e + " (dir_fd is not an int)")
+        if dfd != -1:
+            base = fdpath(dfd)
+            if base is None:
+                return (kind, what + " " + e + " (dir_fd cannot be resolved)")
+    also = None
+    if posix:
+        s = e
+        while s.endswith("/") and s != "/":
+            s = s[:-1]
+        if s == "":
+            return (kind, what + " (empty path)")
+        i = s.rfind("/")
+        name = s[i + 1:]
+        if name == "" or name == "." or name == "..":
+            full = norm(s, base)
+        else:
+            par = norm("." if i < 0 else ("/" if i == 0 else s[:i]), base)
+            full = None if par is None else (par if par != "/" else "") + "/" + name
+    else:
+        also = norm(e, base)        # refuses UNC / device paths without resolving them
+        if also is None:
+            return (kind, what + " " + e + " (path cannot be resolved)")
+        try:
+            a = lexabs(e)           # lexical only: "." / ".." / "/" folded, no link followed
+        except (OSErr, ValErr):
+            return (kind, what + " " + e + " (path cannot be resolved)")
+        while a.endswith("\\") and not a.endswith(":\\"):
+            a = a[:-1]
+        i = a.rfind("\\")
+        name = a[i + 1:]
+        if i < 0 or name == "":
+            full = also             # a drive root: nothing to keep unfollowed
+        else:
+            head = a[:i]
+            if head.endswith(":"):
+                head = head + "\\"
+            par = norm(head, None)
+            full = None if par is None else \
+                (par[:-1] if par.endswith("\\") else par) + "\\" + name.lower()
+    if full is None:
+        return (kind, what + " " + e + " (path cannot be resolved)")
+    for t in (full, also):
+        if t is None:
+            continue
+        while t.endswith(sep):
+            t = t[:-1]
+        if cwd_full == t or cwd_full.startswith(t + sep):
+            return (kind, what + " " + full + " (the working directory set by the launcher, "
+                          "or an ancestor of it)")
+    return None
+
+
 def _t_is_loopback(h, K):
     names, type_, str_t, bytes_t = K
     if type_(h) is bytes_t:
@@ -693,7 +788,7 @@ def _t_winreg(event, args, R):
 def _t_check(event, args, C):
     (check_path, exact, norm, within, winapi, winreg_, loopback, frames, srepr,
      nat_ok, nat_bad, ext_ok, ext_names, ext_bad, mod_prefixes, my_pid, net, posix, read_ok_flags, allowed,
-     banned_mods, env_bad, chdir,
+     banned_mods, env_bad, chdir, cwd_guard,
      w1, w2, dfd1, dfd2, dfd3, spawn, introspect, rd_events, walk_events, sep, func_attrs,
      function_t, sealed_g,
      type_, issub, int_t, bool_t, str_t, bytes_t, tuple_t, len_) = C
@@ -800,7 +895,10 @@ def _t_check(event, args, C):
         elif not (issub(type_(p), str_t) or issub(type_(p), bytes_t)):
             return None
         if event == "shutil.rmtree":
-            return check_path(p, True, event, args[1] if n > 1 else None)
+            # refused here, BEFORE anything is traversed, when it names the working directory
+            # or an ancestor (JV-SEC-751)
+            dfd = args[1] if n > 1 else None
+            return check_path(p, True, event, dfd) or cwd_guard(p, dfd, event)
         return check_path(p, False, event, args[4] if (event == "os.fwalk" and n > 4) else None)
     if event in w1:
         if n == 0:
@@ -812,12 +910,21 @@ def _t_check(event, args, C):
             dfd = args[2] if n > 2 else None
         elif event in dfd3:
             dfd = args[3] if n > 3 else None
-        return check_path(args[0], True, event, dfd)
+        why = check_path(args[0], True, event, dfd)
+        if why is None and event == "os.rmdir":
+            why = cwd_guard(args[0], dfd, event)        # JV-SEC-751
+        return why
     if event in w2:                     # os.rename, os.link: (src, dst, src_dir_fd, dst_dir_fd)
         if n < 2:
             return ("write outside the private run dir", event + " (no paths)")
-        return (check_path(args[0], True, event, args[2] if n > 2 else None) or
-                check_path(args[1], True, event, args[3] if n > 3 else None))
+        why = (check_path(args[0], True, event, args[2] if n > 2 else None) or
+               check_path(args[1], True, event, args[3] if n > 3 else None))
+        if why is None and event == "os.rename":
+            # JV-SEC-751: os.rename and os.replace both raise this event. EITHER operand: a
+            # rename ONTO an empty directory replaces it on POSIX.
+            why = (cwd_guard(args[0], args[2] if n > 2 else None, event + " source") or
+                   cwd_guard(args[1], args[3] if n > 3 else None, event + " destination"))
+        return why
     if event == "os.symlink":
         return ("symlink creation", event + " " + (srepr(args[1]) if n > 1 else ""))
     if event in spawn or event.startswith("os.exec") or event.startswith("os.spawn") or \
@@ -1018,6 +1125,7 @@ def _seal(template, G, default):
 
 SEALED_TEMPLATES = (_t_exact, _t_srepr, _t_resolve_nt, _t_resolve_posix, _t_fdpath_posix,
                     _t_fdpath_none, _t_is_devnull, _t_within, _t_check_path, _t_chdir,
+                    _t_cwd_guard,
                     _t_is_loopback,
                     _t_winapi, _t_winreg, _t_check, _t_frames, _t_report, _t_hook, _t_deny)
 
@@ -1105,19 +1213,29 @@ def make_hook(cfg, err=None, site_dirs=()):
                                        read_roots, read_exclude, excl_ok, type, int, bool))
     loopback = _seal(_t_is_loopback, G, (_LOOPBACK_NAMES, type, str, bytes))
     # JV-SEC-751: the working directory the launcher set, captured ONCE here (before any model
-    # code runs): resolved path and (st_dev, st_ino). Any failure, or a file system that reports
-    # no file index (st_ino == 0), leaves None: every later chdir is then refused (fail closed).
+    # code runs): resolved path and (st_dev, st_ino). A failure to read the identity, or a file
+    # system that reports no file index (st_ino == 0), leaves cwd_id None: every later chdir is
+    # then refused (fail closed). The path alone is enough for the rename/removal guard; when
+    # even the path cannot be captured, every rename and directory removal is refused too.
     cwd_full = cwd_id = None
     try:
         cwd0 = os.getcwd()
-        st0 = os.stat(cwd0)
-        if type(cwd0) is str and st0.st_ino:
+        if type(cwd0) is str:
             cwd_full = resolve(exact(cwd0), None)
-            cwd_id = (st0.st_dev, st0.st_ino)
     except (OSError, ValueError, TypeError):
-        cwd_full = cwd_id = None
+        cwd_full = None
+    if cwd_full is not None:
+        try:
+            st0 = os.stat(cwd0)
+            if st0.st_ino:
+                cwd_id = (st0.st_dev, st0.st_ino)
+        except (OSError, ValueError, TypeError):
+            cwd_id = None
     chdir = _seal(_t_chdir, G, (exact, resolve, os.stat, cwd_full, cwd_id, type, issubclass, int,
                              str, bytes, len, OSError, ValueError))
+    cwd_guard = _seal(_t_cwd_guard, G, (exact, resolve, fdpath, _nt._getfullpathname if nt else None,
+                                        cwd_full, os.sep, not nt, type, int, bool, OSError,
+                                        ValueError))
     winapi = _seal(_t_winapi, G, (check_path, os.getpid(), _FILE_READ_ONLY_ACCESS, _OPEN_EXISTING,
                                _FILE_FLAG_DELETE_ON_CLOSE, _WINAPI_HARMLESS, srepr, type, int,
                                len))
@@ -1155,7 +1273,7 @@ def make_hook(cfg, err=None, site_dirs=()):
                              _BANNED_EXT_PREFIXES,
                              _BANNED_MODULE_PREFIXES,
                              os.getpid(), net, not nt, read_ok, _ALLOWED_EVENTS, _BANNED_MODULES,
-                             _PROTECTED_ENV_PREFIXES, chdir,
+                             _PROTECTED_ENV_PREFIXES, chdir, cwd_guard,
                              w1, w2, dfd1, dfd2, dfd3, spawn, introspect, rd_events, _WALK_EVENTS,
                              os.sep, _FUNCTION_STATE_ATTRS, _FunctionType, G,
                              type, issubclass, int, bool, str, bytes, tuple, len))
