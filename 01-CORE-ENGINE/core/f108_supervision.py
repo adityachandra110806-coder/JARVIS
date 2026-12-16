@@ -173,7 +173,11 @@ def admit(connection: sqlite3.Connection, data_dir: str, payload: dict,
     version = connection.execute("PRAGMA user_version").fetchone()[0]
     if version != STORE_VERSION:
         raise StoreVersionError(f"attempt store version {version!r} is not {STORE_VERSION}")
-    step_id = step_id_for(payload["step"], int(payload.get("index", 0)))
+    try:
+        index = int(payload.get("index", 0))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("invalid step index") from exc   # JV-BUG-2282
+    step_id = step_id_for(payload["step"], index)
     key = intent_key(payload["mission_id"], step_id,
                      payload_hash(step_payload(payload["step"], step_id)))
     request = canonical(payload)
@@ -225,6 +229,10 @@ def assert_release() -> None:
     """Worker fence checked again at the dispatch boundary."""
     attempt_id = os.environ.get("JARVIS_F108_ATTEMPT")
     if not attempt_id:
+        # JV-MNT-856: an F-108 worker with no (or an empty) attempt ID has no
+        # release fence to check, so it must not be released.
+        if os.environ.get("JARVIS_F108_WORKER") == "1":
+            raise UncertainDispatch("F-108 release fence closed: worker has no attempt ID")
         return
     data_dir = os.environ["JARVIS_F108_DATA"]
     with _connect(data_dir) as connection:
@@ -256,9 +264,19 @@ def supervise(payload: dict, rt: Any = None) -> dict:
         dispatcher_s = float(config.get("timeout_seconds", 600.0))
         if not 0 < dispatcher_s < 86400:
             raise ValueError("invalid dispatcher timeout")
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # JV-BUG-2282: float() of a huge integer raises OverflowError.
         return {"status": "refused", "dispatched": False,
                 "reason": "invalid dispatcher timeout"}
+    try:
+        # JV-BUG-2282: the same structured refusal, before admission, for
+        # the index conversions done later by admit() and the route worker
+        # (null -> TypeError, NaN -> ValueError, Infinity -> OverflowError).
+        index = int(payload.get("index", 0))
+        int(payload.get("total_steps", index + 1))
+    except (TypeError, ValueError, OverflowError):
+        return {"status": "refused", "dispatched": False,
+                "reason": "invalid step index"}
     deadline_s = ROUTE_OVERHEAD_SECONDS + dispatcher_s + CLEANUP_GRACE_SECONDS
     deadline = started + deadline_s
     if rt is None:

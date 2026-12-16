@@ -111,7 +111,9 @@ def reconcile_terminal(connection: sqlite3.Connection, data_dir: str,
                     return False
             finally:
                 audit.close()
-    except (OSError, ValueError, KeyError, sqlite3.Error, TypeError):
+    except (OSError, ValueError, KeyError, sqlite3.Error, TypeError, OverflowError):
+        # JV-BUG-2282: int() of a non-finite index raises OverflowError; the
+        # attempt is simply not verified (never promoted).
         return False
     connection.execute("BEGIN IMMEDIATE")
     changed = connection.execute(
