@@ -474,13 +474,17 @@ class DockerRunner:
         return [x for x in out.split() if _ID_RE.match(x)]
 
     def stop_task(self, task_id: str) -> int:
-        """Kill every running sandbox container labelled jarvis.task=<task_id>; returns the count."""
+        """Stop and remove every sandbox container labelled jarvis.task=<task_id>, in ANY state
+        (JV-REL-207: a container still in the "created" state would otherwise start after the
+        stop). The containers are killed, then force-removed; returns the number whose removal
+        the engine confirmed."""
         if not isinstance(task_id, str) or not _TASK_RE.match(task_id):
             raise ValueError(f"task_id refused: {task_id!r}")
-        ids = self._ids([SANDBOX_MARK_LABEL, f"{TASK_LABEL_KEY}={task_id}"], all_states=False)
+        ids = self._ids([SANDBOX_MARK_LABEL, f"{TASK_LABEL_KEY}={task_id}"], all_states=True)
         if not ids:
             return 0
-        _, out, _ = self._engine(["kill"] + ids)
+        self._engine(["kill"] + ids)      # a created / exited container makes kill fail: rm -f follows
+        _, out, _ = self._engine(["rm", "-f"] + ids)
         done = set(out.split())
         return sum(1 for i in ids if i in done)
 

@@ -414,10 +414,18 @@ ID1, ID2 = "a" * 64, "b" * 64
 def test_stop_task_kills_by_label():
     launcher = FakeLauncher(ps_out=f"{ID1}\n{ID2}\n".encode())
     assert make(launcher).stop_task("task-7") == 2
-    ps, kill = launcher.calls
-    assert ps[:2] == [ENGINE, "ps"] and "-a" not in ps
+    ps = launcher.calls[0]
+    assert ps[:2] == [ENGINE, "ps"]
     assert opt(ps, "--filter") == ["label=jarvis.sandbox=1", "label=jarvis.task=task-7"]
-    assert kill == [ENGINE, "kill", ID1, ID2]
+    assert [ENGINE, "kill", ID1, ID2] in launcher.calls
+
+
+@pytest.mark.xfail(strict=True, reason="JV-REL-207: stop_task now lists containers in every "
+                                       "state (ps -a), not only running ones")
+def test_stop_task_lists_running_containers_only():
+    launcher = FakeLauncher(ps_out=f"{ID1}\n{ID2}\n".encode())
+    make(launcher).stop_task("task-7")
+    assert "-a" not in launcher.calls[0]
 
 
 def test_stop_task_with_nothing_running_and_bad_ids():
