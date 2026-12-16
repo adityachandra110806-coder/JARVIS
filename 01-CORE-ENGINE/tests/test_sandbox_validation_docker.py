@@ -23,17 +23,19 @@ deploy/sandbox/Dockerfile is PIN-PENDING), and the rootless/rootful engine repor
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
 import threading
 import time
+import uuid
 
 import pytest
 
 from jarvis_platform import sandbox
 from jarvis_platform.sandbox import SANDBOX_LABEL
-from jarvis_platform.sandbox.docker import DockerRunner
+from jarvis_platform.sandbox.docker import CONTROLLER_LABEL_KEY, SANDBOX_MARK_LABEL, DockerRunner
 
 pytestmark = pytest.mark.requires_docker
 
@@ -483,11 +485,55 @@ def test_stop_task_leaves_other_tasks_alone(runner, wd):
 
 
 # 9 ------------------------------------------------------------------ controller crash / reaper
+# JV-SEC-1458 (COUNCIL-fix1215-w6c-RULING.md item 20): the crash test reaps and lists ONLY the
+# containers of its own, test-owned controller label (teardown included); an unfiltered reap
+# would remove every jarvis.sandbox=1 container on the engine (Night Shift's, a daemon's, another
+# controller's). It also refuses to run while Night Shift is active or its status is unknown.
+NIGHTSHIFT_UNITS = ("jarvis-nightshift.service", "jarvis-nightshift.timer")
+
+
+def night_shift_refusal():
+    """None when systemctl reports every Night Shift unit inactive (or failed); otherwise the
+    refusal reason. No systemctl, no answer, or an unparseable answer is indeterminate: refuse."""
+    exe = shutil.which("systemctl")
+    if exe is None:
+        return "Night Shift status indeterminate: no systemctl on this host"
+    try:
+        p = subprocess.run([exe, "is-active", *NIGHTSHIFT_UNITS], capture_output=True,
+                           text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"Night Shift status indeterminate: {exc}"
+    states = p.stdout.split()
+    if len(states) != len(NIGHTSHIFT_UNITS):
+        return f"Night Shift status indeterminate: systemctl answered {p.stdout.strip()!r}"
+    if not all(s in ("inactive", "failed") for s in states):
+        return f"Night Shift active or indeterminate: {dict(zip(NIGHTSHIFT_UNITS, states))}"
+    return None
+
+
+def crash_controller_label():
+    return f"test-crash-{uuid.uuid4().hex[:16]}"
+
+
+def own_containers(runner, label, *labels):
+    return containers(runner, SANDBOX_MARK_LABEL, f"{CONTROLLER_LABEL_KEY}={label}", *labels)
+
+
+def reap_own(runner, label):
+    return runner.reap_orphans(controller=label)
+
+
 def test_no_container_is_left_after_a_controller_crash(runner, wd):
-    assert runner.reap_orphans() >= 0                         # clean start
+    refusal = night_shift_refusal()
+    if refusal is not None:
+        pytest.skip(f"refused (JV-SEC-1458): {refusal}")
+    label = crash_controller_label()
+    assert reap_own(runner, label) >= 0                       # clean start (own label only)
     controller = textwrap.dedent(f"""
         import sys
+        from jarvis_platform import sandbox
         from jarvis_platform.sandbox.docker import DockerRunner
+        sandbox.set_controller({label!r})
         r = DockerRunner({runner.engine_path!r}, engine_kind={runner.engine_kind!r},
                          image={runner.image!r}, user={runner.user!r})
         print('controller up', flush=True)
@@ -506,17 +552,83 @@ def test_no_container_is_left_after_a_controller_crash(runner, wd):
         proc.wait(30)
         # A restarted controller's reaper removes whatever the dead one left behind.
         deadline = time.monotonic() + 30
-        removed = runner.reap_orphans()
-        while containers(runner, "jarvis.sandbox=1") and time.monotonic() < deadline:
+        removed = reap_own(runner, label)
+        while own_containers(runner, label) and time.monotonic() < deadline:
             time.sleep(0.5)
-            removed += runner.reap_orphans()
-        assert containers(runner, "jarvis.sandbox=1") == []
-        assert containers(runner, "jarvis.task=wp04-crash") == []
+            removed += reap_own(runner, label)
+        assert own_containers(runner, label) == []
+        assert own_containers(runner, label, "jarvis.task=wp04-crash") == []
         assert removed >= 0
     finally:
         if proc.poll() is None:
             proc.kill()
-        runner.reap_orphans()
+        reap_own(runner, label)
+
+
+class _FakeEngine:
+    """In-memory engine for `ps -q --no-trunc -a --filter label=...` and `rm -f <ids>`."""
+
+    def __init__(self, table):
+        self.table = dict(table)          # id -> set of "key=value" labels
+        self.calls = []
+
+    def __call__(self, args, timeout=None):
+        self.calls.append(list(args))
+        if args[:1] == ["ps"]:
+            want = [args[i + 1][len("label="):] for i, a in enumerate(args) if a == "--filter"]
+            ids = [i for i, labels in self.table.items() if all(w in labels for w in want)]
+            return 0, "\n".join(ids) + "\n", ""
+        if args[:2] == ["rm", "-f"]:
+            gone_ = [i for i in args[2:] if self.table.pop(i, None) is not None]
+            return 0, "\n".join(gone_) + "\n", ""
+        return 1, "", "unexpected engine command"
+
+
+def test_crash_reap_removes_the_tests_orphan_and_preserves_foreign_containers():
+    """Fake engine (no docker needed): the crash test's reap removes only its own orphan."""
+    label = crash_controller_label()
+    own, daemon, other, api = ("a" * 64, "b" * 64, "c" * 64, "d" * 64)
+    fake = _FakeEngine({
+        own: {SANDBOX_MARK_LABEL, f"{CONTROLLER_LABEL_KEY}={label}", "jarvis.task=wp04-crash"},
+        daemon: {SANDBOX_MARK_LABEL, f"{CONTROLLER_LABEL_KEY}=jarvis-daemon", "jarvis.task=ns-1"},
+        other: {SANDBOX_MARK_LABEL, f"{CONTROLLER_LABEL_KEY}={crash_controller_label()}"},
+        api: {SANDBOX_MARK_LABEL, f"{CONTROLLER_LABEL_KEY}=proc-4242"},
+    })
+    r = DockerRunner("fake-engine", user="1000:1000")
+    r._engine = fake
+    assert own_containers(r, label) == [own]
+    assert reap_own(r, label) == 1
+    assert own_containers(r, label) == []
+    assert own_containers(r, label, "jarvis.task=wp04-crash") == []
+    assert set(fake.table) == {daemon, other, api}            # foreign containers preserved
+    rm_calls = [c for c in fake.calls if c[:2] == ["rm", "-f"]]
+    assert rm_calls == [["rm", "-f", own]]
+
+
+@pytest.mark.parametrize("which, answer, refused", [
+    (None, None, True),                                      # no systemctl: indeterminate
+    ("/bin/systemctl", OSError("boom"), True),                # cannot ask: indeterminate
+    ("/bin/systemctl", "", True),                             # no systemd answer: indeterminate
+    ("/bin/systemctl", "active\ninactive\n", True),           # a run in progress
+    ("/bin/systemctl", "inactive\nactive\n", True),           # timer armed
+    ("/bin/systemctl", "activating\ninactive\n", True),
+    ("/bin/systemctl", "inactive\ninactive\n", False),
+    ("/bin/systemctl", "failed\ninactive\n", False),
+])
+def test_night_shift_refusal_with_stubbed_systemctl(monkeypatch, which, answer, refused):
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        if isinstance(answer, Exception):
+            raise answer
+        return subprocess.CompletedProcess(cmd, 0 if answer.startswith("active") else 3, answer, "")
+
+    monkeypatch.setattr(shutil, "which", lambda name: which)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert (night_shift_refusal() is not None) is refused
+    if which is not None:
+        assert seen == [[which, "is-active", *NIGHTSHIFT_UNITS]]
 
 # ------------------------------------------------------------------ env allowlist (real engine)
 def test_daemon_secrets_never_reach_the_container(runner, wd, monkeypatch):
