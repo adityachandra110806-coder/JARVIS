@@ -273,6 +273,60 @@ def test_rel701_unchanged_installation_still_enrolls(host):
     assert code == 0 and out.strip().splitlines()[-1].startswith("ENROLLED "), out
 
 
+# --------------------------------------------------------------------------- item 13: JV-MNT-702
+
+
+def test_mnt702_verify_with_an_active_daemon_is_refused_not_stop(host, monkeypatch):
+    host.enrolled()
+    seen = []
+
+    def inventory(*args, **kwargs):
+        seen.append(kwargs.get("activation_only"))
+        return ["unit jarvis-platform.service: ActiveState=active"]
+
+    monkeypatch.setattr(host.E, "_writer_inventory", inventory)
+    detected = []
+    real_detect = host.E._detect
+    monkeypatch.setattr(host.E, "_detect", lambda ctx: detected.append(1) or real_detect(ctx))
+    code, out, _ = host.verify()
+    assert code == 1 and out.startswith("REFUSED: verify must run with the daemon stopped"), out
+    assert seen == [True] and detected == []          # checked before the state read
+
+
+def test_mnt702_unrelated_unsafe_offline_state_still_stops(host):
+    host.enrolled()
+    (host.store / "foreign-entry").write_bytes(b"x")
+    code, out, _ = host.verify()
+    assert code == 4 and out.startswith("STOP: unrecognized or unsafe state"), out
+
+
+def test_mnt702_verify_of_a_stopped_enrolled_host_still_verifies(host):
+    host.enrolled()
+    code, out, _ = host.verify()
+    assert code == 0 and out.strip().splitlines()[-1] == "VERIFIED", out
+
+
+def test_mnt702_activation_only_inventory_skips_the_file_route_checks(tmp_path):
+    """The verify-time inventory looks at processes and unit activity only (an installed
+    interlock, by design present after Stage 9i, is not an activation finding)."""
+    E = load_enroll()
+    (tmp_path / "proc").mkdir()
+    (tmp_path / "root" / "usr/local/libexec").mkdir(parents=True)
+    (tmp_path / "root" / "usr/local/libexec/jarvis-death-check").write_bytes(b"")
+    accounts = {"daemon_uid": 1000, "reader_uid": 1001, "store_gid": 1000, "reader_gid": 1001,
+                "daemon_user": "jarvis-state", "reader_user": "jarvis"}
+
+    def systemctl(args):
+        if args[0] == "show":
+            return 0, "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"
+        return 0, ""
+
+    full = E._writer_inventory(tmp_path / "proc", systemctl, tmp_path / "root", accounts=accounts)
+    assert any("jarvis-death-check" in f for f in full)
+    assert E._writer_inventory(tmp_path / "proc", systemctl, tmp_path / "root", accounts=accounts,
+                               activation_only=True) == []
+
+
 # --------------------------------------------------------------------------- item 24: JV-SEC-308
 
 

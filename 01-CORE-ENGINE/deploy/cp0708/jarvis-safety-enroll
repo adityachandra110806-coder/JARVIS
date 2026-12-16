@@ -636,8 +636,9 @@ def _interlock_dir_findings(root, relative, owner, mode, permitted):
 
 
 def _writer_inventory(proc_root, systemctl, spool_root, *, accounts, exclude=frozenset(),
-                      lstat=os.lstat):
-    """Return the list of B0 findings (empty means none)."""
+                      lstat=os.lstat, activation_only=False):
+    """Return the list of B0 findings (empty means none). activation_only (JV-MNT-702): only the
+    live part, processes of the two accounts and unit/alert-instance activity."""
     findings = []
     uids = {accounts["daemon_uid"], accounts["reader_uid"]}
     store_gid = accounts["store_gid"]
@@ -715,6 +716,8 @@ def _writer_inventory(proc_root, systemctl, spool_root, *, accounts, exclude=fro
             findings.append(f"jarvis-halt-alert@*: unparsable line {line!r}")
         elif parts[2] not in ("inactive", "failed"):
             findings.append(f"unit {parts[0]}: ActiveState={parts[2]}")
+    if activation_only:
+        return [f for f in findings if "UnitFileState=" not in f]
     names = (accounts["daemon_user"], accounts["reader_user"])
     for relative in (*(f"var/spool/cron/crontabs/{name}" for name in names),
                      *(f"var/lib/systemd/linger/{name}" for name in names), *INTERLOCK_FILES):
@@ -1835,6 +1838,15 @@ def cmd_verify(ctx):
         raise
     except Exception as exc:  # noqa: BLE001
         raise Refused(f"check failed: {_why(exc)}") from None
+    # JV-MNT-702 (COUNCIL-fix1215-w6a item 13): verify is an offline check. The live activation
+    # state is read BEFORE the state read: a running daemon is a refusal, not an unsafe state.
+    try:
+        active = _writer_inventory(PROC_ROOT, _systemctl, FS_ROOT, accounts=ctx.accounts,
+                                   exclude=frozenset(_CHILDREN), activation_only=True)
+    except Exception as exc:  # noqa: BLE001 - an unreadable activation state refuses
+        active = [f"activation state unreadable ({_why(exc)})"]
+    if active:
+        raise Refused("verify must run with the daemon stopped: " + "; ".join(active))
     state, reason = _detect(ctx)
     if state not in RECOGNIZED:
         raise Stop(f"unrecognized or unsafe state: {reason}")
