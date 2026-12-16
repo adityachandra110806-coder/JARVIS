@@ -224,6 +224,20 @@ SINKS: Sequence[Tuple[str, Severity, str]] = (
     ("adb",                    Severity.HIGH,     "android command"),
 )
 
+# JV-MNT-1002 (COUNCIL-fix1215-w6b item 45, option a): recognized process-launch sinks. A
+# model-influenced command/argv here is CRITICAL, like os.execv. Taint only in another argument
+# (cwd=, env=, input=, ...) keeps the table severity. Value: which positional arguments are the
+# command/argv (index of the first one); keywords that name the command are below.
+_LAUNCH_SINK_ARGV_START: Dict[str, int] = {
+    "subprocess.run": 0, "subprocess.Popen": 0, "subprocess.call": 0,
+    "subprocess.check_call": 0, "subprocess.check_output": 0,
+    "asyncio.create_subprocess_exec": 0, "subprocess_exec": 1,
+    "run_cmd": 0, "containment.run": 0, "containment.spawn": 0, "cm.spawn": 0, "procs.run": 0,
+}
+# Launch sinks that take the whole argv as *args rather than one sequence argument.
+_LAUNCH_SINK_VARARGS: Set[str] = {"asyncio.create_subprocess_exec", "subprocess_exec"}
+_LAUNCH_ARGV_KEYWORDS: Set[str] = {"args", "argv", "cmd", "command", "program"}
+
 
 @dataclass
 class Finding:
@@ -673,6 +687,20 @@ class FunctionTracer(ast.NodeVisitor):
                 return sink
         return _match_sink(dotted)
 
+    def _launch_argv_taint(self, node: ast.Call, pattern: str) -> Optional[str]:
+        """Why the command/argv of a recognized launch sink is tainted, else None (JV-MNT-1002)."""
+        start = _LAUNCH_SINK_ARGV_START[pattern]
+        positional = node.args[start:] if pattern in _LAUNCH_SINK_VARARGS else node.args[start:start + 1]
+        # A *starred argument may supply the command wherever it appears.
+        candidates = list(positional) + [a for a in node.args if isinstance(a, ast.Starred)]
+        candidates += [kw.value for kw in node.keywords
+                       if kw.arg is None or kw.arg in _LAUNCH_ARGV_KEYWORDS]
+        for arg in candidates:
+            why = self._taint_reason(arg) or self._file_reason(arg)
+            if why:
+                return why
+        return None
+
     def visit_Call(self, node: ast.Call) -> None:
         if (isinstance(node.func, ast.Attribute) and node.func.attr == "write"
                 and isinstance(node.func.value, ast.Name)
@@ -757,6 +785,12 @@ class FunctionTracer(ast.NodeVisitor):
             if sink and shell_true:
                 sev = Severity.CRITICAL
                 note = "subprocess with shell=True"
+            elif sink and why and pattern in _LAUNCH_SINK_ARGV_START:
+                argv_why = self._launch_argv_taint(node, pattern)
+                if argv_why:
+                    sev = Severity.CRITICAL
+                    note = "process launch with a model-influenced command/argv"
+                    why = argv_why
 
             if sink and (why or shell_true):
                 self.findings.append(
