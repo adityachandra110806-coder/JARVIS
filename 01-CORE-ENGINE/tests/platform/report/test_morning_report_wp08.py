@@ -216,10 +216,25 @@ def test_blocked_actions_show_gate_refusals_and_objections(make_engine, env):
     assert rec.state is MissionState.FAILED and "awaiting approval" in rec.reason
     text = render(mid)
     _line(text, "step 1 `b`", "[DENIED] by gate `autonomy`", "tier 3 approval refused", "it was not run")
-    _line(text, "objection [`AUTHORITY_VIOLATION`]", "step 1 denied")
+    # the objection line itself (RECORDED since JV-GOV-803): see the strict xfail below
+    assert any(ln.startswith(f"- {M.RECORDED} ") and "objection [`AUTHORITY_VIOLATION`]" in ln
+               and "step 1 denied" in ln for ln in text.splitlines())
     _line(text, "DECIDE: approve or reject step 1 `b`")
     _line(text, "step 1 `b`", "NOT RUN in this attempt")
     assert verify(mid) == []
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "JV-GOV-803 (COUNCIL-fix1215-w3 item 6): pins the old defect that objection lines from the "
+    "jarvis-writable objection log were printed VERIFIED; they are now RECORDED"))
+def test_blocked_actions_objection_line_is_verified(make_engine, env):
+    from core.objection import ObjectionLog
+    from jarvis_platform.mission import ObjectionHook
+    eng = make_engine([step("a", "t_status", ["git", "status"], tier=0), step("b", "t_admin", tier=3)])
+    eng.objections = ObjectionHook(ObjectionLog(str(env.data / "objections")))
+    mid = eng.create("deploy it")
+    eng.run(mid)
+    _line(render(mid), "objection [`AUTHORITY_VIOLATION`]", "step 1 denied")
 
 
 # ---- untrusted text cannot forge a VERIFIED line
