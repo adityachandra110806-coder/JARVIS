@@ -14,6 +14,16 @@ What lives here (and nothing else):
 
 The constants below are deliberately module constants, not configurable from
 the environment or from any payload (owner answers Q5, 2026-12-09).
+
+S3-TODO (B-5) (review B, 2026-12-10): the S1 text check rejects only C0
+controls and DEL. C1 controls (e.g. U+009B, U+0085), bidi overrides
+(U+202E), U+2028/U+2029 and zero-width characters (U+200B) are accepted, and
+`step` content is not character-filtered at all (ESC sequences pass). The
+digest binds the exact bytes, so this is not a binding weakness, but it is a
+display-spoofing risk: the S3 renderer (approval_decide) MUST escape every
+non-printable character of the whole body, step included, before showing it
+to the operator. tests/test_approval_protocol.py pins the current behaviour
+(test_b5_s3_todo_*).
 """
 from __future__ import annotations
 
@@ -22,6 +32,8 @@ import json
 import re
 import struct
 from dataclasses import dataclass
+from types import MappingProxyType
+from collections.abc import Sequence
 from typing import Any, Callable, Mapping
 
 # Decision TTL: 900 s of CLOCK_BOOTTIME. Pending TTL: 600 s. Caps: 8 per peer
@@ -34,6 +46,10 @@ MAX_PENDING_TOTAL = 64
 
 MAX_FRAME_BYTES = 256 * 1024
 _MAX_DEPTH = 32
+MAX_ID_CHARS = 256
+MAX_PATH_CHARS = 4096
+MAX_REASON_CHARS = 4096
+MAX_RISK_TIER = 3
 
 BODY_VERSION = 1
 BODY_KIND = "route-approval"
@@ -56,6 +72,7 @@ BODY_KEYS = frozenset({
 DISPATCH_KEYS = frozenset({"executable", "model", "sandbox_mode", "timeout_seconds"})
 
 SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+NONCE_RE = re.compile(r"\A[0-9a-f]{32}\Z")  # secrets.token_hex(16)
 
 
 class ProtocolError(ValueError):
@@ -118,13 +135,23 @@ def _reject_constant(name):
     raise ProtocolError(f"non-finite constant not allowed: {name}")
 
 
+def _finite_float(text: str) -> float:
+    """parse_float hook: an overflowing literal such as 1e400 would otherwise
+    silently become Infinity."""
+    value = float(text)
+    if value != value or value in (float("inf"), float("-inf")):
+        raise ProtocolError(f"non-finite number not allowed: {text[:32]}")
+    return value
+
+
 def parse_strict(raw: bytes | str) -> Any:
-    """Parse JSON rejecting duplicate keys, NaN/Infinity and invalid UTF-8."""
+    """Parse JSON rejecting duplicate keys, NaN/Infinity (literal or by
+    overflow, e.g. 1e400) and invalid UTF-8."""
     try:
         text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
         return json.loads(
             text, object_pairs_hook=_no_duplicate_keys,
-            parse_constant=_reject_constant,
+            parse_constant=_reject_constant, parse_float=_finite_float,
         )
     except ProtocolError:
         raise
@@ -134,20 +161,75 @@ def parse_strict(raw: bytes | str) -> Any:
 
 # ------------------------------------------------------------ challenge body
 
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def build_dispatch(executable: str, **overrides: Any) -> dict:
-    """The `dispatch` object with every default made explicit."""
+    """The `dispatch` object with every default made explicit.
+
+    `timeout_seconds` is always a float (600 and 600.0 would otherwise hash
+    differently), mirroring build_dispatcher's float() coercion.
+    """
     unknown = set(overrides) - set(DISPATCH_DEFAULTS)
     if unknown:
         raise ProtocolError(f"unknown dispatch keys: {sorted(unknown)}")
     out = {"executable": executable}
     out.update(DISPATCH_DEFAULTS)
     out.update(overrides)
+    if not _is_number(out["timeout_seconds"]):
+        raise ProtocolError("timeout_seconds must be a number")
+    out["timeout_seconds"] = float(out["timeout_seconds"])
     return out
+
+
+_NOT_SEQUENCES = (str, bytes, bytearray, memoryview)
+
+
+def _is_sequence(obj: Any) -> bool:
+    return isinstance(obj, Sequence) and not isinstance(obj, _NOT_SEQUENCES)
+
+
+def _freeze(obj: Any) -> Any:
+    """Deep-immutable owned copy: every Mapping (dict, MappingProxyType, ...)
+    -> a read-only mapping over a fresh dict; every Sequence other than
+    str/bytes -> tuple. Nothing of the caller's containers is kept."""
+    if isinstance(obj, Mapping):
+        return MappingProxyType({k: _freeze(v) for k, v in obj.items()})
+    if _is_sequence(obj):
+        return tuple(_freeze(v) for v in obj)
+    return obj
+
+
+def _thaw(obj: Any) -> Any:
+    """Plain owned copy: every Mapping -> dict, every Sequence other than
+    str/bytes -> list."""
+    if isinstance(obj, Mapping):
+        return {k: _thaw(v) for k, v in obj.items()}
+    if _is_sequence(obj):
+        return [_thaw(v) for v in obj]
+    return obj
+
+
+def _text(name: str, value: Any, limit: int) -> str:
+    """Non-empty str, bounded, no control characters (they would be hidden
+    from the operator's console rendering)."""
+    if not isinstance(value, str) or not value or len(value) > limit:
+        raise ProtocolError(f"{name} must be a non-empty string up to {limit} chars")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise ProtocolError(f"{name} contains control characters")
+    return value
 
 
 @dataclass(frozen=True)
 class ChallengeBody:
-    """Canonical body v1 (design section 4). Every field is in the digest."""
+    """Canonical body v1 (design section 4). Every field is in the digest.
+
+    Validated and deep-frozen at construction (direct construction and
+    from_dict alike), so the digest cannot change afterwards and a caller's
+    later mutation of any Mapping/Sequence it passed in (including a
+    MappingProxyType over a live dict) has no effect.
+    """
 
     gate: str
     mission_id: str
@@ -162,6 +244,78 @@ class ChallengeBody:
     v: int = BODY_VERSION
     kind: str = BODY_KIND
 
+    def __post_init__(self) -> None:
+        def sset(name, value):
+            object.__setattr__(self, name, value)
+
+        def integer(name, value):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ProtocolError(f"body field {name} must be an integer")
+            return value
+
+        if integer("v", self.v) != BODY_VERSION:
+            raise ProtocolError("unsupported body version")
+        if self.kind != BODY_KIND:
+            raise ProtocolError("wrong kind")
+        if self.gate not in GATES:
+            raise ProtocolError("unknown gate")
+        _text("mission_id", self.mission_id, MAX_ID_CHARS)
+        if integer("index", self.index) < 0:
+            raise ProtocolError("negative index")
+        _text("step_id", self.step_id, MAX_ID_CHARS)
+        for name in ("route_digest", "approval_content_sha256"):
+            value = getattr(self, name)  # full 64 hex, never a prefix
+            if not (isinstance(value, str) and SHA256_RE.match(value)):
+                raise ProtocolError(f"{name} must be full sha256 hex")
+        if not 0 <= integer("effective_risk_tier", self.effective_risk_tier) <= MAX_RISK_TIER:
+            raise ProtocolError("effective_risk_tier out of range")
+
+        if isinstance(self.reasons, (str, bytes)) or not isinstance(self.reasons, (list, tuple)):
+            raise ProtocolError("reasons must be a list")
+        reasons = tuple(self.reasons)  # owned copy: validate what is stored
+        if not reasons:
+            raise ProtocolError("reasons must not be empty")
+        for reason in reasons:
+            _text("reason", reason, MAX_REASON_CHARS)
+
+        if not isinstance(self.step, Mapping):
+            raise ProtocolError("step must be an object")
+        if not isinstance(self.dispatch, Mapping):
+            raise ProtocolError("dispatch keys must match exactly")
+        # Owned plain copies, taken once (any Mapping/Sequence, including a
+        # MappingProxyType over a live caller dict). Everything below checks
+        # and freezes these copies, never the caller's objects.
+        step = _thaw(self.step)
+        d = _thaw(self.dispatch)
+        if set(d) != DISPATCH_KEYS:
+            raise ProtocolError("dispatch keys must match exactly")
+        _text("dispatch.executable", d["executable"], MAX_PATH_CHARS)
+        if d["model"] is not None:
+            _text("dispatch.model", d["model"], MAX_ID_CHARS)
+        _text("dispatch.sandbox_mode", d["sandbox_mode"], MAX_ID_CHARS)
+        timeout = d["timeout_seconds"]
+        # float only: an int 600 and a float 600.0 would hash differently
+        if (not isinstance(timeout, float) or isinstance(timeout, bool)
+                or timeout != timeout or timeout in (float("inf"), float("-inf"))
+                or timeout <= 0):
+            raise ProtocolError("dispatch.timeout_seconds must be a finite positive float")
+
+        # Plain-JSON check on the whole body before freezing (non-string keys,
+        # NaN/Infinity, unsupported types, nesting depth).
+        _check_plain({"step": step, "dispatch": d, "reasons": list(reasons)})
+        sset("step", _freeze(step))
+        sset("dispatch", _freeze(d))
+        sset("reasons", reasons)
+        # B-3: a body that cannot be canonically encoded (lone surrogates,
+        # ints beyond the int-to-str limit) is refused here, not at digest().
+        canonical_json(self.to_dict())
+
+    # Unhashable by design (B-7): == is dataclass value equality, under
+    # which 1 == 1.0 == True, while the digest is type-exact. A hash/set/dict
+    # key would therefore conflate bodies with different digests. Compare
+    # digest() for identity.
+    __hash__ = None  # type: ignore[assignment]
+
     def to_dict(self) -> dict:
         return {
             "v": self.v,
@@ -170,12 +324,12 @@ class ChallengeBody:
             "mission_id": self.mission_id,
             "index": self.index,
             "step_id": self.step_id,
-            "step": dict(self.step),
+            "step": _thaw(self.step),
             "route_digest": self.route_digest,
             "approval_content_sha256": self.approval_content_sha256,
             "effective_risk_tier": self.effective_risk_tier,
             "reasons": list(self.reasons),
-            "dispatch": dict(self.dispatch),
+            "dispatch": _thaw(self.dispatch),
         }
 
     def canonical_bytes(self) -> bytes:
@@ -186,45 +340,17 @@ class ChallengeBody:
 
     @classmethod
     def from_dict(cls, data: Any) -> "ChallengeBody":
-        """Strict validation: exact key set, exact types, full-length digests."""
+        """Strict: exact key set and exact types (see __post_init__)."""
         if not isinstance(data, dict) or set(data) != BODY_KEYS:
             raise ProtocolError("body keys must match exactly")
         _check_plain(data)
-
-        def need(name: str, typ: type):
-            value = data[name]
-            if isinstance(value, bool) or not isinstance(value, typ):
-                raise ProtocolError(f"body field {name} has wrong type")
-            return value
-
-        if need("v", int) != BODY_VERSION:
-            raise ProtocolError("unsupported body version")
-        if need("kind", str) != BODY_KIND:
-            raise ProtocolError("wrong kind")
-        gate = need("gate", str)
-        if gate not in GATES:
-            raise ProtocolError("unknown gate")
-        mission_id = need("mission_id", str)
-        index = need("index", int)
-        if index < 0:
-            raise ProtocolError("negative index")
-        step_id = need("step_id", str)
-        step = need("step", dict)
-        route_digest = need("route_digest", str)
-        if not SHA256_RE.match(route_digest):
-            raise ProtocolError("route_digest must be full sha256 hex")
-        content = need("approval_content_sha256", str)
-        if not SHA256_RE.match(content):  # full 64 hex, never a prefix
-            raise ProtocolError("approval_content_sha256 must be full sha256 hex")
-        tier = need("effective_risk_tier", int)
-        reasons = need("reasons", list)
-        if not all(isinstance(r, str) for r in reasons):
-            raise ProtocolError("reasons must be strings")
-        dispatch = need("dispatch", dict)
-        if set(dispatch) != DISPATCH_KEYS:
-            raise ProtocolError("dispatch keys must match exactly")
-        return cls(gate, mission_id, index, step_id, step, route_digest,
-                   content, tier, tuple(reasons), dispatch)
+        if not isinstance(data["reasons"], list):
+            raise ProtocolError("reasons must be a list")
+        if not isinstance(data["step"], dict):
+            raise ProtocolError("step must be an object")
+        if not isinstance(data["dispatch"], dict):
+            raise ProtocolError("dispatch must be an object")
+        return cls(**{k: data[k] for k in BODY_KEYS})
 
     @classmethod
     def from_bytes(cls, raw: bytes | str) -> "ChallengeBody":
@@ -233,18 +359,36 @@ class ChallengeBody:
 
 def full_digest(body_digest: str, nonce: str, boot_id: str, epoch: str,
                 expires_boottime: float) -> str:
-    """SHA-256 over the body digest plus the broker-added fields (R2)."""
+    """SHA-256 over the body digest plus the broker-added fields (R2).
+
+    expires_boottime is normalized to float so a value that round-trips
+    through SQLite as an int cannot change the digest. Every malformed field
+    raises ProtocolError (never OverflowError/TypeError): nonce is 32
+    lowercase hex (128-bit, R2), boot_id/epoch are bounded control-free
+    strings, expires_boottime is a finite number >= 0.
+    """
     if not (isinstance(body_digest, str) and SHA256_RE.match(body_digest)):
         raise ProtocolError("body_digest must be full sha256 hex")
+    if not (isinstance(nonce, str) and NONCE_RE.match(nonce)):
+        raise ProtocolError("nonce must be 32 lowercase hex")
+    _text("boot_id", boot_id, MAX_ID_CHARS)
+    _text("epoch", epoch, MAX_ID_CHARS)
+    if not _is_number(expires_boottime):
+        raise ProtocolError("expires_boottime must be a number")
+    try:
+        expires = float(expires_boottime)
+    except OverflowError as exc:
+        raise ProtocolError("expires_boottime out of range") from exc
+    if expires != expires or expires in (float("inf"), float("-inf")) or expires < 0:
+        raise ProtocolError("expires_boottime must be finite and >= 0")
     payload = canonical_json({
         "body_sha256": body_digest,
         "nonce": nonce,
         "boot_id": boot_id,
         "epoch": epoch,
-        "expires_boottime": expires_boottime,
+        "expires_boottime": expires,
     })
     return hashlib.sha256(payload).hexdigest()
-
 
 # ------------------------------------------------------------------ framing
 
