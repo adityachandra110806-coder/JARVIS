@@ -16,8 +16,8 @@ from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 
 from core.identity import EntityType, new_id
-from core.mission_runner import StepStatus, next_index
-from core.plan_safety import PlanRejected, validate_plan_graph
+from core.mission_runner import StepStatus, next_index, step_id_for
+from core.plan_safety import PlanBudget, PlanRejected, validate_plan_graph
 from core.safety import SystemHalted
 from core.objection import ObjectionCategory
 
@@ -192,6 +192,66 @@ class MissionStore:
 
 HALTED_REASON = "halted by kill switch"
 
+# JV-REL-606 (Council fix1215-w4 item 1; DESIGN-ARCH-601-r2 section 4.5; review note R2-N5).
+BRANCH_KEYS = PlanBudget().branch_keys
+# A revision returns the REMAINING steps only. An empty tail is refused ("empty plan", fail
+# closed): the engine never turns a model's "nothing left to do" into DONE, it reports a
+# revision failure with this stated reason.
+EMPTY_TAIL_NOTE = ("the revision returned no remaining steps; reported as a revision failure, "
+                   "the mission is not DONE")
+# Errors whose own (bounded) text is shown in the mission reason: the plan validators', and
+# JV-ARCH-601 A's "provider output truncated (stop_reason=..., max_tokens=...)" (fixed format,
+# no model text), for the first plan and for a revision alike.
+_BOUNDED_ERRORS = ("PlanRefused", "PlanRejected", "ProviderTruncated")
+
+
+def _bounded_error(exc: BaseException) -> str:
+    """'' when only the type name is shown; else ': ' + the validator's own text, bounded."""
+    if type(exc).__name__ not in _BOUNDED_ERRORS:
+        return ""
+    return f": {str(exc)[:200]}"
+
+
+def revision_failure_reason(exc: BaseException) -> str:
+    """The mission reason for a failed revision: "revision failed: Type[: bounded text]"."""
+    text = _bounded_error(exc)
+    if text == ": empty plan":
+        text = f": empty plan ({EMPTY_TAIL_NOTE})"
+    return f"revision failed: {type(exc).__name__}{text}"
+
+
+def kept_step(step: Dict[str, Any], index: int) -> Dict[str, Any]:
+    """A completed (DISPATCHED / SKIPPED) step as the merged plan keeps it: its effective ID
+    stamped (`step_id_for`, so an implicit `step-{original index}` survives the move to a new
+    position and the ledger payload stays identical) and its branch keys removed (kept steps are
+    history: they only fall through, in execution order, to the revision tail)."""
+    out = {k: v for k, v in step.items() if k not in BRANCH_KEYS}
+    out["step_id"] = step_id_for(step, index)
+    return out
+
+
+def trusted_tail(tail: List[Dict[str, Any]], n: int, attempted: set,
+                 offset: int) -> List[Dict[str, Any]]:
+    """Revision `n`'s tail with TRUSTED step IDs and rebased branch targets. Every tail step gets
+    `rev{n}-{i}`, whatever ID the model wrote; a candidate that was ever attempted or assigned
+    before gets `-x{k}` (the smallest k that is unused). Each assigned ID joins `attempted`. The
+    tail must already have passed validate_plan_graph in tail space (integer, forward, in-range
+    targets), so the rebase by `offset` (= the number of kept steps) is a plain addition."""
+    out = []
+    for i, s in enumerate(tail):
+        s = dict(s)
+        sid, k = f"rev{n}-{i}", 0
+        while sid in attempted:
+            k += 1
+            sid = f"rev{n}-{i}-x{k}"
+        attempted.add(sid)
+        s["step_id"] = sid
+        for key in BRANCH_KEYS:
+            if s.get(key) is not None:
+                s[key] = s[key] + offset
+        out.append(s)
+    return out
+
 
 class MissionEngine:
     def __init__(self, *, rt: Any, planner: PlannerLike,
@@ -290,12 +350,35 @@ class MissionEngine:
         except SystemHalted:   # the provider boundary refused: a halted failure, not a bad plan
             return self._move(mid, MissionState.FAILED, reason=HALTED_REASON)
         except Exception as exc:
-            why = f"planning failed: {type(exc).__name__}"
-            if type(exc).__name__ in ("PlanRefused", "PlanRejected"):   # validator text, bounded
-                why += f": {str(exc)[:200]}"
+            why = f"planning failed: {type(exc).__name__}{_bounded_error(exc)}"
             return self._move(mid, MissionState.FAILED, reason=why)
         self._ledger(f"{mid}:plan", {"mission_id": mid, "plan": plan})
         return self._move(mid, MissionState.PLANNED, plan=plan)
+
+    def _high_risk_actions(self) -> set:
+        """The high-risk action names for the merged-plan cap of a revision (JV-REL-606): the
+        tier >= 3 names of the planner's dispatcher catalog, as planner.factory.plan_with_catalog
+        computes them for a single plan. A planner may provide `high_risk_actions()` itself; else
+        its `catalog()` is read. Empty ONLY for a planner with no catalog (test and sim callers).
+        A catalog that is present but unusable refuses the revision (fail closed)."""
+        own = getattr(self.planner, "high_risk_actions", None)
+        if callable(own):
+            return set(own())
+        read = getattr(self.planner, "catalog", None)
+        if not callable(read):
+            return set()
+        catalog = read()
+        if catalog is None:
+            return set()
+        if not isinstance(catalog, dict):
+            raise PlanRejected("no tool catalog: the high-risk cap cannot be checked")
+        from jarvis_platform.planner.factory import HIGH_RISK_TIER
+        high = set()
+        for name, info in catalog.items():
+            tier = info.get("tier", HIGH_RISK_TIER) if isinstance(info, dict) else HIGH_RISK_TIER
+            if isinstance(tier, bool) or not isinstance(tier, int) or tier >= HIGH_RISK_TIER:
+                high.add(name)
+        return high
 
     def cancel(self, mid: str) -> None:
         self._cancel.add(mid)
@@ -374,6 +457,12 @@ class MissionEngine:
         self._note_task(mid, base_context.get("task"))   # WP-07: task link; diff captured in _finish
         retries, revision = rec.retries, 0
         index = 0
+        # JV-REL-606: `kept` = the DISPATCHED / SKIPPED steps in execution order (effective IDs
+        # stamped, branch keys removed) with their statuses; `attempted` = every effective step
+        # ID that reached run_step (kept, failed or refused) or was assigned to an earlier tail.
+        kept: List[Dict[str, Any]] = []
+        kept_status: List[str] = []
+        attempted: set = set()
         while True:
             if mid in self._cancel:
                 return self._finish(mid, MissionState.CANCELLED, "cancelled by operator")
@@ -398,6 +487,7 @@ class MissionEngine:
                 except Exception as exc:
                     budget_stop = exc
                 else:
+                    attempted.add(step_id_for(step, index))
                     outcome = runner.run_step(step, index)
             except SystemHalted:
                 _evidence.record_step_evidence(
@@ -427,6 +517,8 @@ class MissionEngine:
                        {"mission_id": mid, "index": index, "step_id": outcome.step_id,
                         "status": outcome.status.value})
             if outcome.status in (StepStatus.DISPATCHED, StepStatus.SKIPPED):
+                kept.append(kept_step(step, index))
+                kept_status.append(outcome.status.value)
                 index = next_index(step, index, outcome, len(steps))
                 continue
             unknown = self._outcome_unknown(outcome)
@@ -463,26 +555,37 @@ class MissionEngine:
                 try:
                     # context["task"] is kept out of the revision context too (same rule as the
                     # first plan: task_wiring.planner_context).
+                    # JV-REL-606: the planner is asked for the REMAINING steps only. It is
+                    # given bounded metadata of the completed steps (ID, action, status; never
+                    # tool output), which stay in the plan and are not re-run.
                     new_plan = self.planner.plan(rec.goal, {
                         **_wiring.planner_context(base_context),
                         "revision": retries, "failed_step": step, "failed_index": index,
-                        "failure_reason": self._failure_text(outcome)})
-                    new_steps = self._steps_of(new_plan)
-                    validate_plan_graph(new_steps)
+                        "failure_reason": self._failure_text(outcome),
+                        "completed_steps": [
+                            {"step_id": str(s["step_id"])[:64], "action": str(s.get("action"))[:64],
+                             "status": st} for s, st in zip(kept, kept_status)]})
+                    tail = self._steps_of(new_plan)
+                    high_risk = self._high_risk_actions()
+                    # 1. the tail in tail space, BEFORE any rebase: an empty tail, or a bool,
+                    #    backward or out-of-range branch target, is refused in its own form
+                    validate_plan_graph(tail, None, high_risk)
+                    # 2. trusted rev{n}-{i} IDs (never an attempted ID), targets rebased
+                    tail = trusted_tail(tail, retries, attempted, len(kept))
+                    # 3. the merged plan under the cumulative step, depth and high-risk caps
+                    merged = {"steps": [dict(s) for s in kept] + tail}
+                    validate_plan_graph(merged["steps"], None, high_risk)
                 except SystemHalted:   # refused at the provider boundary (halt during planning)
                     return self._finish(mid, MissionState.FAILED, HALTED_REASON)
                 except Exception as exc:
-                    return self._finish(mid, MissionState.FAILED,
-                                        f"revision failed: {type(exc).__name__}")
-                steps = []
-                for i, s in enumerate(new_steps):
-                    s = dict(s)
-                    s.setdefault("step_id", f"rev{retries}-{i}")
-                    steps.append(s)
-                self._ledger(f"{mid}:revision{retries}", {"mission_id": mid, "plan": new_plan})
-                self.store.update(mid, plan={"steps": steps})
+                    return self._finish(mid, MissionState.FAILED, revision_failure_reason(exc))
+                # The ledger and the store hold the SAME merged plan; execution resumes at the
+                # first tail step (the kept steps are history and are never dispatched again).
+                self._ledger(f"{mid}:revision{retries}", {"mission_id": mid, "plan": merged})
+                self.store.update(mid, plan=merged)
+                steps = list(merged["steps"])
                 self._move(mid, MissionState.RUNNING)
-                index = 0
+                index = len(kept)
                 continue
             # DENIED / BLOCKED / ESCALATED, or retries exhausted: final. Never route around a gate.
             if outcome.status is not StepStatus.FAILED:
