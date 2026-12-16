@@ -127,6 +127,90 @@ def test_enforcement_check_cli_runs_the_real_kernel(kernel_env):
     assert "VERDICT: ADVISORY" in p.stdout and "blocker: kill switch is advisory" in p.stdout
 
 
+# ------------------------------------------------------------ COUNCIL-fix1215-w13 item 5: host qualifier
+WSL2_RELEASE = "5.15.167.4-microsoft-standard-WSL2\n"
+PLAIN_RELEASE = "6.8.0-45-generic\n"
+
+
+def _simulate_host(monkeypatch, tmp_path, release):
+    """Simulate the host through path_containment's own inputs (release=None: unreadable)."""
+    from security import path_containment as pc
+    path = tmp_path / "osrelease"
+    if path.exists():
+        path.unlink()
+    if release is not None:
+        path.write_text(release, encoding="ascii")
+    monkeypatch.setattr(pc, "_is_linux", lambda: True)
+    monkeypatch.setattr(pc, "_OSRELEASE_PATH", str(path))
+    monkeypatch.setattr(pc, "_WSL_MARKER_PATHS", ())
+    for name in ("WSL_INTEROP", "WSL_DISTRO_NAME"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _checker_cli(monkeypatch, capsys, ec, pre_rc, pre, st_rc, st):
+    """Run the checker's main() on CAPTURED preflight/status output of the real bootstrap."""
+    outputs = {"preflight": (pre_rc, pre), "status": (st_rc, st)}
+    monkeypatch.setattr(ec, "run_bootstrap", lambda engine, sub, python=None: outputs[sub])
+    capsys.readouterr()
+    rc = ec.main(["--engine", "unused"])
+    out = capsys.readouterr().out
+    return rc, [ln for ln in out.splitlines() if ln.startswith(("VERDICT:", "  blocker: "))]
+
+
+@pytest.mark.parametrize("release, qualifier", [
+    (WSL2_RELEASE, "VERDICT: ENFORCED | HOST BOUNDARY (WSL2): ENFORCED against the Linux service "
+                   "accounts only; ADVISORY against the Windows user"),
+    (None, "VERDICT: ENFORCED | HOST BOUNDARY UNVERIFIED: ENFORCED against the Linux service "
+           "accounts only; ADVISORY against any user of an outer host"),
+])
+def test_checker_qualifies_enforced_on_wsl2_and_unverified_linux(kernel_env, capsys, monkeypatch,
+                                                                  release, qualifier):
+    ec = _ec()
+    _passing_runtime(monkeypatch)
+    _simulate_host(monkeypatch, kernel_env, release)
+    pre_rc, pre = _run(capsys, "preflight")
+    st_rc, st = _run(capsys, "status")
+    assert "host boundary: " in pre                                  # bootstrap's emitted marker
+    assert ec.summarize(pre_rc, pre, st_rc, st) == ("ENFORCED", [])  # classification unchanged
+    rc, lines = _checker_cli(monkeypatch, capsys, ec, pre_rc, pre, st_rc, st)
+    assert rc == 0                                                   # exit code unchanged
+    assert len(lines) == 1 and lines[0].startswith(qualifier), lines
+
+
+def test_checker_prints_bare_enforced_on_plain_linux(kernel_env, capsys, monkeypatch):
+    ec = _ec()
+    _passing_runtime(monkeypatch)
+    _simulate_host(monkeypatch, kernel_env, PLAIN_RELEASE)
+    pre_rc, pre = _run(capsys, "preflight")
+    st_rc, st = _run(capsys, "status")
+    assert "host boundary" not in pre.lower()
+    rc, lines = _checker_cli(monkeypatch, capsys, ec, pre_rc, pre, st_rc, st)
+    assert (rc, lines) == (0, ["VERDICT: ENFORCED"])
+
+
+@pytest.mark.parametrize("release", [WSL2_RELEASE, None, PLAIN_RELEASE])
+def test_checker_advisory_with_a_blocker_is_unchanged_on_every_host(kernel_env, capsys, monkeypatch, release):
+    ec = _ec()
+    _simulate_host(monkeypatch, kernel_env, release)
+    pre_rc, pre = _run(capsys, "preflight")                          # real kernel: advisory here
+    st_rc, st = _run(capsys, "status")
+    verdict, blockers = ec.summarize(pre_rc, pre, st_rc, st)
+    rc, lines = _checker_cli(monkeypatch, capsys, ec, pre_rc, pre, st_rc, st)
+    assert verdict == "ADVISORY" and rc == 1
+    assert lines[0] == "VERDICT: ADVISORY"
+    assert lines[1:] == ["  blocker: " + b for b in dict.fromkeys(blockers)]
+    assert any(b.startswith("kill switch is advisory") for b in blockers)
+
+
+def test_checker_qualifies_an_unknown_host_boundary_marker():
+    ec = _ec()
+    pre = "host boundary: something-new (enforced against: x)\n"
+    assert ec.display_verdict("ENFORCED", pre, "").startswith("ENFORCED | HOST BOUNDARY")
+    assert ec.display_verdict("ENFORCED", "", "") == "ENFORCED"
+    assert ec.display_verdict("ADVISORY", pre, "") == "ADVISORY"
+    assert ec.display_verdict("UNKNOWN", pre, "") == "UNKNOWN"
+
+
 # ------------------------------------------------------------ systemd unit + env
 def _unit():
     return (ROOT / "deploy/systemd/jarvis-platform.service").read_bytes().decode("utf-8")
