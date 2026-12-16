@@ -22,16 +22,44 @@ def get_provider(name: Optional[str] = None) -> PlannerProvider:
     return PROVIDERS[name]()
 
 
+# JV-ARCH-601 (COUNCIL-fix1215-w4 item 5; COUNCIL-fix1215-w11 item 2; design 4.1, B3): tools that
+# exist only inside the step-wise loop's task binding. The one-shot planner is never shown them
+# and refuses a plan that names one. Same set as jarvis_platform.tools.repo.STEPWISE_ONLY_ACTIONS
+# (a test pins the equality; the planner does not import the tool module).
+STEPWISE_ONLY_ACTIONS = frozenset({"repo_list", "repo_read", "repo_apply_patch"})
+
+
+def _without_stepwise_only(context: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The one-shot context with every step-wise-only tool removed from `tools` and
+    `tool_catalog` (a caller-supplied list cannot put them back)."""
+    if not isinstance(context, dict):
+        return context
+    ctx = dict(context)
+    tools = ctx.get("tools")
+    if isinstance(tools, (list, tuple, set, frozenset)):
+        ctx["tools"] = [t for t in tools if t not in STEPWISE_ONLY_ACTIONS]
+    cat = ctx.get("tool_catalog")
+    if isinstance(cat, dict):
+        ctx["tool_catalog"] = {k: v for k, v in cat.items() if k not in STEPWISE_ONLY_ACTIONS}
+    return ctx
+
+
 def plan_and_validate(provider: PlannerProvider, goal: str,
                       context: Optional[Dict[str, Any]] = None,
                       high_risk_actions=(), budget: Optional[PlanBudget] = None) -> dict:
-    """Return a plan only if it passes core.plan_safety and uses only allowed tools."""
+    """Return a plan only if it passes core.plan_safety and uses only allowed tools.
+    One-shot only: step-wise-only tools are neither shown nor accepted."""
+    context = _without_stepwise_only(context)
     plan = provider.plan(goal, context)
     if not isinstance(plan, dict) or not isinstance(plan.get("steps"), list):
         raise PlanRefused("malformed plan")
     steps = plan["steps"]
     if not all(isinstance(s, dict) for s in steps):
         raise PlanRefused("malformed step")
+    for i, s in enumerate(steps):
+        a = s.get("action")
+        if isinstance(a, str) and a in STEPWISE_ONLY_ACTIONS:
+            raise PlanRefused(f"step {i}: tool {a!r} is step-wise only")
     allowed = allowed_tools(context)
     if "tools" in (context or {}) or "snapshot" in (context or {}):
         for i, s in enumerate(steps):
@@ -71,7 +99,7 @@ def plan_with_catalog(provider: PlannerProvider, goal: str, context: Optional[Di
     if not isinstance(catalog, dict):
         raise PlanRefused("no tool catalog: planning refused")
     ctx = dict(context or {})
-    names = set(catalog)
+    names = set(catalog) - STEPWISE_ONLY_ACTIONS      # never shown to the one-shot model
     if "tools" in ctx:
         try:
             names &= set(ctx["tools"])

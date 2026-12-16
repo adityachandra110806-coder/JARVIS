@@ -17,10 +17,10 @@ open. The kernel's own scope gate has no declared path for these steps: `scope_g
 the honest label `scope: not_evaluated (tool-level ScopeGuard on the task worktree)`.
 
 NOT ACTIVE. These tools work only inside a `StepwiseBinding` (`bound_task`), which only the
-step-wise loop may enter; nothing enters it yet. The specs are in `SPECS`, deliberately NOT in a
-module-level `TOOLS` list: `dispatcher.discover_tools()` registers every `TOOLS` spec, and the
-one-shot planner plans against that whole catalog. They join the catalog in the same change that
-excludes `STEPWISE_ONLY_ACTIONS` from the one-shot planner (planner/factory.py, ruling item 5).
+step-wise loop may enter (mode off by default). `TOOLS = SPECS` registers them in the production
+dispatcher (`dispatcher.discover_tools()`); the one-shot planner removes `STEPWISE_ONLY_ACTIONS`
+from the catalog it shows the model and refuses a plan naming one (planner/factory.py, ruling
+item 5; COUNCIL-fix1215-w11 item 2).
 
 What a tool returns (and so what the ledger, the audit OUTCOME row and the evidence store keep) is
 bounded metadata only: sanitised names, sizes, hashes, counts and reason codes. File text goes only
@@ -778,3 +778,9 @@ SPECS = [
                     "whole file, <= 32 KiB), expected_sha256 (the sha256 repo_read showed, or "
                     "'absent' for a new file). Refused unless that version was shown."},
 ]
+
+# W4 item 8 close (COUNCIL-fix1215-w11 item 2): the specs join the production dispatcher in the
+# same commit that excludes STEPWISE_ONLY_ACTIONS from the one-shot planner (planner/factory.py).
+# Registered is not usable: every call still needs the step-wise binding, which only the
+# step-wise loop enters (mode off).
+TOOLS = SPECS
