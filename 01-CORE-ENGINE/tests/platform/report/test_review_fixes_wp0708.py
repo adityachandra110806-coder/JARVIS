@@ -263,7 +263,8 @@ class RevisingPlanner:
         return {"steps": self.revised if "revision" in context else self.first}
 
 
-def test_f5_revision_that_reuses_a_step_id_is_not_a_record_inconsistency(make_engine, fake_workspace, env):
+def _f5_run(make_engine, fake_workspace):
+    """A mission whose second step fails once; the revision answer REUSES the ids s0 and s1."""
     calls = []
 
     def flaky(args):
@@ -278,12 +279,28 @@ def test_f5_revision_that_reuses_a_step_id_is_not_a_record_inconsistency(make_en
     eng = make_engine(first, max_retries=1, extra_tools=[spec], planner=planner)
     mid = eng.create("build it")
     rec = eng.run(mid, {"task": fake_workspace.task, "note": "kept"})
+    return eng, mid, rec, calls, planner
+
+
+@pytest.mark.xfail(strict=True, reason="JV-REL-606: pinned the old defect. A revision step that "
+                   "reused a model-chosen step id was dispatched again under that same id (shared "
+                   "correlation id); the revision tail now gets trusted rev{n}-{i} ids")
+def test_f5_old_defect_pin_reused_step_id_is_dispatched_again_under_the_same_id(make_engine, fake_workspace, env):
+    eng, mid, _rec, _calls, _planner = _f5_run(make_engine, fake_workspace)
+    assert [r["status"] for r in eng.store.step_records(mid) if r["step_id"] == "s1"] == ["failed", "dispatched"]
+
+
+def test_f5_revision_that_reuses_a_step_id_is_not_a_record_inconsistency(make_engine, fake_workspace, env):
+    eng, mid, rec, calls, planner = _f5_run(make_engine, fake_workspace)
     assert rec.state is MissionState.DONE and len(calls) == 2
     rows = eng.store.step_records(mid)
-    s1 = [r for r in rows if r["step_id"] == "s1"]
-    assert [r["status"] for r in s1] == ["failed", "dispatched"]
-    assert s1[0]["correlation_id"] == s1[1]["correlation_id"]       # the reused id really is shared
+    # JV-REL-606 (Council fix1215-w4 item 1): the revision tail gets trusted rev1-{i} ids, so the
+    # retried step is a NEW step with its own correlation id, never a second run of "s1"
+    s1 = [r for r in rows if r["step_id"] in ("s1", "rev1-1")]
+    assert [(r["step_id"], r["status"]) for r in s1] == [("s1", "failed"), ("rev1-1", "dispatched")]
+    assert s1[0]["correlation_id"] != s1[1]["correlation_id"]
     assert [r["returncode"] for r in s1] == [1, 0]
+    assert [s["step_id"] for s in eng.store.get(mid).plan["steps"]] == ["s0", "rev1-0", "rev1-1"]
     rec_all = M.collect("T-1")
     assert M.cross_checks(rec_all) == []
     text = render("T-1")

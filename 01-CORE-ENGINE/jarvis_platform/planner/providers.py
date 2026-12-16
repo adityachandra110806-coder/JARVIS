@@ -155,9 +155,35 @@ def _revision_note(context: Optional[Dict[str, Any]]) -> str:
         return ""
     fs = ctx.get("failed_step")
     action = fs.get("action") if isinstance(fs, dict) else None
-    return (f"\nREVISION {ctx.get('revision')}: step {ctx.get('failed_index')} "
-            f"(action {action!r}) failed: {str(ctx.get('failure_reason', ''))[:200]}. "
-            "Produce a complete new plan for the same goal.")
+    head = (f"\nREVISION {ctx.get('revision')}: step {ctx.get('failed_index')} "
+            f"(action {action!r}) failed: {str(ctx.get('failure_reason', ''))[:200]}. ")
+    if "completed_steps" not in ctx:
+        return head + "Produce a complete new plan for the same goal."
+    # JV-REL-606 (Council fix1215-w4 item 1): the engine keeps the completed steps and asks for
+    # the remaining ones only. Bounded metadata: ID, action and status, never tool output.
+    return (head + "COMPLETED STEPS (kept; they will not be re-run): "
+            + _completed_steps_text(ctx.get("completed_steps"))
+            + ". Produce ONLY the remaining steps; these completed steps will not be re-run. "
+            "Do not repeat them. Number branch targets from 0 within your new steps.")
+
+
+_COMPLETED_MAX = 25      # the plan_safety step cap: a merged plan never keeps more
+_ID_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-")
+
+
+def _plain(value: Any) -> str:
+    """A step ID / action / status as prompt text: ID characters only, at most 64."""
+    return "".join(ch for ch in str(value) if ch in _ID_CHARS)[:64] or "?"
+
+
+def _completed_steps_text(done: Any) -> str:
+    if not isinstance(done, list) or not done:
+        return "none"
+    parts = [f"{_plain(d.get('step_id'))} ({_plain(d.get('action'))}, {_plain(d.get('status'))})"
+             for d in done[:_COMPLETED_MAX] if isinstance(d, dict)]
+    if len(done) > _COMPLETED_MAX:
+        parts.append(f"and {len(done) - _COMPLETED_MAX} more")
+    return "; ".join(parts) or "none"
 
 
 def parse_plan_json(text: str) -> dict:
