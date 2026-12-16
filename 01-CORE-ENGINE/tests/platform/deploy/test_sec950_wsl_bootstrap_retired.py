@@ -250,6 +250,72 @@ def test_provisioner_creates_root_owned_halt_before_the_permission_check():
     assert "JARVIS is HALTED" in prov and "It never removes HALT." in prov
 
 
+_ETC_GUARD = 'check "/etc/jarvis is a real root:root 0755 directory, not a symlink (Decision 99)" etc_jarvis_dir_ok'
+_HALT_START = "# ---------------------------------------------------------------- 4. HALT"
+_HALT_END = "# ---------------------------------------------------------------- 5. env files"
+
+
+def test_provisioner_verifies_etc_jarvis_directory_right_before_the_first_halt_write():
+    """COUNCIL-fix1215-w14 item 1 / Decision 99: immediately before the first HALT write, /etc/jarvis
+    must be a real (lstat) root:root 0755 directory; the guard precedes touch, chown and chmod."""
+    prov = _lf_text(PROVISION)
+    assert "etc_jarvis_dir_ok() {" in prov
+    assert "s=$(stat -c '%u:%g %a %F' /etc/jarvis" in prov           # stat without -L: a symlink is reported
+    assert '[ "$s" = "0:0 755 directory" ]' in prov
+    code = [ln.strip() for ln in prov.splitlines()]
+    guard = code.index(_ETC_GUARD)
+    writes = [i for i, ln in enumerate(code) if re.match(r"run \S+ .*/etc/jarvis/HALT\b", ln)]
+    assert writes and guard < min(writes)
+    assert code[guard - 1].startswith('check "no symlink at /etc/jarvis or /etc/jarvis/HALT')  # re-check kept
+    assert code[guard + 1] == "run touch /etc/jarvis/HALT"
+
+
+def _halt_block_harness(tmp_path, stat_out):
+    """Runs the provisioner's REAL section-4 text (guard + HALT writes) and its real say/die/check
+    helpers with DRY_RUN=0. Only `stat` (fake lstat answer), `no_symlinks` (pass) and `run` (records
+    each attempted command, executes nothing) are stubbed, so no host file is touched."""
+    prov = _lf_text(PROVISION)
+    helpers = _between(prov, "say()  {", "# need:")
+    halt_block = _between(prov, _HALT_START, _HALT_END)
+    log = tmp_path / "attempts.log"
+    script = "\n".join([
+        "set -euo pipefail", "DRY_RUN=0", "WARNINGS=()", helpers,
+        'run() { printf "%s\\n" "$*" >> "$ATTEMPT_LOG"; }',
+        "no_symlinks() { return 0; }",
+        'stat() { printf "%s\\n" "$FAKE_STAT"; }',
+        halt_block, "exit 0", ""])
+    sh = tmp_path / "harness.sh"
+    sh.write_bytes(script.encode())
+    env = dict(os.environ, ATTEMPT_LOG=log.as_posix(), FAKE_STAT=stat_out)
+    res = subprocess.run([_bash(), sh.as_posix()], capture_output=True, text=True, timeout=60, env=env)
+    attempts = log.read_text().splitlines() if log.exists() else []
+    return res, attempts
+
+
+@needs_bash
+@pytest.mark.parametrize("stat_out", ["0:0 775 directory",      # group-writable
+                                      "0:0 757 directory",      # world-writable
+                                      "0:0 777 directory",
+                                      "1000:0 755 directory",   # not root-owned
+                                      "0:1000 755 directory",   # not root group
+                                      "0:0 777 symbolic link",
+                                      ""])                      # stat failed
+def test_etc_jarvis_guard_refuses_before_any_halt_write(tmp_path, stat_out):
+    """Decision 99 dry-run cases for the Ubuntu clone (W1e): nonzero exit, zero HALT write attempts."""
+    res, attempts = _halt_block_harness(tmp_path, stat_out)
+    assert res.returncode != 0, res.stdout + res.stderr
+    assert "check failed: /etc/jarvis is a real root:root 0755 directory" in res.stderr
+    assert attempts == []
+
+
+@needs_bash
+def test_etc_jarvis_guard_admits_a_root_0755_directory_and_then_writes_halt(tmp_path):
+    """Control: the same harness with a correct directory reaches the three HALT writes in order."""
+    res, attempts = _halt_block_harness(tmp_path, "0:0 755 directory")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert attempts == ["touch /etc/jarvis/HALT", "chown -h root:root /etc/jarvis/HALT", "chmod 0644 /etc/jarvis/HALT"]
+
+
 def test_provisioner_permission_check_is_non_mutating_and_never_removes_halt():
     """CONTRACT-B6-R1 R-6: write permission is tested for both service accounts; no removal,
     move, truncation or replacement of HALT is attempted anywhere in the script."""
