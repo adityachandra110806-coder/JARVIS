@@ -145,6 +145,29 @@ def isolated_env(home: str) -> Dict[str, str]:
     return env
 
 
+# JV-SEC-210: what a host child process may inherit from the daemon. Everything else (for
+# example ANTHROPIC_API_KEY and other tokens) is dropped. Names compare case-insensitively
+# (Windows environment names are case-insensitive).
+CHILD_ENV_BASE = ("PATH", "PATHEXT", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE",
+                  "COMSPEC", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
+                  "TZ", "USER", "USERNAME", "LOGNAME")
+# deploy_ssh (scp): the SSH agent socket so key-based BatchMode login keeps working
+CHILD_ENV_SSH = ("SSH_AUTH_SOCK", "SSH_AGENT_PID")
+# host health checks (systemctl, docker): the endpoint the daemon's own engine / bus uses
+CHILD_ENV_OPS = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "DOCKER_HOST", "DOCKER_CONTEXT",
+                 "DOCKER_CONFIG", "CONTAINER_HOST")
+
+
+def child_env(extra_keys=(), source=None) -> Dict[str, str]:
+    """JV-SEC-210: an allowlisted copy of the daemon environment for a host child process:
+    CHILD_ENV_BASE plus `extra_keys` (the variables that command needs). `source` defaults to
+    os.environ. Never raises for a mapping of strings."""
+    src = os.environ if source is None else source
+    keep = {k.upper() for k in tuple(CHILD_ENV_BASE) + tuple(extra_keys)}
+    return {k: v for k, v in src.items()
+            if isinstance(k, str) and isinstance(v, str) and k.upper() in keep}
+
+
 def default_limits(cpu: bool = True):
     """The standard containment limits (cpu=False for long-running servers: app_run)."""
     from .containment import Limits
@@ -290,6 +313,8 @@ def run_cmd(argv: List[str], cwd: Optional[str] = None, timeout: float = 30.0,
     Output is truncated to OUTPUT_CAP chars per stream."""
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise ToolError("argv must be a non-empty list of strings")
+    if env is None and runner is None:
+        env = child_env()        # JV-SEC-210: a real host child never inherits the full env
     from . import containment as cm
     need_sandbox = require_sandbox is not False
     if need_sandbox and not (isolate and runner is None and containment is True):

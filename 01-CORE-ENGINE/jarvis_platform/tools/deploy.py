@@ -7,7 +7,8 @@ import shutil
 
 from security import path_containment as pc
 
-from ._common import ToolError, check_tree, confine, contained, need, run_cmd, workspace, workspace_root
+from ._common import (CHILD_ENV_SSH, ToolError, check_tree, child_env, confine, contained, need, run_cmd,
+                      workspace, workspace_root)
 
 _runner = None
 _HOST = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$")
@@ -50,7 +51,9 @@ def ssh(params: dict) -> dict:
             or target.startswith("-") or target.split("@", 1)[1].startswith("-")):
         raise ToolError("bad ssh target or remote path")
     argv = ["scp", "-r", "-o", "BatchMode=yes", "--", src + os.sep + ".", f"{target}:{rpath}"]
-    return run_cmd(argv, timeout=float(min(params.get("timeout", 120), 600)), runner=_runner)
+    # JV-SEC-210: scp gets the allowlisted env plus the SSH agent socket, never the API key
+    return run_cmd(argv, timeout=float(min(params.get("timeout", 120), 600)), runner=_runner,
+                   env=child_env(CHILD_ENV_SSH))
 
 
 TOOLS = [

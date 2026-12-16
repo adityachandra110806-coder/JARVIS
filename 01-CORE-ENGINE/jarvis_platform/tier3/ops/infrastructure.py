@@ -20,7 +20,11 @@ Runner = Callable[[List[str]], Any]  # returns object with .returncode/.stdout
 
 
 def _default_runner(argv: List[str]) -> Any:
-    return subprocess.run(argv, capture_output=True, text=True, timeout=30, shell=False)
+    # JV-SEC-210: systemctl / docker get the allowlisted env (plus the engine / bus endpoint),
+    # never the daemon's API key or other tokens
+    from jarvis_platform.tools._common import CHILD_ENV_OPS, child_env
+    return subprocess.run(argv, capture_output=True, text=True, timeout=30, shell=False,
+                          env=child_env(CHILD_ENV_OPS))
 
 
 class HealthMonitor:
