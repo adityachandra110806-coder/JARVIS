@@ -800,9 +800,15 @@ class StateWriter:
         keys = ("seq", "phase", "actor", "tool", "decision", "reason", "risk_tier",
                 "payload_json")
         cid = args["ids"][0]
+        # JV-PERF-802: never select more rows than the reply budget could
+        # carry, plus one extra row as a probe that more rows exist.
+        row_limit = _correlation_row_limit()
         rows = self.audit.conn.execute(
             "SELECT seq, phase, actor, tool, decision, reason, risk_tier, payload_json "
-            "FROM audit_log WHERE correlation_id=? ORDER BY seq", (cid,)).fetchall()
+            "FROM audit_log WHERE correlation_id=? ORDER BY seq LIMIT ?",
+            (cid, row_limit + 1)).fetchall()
+        probe_truncated = len(rows) > row_limit
+        rows = rows[:row_limit]
         out = []
         for row in rows:
             item = dict(zip(keys, row))
@@ -814,13 +820,19 @@ class StateWriter:
                                             "sha256": hashlib.sha256(encoded).hexdigest()}
             item["reason"] = _budget_reason(item["reason"])
             out.append(item)
-        truncated = False
-        while True:
-            result = {"rows": {cid: out}, "rows_truncated": truncated}
-            if not out or not _reply_overflowed(result):
-                return result
-            out = out[:-1]
-            truncated = True
+        result = {"rows": {cid: out}, "rows_truncated": probe_truncated}
+        if not out or not _reply_overflowed(result):
+            return result
+        # Binary search for the largest ordered prefix that fits (O(log n)
+        # overflow checks); the empty prefix always fits.
+        lo, hi = 0, len(out) - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if _reply_overflowed({"rows": {cid: out[:mid]}, "rows_truncated": True}):
+                hi = mid - 1
+            else:
+                lo = mid
+        return {"rows": {cid: out[:lo]}, "rows_truncated": True}
 
     # ------------------------------------------------------ autonomy verbs
     def _v_autonomy_current(self, args, peer):
@@ -1023,6 +1035,17 @@ def _budget_reason(reason):
         return {"reason_truncated": True, "bytes": len(encoded),
                 "sha256": hashlib.sha256(encoded).hexdigest()}
     return reason
+
+
+# JV-PERF-802: a lower bound on the canonical bytes of one row of an
+# AUDIT_READ_BY_CORRELATION reply (its eight keys, quotes, colons and
+# separators alone exceed this), so REPLY_CAP // this bounds the rows that
+# could ever fit and the SQL LIMIT never drops a row that would have fitted.
+_MIN_CORRELATION_ROW_BYTES = 64
+
+
+def _correlation_row_limit():
+    return sp.REPLY_CAP // _MIN_CORRELATION_ROW_BYTES
 
 
 def _reply_overflowed(result):
