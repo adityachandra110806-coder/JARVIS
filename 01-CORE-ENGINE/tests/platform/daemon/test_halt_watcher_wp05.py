@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.audit_log import AuditLog
+from tests.platform._provenance import seed
 from core.mission_runner import StepStatus
 from core.safety import KillSwitch
 from jarvis_platform import __main__ as M
@@ -147,7 +148,7 @@ def test_ac6_trip_kills_child_and_grandchild_within_5s_while_the_daemon_keeps_ru
     queue = MissionQueue()
     d = JarvisDaemon(rt=rt, engine=Engine(), queue=queue, bus=InMemoryBus(), poll_interval=0.05,
                      preflight=rt.preflight, halt_watcher=HaltWatcher(rt, 0.2, queue=queue))
-    item = queue.enqueue("long running step")
+    item = seed(queue, "long running step", audit=rt.audit)
     loop = threading.Thread(target=lambda: d.run(install_signals=False, hold_on_halt=True), daemon=True)
     loop.start()
     try:
@@ -309,7 +310,7 @@ class BrokenSwitch:
 def test_watcher_fails_closed_when_status_raises(tmp_path):
     rt = SimpleNamespace(kill_switch=BrokenSwitch(), audit=AuditLog(str(tmp_path / "au.db")))
     queue = MissionQueue()
-    item = queue.enqueue("g")
+    item = seed(queue, "g")
     queue.claim_next()
     p, job = sleeper("mis_F")
     try:
@@ -340,7 +341,7 @@ def test_watcher_acts_once_per_halt_sweeps_later_registrations_and_only_reads_th
     ks = ReadOnlySwitch()
     rt = SimpleNamespace(kill_switch=ks, audit=AuditLog(str(tmp_path / "au.db")))
     queue = MissionQueue()
-    queue.enqueue("g")
+    seed(queue, "g")
     queue.claim_next()
     w = HaltWatcher(rt, 0.2, queue=queue)
     assert w.poll_once() and w.poll_once() and w.poll_once()
@@ -388,7 +389,7 @@ def test_watcher_interval_is_never_slower_than_1s_and_start_stop_are_idempotent(
 def test_watcher_without_queue_ownership_does_not_touch_queue_rows(tmp_path):
     rt = SimpleNamespace(kill_switch=BrokenSwitch(), audit=None)
     queue = MissionQueue()
-    item = queue.enqueue("another process owns this")
+    item = seed(queue, "another process owns this")
     queue.claim_next()
     w = HaltWatcher(rt, 0.2, queue=queue)
     w.interrupt_queue = False
@@ -683,7 +684,7 @@ def test_run_once_has_the_watcher_running_during_its_tick_and_stops_it(tmp_path,
             raise RuntimeError("step blew up")
 
     d = JarvisDaemon(rt=rt, engine=Engine(), queue=queue, preflight=rt.preflight, halt_watcher=w)
-    queue.enqueue("g")
+    seed(queue, "g", audit=rt.audit)
     res = d.run_once()
     assert seen == [True] and res["ran"][0]["outcome"] == "FAILED"
     assert not w.running and d.state.phase == "stopped"
@@ -847,7 +848,7 @@ def test_watcher_start_failure_is_audited_and_refuses_instead_of_running_blind(t
             return "mis_X"
 
     queue = MissionQueue()
-    item = queue.enqueue("must not run without the watcher")
+    item = seed(queue, "must not run without the watcher", audit=rt.audit)
     d = JarvisDaemon(rt=rt, engine=Engine(), queue=queue, preflight=rt.preflight,
                      halt_watcher=_BrokenWatcher(), poll_interval=0.01)
     with pytest.raises(DaemonRefused, match="halt watcher unavailable: RuntimeError"):
@@ -917,7 +918,7 @@ def test_daemon_clears_the_current_task_after_a_mission(tmp_path, rt):
             raise RuntimeError("engine died without finishing")
 
     queue = MissionQueue()
-    queue.enqueue("g")
+    seed(queue, "g", audit=rt.audit)
     d = JarvisDaemon(rt=rt, engine=Engine(), queue=queue, preflight=rt.preflight)
     d.start()
     d.tick()

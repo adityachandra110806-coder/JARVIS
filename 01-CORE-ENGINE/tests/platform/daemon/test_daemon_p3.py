@@ -11,6 +11,7 @@ from jarvis_platform.memory import SQLiteMemory
 from jarvis_platform.memory.base import MemoryItem, MemoryType
 from jarvis_platform.reflection import ReflectionEngine
 from jarvis_platform.world import WorldModel
+from tests.platform._provenance import ProvenanceAudit, seed
 
 
 class Clock:
@@ -26,6 +27,7 @@ class FakeRt:
         self.halted = False
         self.blockers = list(blockers)
         self.kill_switch = self
+        self.audit = ProvenanceAudit()   # JV-SEC-107: queue rows are checked against it
 
     def status(self):
         return SimpleNamespace(halted=self.halted, detail="")
@@ -73,7 +75,7 @@ def types(bus):
 
 def test_queue_priority_fifo_and_states():
     q = MissionQueue()
-    a, b, c = q.enqueue("a", 1), q.enqueue("b", 9), q.enqueue("c", 9)
+    a, b, c = seed(q, "a", 1), seed(q, "b", 9), seed(q, "c", 9)
     assert [q.claim_next().id for _ in range(3)] == [b, c, a]
     assert q.claim_next() is None
     q.finish(a, QState.DONE)
@@ -85,7 +87,7 @@ def test_queue_priority_fifo_and_states():
 def test_queue_persistence_and_operator_requeue(tmp_path):
     p = str(tmp_path / "q.db")
     q = MissionQueue(p)
-    i = q.enqueue("x")
+    i = seed(q, "x")
     q.claim_next()
     q2 = MissionQueue(p)
     assert q2.interrupt_running("restart") == 1
@@ -96,8 +98,8 @@ def test_queue_persistence_and_operator_requeue(tmp_path):
 
 def test_tick_runs_missions_in_order_one_per_tick():
     d, rt, q, bus, clk, mem, eng = mk()
-    q.enqueue("low", 1)
-    q.enqueue("high", 9)
+    seed(q, "low", 1, audit=rt.audit)
+    seed(q, "high", 9, audit=rt.audit)
     d.start()
     r = d.tick()
     assert len(r["ran"]) == 1 and eng.goals == ["high"]
@@ -107,8 +109,8 @@ def test_tick_runs_missions_in_order_one_per_tick():
 
 def test_failed_mission_marked_and_reflected():
     d, rt, q, bus, clk, mem, eng = mk(outcomes={"mis_1": False})
-    q.enqueue("g", strategy="a")
-    q.enqueue("bad strategy", strategy="zzz")  # rejected by allowlist, must not crash
+    seed(q, "g", strategy="a", audit=rt.audit)
+    seed(q, "bad strategy", strategy="zzz", audit=rt.audit)  # rejected by allowlist, must not crash
     d.start()
     d.tick()
     d.tick()
@@ -139,8 +141,8 @@ def test_refuses_start_when_halted_and_when_blockers():
 
 def test_halt_latches_no_restart_without_operator():
     d, rt, q, bus, clk, mem, eng = mk()
-    q.enqueue("one")
-    q.enqueue("two")
+    seed(q, "one", audit=rt.audit)
+    seed(q, "two", audit=rt.audit)
     d.start()
     rt.halted = True
     r = d.tick()
@@ -157,7 +159,7 @@ def test_halt_latches_no_restart_without_operator():
 
 def test_halt_mid_mission_marks_interrupted():
     d, rt, q, bus, clk, mem, eng = mk()
-    i = q.enqueue("g")
+    i = seed(q, "g", audit=rt.audit)
     d.start()
     orig = eng.run
 
@@ -171,7 +173,7 @@ def test_halt_mid_mission_marks_interrupted():
 
 def test_startup_does_not_rerun_interrupted():
     d, rt, q, bus, clk, mem, eng = mk()
-    i = q.enqueue("g")
+    i = seed(q, "g", audit=rt.audit)
     q.claim_next()  # simulated crash while RUNNING
     d.start()
     d.tick()
@@ -205,7 +207,7 @@ def test_initiative_deadline_stalled_anomaly_world_and_dedupe():
                        metadata={"deadline": clk.t + 3600}))
     mem.put(MemoryItem(MemoryType.PROJECT, "project", "far", "deadline due later",
                        metadata={"deadline": clk.t + 10 * 86400}))
-    i = q.enqueue("slow")
+    i = seed(q, "slow", audit=rt.audit)
     q.claim_next()
     ini = d.initiative
     for _ in range(4):
@@ -245,7 +247,7 @@ def test_identity_recall_and_persona():
 
 def test_run_loop_stops_on_request_and_writes_session():
     d, rt, q, bus, clk, mem, eng = mk()
-    q.enqueue("a")
+    seed(q, "a", audit=rt.audit)
     calls = {"n": 0}
 
     def sleep(s):

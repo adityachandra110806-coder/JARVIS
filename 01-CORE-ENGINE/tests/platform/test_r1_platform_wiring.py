@@ -104,7 +104,7 @@ def test_intake_audit_in_r1_is_the_state_writer(r1):
     from jarvis_platform.daemon import intake
     audit = intake._open_audit(str(r1.data))
     assert isinstance(audit, RemoteAuditLog)
-    queue = intake.MissionQueue(os.path.join(str(r1.data), intake.QUEUE_DB))
+    queue = intake.MissionQueue(intake.prepare_queue_db(str(r1.data)))
     try:
         tid = intake.submit_task(queue, audit, goal="fix it", repo="/r", budget={}, actor="cli:t")
     finally:
@@ -120,9 +120,10 @@ def test_intake_audit_in_r1_is_the_state_writer(r1):
 
 def test_intake_cancel_cli_in_r1_writes_through_the_writer(r1, capsys):
     from jarvis_platform.daemon import intake
-    queue = intake.MissionQueue(os.path.join(str(r1.data), intake.QUEUE_DB))
+    queue = intake.MissionQueue(intake.prepare_queue_db(str(r1.data)))
     try:
-        tid = queue.enqueue("queued goal", actor="t")
+        from tests.platform._provenance import seed
+        tid = seed(queue, "queued goal", actor="t")
     finally:
         queue.close()
     assert intake.main(["cancel", str(tid)]) == intake.EXIT_OK
@@ -398,14 +399,15 @@ def test_refusals_without_r1_state(mode, request, capsys, monkeypatch, tmp_path)
     assert halted is True and why
     from core.safety_reader import SafetyReader, switch_for_environment
     assert type(switch_for_environment(None, None)) is SafetyReader     # never a KillSwitch
-    queue = intake.MissionQueue(os.path.join(str(env.data), intake.QUEUE_DB))
+    queue = intake.MissionQueue(intake.prepare_queue_db(str(env.data)))
     try:
-        tid = queue.enqueue("queued", actor="t")
+        from tests.platform._provenance import seed
+        tid = seed(queue, "queued", actor="t")
     finally:
         queue.close()
     assert intake.main(["cancel", str(tid)]) == intake.EXIT_FAILED
     assert "audit log not available" in capsys.readouterr().out
-    queue = intake.MissionQueue(os.path.join(str(env.data), intake.QUEUE_DB))
+    queue = intake.MissionQueue(intake.prepare_queue_db(str(env.data)))
     try:
         assert queue.get(tid).state is intake.QState.QUEUED
     finally:

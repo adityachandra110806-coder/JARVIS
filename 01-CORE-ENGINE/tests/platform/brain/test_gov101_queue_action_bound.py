@@ -11,6 +11,7 @@ from jarvis_platform.mission import MissionState
 from jarvis_platform.tools.dispatcher import ToolDispatcher, ToolRefused
 from jarvis_platform.tools.outcome import is_non_retriable
 from jarvis_platform.workspace import isolation
+from tests.platform._provenance import seed
 
 from conftest import FakePlanner
 
@@ -64,7 +65,7 @@ def plan(spies, *steps):
 
 
 def run_queued(d, goal="queued goal"):
-    d.queue.enqueue(goal)
+    seed(d.queue, goal, audit=d.rt.audit)
     item = d.queue.claim_next()
     res = d._run_item(item)
     return res, d.engine.store.get(d.queue.get(item.id).mission_id)
@@ -125,7 +126,7 @@ def test_allowlist_not_settable_from_step_or_context(env, monkeypatch):
     step = {"action": OUTSIDE, "allowed_actions": wide, "night_shift_actions": wide,
             "queue_mission": False, "args": {"allowed_actions": wide}}
     d = daemon(monkeypatch, spies, [plan(spies, step)])
-    d.queue.enqueue("queued goal")
+    seed(d.queue, "queued goal", audit=d.rt.audit)
     item = d.queue.claim_next()
     seen = []
     real_run = d.engine.run
@@ -219,6 +220,6 @@ def test_scope_is_cleaned_up_when_the_queued_mission_raises(env, monkeypatch):
         seen.append(task_wiring.bound_actions())
         raise RuntimeError("engine blew up")
     d.engine.run = boom
-    d.queue.enqueue("queued goal")
+    seed(d.queue, "queued goal", audit=d.rt.audit)
     d._run_item(d.queue.claim_next())
     assert seen == [frozenset(SIX)] and task_wiring.bound_actions() is None

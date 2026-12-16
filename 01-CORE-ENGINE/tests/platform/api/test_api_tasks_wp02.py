@@ -14,6 +14,7 @@ from core.autonomy import AutonomyDial
 from core.safety import KillSwitch
 from jarvis_platform.api import ApiContext, make_server
 from jarvis_platform.daemon import MissionQueue, QState
+from tests.platform._provenance import seed
 
 TOK = "t" * 43
 
@@ -60,7 +61,7 @@ def audit_rows(api):
 
 
 def test_401_without_or_with_a_wrong_token_and_nothing_is_written(api):
-    tid = api.queue.enqueue("existing", repo=api.real_repo, actor="cli:x")
+    tid = seed(api.queue, "existing", repo=api.real_repo, actor="cli:x")
     for token in (None, "x" * 43):
         assert call(api, "POST", "/api/tasks", {"goal": "g", "repo": api.repo}, token=token)[0] == 401
         assert call(api, "GET", "/api/tasks", token=token)[0] == 401
@@ -149,7 +150,7 @@ def test_goal_at_the_limit_is_accepted(api):
 
 @pytest.mark.parametrize("tid", ["999", "0", "abc", "1x", "9999999999999"])
 def test_404_for_an_unknown_id(api, tid):
-    api.queue.enqueue("existing", repo=api.real_repo)
+    seed(api.queue, "existing", repo=api.real_repo, actor="")
     assert call(api, "GET", f"/api/tasks/{tid}") == (404, {"error": "unknown task"})
     code, b = call(api, "POST", f"/api/tasks/{tid}/cancel")
     assert code == 404 and b["error"] == "unknown task"
@@ -176,7 +177,7 @@ def test_submit_is_refused_while_halted_but_cancel_still_works(api):
 
 
 def test_no_audit_row_no_write(api):
-    tid = api.queue.enqueue("existing", repo=api.real_repo)
+    tid = seed(api.queue, "existing", repo=api.real_repo, actor="")
 
     class Broken:
         def record_authorization(self, *a, **k):
@@ -192,7 +193,7 @@ def test_no_audit_row_no_write(api):
 def test_a_runtime_with_no_audit_log_gets_503_and_nothing_changes(api):
     """Review F1: Runtime.audit is None on a store blocker. Cancel has no halt check, so the
     missing audit log itself must refuse both writes."""
-    tid = api.queue.enqueue("existing", repo=api.real_repo)
+    tid = seed(api.queue, "existing", repo=api.real_repo, actor="")
     api.rt.audit = None
     assert api.rt.kill_switch.status().halted is False                   # not saved by the halt check
     code, b = call(api, "POST", "/api/tasks", {"goal": "g", "repo": api.repo})

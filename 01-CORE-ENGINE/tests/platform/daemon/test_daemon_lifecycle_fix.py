@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.audit_log import AuditLog
+from tests.platform._provenance import seed
 from jarvis_platform import __main__ as M
 from jarvis_platform.bus import InMemoryBus
 from jarvis_platform.daemon import DaemonRefused, InitiativeEngine, JarvisDaemon, MissionQueue, QState
@@ -66,7 +67,7 @@ def rows(rt):
 # ------------------------------------------------------------ lifecycle -> AuditLog
 def test_start_halt_stop_are_written_to_the_audit_log(tmp_path):
     d, rt = mk(tmp_path)
-    d.queue.enqueue("left running by a crash")
+    seed(d.queue, "left running by a crash")
     d.queue.claim_next()
     d.start()
     rt.halted = True
@@ -138,7 +139,7 @@ def test_hold_on_halt_keeps_looping_but_runs_nothing(tmp_path):
         n["sleeps"] += 1
         rt.halted = True
         if n["sleeps"] == 2:
-            d.queue.enqueue("queued after the halt")
+            seed(d.queue, "queued after the halt")
         if n["sleeps"] >= 6:
             d.request_stop()
     d.sleep = sleep

@@ -61,7 +61,8 @@ def main(argv) -> int:
     d = JarvisDaemon(rt=rt, engine=Engine(), queue=queue, poll_interval=0.05,
                      preflight=rt.preflight, halt_watcher=HaltWatcher(rt, 1.0, queue=queue))
     if action == "run":
-        queue.enqueue("long running step")
+        from tests.platform._provenance import seed   # JV-SEC-107: an audited submission
+        seed(queue, "long running step", audit=rt.audit)
         (root / "daemon.pid.tmp").write_text(str(os.getpid()))
         os.replace(root / "daemon.pid.tmp", root / "daemon.pid")
         d.run(install_signals=False, hold_on_halt=True)

@@ -19,6 +19,8 @@ import pytest
 from jarvis_platform import __main__ as M
 from jarvis_platform.api import server as S
 from jarvis_platform.daemon import MissionQueue, QState
+from jarvis_platform.daemon.queue import prepare_queue_db
+from tests.platform._provenance import seed
 
 
 @pytest.fixture
@@ -93,8 +95,8 @@ def test_standalone_api_allows_chat_only_after_preflight_passes(env, monkeypatch
     # SIMULATED pass: the kernel preflight is patched to report no blockers.
     monkeypatch.setattr("core.bootstrap.Runtime.preflight", lambda self: {"blockers": []})
     # A daemon in another process owns this queue: its RUNNING item must not be touched.
-    q = MissionQueue(os.path.join(str(env.data), "platform_queue.db"))
-    q.enqueue("owned by the real daemon")
+    q = MissionQueue(prepare_queue_db(str(env.data)))
+    seed(q, "owned by the real daemon")
     q.claim_next()
     d, ctx, refusal = S.standalone_context()
     assert refusal is None and d.mission_refusal() is None
@@ -119,8 +121,8 @@ def test_standalone_api_allows_chat_only_after_preflight_passes(env, monkeypatch
 def test_standalone_api_refuses_when_already_halted(env, monkeypatch):
     monkeypatch.setattr("core.bootstrap.Runtime.preflight", lambda self: {"blockers": []})
     open(os.environ["JARVIS_HALT_FILE"], "w").close()
-    q = MissionQueue(os.path.join(str(env.data), "platform_queue.db"))
-    q.enqueue("owned by the real daemon")
+    q = MissionQueue(prepare_queue_db(str(env.data)))
+    seed(q, "owned by the real daemon")
     q.claim_next()
     d, ctx, refusal = S.standalone_context()
     assert refusal and "halted" in refusal and d.mission_refusal().startswith("halted")
@@ -186,7 +188,7 @@ def test_halt_in_daemon_api_mode_keeps_api_serving_and_runs_nothing(env):
                 break
             time.sleep(0.02)
         assert st["daemon"] == "halted" and st["halted"] is True and "halted" in st["missions_blocked"]
-        qid = d.queue.enqueue("must not run while halted")
+        qid = seed(d.queue, "must not run while halted", audit=d.rt.audit)
         ticks = d.state.ticks
         for _ in range(200):
             if d.state.ticks >= ticks + 5:

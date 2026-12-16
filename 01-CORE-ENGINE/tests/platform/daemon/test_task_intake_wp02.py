@@ -17,6 +17,8 @@ import pytest
 from core.audit_log import AuditLog
 from jarvis_platform import __main__ as M
 from jarvis_platform.daemon import JarvisDaemon, MissionQueue, QState, intake
+from jarvis_platform.daemon.queue import prepare_queue_db
+from tests.platform._provenance import ProvenanceAudit, seed
 
 
 @pytest.fixture
@@ -44,7 +46,7 @@ def env(tmp_path, monkeypatch, b6_binding):
         monkeypatch.delenv(k, raising=False)
     b6_binding(data / "jarvis_safety.db", tmp_path / "halt" / "HALT")  # TEST-ONLY; no-op without B6
     return SimpleNamespace(tmp=tmp_path, data=data, repo=str(repo), real_repo=os.path.realpath(str(repo)),
-                           qdb=str(data / "platform_queue.db"), audit_db=str(data / "jarvis_audit.db"))
+                           qdb=prepare_queue_db(str(data)), audit_db=str(data / "jarvis_audit.db"))
 
 
 def audit_rows(env):
@@ -60,9 +62,10 @@ def submit(capsys, *args):
 
 
 class FakeRt:
-    def __init__(self):
+    def __init__(self, audit=None):
         self.halted = False
         self.kill_switch = self
+        self.audit = audit       # JV-SEC-107: a claiming daemon checks queue rows against it
 
     def status(self):
         return SimpleNamespace(halted=self.halted, detail="")
@@ -102,7 +105,7 @@ def test_old_queue_db_is_migrated_and_keeps_its_rows(tmp_path):
     q = MissionQueue(p)
     old = q.get(1)
     assert (old.goal, old.repo, old.budget_json, old.actor, old.budget) == ("old row", "", "", "", {})
-    new = q.enqueue("new row", repo="/r", budget={"max_steps": 3}, actor="cli:x")
+    new = seed(q, "new row", repo="/r", budget={"max_steps": 3}, actor="cli:x")
     q.close()
     q2 = MissionQueue(p)                      # second open: the migration is a no-op
     got = q2.get(new)
@@ -133,20 +136,20 @@ def test_old_queue_db_pending_row_stays_queued(tmp_path):
 
 def test_plain_enqueue_still_works_and_bad_types_are_refused():
     q = MissionQueue()
-    i = q.enqueue("internal work", 7, "s")
+    i = seed(q, "internal work", 7, "s", actor="")
     it = q.get(i)
     assert (it.priority, it.strategy, it.repo, it.actor, it.budget) == (7, "s", "", "", {})
     with pytest.raises(ValueError):
-        q.enqueue("x", budget="not a dict")
+        q.enqueue("x", budget="not a dict", submit_corr="cor_test")
     with pytest.raises(ValueError):
-        q.enqueue("x", repo=None)
+        q.enqueue("x", repo=None, submit_corr="cor_test")
 
 
 def test_a_task_cancelled_between_pick_and_claim_is_never_claimed(tmp_path):
     """The CLI/API cancels from another connection while the daemon is claiming."""
     p = str(tmp_path / "q.db")
     daemon_q, cli_q = MissionQueue(p), MissionQueue(p)
-    first, second = daemon_q.enqueue("first"), daemon_q.enqueue("second")
+    first, second = seed(daemon_q, "first"), seed(daemon_q, "second")
     real = daemon_q._c
     done = {"n": 0}
 
@@ -197,12 +200,13 @@ def test_submit_list_survives_restart_and_runs_at_next_tick(env, capsys):
     rows = audit_rows(env)
     assert [(r[0], r[2], r[3]) for r in rows] == [("authorization", None, "allow"),
                                                  ("authorization", None, "info")]
-    assert rows[0][1] == item.actor and rows[0][4].startswith("task.submit: repo=")
+    assert rows[0][1] == item.actor and rows[0][4].startswith("task.submit: binding=")
+    assert "; repo=" in rows[0][4]
     assert rows[1][4].startswith(f"task.queued: id={tid};")
 
     # next tick of a (re)started daemon claims it and hands repo + budget to the mission
     eng = RecordingEngine()
-    d = JarvisDaemon(rt=FakeRt(), engine=eng, queue=q, sleep=lambda s: None)
+    d = JarvisDaemon(rt=FakeRt(AuditLog(env.audit_db)), engine=eng, queue=q, sleep=lambda s: None)
     d.start()
     assert q.get(tid).state is QState.QUEUED                 # the restart did not interrupt it
     res = d.tick()
@@ -239,9 +243,10 @@ def test_submitted_task_reaches_the_real_mission_engine_through_build_daemon(env
 
 def test_internal_enqueue_keeps_the_old_engine_call():
     q = MissionQueue()
-    q.enqueue("internal")
+    audit = ProvenanceAudit()
+    seed(q, "internal", audit=audit)
     eng = RecordingEngine()
-    d = JarvisDaemon(rt=FakeRt(), engine=eng, queue=q, sleep=lambda s: None)
+    d = JarvisDaemon(rt=FakeRt(audit), engine=eng, queue=q, sleep=lambda s: None)
     d.start()
     d.tick()
     assert eng.calls == [("mis_1", "no-arg")]
@@ -386,7 +391,7 @@ def test_a_missing_audit_log_is_audit_unavailable_not_success(env, capsys, monke
     with pytest.raises(intake.AuditUnavailable, match="audit log unavailable: task not queued"):
         intake.submit_task(q, None, goal="g", repo=env.real_repo, budget={}, actor="cli:x")
     assert sum(q.counts().values()) == 0
-    tid = q.enqueue("queued earlier", repo=env.real_repo, actor="cli:x")
+    tid = seed(q, "queued earlier", repo=env.real_repo, actor="cli:x")
     assert intake.cancel_task(q, None, tid, "cli:x") == (
         "audit", "audit log unavailable: task not cancelled")
     assert q.get(tid).state is QState.QUEUED
@@ -419,7 +424,7 @@ def test_no_audit_row_no_write(env, capsys, monkeypatch):
     assert code == 1 and "audit log not writable: task not queued" in out
     q = MissionQueue(env.qdb)
     assert q.counts()["QUEUED"] == 0
-    tid = q.enqueue("queued earlier", repo=env.real_repo, actor="cli:x")
+    tid = seed(q, "queued earlier", repo=env.real_repo, actor="cli:x")
     assert M.main(["cancel", str(tid)]) == 1
     assert "audit log not writable: task not cancelled" in capsys.readouterr().out
     assert q.get(tid).state is QState.QUEUED

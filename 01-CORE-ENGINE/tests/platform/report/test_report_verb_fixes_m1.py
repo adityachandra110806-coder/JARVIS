@@ -9,9 +9,10 @@ import pytest
 
 from jarvis_platform import __main__ as M
 from jarvis_platform.daemon import MissionQueue, intake
-from jarvis_platform.daemon.queue import QState
+from jarvis_platform.daemon.queue import QState, prepare_queue_db
 from jarvis_platform.evidence import store as ev_store
 from jarvis_platform.report import morning
+from tests.platform._provenance import seed
 
 
 
@@ -32,10 +33,10 @@ SECRET = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
 
 @pytest.fixture
 def queued(seeded, env):
-    q = MissionQueue(str(env.data / "platform_queue.db"))
-    tid = q.enqueue("fix the failing calc test", repo=str(env.tmp / "repo"), budget={}, actor="t")
+    q = MissionQueue(prepare_queue_db(str(env.data)))
+    tid = seed(q, "fix the failing calc test", repo=str(env.tmp / "repo"), budget={}, actor="t")
     q.set_mission(tid, seeded.mission_id)
-    bare = q.enqueue("not started yet", repo=str(env.tmp / "repo"), budget={}, actor="t")
+    bare = seed(q, "not started yet", repo=str(env.tmp / "repo"), budget={}, actor="t")
     q.close()
     return tid, bare
 
@@ -95,8 +96,8 @@ def test_unattested_sandboxed_start_is_never_a_success(make_engine, env):
 
 
 def test_report_fallback_and_queue_reason_are_redacted(env, capsys, monkeypatch):
-    q = MissionQueue(str(env.data / "platform_queue.db"))
-    tid = q.enqueue("g", repo="/r", budget={}, actor="t")
+    q = MissionQueue(prepare_queue_db(str(env.data)))
+    tid = seed(q, "g", repo="/r", budget={}, actor="t")
     q.claim_next()
     q.finish(tid, QState.FAILED, f"boom {SECRET}")
     import sys
@@ -109,7 +110,7 @@ def test_report_fallback_and_queue_reason_are_redacted(env, capsys, monkeypatch)
 
 def test_interrupt_running_reason_is_capped(env):
     q = MissionQueue(str(env.data / "q2.db"))
-    tid = q.enqueue("g")
+    tid = seed(q, "g")
     q.claim_next()
     q.interrupt_running("x" * 2000)
     assert len(q.get(tid).reason) == 500
