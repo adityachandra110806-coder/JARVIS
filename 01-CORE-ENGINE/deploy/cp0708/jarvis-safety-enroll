@@ -37,10 +37,13 @@ import hashlib
 import json
 import os
 import re
+import select
+import signal
 import sqlite3
 import stat
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -70,6 +73,8 @@ INSTALLED = "INSTALLED"
 HALT_READ_LIMIT = 1 << 16
 ENV_READ_LIMIT = 1 << 20
 CHILD_OUTPUT_LIMIT = 1 << 20
+CHILD_DEADLINE_SECONDS = 300      # JV-REL-700: pipe collection AND child completion, together
+REAP_GRACE_SECONDS = 5
 DB_SUFFIXES = ("", ".witness", "-wal", "-shm", "-journal")
 UNITS = (
     "jarvis-platform.service", "jarvis.service",
@@ -977,6 +982,47 @@ def _child_main(ctx, role, ids, fn, write_fd):
         os._exit(code)
 
 
+def _kill_and_reap(pid):
+    """SIGKILL the child and reap it within REAP_GRACE_SECONDS. True when it was reaped."""
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    end = time.monotonic() + REAP_GRACE_SECONDS
+    while True:
+        try:
+            done, _ = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            return True
+        if done == pid:
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.02)
+
+
+_RECHECKING = []
+
+
+def _child_timeout(ctx, label, reaped):
+    """JV-REL-700: after a child deadline, recheck the enrollment state and STOP whatever the
+    recheck says (a failed or nested recheck is reported, never a reason to continue)."""
+    if _RECHECKING:
+        state = "not rechecked (the timeout happened inside the recheck itself)"
+    else:
+        _RECHECKING.append(label)
+        try:
+            found, reason = _detect(ctx)
+            state = f"{found} ({reason})"
+        except Exception as exc:  # noqa: BLE001 - detection failure is still STOP
+            state = f"unknown: state detection failed ({_why(exc)})"
+        finally:
+            _RECHECKING.pop()
+    cleanup = "killed and reaped" if reaped else "killed but NOT reaped within the grace period"
+    raise Stop(f"child {label} exceeded its {CHILD_DEADLINE_SECONDS} s deadline ({cleanup}); "
+               f"state after the timeout: {state}")
+
+
 def _as_daemon(ctx, role, fn, label):
     """Run fn(stage) in a fork that dropped to the daemon or reader identity."""
     accounts = ctx.accounts
@@ -995,19 +1041,38 @@ def _as_daemon(ctx, role, fn, label):
         _child_main(ctx, role, ids, fn, write_fd)
     os.close(write_fd)
     _CHILDREN.add(pid)
-    chunks, total = [], 0
+    # JV-REL-700 (COUNCIL-fix1215-w6a item 8): ONE monotonic deadline bounds both the pipe
+    # collection and the child's completion. A child that stalls, or closes the pipe and stays
+    # alive, is killed, reaped (bounded) and the run STOPs after a fresh state read.
+    deadline = time.monotonic() + CHILD_DEADLINE_SECONDS
+    chunks, total, status = [], 0, None
     try:
         while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([read_fd], [], [], remaining)[0]:
+                break
             chunk = os.read(read_fd, 65536)
             if not chunk:
                 break
             total += len(chunk)
             if total <= CHILD_OUTPUT_LIMIT:
                 chunks.append(chunk)
+        while time.monotonic() < deadline:
+            done, waited = os.waitpid(pid, os.WNOHANG)
+            if done == pid:
+                status = waited
+                break
+            time.sleep(0.02)
     finally:
         os.close(read_fd)
-        _, status = os.waitpid(pid, 0)
-        _CHILDREN.discard(pid)
+        if status is None:
+            reaped = _kill_and_reap(pid)
+        else:
+            reaped = True
+        if reaped:
+            _CHILDREN.discard(pid)
+    if status is None:
+        _child_timeout(ctx, label, reaped)
     code = os.waitstatus_to_exitcode(status)
     try:
         record = json.loads(b"".join(chunks).decode("ascii")) if total <= CHILD_OUTPUT_LIMIT else None
