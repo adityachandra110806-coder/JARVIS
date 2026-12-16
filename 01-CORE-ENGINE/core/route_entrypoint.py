@@ -99,6 +99,8 @@ Payload (stdin, one JSON object)
         # systemctl_bin forbidden: executable comes from Runtime
         "timeout_seconds": number,          # default 30 (RecoveryExecutor)
         "health_check_timeout_seconds": number  # default 10 (SystemctlHealthCheck)
+        # JV-REL-851: both finite and > 0, and their sum + 10 s < 90 s
+        # (RECONCILIATION_GRACE_SECONDS); otherwise exit 3, nothing dispatched
       } | null
     }
 
@@ -206,10 +208,13 @@ from core.persistent_recovery_authorizer import (
     RecordRecoveryRetryExhausted,
     RecoveryAuthorizerUnavailable,
 )
-from core.recovery_executor import RecoveryExecutor, SystemctlHealthCheck
+from core.recovery_executor import (
+    RecoveryExecutor, SystemctlHealthCheck, is_finite_positive_timeout,
+)
 from core.safety import SystemHalted
 from infrastructure.guards import RecoveryGuard
 from infrastructure.persistent_guards import (
+    RECONCILIATION_GRACE_SECONDS,
     RECOVERY_CLAIM_STATE_FILENAME,
     ClaimReconciled,
     PersistentRecoveryGuard,
@@ -372,6 +377,38 @@ def _validate_executable_payload(payload: Dict[str, Any]) -> None:
                  if isinstance(payload.get(name), dict) and key in payload[name]]
     if forbidden:
         raise PayloadExecutableConfigError("EXECUTABLE_OVERRIDE_FORBIDDEN", forbidden)
+    _recovery_timeouts(payload.get("recovery"))
+
+
+#: JV-REL-851 (COUNCIL-fix1215-w3 item 13): the recovery action timeout plus
+#: the post-action probe timeout plus this margin must be STRICTLY inside the
+#: reconciliation sweep's claim grace (RECONCILIATION_GRACE_SECONDS, 90 s), so
+#: the sweep never releases a claim whose holder is still inside a bounded
+#: action/probe. Bounded timeouts alone do not prove that the holder exited
+#: (claim renewal is deferred, COUNCIL-fix1215-w0 item 13).
+RECOVERY_TIMEOUT_MARGIN_SECONDS = 10.0
+_RECOVERY_TIMEOUT_DEFAULTS = (("timeout_seconds", 30.0), ("health_check_timeout_seconds", 10.0))
+
+
+def _recovery_timeouts(config: Optional[Dict[str, Any]]) -> tuple:
+    """(action_timeout, probe_timeout) from the top-level `recovery` payload
+    key, or PayloadExecutableConfigError("INVALID_RECOVERY_TIMEOUT") -- exit 3
+    at `/route`, before any runner is constructed or anything is dispatched.
+    Each value must be a finite, positive number (no NaN, infinity, bool or
+    string), and their sum plus the margin must be < the 90 s grace."""
+    config = config or {}
+    values, bad = [], []
+    for key, default in _RECOVERY_TIMEOUT_DEFAULTS:
+        value = config.get(key, default)
+        if not is_finite_positive_timeout(value):
+            bad.append(f"recovery.{key}")
+        values.append(value)
+    if not bad and not (sum(values) + RECOVERY_TIMEOUT_MARGIN_SECONDS
+                        < RECONCILIATION_GRACE_SECONDS):
+        bad = [f"recovery.{key}" for key, _ in _RECOVERY_TIMEOUT_DEFAULTS]
+    if bad:
+        raise PayloadExecutableConfigError("INVALID_RECOVERY_TIMEOUT", bad)
+    return float(values[0]), float(values[1])
 
 
 class CodexDisabled(ValueError):
@@ -450,10 +487,10 @@ def build_recovery_executor(rt: Any, config: Optional[Dict[str, Any]]) -> Recove
     top-level `recovery` payload key, mirroring `build_dispatcher()`'s own
     contract for `dispatcher` — never from the step or any per-step data.
     """
-    config = config or {}
+    action_timeout, _probe_timeout = _recovery_timeouts(config)   # JV-REL-851
     return RecoveryExecutor(
         executable=rt.systemctl_executable,
-        timeout_seconds=float(config.get("timeout_seconds", 30.0)),
+        timeout_seconds=action_timeout,
     )
 
 
@@ -529,10 +566,10 @@ def build_health_check(rt: Any, config: Optional[Dict[str, Any]]) -> SystemctlHe
     `health_check_timeout_seconds` — the POST-action probe is expected to be
     fast and is deliberately not tied to the action's own timeout.
     """
-    config = config or {}
+    _action_timeout, probe_timeout = _recovery_timeouts(config)   # JV-REL-851
     return SystemctlHealthCheck(
         executable=rt.systemctl_executable,
-        timeout_seconds=float(config.get("health_check_timeout_seconds", 10.0)),
+        timeout_seconds=probe_timeout,
     )
 
 

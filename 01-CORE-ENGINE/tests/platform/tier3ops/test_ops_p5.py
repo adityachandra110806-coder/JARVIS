@@ -155,16 +155,31 @@ def test_heal_only_config_service():
     with pytest.raises(PermissionError):
         a.heal("sshd")
     assert not any(c[:2] == ["systemctl", "restart"] for c in run.calls)
-    res = a.heal("jarvis")
-    assert res["ok"] and "reviewed_by" not in res
-    assert ["systemctl", "restart", "jarvis"] in run.calls
     with pytest.raises(TypeError):          # the API no longer takes a self-asserted reviewer
         a.heal("jarvis", "javed")
 
 
+_GOV1250 = ("JV-GOV-1250 / JV-GOV-206 (COUNCIL-fix1215-w3 item 11): pins the prohibited "
+            "mutation -- heal/scale used to restart or scale services, including JARVIS itself, "
+            "bypassing RecoveryAuthorizer and BlastRadius")
+
+
+@pytest.mark.xfail(strict=True, raises=PermissionError, reason=_GOV1250)
+def test_heal_restarts_jarvis_legacy_pin():
+    a, run = mkinfra()
+    res = a.heal("jarvis")
+    assert res["ok"] and "reviewed_by" not in res
+    assert ["systemctl", "restart", "jarvis"] in run.calls
+
+
+@pytest.mark.xfail(strict=True, raises=PermissionError, reason=_GOV1250)
+def test_scale_runs_legacy_pin():
+    a, _run = mkinfra()
+    assert a.scale("redis", 3)["ok"]
+
+
 def test_scale_and_provision_rules():
     a, run = mkinfra()
-    assert a.scale("redis", 3)["ok"]
     with pytest.raises(PermissionError):
         a.scale("jarvis", 2)
     with pytest.raises(ValueError):
@@ -202,8 +217,18 @@ def test_infra_tools_via_dispatcher_tier3():
     with pytest.raises(ToolRefused):
         d({"action": "infra.heal", "args": {"service": "jarvis"}, "risk_tier": 1})
     assert d({"action": "infra.heal", "args": {"service": "sshd"}, "risk_tier": 3})["ok"] is False
-    assert d({"action": "infra.heal", "args": {"service": "jarvis"}, "risk_tier": 3})["ok"] is True
     infra.configure(None)
+
+
+@pytest.mark.xfail(strict=True, reason=_GOV1250)
+def test_infra_heal_via_dispatcher_succeeds_legacy_pin():
+    a, _ = mkinfra()
+    infra.configure(a)
+    try:
+        d = ToolDispatcher(ops_specs(), principal=daemon_principal())
+        assert d({"action": "infra.heal", "args": {"service": "jarvis"}, "risk_tier": 3})["ok"] is True
+    finally:
+        infra.configure(None)
 
 
 # --------------------------------------------------------------------- cto

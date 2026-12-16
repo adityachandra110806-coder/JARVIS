@@ -132,7 +132,7 @@ def test_each_guarded_git_launch_checks_halt_first(repo, launches):
         assert len(launches["seen"]) == n and os.path.isdir(ws.path)
 
 
-def test_not_halted_close_registers_every_git_with_the_process_registry(repo, monkeypatch):
+def _scope_registrations(repo, monkeypatch, task_id):
     seen = []
     real_register = procs.register
 
@@ -140,13 +140,31 @@ def test_not_halted_close_registers_every_git_with_the_process_registry(repo, mo
         seen.append((task_id, kw.get("pid")))
         return real_register(task_id, **kw)
     monkeypatch.setattr(procs, "register", spy)
-    with iso.task_scope({"task": {"id": "h5", "repo": str(repo)}}, halted=lambda: False) as ws:
+    with iso.task_scope({"task": {"id": task_id, "repo": str(repo)}}, halted=lambda: False) as ws:
         with open(os.path.join(ws.path, "b.txt"), "w") as f:
             f.write("new\n")
+    return seen, ws
+
+
+def test_not_halted_close_registers_every_git_with_the_process_registry(repo, monkeypatch):
+    seen, ws = _scope_registrations(repo, monkeypatch, "h5")
     rec = record_of(ws)
     assert rec["captured"] is True and rec["released"] is True and not os.path.exists(ws.path)
-    assert seen and all(t == "h5.scope-close" and isinstance(p, int) and p > 0 for t, p in seen)
+    close = [(t, p) for t, p in seen if t == "h5.scope-close"]
+    assert close and all(isinstance(p, int) and p > 0 for _t, p in close)
+    # JV-REL-205 (fix1215 W3 item 17): the git launches outside the close are registered too
+    # (procs.run, current task); every launch is tracked
+    assert all(isinstance(p, int) and p > 0 for _t, p in seen)
+    assert len(seen) > len(close)
     assert "b.txt" in rec["stat"]
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "JV-REL-205: pins the old defect -- only the scope-close git was registered; every other "
+    "isolation git ran untracked (HALT and kill_task could not reach it)"))
+def test_only_scope_close_git_was_registered_legacy_pin(repo, monkeypatch):
+    seen, _ws = _scope_registrations(repo, monkeypatch, "h6")
+    assert all(t == "h6.scope-close" for t, _p in seen)
 
 
 def test_a_git_registered_while_halted_is_killed_and_the_record_says_halted(repo, monkeypatch):
