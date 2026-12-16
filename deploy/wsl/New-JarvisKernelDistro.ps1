@@ -11,7 +11,8 @@
 # What it does, in order (every step is printed; -DryRun prints them and changes nothing):
 #   1. Read-only checks: wsl.exe present, a hypervisor is running, the distro name is free.
 #      If virtualization or WSL2 is not available it REFUSES (exit 2) and changes nothing.
-#   2. Rootfs: uses the tar you give with -RootfsTar. It downloads NOTHING unless you pass
+#   2. Rootfs: uses the tar you give with -RootfsTar, which needs -RootfsSha256 (JV-SEC-957:
+#      no rootfs is imported without a matching SHA-256). It downloads NOTHING unless you pass
 #      -AllowDownload together with -RootfsSha256 (W3: one Ubuntu 24.04 image download).
 #   3. Imports the rootfs as a NEW distro (WSL version 2) into -Location.
 #   4. Optional (-RepoPath): makes a tar of the reviewed commit and unpacks it root-owned into
@@ -30,8 +31,8 @@
 # distro with 'wsl -u root'. Protection inside the distro is against the Linux 'jarvis'
 # account, not against software in your Windows session (deploy/wsl/README.md).
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File deploy\wsl\New-JarvisKernelDistro.ps1 -RootfsTar D:\wsl\images\ubuntu-24.04-wsl.rootfs.tar.gz -DryRun
-#   powershell -NoProfile -ExecutionPolicy Bypass -File deploy\wsl\New-JarvisKernelDistro.ps1 -RootfsTar D:\wsl\images\ubuntu-24.04-wsl.rootfs.tar.gz -RepoPath C:\path\to\repo -Commit <sha>
+#   powershell -NoProfile -ExecutionPolicy Bypass -File deploy\wsl\New-JarvisKernelDistro.ps1 -RootfsTar D:\wsl\images\ubuntu-24.04-wsl.rootfs.tar.gz -RootfsSha256 <sha256> -DryRun
+#   powershell -NoProfile -ExecutionPolicy Bypass -File deploy\wsl\New-JarvisKernelDistro.ps1 -RootfsTar D:\wsl\images\ubuntu-24.04-wsl.rootfs.tar.gz -RootfsSha256 <sha256> -RepoPath C:\path\to\repo -Commit <sha>
 #
 # Exit codes: 0 done (or dry run printed), 1 refused (bad input / unsafe state),
 #             2 refused (virtualization or WSL2 not available), 3 not confirmed, 4 a step failed.
@@ -184,6 +185,10 @@ if ($RootfsSha256 -and $RootfsSha256 -notmatch '^[0-9A-Fa-f]{64}$') {
     Stop-Refused '-RootfsSha256 must be 64 hex characters'
 }
 if ($AllowDownload -and $RootfsTar) { Stop-Refused 'give either -RootfsTar or -AllowDownload, not both' }
+# JV-SEC-957 (COUNCIL-fix1215-w6a item 52): a supplied tar is imported only after its SHA-256 matches.
+if ($RootfsTar -and -not $RootfsSha256) {
+    Stop-Refused '-RootfsTar needs -RootfsSha256 (the SHA-256 of that exact file, from its publisher); an unverified rootfs is not imported'
+}
 if ($AllowDownload -and -not $RootfsSha256) {
     Stop-Refused '-AllowDownload needs -RootfsSha256 (take it from the publisher SHA256SUMS page); an unverified download is not imported'
 }
@@ -258,7 +263,7 @@ try {
             Write-Line '    ok: SHA-256 matches'
         }
     } else {
-        Write-Line 'WARNING: no -RootfsSha256 given: the rootfs you supplied is imported without a hash check.'
+        Stop-Refused 'no -RootfsSha256: the rootfs is not imported without a matching SHA-256 (JV-SEC-957)'
     }
 
     # ------------------------------------------------------------ 3. import

@@ -44,3 +44,51 @@ def test_sec951_fingerprint_failure_handling_is_preserved():
     assert re.search(r'ac7_hardening "\$REPO" \|\| \{[^}]*return 1; \}', body), body
     assert body.count("|| return 1") >= 3      # python fingerprint, rev-parse and status
     assert '} > "$1" 2>&1' in body
+
+
+# --------------------------------------------------------------------------- item 52: JV-SEC-957
+
+PS1 = WSL / "New-JarvisKernelDistro.ps1"
+NEED_HASH = "-RootfsTar needs -RootfsSha256"
+
+
+def _ps_code():
+    text = PS1.read_bytes().decode("ascii").replace("\r\n", "\n")
+    return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+
+
+def test_sec957_supplied_tar_without_digest_is_refused_in_input_validation_before_import():
+    code = _ps_code()
+    check = code.index("if ($RootfsTar -and -not $RootfsSha256) {")
+    assert NEED_HASH in code[check:check + 300]
+    assert check < code.index("Invoke-Step 'create the staging folder") < code.index("wsl.exe --import")
+    # no path imports a supplied tar without the hash check any more
+    assert "imported without a hash check" not in code
+
+
+def test_sec957_digest_is_verified_and_a_mismatch_throws_before_import():
+    code = _ps_code()
+    verify = code.index("Invoke-Step 'verify the rootfs SHA-256'")
+    assert 'if ($got -ine $RootfsSha256) { throw "rootfs SHA-256 mismatch: got $got" }' in code[verify:verify + 400]
+    assert verify < code.index('Invoke-Step "import the rootfs')
+    # the default acquisition path is unchanged: a download still needs -RootfsSha256
+    assert "-AllowDownload needs -RootfsSha256" in code
+    assert code.index("if ($AllowDownload) {") < code.index("Invoke-WebRequest -UseBasicParsing")
+
+
+def _powershell():
+    import shutil
+    return shutil.which("powershell") or shutil.which("pwsh")
+
+
+@pytest.mark.skipif(_powershell() is None, reason="no powershell/pwsh on this host")
+def test_sec957_dry_run_reports_the_missing_digest_refusal():
+    import os
+    import subprocess
+    env = dict(os.environ, JARVIS_NIGHTSHIFT_TEST_FORCE_NO_HYPERVISOR="1")   # restrictive-only hook
+    res = subprocess.run([_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                          "-File", str(PS1), "-RootfsTar", "x.tar", "-DryRun"], capture_output=True,
+                         text=True, timeout=180, env=env, stdin=subprocess.DEVNULL)
+    out = res.stdout + res.stderr
+    assert res.returncode == 0, out
+    assert NEED_HASH in out and "a real run would be REFUSED" in out, out
