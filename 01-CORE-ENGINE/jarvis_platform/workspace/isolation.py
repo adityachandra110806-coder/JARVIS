@@ -364,6 +364,16 @@ def _check_ws(ws: TaskWorkspace) -> None:
 
 
 # ------------------------------------------------------------------ contract API
+def _check_repo_approved(repo: str) -> None:
+    """approved_repos.check translated to IsolationError (any failure of the check refuses)."""
+    try:
+        approved_repos.check(repo)
+    except approved_repos.RepoRefused as exc:
+        raise IsolationError(str(exc)) from None
+    except Exception as exc:   # REVIEW-safety N2: any other failure of the check is a refusal too
+        raise IsolationError(f"repo check failed: {type(exc).__name__}") from None
+
+
 def prepare_task_worktree(repo_path: str, task_id: str, root: str) -> TaskWorkspace:
     """Create the isolated working copy for one task. Nothing is checked out, staged or changed in
     `repo_path`'s own working tree; refuses (IsolationError) rather than fall back."""
@@ -380,12 +390,7 @@ def prepare_task_worktree(repo_path: str, task_id: str, root: str) -> TaskWorksp
         raise IsolationError("worktree root and the task repo must not contain each other: refused")
     # Defence in depth (Decisions 39/45, REVIEW-wp03 finding 2): the always-deny list and the
     # approved-repo registry are checked again here, whatever intake decided earlier. FAIL CLOSED.
-    try:
-        approved_repos.check(repo)
-    except approved_repos.RepoRefused as exc:
-        raise IsolationError(str(exc)) from None
-    except Exception as exc:   # REVIEW-safety N2: any other failure of the check is a refusal too
-        raise IsolationError(f"repo check failed: {type(exc).__name__}") from None
+    _check_repo_approved(repo)
     os.makedirs(root, exist_ok=True)
     path = os.path.join(root, task_id)
     if os.path.lexists(path):
@@ -839,6 +844,11 @@ def task_scope(context: Any, mission_id: str = "",
     if _ACTIVE.get() is not None:
         raise IsolationError("a task workspace is already active in this context: refused")
     base_id, root = _task_id_of(context, mission_id), worktrees_root()
+    # JV-SEC-105: the approved-repo registry is checked BEFORE the first git call on the repo
+    # (_branch_exists below); prepare_task_worktree keeps its own check.
+    if not isinstance(repo, str) or "\x00" in repo:
+        raise IsolationError("repo path must be a non-empty string")
+    _check_repo_approved(pc.resolve(repo))
     ws = None
     for n in range(1, _MAX_ATTEMPTS + 1):
         tid = base_id if n == 1 else f"{base_id}-r{n}"
