@@ -72,10 +72,14 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_DATA", str(data))
     monkeypatch.setenv("JARVIS_HALT_FILE", str(halt_file))
     monkeypatch.setenv("JARVIS_SAFETY_DB", str(data / "jarvis_safety.db"))
-    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_safety.db"))
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_autonomy.db"))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(data / "jarvis_audit.db"))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
-    return SimpleNamespace(app=app, data=data, halt_file=halt_file)
+    # HEAD's enrolled-runtime fixture (as tests/test_mission_runner.py).
+    from tests._cp0708_service_worker import enroll_runtime
+    with pytest.MonkeyPatch.context() as safety_patch:
+        enroll_runtime(data / "jarvis_safety.db", halt_file, safety_patch)
+        yield SimpleNamespace(app=app, data=data, halt_file=halt_file)
 
 
 @pytest.fixture
