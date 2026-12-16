@@ -155,3 +155,41 @@ def test_gov2182_the_api_inventory_records_the_sync_write():
     import jarvis_platform.api.server as server
     doc = server.__doc__
     assert "OUTSIDE MissionRunner" in doc and "in-memory" in doc and "JV-GOV-2182" in doc
+
+
+# ---------------------------------------------------------------- JV-MNT-1058 (item 38)
+class _Dial:
+    def __init__(self, level=None):
+        self.level = level
+
+    def current(self):
+        if self.level is None:
+            raise OSError("autonomy db unreadable")
+        return self.level
+
+
+@pytest.fixture
+def state_api(tmp_path):
+    made = []
+
+    def start(dial):
+        srv, base = serve(tmp_path, SimpleNamespace(kill_switch=_Kill(), autonomy=dial,
+                                                    audit=RecordingAudit()))
+        made.append(srv)
+        return base
+
+    yield start
+    for srv in made:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_mnt1058_unreadable_autonomy_is_reported_unavailable(state_api):
+    code, body = call(state_api(_Dial(None)), "GET", "/api/state")
+    assert code == 200 and body["autonomy"] == "unavailable"
+
+
+def test_mnt1058_readable_observe_is_still_observe(state_api):
+    from core.autonomy import AutonomyLevel
+    code, body = call(state_api(_Dial(AutonomyLevel.OBSERVE)), "GET", "/api/state")
+    assert code == 200 and body["autonomy"] == "OBSERVE"

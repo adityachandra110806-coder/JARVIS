@@ -467,7 +467,7 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             lvl = c.rt.autonomy.current().name
         except Exception:
-            lvl = "OBSERVE"
+            lvl = "unavailable"   # JV-MNT-1058: an unreadable dial is not reported as OBSERVE
         return {"daemon": snap.get("phase", "unknown"), "halted": self._halted() or bool(snap.get("halted")),
                 "missions_blocked": self._missions_blocked(),
                 "preflight_blockers": list(snap.get("preflight_blockers") or []),
