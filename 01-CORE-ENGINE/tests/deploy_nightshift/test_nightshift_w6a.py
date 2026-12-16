@@ -92,3 +92,19 @@ def test_sec957_dry_run_reports_the_missing_digest_refusal():
     out = res.stdout + res.stderr
     assert res.returncode == 0, out
     assert NEED_HASH in out and "a real run would be REFUSED" in out, out
+
+
+# --------------------------------------------------------------------------- item 53: JV-MNT-958
+
+
+def test_mnt958_readme_safety_store_owner_group_mode_agree_with_provisioning():
+    prov = _text(WSL / "provision-jarvis-kernel.sh")
+    m = re.search(r"\binstall -d -o (\w[\w-]*) -g (\w[\w-]*) -m (\d{4}) /srv/jarvis/safety\n", prov)
+    assert m, "provision-jarvis-kernel.sh no longer creates /srv/jarvis/safety"
+    owner, group, mode = m.groups()
+    assert (owner, group, mode) == ("root", "jarvis-state", "1771")
+    assert f"= \"{owner}:{group} {mode} directory\"" in prov          # its own verification agrees
+    readme = " ".join(_text(WSL / "README.md").split())
+    stated = re.findall(r"`/srv/jarvis/safety` \(`([\w-]+):([\w-]+) (\d{4})`\)", readme)
+    assert stated == [(owner, group, mode)], stated
+    assert "root:jarvis 1770" not in readme
