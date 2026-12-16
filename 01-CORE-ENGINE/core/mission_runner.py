@@ -114,6 +114,7 @@ from __future__ import annotations
 from core.f108_errors import UncertainDispatch
 
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -394,6 +395,65 @@ UNKNOWN_APPROVING_PRINCIPAL = "UNKNOWN"
 # Explicit ASCII classes (not \w) so Unicode look-alikes are refused too.
 _DECISION_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _BROKER_PRINCIPAL_RE = re.compile(r"[A-Za-z0-9_.@-]{1,64}")
+# Review B F2 (fix1215 C2): a context approver's refusal note is recorded only
+# as a bounded JSON string literal with `;`, `=` and `|` escaped, so it can
+# never read as an `approval-decision-id=` (or any other) provenance field.
+_REFUSAL_NOTE_MAX_CHARS = 512
+_MISSING = object()
+
+
+def _refusal_note_text(note: Any) -> str:
+    text = note if type(note) is str else "<non-string refusal note>"
+    if len(text) > _REFUSAL_NOTE_MAX_CHARS:
+        text = text[:_REFUSAL_NOTE_MAX_CHARS] + "...<truncated>"
+    escaped = (json.dumps(text, ensure_ascii=True).replace("\x7f", "\\u007f")
+               .replace(";", "\\u003b").replace("=", "\\u003d").replace("|", "\\u007c"))
+    return f"approval-refusal-json:{escaped}"
+
+
+def _approver_takes_context(approver: Any) -> bool:
+    """Review B F4 (fix1215 C2): is this a context (broker) approver?
+
+    Looked up statically (`inspect.getattr_static`): no property, descriptor
+    or `__getattr__` runs. No `accepts_context` at all, or a plain value
+    that is not the literal True, is a legacy approver (False). A context
+    approver must declare the plain CLASS attribute `accepts_context = True`
+    and take `context` as a required keyword-only argument (True). Anything
+    else (a property or other descriptor, an instance-level True, a call
+    signature without a required keyword-only `context`) raises
+    MalformedApproval, so the context and Decision 16 are never silently
+    skipped."""
+    flag = inspect.getattr_static(approver, "accepts_context", _MISSING)
+    if flag is _MISSING:
+        return False
+    if hasattr(type(flag), "__get__"):
+        raise MalformedApproval(
+            "approver declares accepts_context as a property or descriptor; a context "
+            "approver must use the plain class attribute accepts_context = True"
+        )
+    if flag is not True:
+        return False
+    try:
+        instance_dict = object.__getattribute__(approver, "__dict__")
+    except AttributeError:  # no instance dict (__slots__): nothing can shadow
+        instance_dict = {}
+    except Exception:  # noqa: BLE001 - unreadable: treat as instance-level
+        instance_dict = None
+    if not isinstance(instance_dict, dict) or "accepts_context" in instance_dict:
+        raise MalformedApproval(
+            "approver sets accepts_context = True on the instance; a context approver "
+            "must use the plain class attribute accepts_context = True"
+        )
+    try:
+        param = inspect.signature(approver).parameters.get("context")
+    except (TypeError, ValueError) as exc:
+        raise MalformedApproval("context approver has no inspectable call signature") from exc
+    if (param is None or param.kind is not inspect.Parameter.KEYWORD_ONLY
+            or param.default is not inspect.Parameter.empty):
+        raise MalformedApproval(
+            "context approver must take context as a required keyword-only argument"
+        )
+    return True
 
 
 def _approval_content(step: Step, risk_tier: int) -> str:
@@ -1877,14 +1937,13 @@ class MissionRunner:
         #
         # F-102 S2: `context=` goes only to an approver that opts in with the
         # literal `accepts_context = True` (`is True`, for the same reason as
-        # the flag check below). Read by attribute access, not getattr() (see
-        # test_there_is_exactly_one_dispatch_boundary). A missing attribute
-        # means a legacy approver; any other error propagates and the
-        # caller's fail-closed handler turns it into a BLOCKED step.
-        try:
-            accepts_context = self.approver.accepts_context is True
-        except AttributeError:
-            accepts_context = False
+        # the flag check below). Read statically with inspect.getattr_static,
+        # never the getattr() builtin (see test_there_is_exactly_one_dispatch_boundary).
+        # A missing attribute means a legacy approver; a malformed declaration
+        # raises and the caller's fail-closed handler turns it into a BLOCKED step.
+        # Review B F4 (fix1215 C2): static lookup and shape check; see
+        # _approver_takes_context. Raises MalformedApproval -> BLOCKED.
+        accepts_context = _approver_takes_context(self.approver)
         approver_kwargs: Dict[str, ApprovalContext] = {}
         if accepts_context:
             if index is None or step_id is None or gate is None:
@@ -1950,6 +2009,19 @@ class MissionRunner:
             # Record exactly the validated exact-str objects: no str(), no
             # .strip() (the patterns admit no whitespace, so nothing to strip).
             approving_principal = principal_raw
+        elif accepts_context:
+            # Review B F2 (fix1215 C2): a context approver's REFUSAL. Its
+            # identity is validated like an approval's; anything else is
+            # recorded as the identity-unavailable marker. The refusal text
+            # goes only into the escaped approval-refusal-json field, never
+            # into a decision-id field (approval_id stays null).
+            approving_principal = (
+                principal_raw
+                if type(principal_raw) is str
+                and _BROKER_PRINCIPAL_RE.fullmatch(principal_raw) is not None
+                else UNKNOWN_APPROVING_PRINCIPAL
+            )
+            note = _refusal_note_text(note)
         else:
             approving_principal = (
                 principal_raw.strip()
