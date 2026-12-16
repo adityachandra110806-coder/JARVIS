@@ -31,7 +31,9 @@ array stays on stdout. Text mode prints both to stdout.
 WHAT IT MISSES (stated so a clean report is not over-read):
   * dynamic dispatch: getattr(mod, name)(...) where name is computed
   * taint through instance attributes across methods (self.cmd = payload["x"])
-  * taint through module-level globals
+  * taint through module-level globals into functions (module and class bodies
+    are traced as scopes of their own, JV-SEC-1001, but their taint is not
+    carried into the functions that read those names)
   * anything resolved at runtime from config or the database
   * indirect linkage is same-file and name-dependent: the callee's OWN parameter
     must already be taint-classified. There is no interprocedural summarization
@@ -780,17 +782,67 @@ class FunctionTracer(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+class _ScopeTracer(FunctionTracer):
+    """JV-SEC-1001: traces ONE scope (module, class body or function body). Nested function
+    and class bodies are not descended into here; they are queued and traced as scopes of their
+    own, so every statement is traced exactly once and each finding is reported once.
+    Decorators, default values, base classes and class keywords are evaluated in the enclosing
+    scope, so they are traced there. A nested function inherits the enclosing function's taint
+    as it stands at the definition (closure); a class body and its methods inherit only what
+    the class's own enclosing function scope passed in (class scope is not a closure scope);
+    module-level taint is not inherited (module globals stay a documented miss)."""
+
+    def __init__(self, *a, inherited: Optional[Dict[str, str]] = None, **k):
+        super().__init__(*a, **k)
+        self.inherited = dict(inherited or {})
+        for name, why in self.inherited.items():
+            self.tainted.setdefault(name, why)
+        self.nested: List[Tuple[ast.AST, Dict[str, str]]] = []
+
+    def _closure(self) -> Dict[str, str]:
+        if isinstance(self.func, ast.Module):
+            return {}
+        if isinstance(self.func, ast.ClassDef):
+            return dict(self.inherited)
+        return dict(self.tainted)
+
+    def _defer_scope(self, node: ast.AST) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        if isinstance(node, ast.ClassDef):
+            for expr in list(node.bases) + [kw.value for kw in node.keywords]:
+                self.visit(expr)
+        else:
+            args = node.args
+            for expr in list(args.defaults) + [d for d in args.kw_defaults if d is not None]:
+                self.visit(expr)
+        self.nested.append((node, self._closure()))
+
+    visit_FunctionDef = _defer_scope
+    visit_AsyncFunctionDef = _defer_scope
+    visit_ClassDef = _defer_scope
+
+
+_MODULE_SCOPE = "<module>"
 _UNPARSED_PREFIX = "unparsed: "
 
 
 def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, int]]]]:
+    findings, taint_calls, _ = _scan_file_scopes(path)
+    return findings, taint_calls
+
+
+def _scan_file_scopes(path: str):
+    """scan_file plus the names of the function scopes that enclose a nested scope with a
+    CRITICAL/HIGH finding: calling the enclosing function can reach that sink (closure), so the
+    one-hop indirect check in scan_repo keeps treating it as a sink function (JV-SEC-1001)."""
     try:
         with open(path, "r", encoding="utf-8-sig") as source:
             src = source.read()
         tree = ast.parse(src, filename=path)
     except (SyntaxError, UnicodeDecodeError, OSError) as exc:
         failure = Finding(Severity.INFO.value, path, 0, "-", "-", f"{_UNPARSED_PREFIX}{exc}", "-", "")
-        return [failure], {}
+        return [failure], {}, set()
 
     lines = src.splitlines()
     findings: List[Finding] = []
@@ -805,17 +857,29 @@ def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, 
         for n in ast.walk(tree)
     )
 
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            tracer = FunctionTracer(path, node, lines, node.name, verified_imports, builtin_open,
-                                    import_aliases)
-            for stmt in node.body:
-                tracer.visit(stmt)
-            findings.extend(tracer.findings)
-            if tracer.calls_with_taint:
-                taint_calls.setdefault(node.name, []).extend(tracer.calls_with_taint)
+    # JV-SEC-1001: scope-aware traversal. The module body, every class body and every function
+    # body is traced once, as its own scope (see _ScopeTracer).
+    sink_owners: Set[str] = set()
+    pending: List[Tuple[ast.AST, str, Dict[str, str], Tuple[str, ...]]] = [
+        (tree, _MODULE_SCOPE, {}, ())]
+    while pending:
+        node, qualname, inherited, owners = pending.pop(0)
+        tracer = _ScopeTracer(path, node, lines, qualname, verified_imports, builtin_open,
+                              import_aliases, inherited=inherited)
+        for stmt in node.body:
+            tracer.visit(stmt)
+        findings.extend(tracer.findings)
+        if tracer.calls_with_taint:
+            taint_calls.setdefault(qualname, []).extend(tracer.calls_with_taint)
+        if any(f.severity in (Severity.CRITICAL.value, Severity.HIGH.value)
+               for f in tracer.findings):
+            sink_owners.update(owners)
+        inner_owners = owners + ((qualname,) if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ())
+        pending.extend((child, child.name, closure, inner_owners)
+                       for child, closure in tracer.nested)
 
-    return findings, taint_calls
+    return findings, taint_calls, sink_owners
 
 
 _SCAN_EXCLUDED_DIRS = {
@@ -882,8 +946,9 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
                 py_files.append(os.path.join(dirpath, fn))
 
     for path in py_files:
-        f, taint_calls = scan_file(path)
+        f, taint_calls, sink_owners = _scan_file_scopes(path)
         findings.extend(f)
+        sink_functions.update(f"{path}::{owner}" for owner in sink_owners)
         for fn_name, calls in taint_calls.items():
             for callee, why, line in calls:
                 all_taint_calls.append((path, callee, why, line))
