@@ -109,7 +109,7 @@ class Http:
     def __init__(self, outcome):
         self.outcome, self.posts = outcome, 0
 
-    def post(self, url, headers=None, json=None, timeout=None):
+    def post(self, url, headers=None, json=None, timeout=None, **kw):   # allow_redirects (JV-SEC-513)
         self.posts += 1
         if isinstance(self.outcome, BaseException):
             raise self.outcome
@@ -118,7 +118,7 @@ class Http:
 
 def _control(outcome, token="tok"):
     http = Http(outcome)
-    smarthome.configure(smarthome.HomeAssistant("http://ha", token, http))
+    smarthome.configure(smarthome.HomeAssistant("https://ha", token, http))
     try:
         return CONTROL(dict(LIGHT)), http
     finally:
@@ -212,7 +212,7 @@ def test_partial_typing_through_engine_is_attempted_once_and_never_revised(env, 
 def test_ambiguous_smarthome_post_through_engine_is_attempted_once(env, monkeypatch):
     monkeypatch.setenv("JARVIS_PLANNER_PROVIDER", "fake")
     http = Http(ReadTimeout("read timed out"))
-    smarthome.configure(smarthome.HomeAssistant("http://ha", "tok", http))
+    smarthome.configure(smarthome.HomeAssistant("https://ha", "tok", http))
     try:
         rec, plans = _engine_run(env, smarthome.TOOLS, {
             "action": "smarthome.control", "risk_tier": 2, "description": "light on",

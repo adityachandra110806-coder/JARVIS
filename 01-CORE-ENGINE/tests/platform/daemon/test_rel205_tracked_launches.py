@@ -156,6 +156,8 @@ EXEMPT = {
         "DEFERRED by COUNCIL-fix1215-w3 item 17: browser lifetime not yet controllable from "
         "HALT and kill_task; tier 3 and outside Night Shift (GOV-101)",
     ("sim/services.py", "whatsapp_browser_available"): "simulator probe only, not a tool path",
+    # merge trial (W6b JV-SEC-512 x W3 JV-REL-205): named for the reviewer; not a task child
+    ("api/server.py", "_acl_cmd"): "API token-file ACL check at API start (icacls / whoami, Windows, 30 s timeout): runs outside any task",
 }
 
 
