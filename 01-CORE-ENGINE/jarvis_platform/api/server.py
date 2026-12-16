@@ -735,7 +735,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _audit_sync(self, decision: str, detail: str) -> bool:
         audit = getattr(self.ctx.rt, "audit", None)
         if audit is None:
-            return True     # in-process test doubles without an audit log
+            return False    # JV-GOV-507: no audit log = no sync write (503, nothing applied)
         try:
             from core.identity import EntityType, new_id
             audit.record_authorization(new_id(EntityType.CORRELATION), decision,
