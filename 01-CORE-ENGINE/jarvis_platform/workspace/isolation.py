@@ -410,6 +410,12 @@ def prepare_task_worktree(repo_path: str, task_id: str, root: str) -> TaskWorksp
                 if _is_link(p) and not pc.is_within(pc.resolve(p), repo):
                     raise IsolationError("task directory contains a link pointing outside it: "
                                          f"{os.path.relpath(p, repo)!r} refused")
+                if _absolute_link(p):
+                    # JV-SEC-1060: an absolute link (or junction / reparse point) would still point
+                    # into the ORIGINAL directory from the copy: refused, nothing is copied
+                    raise IsolationError("task directory contains an absolute link or reparse "
+                                         f"point: {os.path.relpath(p, repo)!r} refused (copy mode "
+                                         "accepts only relative links)")
             for n in names:
                 files += 1
                 try:
@@ -519,6 +525,29 @@ class _Bound:
 
 def _is_link(path: str) -> bool:
     return os.path.islink(path) or os.path.isjunction(path)
+
+
+_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _absolute_link(path: str) -> bool:
+    r"""JV-SEC-1060 (copy mode): True for a junction, any other reparse point that is not a plain
+    symlink, a symlink whose target cannot be read, and a symlink with an absolute target in
+    POSIX or Windows form (/x, \x, C:x, C:\x, \\server\share, \\?\C:\x)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    if os.path.isjunction(path):
+        return True
+    if not stat.S_ISLNK(st.st_mode):
+        return bool(getattr(st, "st_file_attributes", 0) & 0x400)   # other reparse point
+    try:
+        target = os.readlink(path)
+    except (OSError, ValueError):
+        return True
+    return (target.startswith(("/", "\\")) or bool(_DRIVE_RE.match(target))
+            or os.path.isabs(target))
 
 
 def _hash_tree(top: str, bound: _Bound) -> Dict[str, str]:

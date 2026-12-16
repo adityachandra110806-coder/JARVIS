@@ -71,3 +71,74 @@ def test_sec105_approved_repo_still_gets_a_worktree(env, git_spy, monkeypatch):
     with iso.task_scope({"task": {"repo": str(repo), "id": "t105ok"}}) as ws:
         assert ws is not None and os.path.isfile(os.path.join(ws.path, "a.txt"))
     assert git_spy                                         # git ran only after approval
+
+
+# ---------------------------------------------------------------- JV-SEC-1060 (item 39)
+def _symlink_or_skip(target, link, is_dir=False):
+    try:
+        os.symlink(target, link, target_is_directory=is_dir)
+    except (OSError, NotImplementedError):
+        pytest.skip("cannot create a symlink on this host (no privilege)")
+
+
+def test_sec1060_absolute_in_repo_symlink_is_refused_in_copy_mode(env, monkeypatch):
+    src = env / "plain"
+    src.mkdir()
+    (src / "real.txt").write_text("x")
+    _symlink_or_skip(str(src / "real.txt"), str(src / "abs-link"))
+    approve(monkeypatch, src)
+    with pytest.raises(iso.IsolationError, match="absolute link"):
+        iso.prepare_task_worktree(str(src), "t1060a", str(env / "wt"))
+    assert not (env / "wt" / "t1060a").exists()
+
+
+def test_sec1060_relative_symlink_is_copied_and_resolves_inside_the_copy(env, monkeypatch):
+    src = env / "plain"
+    src.mkdir()
+    (src / "real.txt").write_text("x")
+    _symlink_or_skip("real.txt", str(src / "rel-link"))
+    approve(monkeypatch, src)
+    ws = iso.prepare_task_worktree(str(src), "t1060r", str(env / "wt"))
+    link = os.path.join(ws.path, "rel-link")
+    assert os.path.islink(link)
+    assert os.path.realpath(link) == os.path.realpath(os.path.join(ws.path, "real.txt"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions are Windows reparse points")
+def test_sec1060_junction_back_into_the_repo_is_refused(env, monkeypatch):
+    import _winapi
+    src = env / "plain"
+    (src / "sub").mkdir(parents=True)
+    (src / "sub" / "f.txt").write_text("x")
+    _winapi.CreateJunction(str(src / "sub"), str(src / "jn"))
+    approve(monkeypatch, src)
+    with pytest.raises(iso.IsolationError, match="absolute link or reparse"):
+        iso.prepare_task_worktree(str(src), "t1060j", str(env / "wt"))
+    assert not (env / "wt" / "t1060j").exists()
+
+
+@pytest.mark.parametrize("target,absolute", [
+    ("/etc/passwd", True), ("\\Users\\x", True), ("C:\\repo\\f", True), ("C:f", True),
+    ("\\\\server\\share\\f", True), ("\\\\?\\C:\\repo\\f", True),
+    ("real.txt", False), ("sub/f.txt", False), ("..\\plain\\f", False),
+])
+def test_sec1060_symlink_target_forms(monkeypatch, target, absolute):
+    import stat as st_mod
+
+    class _St:
+        st_mode = st_mod.S_IFLNK | 0o777
+        st_file_attributes = 0x400
+
+    monkeypatch.setattr(iso.os, "lstat", lambda p: _St())
+    monkeypatch.setattr(iso.os.path, "isjunction", lambda p: False)
+    monkeypatch.setattr(iso.os, "readlink", lambda p: target)
+    assert iso._absolute_link("x") is absolute
+
+
+def test_sec1060_plain_directory_without_links_is_still_copied(env, monkeypatch):
+    src = env / "plain"
+    src.mkdir()
+    (src / "real.txt").write_text("x")
+    approve(monkeypatch, src)
+    ws = iso.prepare_task_worktree(str(src), "t1060p", str(env / "wt"))
+    assert (open(os.path.join(ws.path, "real.txt")).read()) == "x"
