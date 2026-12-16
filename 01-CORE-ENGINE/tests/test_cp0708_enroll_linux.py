@@ -28,7 +28,7 @@ import fcntl  # noqa: E402
 
 from core import safety, safety_binding as binding  # noqa: E402
 from tests.test_cp0708_enroll import (  # noqa: E402
-    DAEMON, READER, Host, load_enroll, load_helper, parse_prepare,
+    CUSTODIAN, CUSTODY, DAEMON, READER, Host, load_enroll, load_helper, parse_prepare,
 )
 
 IS_ROOT = os.geteuid() == 0
@@ -173,9 +173,9 @@ class RootTree:
     def commit(self, prep):
         return self.run("commit", "--daemon-user", DAEMON, "--reader-user", READER,
                         "--manifest-sha256", prep["manifest_sha256"], "--intent-utc", prep["utc"],
-                        "--intent-sha256", prep["intent_sha256"], "--custody-sha256", "a" * 64,
+                        "--intent-sha256", prep["intent_sha256"], "--custody-sha256", CUSTODY,
                         "--continuous-custody-confirmed", "--no-prior-install",
-                        "--custodian-confirmation-sha256", "b" * 64,
+                        "--custodian-confirmation-sha256", CUSTODIAN,
                         "--authorization", "Decision 47 clone A proof")
 
     def verify(self):

@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I
+#!/usr/bin/python3 -IS
 """B6 first-time safety enrollment: P1 on a fresh host at manifest protocol 2.
 
 CONTRACT-B6-R1 revision 2.4, section 4 (work package D). Root only. Three
@@ -37,16 +37,20 @@ import hashlib
 import json
 import os
 import re
+import select
+import signal
 import sqlite3
 import stat
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-# LF git-blob SHA-256 of deploy/cp0708/jarvis-safety-maintenance (reviewed,
-# byte-identical since 2be407b; CONTRACT-B6-R1 header and 4.1).
-HELPER_SHA256 = "c44a39ce63e60aa58ab564cbc1e1a49a7d50154730909457e2b9eadf1f784552"
+# LF git-blob SHA-256 of deploy/cp0708/jarvis-safety-maintenance (CONTRACT-B6-R1 header and
+# 4.1). Re-pinned by fix1215 W6a (COUNCIL-fix1215-w6a items 7 and 10): the helper bytes
+# changed; the new value needs the independent re-pin review before any VM run.
+HELPER_SHA256 = "0c57e246c1a06b8367e95d3a6e2ea99aeae6654f9c12547d8a06b3fb8a8d224d"
 SCRIPT_NAME = "jarvis-safety-enroll"
 HELPER_NAME = "jarvis-safety-maintenance"
 APP = Path("/srv/jarvis/app")
@@ -69,6 +73,8 @@ INSTALLED = "INSTALLED"
 HALT_READ_LIMIT = 1 << 16
 ENV_READ_LIMIT = 1 << 20
 CHILD_OUTPUT_LIMIT = 1 << 20
+CHILD_DEADLINE_SECONDS = 300      # JV-REL-700: pipe collection AND child completion, together
+REAP_GRACE_SECONDS = 5
 DB_SUFFIXES = ("", ".witness", "-wal", "-shm", "-journal")
 UNITS = (
     "jarvis-platform.service", "jarvis.service",
@@ -106,9 +112,19 @@ INTERLOCK_DIRS = (
 )
 POSIX_ACL_XATTRS = ("system.posix_acl_access", "system.posix_acl_default")
 INTERLOCK_DROPIN = "10-cp0708-interlock.conf"
-UNIT_DIRS = ("etc/systemd/system", "usr/local/lib/systemd/system", "run/systemd/system")
+PLATFORM_UNIT = "jarvis-platform.service"
+REVIEWED_DROPIN_PATH = f"/etc/systemd/system/{PLATFORM_UNIT}.d/{INTERLOCK_DROPIN}"
+# JV-MNT-703 (COUNCIL-fix1215-w6a item 14): every system-manager unit load location (control,
+# transient, generator, attached, local and vendor), scanned on the filesystem so a drop-in the
+# manager has not loaded yet is found too.
+UNIT_DIRS = ("etc/systemd/system.control", "run/systemd/system.control", "run/systemd/transient",
+             "run/systemd/generator.early", "etc/systemd/system", "etc/systemd/system.attached",
+             "run/systemd/system", "run/systemd/system.attached", "run/systemd/generator",
+             "usr/local/lib/systemd/system", "usr/lib/systemd/system", "lib/systemd/system",
+             "run/systemd/generator.late")
 INTENT_FIELDS = ("event", "operation", "installation_id", "host_key", "utc", "manifest_sha256")
 HEX64 = re.compile(r"[0-9a-f]{64}")
+EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 MACHINE_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 UTC_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 ACCOUNT_PATTERN = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
@@ -234,8 +250,10 @@ def _require_protected(info, path, *, directory, single_link=False):
 
 def _check_load_paths():
     """4.1 (2)-(3): interpreter, systemctl, this file, the helper, the app tree."""
-    if sys.flags.isolated != 1:
-        raise Refused("must run as /usr/bin/python3 -I")
+    # JV-SEC-700 (COUNCIL-fix1215-w6a item 7): -S too, so no site-packages .pth file or site
+    # customizer runs as root before these custody checks.
+    if sys.flags.isolated != 1 or sys.flags.no_site != 1:
+        raise Refused("must run as /usr/bin/python3 -IS")
     for target in (os.path.realpath(sys.executable), os.path.realpath(SYSTEMCTL)):
         path = Path(target)
         for parent in reversed(path.parents):
@@ -270,12 +288,21 @@ def _exec_helper(raw, path):
     return namespace
 
 
+# JV-MNT-701 (COUNCIL-fix1215-w6a item 10): digests captured when the bytes were read.
+_LOADED_SOURCES = {}
+
+
 def _load_helper():
     _check_load_paths()
+    # This script's own bytes: an OBSERVATION of the installed file at startup (the interpreter
+    # compiled its own copy when it started; this is the file as read now, through the same
+    # no-follow, custody-checked read as the helper).
+    _LOADED_SOURCES[SCRIPT_NAME] = _sha256(_read_helper(Path(os.path.abspath(__file__))))
     path = _cp0708() / HELPER_NAME
     raw = _read_helper(path)
     if _sha256(raw) != HELPER_SHA256:
         raise Refused(f"helper bytes differ from the reviewed SHA-256: {path}")
+    _LOADED_SOURCES[HELPER_NAME] = _sha256(raw)
     return _exec_helper(raw, path)
 
 
@@ -537,6 +564,16 @@ def _systemctl(args):
     return completed.returncode, completed.stdout.decode("utf-8", "replace")
 
 
+def _platform_dropin_paths():
+    """The systemd manager's effective DropInPaths of the platform unit (JV-ARCH-2352). Raises
+    OSError when systemctl fails or its output is not exactly one DropInPaths= line."""
+    code, output = _systemctl(["show", "--property=DropInPaths", "--", PLATFORM_UNIT])
+    lines = [line for line in output.split("\n") if line]
+    if code != 0 or len(lines) != 1 or not lines[0].startswith("DropInPaths="):
+        raise OSError(f"systemctl show DropInPaths: exit {code}, unreadable output")
+    return lines[0][len("DropInPaths="):].split()
+
+
 def _absent_finding(path, lstat):
     try:
         lstat(path)
@@ -618,8 +655,9 @@ def _interlock_dir_findings(root, relative, owner, mode, permitted):
 
 
 def _writer_inventory(proc_root, systemctl, spool_root, *, accounts, exclude=frozenset(),
-                      lstat=os.lstat):
-    """Return the list of B0 findings (empty means none)."""
+                      lstat=os.lstat, activation_only=False):
+    """Return the list of B0 findings (empty means none). activation_only (JV-MNT-702): only the
+    live part, processes of the two accounts and unit/alert-instance activity."""
     findings = []
     uids = {accounts["daemon_uid"], accounts["reader_uid"]}
     store_gid = accounts["store_gid"]
@@ -697,6 +735,8 @@ def _writer_inventory(proc_root, systemctl, spool_root, *, accounts, exclude=fro
             findings.append(f"jarvis-halt-alert@*: unparsable line {line!r}")
         elif parts[2] not in ("inactive", "failed"):
             findings.append(f"unit {parts[0]}: ActiveState={parts[2]}")
+    if activation_only:
+        return [f for f in findings if "UnitFileState=" not in f]
     names = (accounts["daemon_user"], accounts["reader_user"])
     for relative in (*(f"var/spool/cron/crontabs/{name}" for name in names),
                      *(f"var/lib/systemd/linger/{name}" for name in names), *INTERLOCK_FILES):
@@ -974,6 +1014,47 @@ def _child_main(ctx, role, ids, fn, write_fd):
         os._exit(code)
 
 
+def _kill_and_reap(pid):
+    """SIGKILL the child and reap it within REAP_GRACE_SECONDS. True when it was reaped."""
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    end = time.monotonic() + REAP_GRACE_SECONDS
+    while True:
+        try:
+            done, _ = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            return True
+        if done == pid:
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.02)
+
+
+_RECHECKING = []
+
+
+def _child_timeout(ctx, label, reaped):
+    """JV-REL-700: after a child deadline, recheck the enrollment state and STOP whatever the
+    recheck says (a failed or nested recheck is reported, never a reason to continue)."""
+    if _RECHECKING:
+        state = "not rechecked (the timeout happened inside the recheck itself)"
+    else:
+        _RECHECKING.append(label)
+        try:
+            found, reason = _detect(ctx)
+            state = f"{found} ({reason})"
+        except Exception as exc:  # noqa: BLE001 - detection failure is still STOP
+            state = f"unknown: state detection failed ({_why(exc)})"
+        finally:
+            _RECHECKING.pop()
+    cleanup = "killed and reaped" if reaped else "killed but NOT reaped within the grace period"
+    raise Stop(f"child {label} exceeded its {CHILD_DEADLINE_SECONDS} s deadline ({cleanup}); "
+               f"state after the timeout: {state}")
+
+
 def _as_daemon(ctx, role, fn, label):
     """Run fn(stage) in a fork that dropped to the daemon or reader identity."""
     accounts = ctx.accounts
@@ -992,19 +1073,38 @@ def _as_daemon(ctx, role, fn, label):
         _child_main(ctx, role, ids, fn, write_fd)
     os.close(write_fd)
     _CHILDREN.add(pid)
-    chunks, total = [], 0
+    # JV-REL-700 (COUNCIL-fix1215-w6a item 8): ONE monotonic deadline bounds both the pipe
+    # collection and the child's completion. A child that stalls, or closes the pipe and stays
+    # alive, is killed, reaped (bounded) and the run STOPs after a fresh state read.
+    deadline = time.monotonic() + CHILD_DEADLINE_SECONDS
+    chunks, total, status = [], 0, None
     try:
         while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([read_fd], [], [], remaining)[0]:
+                break
             chunk = os.read(read_fd, 65536)
             if not chunk:
                 break
             total += len(chunk)
             if total <= CHILD_OUTPUT_LIMIT:
                 chunks.append(chunk)
+        while time.monotonic() < deadline:
+            done, waited = os.waitpid(pid, os.WNOHANG)
+            if done == pid:
+                status = waited
+                break
+            time.sleep(0.02)
     finally:
         os.close(read_fd)
-        _, status = os.waitpid(pid, 0)
-        _CHILDREN.discard(pid)
+        if status is None:
+            reaped = _kill_and_reap(pid)
+        else:
+            reaped = True
+        if reaped:
+            _CHILDREN.discard(pid)
+    if status is None:
+        _child_timeout(ctx, label, reaped)
     code = os.waitstatus_to_exitcode(status)
     try:
         record = json.loads(b"".join(chunks).decode("ascii")) if total <= CHILD_OUTPUT_LIMIT else None
@@ -1422,6 +1522,16 @@ def _attestation_checks(args):
     if (args.custodian_confirmation_sha256 is None
             or not HEX64.fullmatch(args.custodian_confirmation_sha256)):
         raise Refused("--custodian-confirmation-sha256 <64 lowercase hex> is required")
+    # JV-GOV-700 (COUNCIL-fix1215-w6a item 11): degenerate values are refused. These digests stay
+    # operator-attested (recorded "attested-not-verified"); off-host verification is the owner's.
+    for option, value in (("--custody-sha256", args.custody_sha256),
+                          ("--custodian-confirmation-sha256", args.custodian_confirmation_sha256)):
+        if len(set(value)) == 1 or value == EMPTY_SHA256:
+            raise Refused(f"{option} is degenerate (one repeated character or the SHA-256 of "
+                          "empty content)")
+    if args.custodian_confirmation_sha256 == args.custody_sha256:
+        raise Refused("--custodian-confirmation-sha256 equals --custody-sha256 (they must be the "
+                      "digests of two different records)")
     text = args.authorization
     if text is None or not 1 <= len(text) <= 200 or any(not " " <= ch <= "~" for ch in text):
         raise Refused("--authorization must be 1-200 printable ASCII characters")
@@ -1538,6 +1648,15 @@ def _final_inventory(ctx):
     """Step 14 (read-only): exact store set, hashes, HALT/flags unchanged, B0."""
     B, H, current = ctx.B, ctx.H, ctx.current
     db, witness = current.db.name, current.witness.name
+    # JV-REL-701 (COUNCIL-fix1215-w6a item 12): the start-of-run environment-file and legacy
+    # artifact checks are repeated here; a late failure is STOP (the store is already written).
+    try:
+        _check_env(_env_file())
+        _check_legacy_absent()
+    except Outcome as exc:
+        raise Stop(f"late check at the final inventory: {exc}") from None
+    except Exception as exc:  # noqa: BLE001
+        raise Stop(f"late check at the final inventory failed: {_why(exc)}") from None
     try:
         if B.load_binding() != current:
             raise Stop("fixed manifest changed during enrollment")
@@ -1577,18 +1696,36 @@ def _final_inventory(ctx):
                        **{name: entry[-1] for name, entry in inventory.items()}}}
 
 
-def _source_hashes():
+def _source_hashes(ctx):
+    """JV-MNT-701: (digests, basis). The helper and kernel digests are those of the bytes the
+    trusted loaders read and compiled; the enrollment digest is a startup observation of the
+    installed file. A digest that was not captured at load is re-read by path and says so."""
     cp0708 = _cp0708()
-    hashes = {}
-    for label, path in (("jarvis-safety-enroll", Path(os.path.abspath(__file__))),
-                        ("jarvis-safety-maintenance", cp0708 / HELPER_NAME),
+    kernel = ctx.H.get("LOADED_SOURCE_SHA256") if isinstance(ctx.H, dict) else None
+    kernel = kernel if isinstance(kernel, dict) else {}
+    hashes, basis = {}, {}
+    for label, path in ((SCRIPT_NAME, Path(os.path.abspath(__file__))),
+                        (HELPER_NAME, cp0708 / HELPER_NAME),
                         ("core/safety.py", APP / "core" / "safety.py"),
                         ("core/safety_binding.py", APP / "core" / "safety_binding.py")):
+        if label == SCRIPT_NAME and label in _LOADED_SOURCES:
+            hashes[label] = _LOADED_SOURCES[label]
+            basis[label] = "observation of the installed file at startup (read before loading)"
+            continue
+        if label == HELPER_NAME and label in _LOADED_SOURCES:
+            hashes[label] = _LOADED_SOURCES[label]
+            basis[label] = "loaded bytes (hashed against HELPER_SHA256 and executed)"
+            continue
+        if label in kernel:
+            hashes[label] = kernel[label]
+            basis[label] = "loaded bytes compiled by the helper's trusted loader"
+            continue
         try:
             hashes[label] = _sha256(path.read_bytes())
         except OSError as exc:
             hashes[label] = f"unreadable: {type(exc).__name__}"
-    return hashes
+        basis[label] = "re-read by path at evidence time (not captured when loaded)"
+    return hashes, basis
 
 
 def _evidence(ctx, kind, final):
@@ -1625,9 +1762,9 @@ def _evidence(ctx, kind, final):
         "children": ctx.evidence["children"],
         "python": sys.version,
         "sqlite_version": sqlite3.sqlite_version,
-        "sources_sha256": _source_hashes(),
         "utc": _utc_now(),
     })
+    record["sources_sha256"], record["sources_sha256_basis"] = _source_hashes(ctx)
     return _json_line(record)
 
 
@@ -1720,6 +1857,26 @@ def cmd_verify(ctx):
         raise
     except Exception as exc:  # noqa: BLE001
         raise Refused(f"check failed: {_why(exc)}") from None
+    # JV-MNT-702 (COUNCIL-fix1215-w6a item 13): verify is an offline check. The live activation
+    # state is read BEFORE the state read: a running daemon is a refusal, not an unsafe state.
+    try:
+        active = _writer_inventory(PROC_ROOT, _systemctl, FS_ROOT, accounts=ctx.accounts,
+                                   exclude=frozenset(_CHILDREN), activation_only=True)
+    except Exception as exc:  # noqa: BLE001 - an unreadable activation state refuses
+        active = [f"activation state unreadable ({_why(exc)})"]
+    if active:
+        raise Refused("verify must run with the daemon stopped: " + "; ".join(active))
+    # JV-ARCH-2352 (COUNCIL-fix1215-w6a item 15): the manager's EFFECTIVE drop-ins on the platform
+    # unit may only be the reviewed interlock drop-in at its reviewed path; fail closed when the
+    # inventory cannot be read.
+    try:
+        dropins = _platform_dropin_paths()
+    except Exception as exc:  # noqa: BLE001
+        raise Refused(f"{PLATFORM_UNIT} DropInPaths unavailable ({_why(exc)})") from None
+    foreign = [path for path in dropins if path != REVIEWED_DROPIN_PATH]
+    if foreign:
+        raise Refused(f"foreign drop-in on {PLATFORM_UNIT} (only {REVIEWED_DROPIN_PATH} is "
+                      "reviewed): " + ", ".join(foreign))
     state, reason = _detect(ctx)
     if state not in RECOGNIZED:
         raise Stop(f"unrecognized or unsafe state: {reason}")
@@ -1788,9 +1945,29 @@ def _parse_args(argv):
     return parser.parse_args(argv)
 
 
+def _partial_evidence(ctx, argv, outcome):
+    """JV-MNT-700 (COUNCIL-fix1215-w6a item 9): the one evidence record of an Outcome exit, with
+    the progress available at that point. Written to stderr so the outcome line on stdout and the
+    exit code stay exactly as before (stdout and stderr are both captured off-host, Stage 5b)."""
+    command = argv[0] if argv and argv[0] in ("prepare", "commit", "verify") else None
+    record = {"record": "jarvis-safety-enroll partial", "contract": "CONTRACT-B6-R1 r2.4 section 4",
+              "command": command, "outcome": outcome.line(), "exit_code": outcome.code,
+              "context": ctx is not None, "utc": _utc_now()}
+    evidence = ctx.evidence if ctx is not None else {"b0": [], "steps": [], "children": {}}
+    current = getattr(ctx, "current", None)
+    record.update({
+        "installation_id": getattr(current, "installation_id", None),
+        "host_key": getattr(ctx, "host_key", None),
+        "entry_state": evidence.get("entry_state"),
+        "steps": evidence["steps"], "children": evidence["children"], "b0": evidence["b0"],
+    })
+    return json.dumps(record, separators=(",", ":"), ensure_ascii=True, default=str)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     lock = None
+    ctx = None
     try:
         _require_root()
         args = _parse_args(argv)
@@ -1812,10 +1989,19 @@ def main(argv=None):
     except Outcome as outcome:
         if isinstance(outcome, Interrupted):
             _err(f"detail: {outcome.detail}")
+        try:
+            _err(_partial_evidence(ctx, argv, outcome))
+        except Exception as exc:  # noqa: BLE001 - the record is best-effort; the outcome stands
+            _err(f"partial evidence unavailable: {_why(exc)}")
         _out(outcome.line())
         return outcome.code
     except Exception as exc:  # noqa: BLE001 - an unexpected failure is never a success
-        _out(f"STOP: unexpected failure: {_why(exc)}")
+        stop = Stop(f"unexpected failure: {_why(exc)}")
+        try:
+            _err(_partial_evidence(ctx, argv, stop))
+        except Exception as inner:  # noqa: BLE001
+            _err(f"partial evidence unavailable: {_why(inner)}")
+        _out(stop.line())
         return 4
     finally:
         if isinstance(lock, int):

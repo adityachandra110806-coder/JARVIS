@@ -34,7 +34,7 @@ MAINTENANCE = CP0708 / "jarvis-safety-maintenance"
 DEATH_CHECK = CP0708 / "jarvis-death-check"
 WORKER = ENGINE / "tests" / "_cp0708_service_worker.py"
 
-HELPER_LF_SHA256 = "c44a39ce63e60aa58ab564cbc1e1a49a7d50154730909457e2b9eadf1f784552"
+HELPER_LF_SHA256 = "0c57e246c1a06b8367e95d3a6e2ea99aeae6654f9c12547d8a06b3fb8a8d224d"
 # jarvis-death-check LF bytes: interlock v2 (COUNCIL-b6r1-interlock-v2-r1, WP-I). The enrollment,
 # maintenance and kernel pins below are unchanged by WP-I. Council COUNCIL-b6r1-interlock-v2-r6:
 # the shared-parent layout (the maintenance and kernel pins stay unchanged).
@@ -54,7 +54,10 @@ GROUP = ("root:x:0:\n"
          "jarvis-state:x:1000:\n"
          "jarvis:x:1001:\n"
          "jarvis-stateread:x:1002:jarvis\n")
-CUSTODY, CUSTODIAN = "a" * 64, "b" * 64
+# JV-GOV-700 (COUNCIL-fix1215-w6a item 11): distinct, non-degenerate digests (sha256 of two
+# fixed test strings); one-repeated-character values are refused since that fix.
+CUSTODY = "3c0428e5f648935b02e2384723756dd4101bfc5e7c6e8b8bb06fc94437d0f2d0"
+CUSTODIAN = "d4fe588305767ef7f53fe368e3557921512215431fda21e49642bf8d30cf762c"
 AUTHORIZATION = "Decision 47 disposable test"
 
 
@@ -195,6 +198,8 @@ class Host:
         monkeypatch.setattr(E, "_check_state_dir", lambda accounts: None)
         monkeypatch.setattr(E, "_env_file", lambda: self.env)
         monkeypatch.setattr(E, "_writer_inventory", lambda *a, **k: list(self.findings))
+        # JV-ARCH-2352: the effective DropInPaths of jarvis-platform.service (no systemd here)
+        monkeypatch.setattr(E, "_platform_dropin_paths", lambda: [], raising=False)
         monkeypatch.setattr(E, "_as_daemon", self._as_daemon)
         monkeypatch.setattr(E, "_interruption_point", self._interruption_point)
 

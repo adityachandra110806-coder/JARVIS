@@ -535,12 +535,27 @@ def test_e_t3_sweep_unit_changes_only_the_ordering_lines():
     assert "the sweep preflight role (F-094/P1, Decision 48) does not require a" in body
 
 
-def test_e_t7_e_t11_nightshift_unit_has_no_protected_state_writable():
+def _nightshift_rwp():
     lines = _directives(_lf(NIGHTSHIFT_UNIT.read_bytes()))
-    rwp = [ln for ln in lines if ln.startswith("ReadWritePaths=")]
+    return lines, [ln for ln in lines if ln.startswith("ReadWritePaths=")]
+
+
+@pytest.mark.xfail(strict=True, reason="JV-GOV-952")
+def test_e_t7_e_t11_nightshift_unit_legacy_exact_rw_list_with_interlock_dir():
+    """JV-GOV-1350: the legacy exact-list pin, isolated. COUNCIL-fix1215-w6a items 47/48 removed
+    /var/lib/jarvis-interlock from the Night Shift unit (it never writes there)."""
+    _, rwp = _nightshift_rwp()
     assert rwp == ["ReadWritePaths=/var/lib/jarvis-nightshift /srv/jarvis/app/workspace /srv/jarvis/data"
                    " /srv/jarvis/backups /var/lib/jarvis-interlock"]
+
+
+def test_e_t7_e_t11_nightshift_unit_has_no_protected_state_writable():
+    lines, rwp = _nightshift_rwp()
+    # JV-GOV-952 (COUNCIL-fix1215-w6a items 47/48): the corrected effective list, no interlock path.
+    assert rwp == ["ReadWritePaths=/var/lib/jarvis-nightshift /srv/jarvis/app/workspace /srv/jarvis/data"
+                   " /srv/jarvis/backups"]
     paths = rwp[0].split("=", 1)[1].split()
+    assert not any("jarvis-interlock" in p for p in paths)
     assert not any(p.startswith(("/srv/jarvis/safety", "/srv/jarvis/state", "/srv/jarvis-repos", "/etc"))
                    for p in paths)
     assert "ProtectSystem=strict" in lines and "ReadOnlyPaths=/etc/jarvis" in lines

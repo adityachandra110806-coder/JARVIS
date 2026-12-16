@@ -235,6 +235,10 @@ WHAT THIS DOES NOT DO (honest limits; this is defence-in-depth, not a boundary):
     contained child, and a .pyc anywhere under /usr is accepted for unmarshalling like the
     standard library's own. On Windows the prefix is the interpreter's own folder. Narrowing is
     DEFERRED (COUNCIL-fix1215-w2 item 8) until a supported trusted Linux host use is defined.
+    COUNCIL-fix1215-w6a item 2: a Linux runtime prefix of /usr makes /usr AND ALL ITS
+    DESCENDANTS, /usr/local included, readable under the current policy. Narrowing the roots is
+    DEFERRED until Linux tests establish both the narrower boundary and compatibility with the
+    approved workloads.
   * THE HOOK IS GONE DURING INTERPRETER FINALISATION (JV-SEC-758). "Hooks cannot be removed from
     Python code" holds only while the interpreter runs: at finalisation CPython itself clears
     the audit hooks (the cpython._PySys_ClearAuditHooks event; an error raised there is
@@ -319,7 +323,13 @@ _ALLOWED_EVENTS = frozenset({
     "builtins.id", "builtins.input", "builtins.input/result",
     "sys._getframe", "sys._getframemodulename", "sys.excepthook", "sys.unraisablehook",
     "sys.set_asyncgen_hooks_firstiter", "sys.set_asyncgen_hooks_finalizer",
-    "cpython._PySys_ClearAuditHooks", "cpython.run_command", "cpython.run_file",
+    # JV-SEC-758 (COUNCIL-fix1215-w6a item 3): CPython emits the hook-clearing event below itself
+    # during INTERPRETER FINALIZATION, as it clears every audit hook at exit. That is the reason
+    # for its allowlist entry: refusing it cannot keep the hooks (an error raised there is
+    # ignored) and would only print a false "denied" line on every run. It is not a hook removal
+    # by model code. A runtime check of what runs after the clear is DEFERRED to a separate review.
+    "cpython._PySys_ClearAuditHooks",
+    "cpython.run_command", "cpython.run_file",
     # AUD-1211-036 (Decision 39/42): CPython itself raises this when it tears an interpreter
     # down at normal exit (the refusal line was seen on Linux 3.12.3). OBSERVED, not read from
     # the CPython source: an error a hook raises at this event changes nothing -- the process

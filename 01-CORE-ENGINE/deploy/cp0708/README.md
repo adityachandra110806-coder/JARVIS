@@ -279,6 +279,13 @@ leaves delivery unconfirmed, with the incident preserved for HP recovery.
 The helpers' runtime refusal of loader variables (`LD_*`) is detection, not
 prevention: the loader has already run; Stage 9i's effective-environment check
 is the barrier.
+JV-SEC-308 (COUNCIL-fix1215-w6a item 24): every injection-environment check in
+`jarvis-death-check` and `jarvis-restart-block-check` (`INJECTION_PREFIXES`
+`LD_*`, `PYTHON*`, `MALLOC_*` and `INJECTION_NAMES` such as `GLIBC_TUNABLES`,
+`GCONV_PATH`, `BASH_ENV`, `ENV`) is DETECTION AFTER PROCESS STARTUP: it runs
+inside a process the loader and the interpreter have already started with that
+environment, so it can refuse to continue but cannot prevent what startup
+already did. Prevention is the unit's fixed environment, checked in Stage 9i.
 Proof variants for the inert probe change only the `UNIT` line of
 `jarvis-death-check` and record its hash.
 

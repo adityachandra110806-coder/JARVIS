@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I
+#!/usr/bin/python3 -IS
 """Draft CP-07/08 offline safety-state operations."""
 
 import hashlib
@@ -11,6 +11,10 @@ import time
 import types
 from contextlib import closing
 from pathlib import Path
+
+# JV-MNT-701 (COUNCIL-fix1215-w6a item 10): SHA-256 of the exact source bytes the loader below
+# compiled, by relative name. Enrollment evidence records these, not a later re-read by path.
+LOADED_SOURCE_SHA256 = {}
 
 
 def _load_installed_core():
@@ -32,12 +36,19 @@ def _load_installed_core():
             if (info.st_uid != 0 or info.st_mode & 0o022 or info.st_nlink != 1
                     or not stat.S_ISREG(info.st_mode)):
                 raise RuntimeError(f"unprotected helper import source: {path}")
-            code = compile(handle.read(), str(path), "exec")
+            raw = handle.read()
+            code = compile(raw, str(path), "exec")
+        LOADED_SOURCE_SHA256[f"core/{name}.py"] = hashlib.sha256(raw).hexdigest()
         module = types.ModuleType(f"core.{name}")
         sys.modules[module.__name__] = module
         setattr(package, name, module)
         exec(code, module.__dict__)
 
+
+if __name__ == "__main__" and (sys.flags.isolated != 1 or sys.flags.no_site != 1):
+    # JV-SEC-700 (COUNCIL-fix1215-w6a item 7): run directly, this file requires -I and -S. Loaded
+    # as "_cp0708_installed", the loading process's own flags apply (enrollment requires -IS).
+    raise SystemExit("must run as /usr/bin/python3 -IS")
 
 if __name__ in ("__main__", "_cp0708_installed"):
     _load_installed_core()

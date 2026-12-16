@@ -264,12 +264,15 @@ report_diff_check() {
   return 0
 }
 fingerprint() {  # fingerprint OUTFILE: the contract fingerprint plus git HEAD and status
+  # JV-SEC-951 (COUNCIL-fix1215-w6a item 46): both git calls run with the AC7 hardening (no hooks,
+  # no fsmonitor, no drivers; safe.directory=$REPO is part of it). Fail closed if it cannot be set.
+  ac7_hardening "$REPO" || { echo "the git driver list of $REPO could not be read safely, so git was not run" > "$1"; return 1; }
   {
     ns_jarvis_py -c 'import json, sys
 from jarvis_platform.workspace.isolation import original_fingerprint
 print(json.dumps(original_fingerprint(sys.argv[1]), sort_keys=True, default=str))' "$REPO" || return 1
-    ns_as_jarvis git -c safe.directory="$REPO" -C "$REPO" rev-parse HEAD || return 1
-    ns_as_jarvis git -c safe.directory="$REPO" -C "$REPO" status --porcelain=v1 || return 1
+    ns_as_jarvis git "${AC7_HARD[@]}" -C "$REPO" rev-parse HEAD || return 1
+    ns_as_jarvis git "${AC7_HARD[@]}" -C "$REPO" status --porcelain=v1 || return 1
   } > "$1" 2>&1
 }
 

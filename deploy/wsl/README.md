@@ -20,7 +20,9 @@ scripts has been run (no WSL2 on the builder host).
   give, stages the reviewed commit root-owned inside it, and installs the hardened
   `/etc/wsl.conf`. It installs no Python package.
 - `provision-jarvis-kernel.sh` (inside the distro, as root): accounts, the root-owned
-  `/etc/jarvis` + `/srv/jarvis` layout of runbook Stage 2, HALT as a real single-link
+  `/etc/jarvis` + `/srv/jarvis` layout of runbook Stage 2 (the B6 safety store
+  `/srv/jarvis/safety` (`root:jarvis-state 1771`), as the script creates and checks it;
+  JV-MNT-958), HALT as a real single-link
   `root:root 0644` file (never removed by the script), the app tree, and the root-owned venv.
   The venv is built only from the hash-locked `requirements-jarvis-kernel.txt`, with
   `pip install --require-hashes --only-binary=:all:`. It does NOT do runbook Stage 5b (B6
