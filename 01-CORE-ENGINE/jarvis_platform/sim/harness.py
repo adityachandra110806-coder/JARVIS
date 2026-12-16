@@ -232,8 +232,11 @@ class Sim:
         # one ledger connection per mission: sqlite connections cannot cross the API handler threads
         self.engine.runner_factory = lambda mid: MissionRunner(
             self.rt, mid, self.checked, ledger=IdempotencyLedger(ledger_path(self.rt)), approver=approver)
+        # JV-ARCH-503: TEST TOOLING ONLY. The simulated world drives missions through chat, so it
+        # uses the trusted chat_missions override. Production wiring (build_api_context) never does.
         self.executive = ExecutiveAgent(engine=self.engine, memory=self.memory,
-                                        classifier=make_classifier(self.provider), answerer=scripted_answerer)
+                                        classifier=make_classifier(self.provider), answerer=scripted_answerer,
+                                        chat_missions=True)
         self._configure_tools()
         self.daemon.start()
         self.token = load_or_create_token(data)
