@@ -256,6 +256,17 @@ def test_redaction_shell_history_and_group_membership_details_are_gone():
     assert not re.search(r"`aditya`", text)
 
 
+def test_sec1504_l1_shell_history_is_named_as_the_evidence_type_without_its_details():
+    # COUNCIL-fix1215-w10 item 10 (JV-SEC-1504-L1): the redaction keeps the type of evidence.
+    text = _read(DOCS / "04-reports-and-reviews" / "HANDOVER.md")
+    phrase = "the account's shell history (file name and timestamp redacted 2026-12-15)"
+    assert text.count(phrase) == 1
+    line = next(ln for ln in text.split("\n") if phrase in ln)
+    assert "[shell-history detail redacted 2026-12-15, JV-SEC-1504]" in line
+    assert "previously had working sudo and used it to build `/srv/jarvis` from scratch" in line
+    assert "_history" not in line and "last modified" not in line, "no redacted detail is restored"
+
+
 def test_redaction_volume_i_specs_do_not_name_the_reviewer():
     assert _hits(re.compile(r"(?i)\b(javed|aditya)\b"), sorted(SPECS.glob("*.md"))) == []
 
@@ -376,5 +387,8 @@ def test_sim_runall_fixture_error_is_registered_as_an_open_low_not_fixed():
     assert "tests/platform/sim/test_sim_runall_p7.py" in entry
     assert "28 setup errors" in entry and "fixture 'isolated_pytest_ok' not found" in entry
     assert "`5eaf45d`" in entry and "Registered only" in entry
+    # COUNCIL-fix1215-w10 item 8 (review B2-L6): the registration carries its ID and ruling.
+    assert "`JV-MNT-W6C-01`" in entry and "COUNCIL-fix1215-w10 item 8" in entry
+    assert "`ACCEPT-RISK`" in entry and "split-run rule" in entry
     assert (ENGINE / "tests/platform/sim/test_sim_runall_p7.py").is_file()
     assert "def isolated_pytest_ok(" in _read(ENGINE / "tests/platform/conftest.py")
