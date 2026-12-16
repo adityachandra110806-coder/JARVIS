@@ -295,7 +295,16 @@ run install -d -o jarvis -g jarvis -m 0750 /srv/jarvis-repos
 
 # ---------------------------------------------------------------- 4. HALT (always left in place)
 # A real, single-link root:root 0644 file: touch + chown + chmod, never a symlink (Decision 13).
+# Decision 99 (COUNCIL-fix1215-w14 item 1): the parent must be a real root:root 0755 directory
+# before HALT is written; a foreign-owned or group/other-writable /etc/jarvis would let another
+# account replace HALT. stat without -L is an lstat, so a symlink reports "symbolic link".
+etc_jarvis_dir_ok() {
+  local s
+  s=$(stat -c '%u:%g %a %F' /etc/jarvis 2>/dev/null) || { say "cannot stat /etc/jarvis"; return 1; }
+  [ "$s" = "0:0 755 directory" ] || { say "/etc/jarvis is not a root:root 0755 directory: $s"; return 1; }
+}
 check "no symlink at /etc/jarvis or /etc/jarvis/HALT (re-checked right before the write)" no_symlinks
+check "/etc/jarvis is a real root:root 0755 directory, not a symlink (Decision 99)" etc_jarvis_dir_ok
 run touch /etc/jarvis/HALT
 run chown -h root:root /etc/jarvis/HALT
 run chmod 0644 /etc/jarvis/HALT

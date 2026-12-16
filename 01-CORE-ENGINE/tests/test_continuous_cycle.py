@@ -994,6 +994,7 @@ def test_service_bearing_step_denied_when_not_pre_authorized(rt, env, tmp_path):
     )
 
 
+@pytest.mark.xfail(strict=True, reason="JV-GOV-2262: pins the pre-fix recovery dispatch through core.route_entrypoint; /route now passes recovery_dispatcher=None (F-132 hold)")
 def test_service_bearing_step_dispatches_through_real_gate_chain_when_permitted(
     env, monkeypatch, tmp_path, fake_systemctl_bin
 ):
@@ -1088,6 +1089,97 @@ def test_service_bearing_step_dispatches_through_real_gate_chain_when_permitted(
     assert step_result["result"]["action"] == "restart"
     assert step_result["result"]["service"] == "widget-svc"
     assert step_result["result"]["returncode"] == 0
+
+
+def _run_permitted_service_cycle_under_cr3(env, monkeypatch, tmp_path):
+    """The same permitted setup as the legacy test above ('widget-svc'
+    pre-authorized at Tier 2, fresh sweep heartbeat, debounce primed on the
+    real guard), run through the real continuous-cycle step-walk."""
+    rt = _authorized_rt_for(env, monkeypatch, "widget-svc")
+    assert rt.recovery.authorize("widget-svc").risk_tier == 2, "fixture assumption"
+    simulate_hardened_preflight(rt)
+    rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
+    _write_fresh_reconciliation_heartbeat(rt)
+
+    real_build_guard_provider = route_entrypoint_module.build_guard_provider
+
+    def primed_build_guard_provider(rt_arg):
+        provider = real_build_guard_provider(rt_arg)
+
+        def _primed(service):
+            guard = provider(service)
+            for _ in range(3):
+                guard.observe(ProbeOutcome.UNHEALTHY)
+            return guard
+
+        return _primed
+
+    monkeypatch.setattr(route_entrypoint_module, "build_guard_provider", primed_build_guard_provider)
+
+    ledger = DecisionLedger(_decision_ledger_path(env))
+    cs = CampaignStateStore(_campaign_state_path(env))
+    _claim(ledger, "O1")
+    objectives_path = _objectives_file(tmp_path, [{"objective_id": "O1", "eligible": True}])
+    _seed_recovery_handoff(cs, "O1", new_id(EntityType.MISSION), service="widget-svc", risk_tier=2)
+
+    return run_one_continuous_cycle(
+        rt, ledger, cs, "O1", objectives_path, _envelope("O1"), {"hostA": True},
+        recovery_config={"timeout_seconds": 10.0, "health_check_timeout_seconds": 10.0},
+        high_risk_actions=(),
+    )
+
+
+def _assert_cr3_denial_with_coordinator_state(result):
+    """The coordinator-state assertions of the legacy test (CONSUMED, OCCUPIED,
+    exactly one step result), kept ACTIVE, plus the CR-3 denial itself."""
+    assert result.outcome is CycleOutcome.CONSUMED
+    assert result.coordinator_result.outcome is CoordinatorOutcome.OCCUPIED
+    assert len(result.step_results) == 1
+    step_result = result.step_results[0]
+    assert step_result["dispatched"] is True
+    assert step_result["status"] == "denied", (step_result["reason"], step_result["error"])
+    assert "no recovery dispatcher injected" in step_result["reason"]
+    assert not step_result.get("result"), "RecoveryExecutor must never run under the F-132 hold"
+
+
+def test_service_bearing_step_refused_by_cr3_with_coordinator_state_intact(
+    env, monkeypatch, tmp_path, fake_systemctl_bin
+):
+    """JV-MNT-2263 (Council fix1215-w10 item 10). The whole-test strict xfail
+    above (JV-GOV-2262) also switched off the legacy test's coordinator
+    assertions. This active variant keeps them: the same permitted
+    service-bearing step is consumed from an OCCUPIED resource, yields exactly
+    one step result, and that result is the CR-3 denial (no recovery
+    dispatcher is injected by /route)."""
+    result = _run_permitted_service_cycle_under_cr3(env, monkeypatch, tmp_path)
+    _assert_cr3_denial_with_coordinator_state(result)
+
+
+@pytest.mark.parametrize("regression", [
+    "cycle_not_consumed", "coordinator_not_occupied", "no_step_result", "two_step_results",
+])
+def test_cr3_variant_assertions_catch_a_coordinator_state_regression(
+    env, monkeypatch, tmp_path, fake_systemctl_bin, regression
+):
+    """JV-MNT-2263: the active assertions are not vacuous. Each coordinator-state
+    regression applied to the real cycle result is caught; the unmodified
+    result passes."""
+    import dataclasses
+
+    result = _run_permitted_service_cycle_under_cr3(env, monkeypatch, tmp_path)
+    _assert_cr3_denial_with_coordinator_state(result)          # control
+    regressed = {
+        "cycle_not_consumed": lambda: dataclasses.replace(
+            result, outcome=CycleOutcome.MALFORMED_HANDOFF),
+        "coordinator_not_occupied": lambda: dataclasses.replace(
+            result, coordinator_result=dataclasses.replace(
+                result.coordinator_result, outcome=CoordinatorOutcome.PUBLISHED)),
+        "no_step_result": lambda: dataclasses.replace(result, step_results=()),
+        "two_step_results": lambda: dataclasses.replace(
+            result, step_results=tuple(result.step_results) * 2),
+    }[regression]()
+    with pytest.raises(AssertionError):
+        _assert_cr3_denial_with_coordinator_state(regressed)
 
 
 def test_malformed_handoff_is_terminal(rt, env, tmp_path):

@@ -286,3 +286,109 @@ def test_build_daemon_wires_a_real_objection_log(env, monkeypatch):
     assert str(hook.log.db_path).startswith(str(env.data / "objections"))
     run_goal(d)                                                   # tier 3, no approver -> DENIED
     assert hook.recorded == 1
+
+
+# ------------------------------------------------------------------ JV-REL-852 (fix1215 W1 item 9)
+# Gate-governing step keys are stripped at the platform model-plan boundary (plan_with_catalog),
+# for initial and revision plans: the model cannot declare its own step safe to re-run.
+GATE_CLAIMS = {"side_effect_free": True, "verifier": "true", "dependencies_healthy": True,
+               "service": "nginx"}
+
+
+def test_model_side_effect_free_is_stripped():
+    from jarvis_platform.planner.factory import MODEL_GATE_KEYS
+    assert MODEL_GATE_KEYS == frozenset(GATE_CLAIMS)
+    plan = {"goal": "g", "steps": [{"step_id": "a", "action": "t_write", "args": {"x": 1},
+                                    **GATE_CLAIMS}]}
+    out = plan_with_catalog(FakeProvider(plan=plan), "g", {}, tool_catalog(Tools().disp))
+    (st,) = out["steps"]
+    assert not (set(st) & set(GATE_CLAIMS))
+    assert st == {"step_id": "a", "action": "t_write", "args": {"x": 1}, "risk_tier": 1}
+
+
+def test_ordinary_plan_unchanged():
+    plan = {"goal": "g", "steps": [
+        {"step_id": "a", "action": "t_read", "args": {"p": "x"}, "description": "d", "next": 1},
+        {"step_id": "b", "action": "t_admin", "risk_tier": 0, "strategy": "s"}]}
+    out = plan_with_catalog(FakeProvider(plan=plan), "g", {}, tool_catalog(Tools().disp))
+    assert out["goal"] == "g" and out["steps"] == [
+        {"step_id": "a", "action": "t_read", "args": {"p": "x"}, "description": "d", "next": 1,
+         "risk_tier": 0},
+        {"step_id": "b", "action": "t_admin", "risk_tier": 3, "strategy": "s"}]
+
+
+class _Scripted(FakeProvider):
+    def __init__(self, *plans):
+        super().__init__()
+        self.plans, self.contexts = list(plans), []
+
+    def plan(self, goal, context=None):
+        self.contexts.append(context or {})
+        return json.loads(json.dumps(self.plans[min(len(self.contexts), len(self.plans)) - 1]))
+
+
+def test_model_gate_claims_do_not_reach_the_runner_in_initial_or_revision_plans(env, monkeypatch):
+    tools = Tools()
+    provider = _Scripted(
+        {"goal": "g", "steps": [{"step_id": "a", "action": "t_crash", **GATE_CLAIMS}]},
+        {"goal": "g", "steps": [{"action": "t_read", **GATE_CLAIMS}]})
+    d = daemon(monkeypatch, provider=provider, dispatcher=tools.disp)
+    seen = []
+    real_factory = d.engine.runner_factory
+
+    def spying_factory(mid):
+        runner = real_factory(mid)
+        real_run_step = runner.run_step
+
+        def run_step(step, index=0):
+            seen.append(dict(step))
+            return real_run_step(step, index)
+        runner.run_step = run_step
+        return runner
+    d.engine.runner_factory = spying_factory
+    rec = run_goal(d)
+    assert rec.state is MissionState.DONE, rec.reason
+    assert tools.calls == ["t_crash", "t_read"]
+    assert [("revision" in c) for c in provider.contexts] == [False, True]
+    assert len(seen) == 2 and seen[1]["step_id"] == "rev1-0"
+    for st in seen:
+        assert not (set(st) & set(GATE_CLAIMS)), st
+
+
+def test_in_flight_step_cannot_silently_rerun_on_a_model_claim(env, monkeypatch):
+    """A crash between the ledger's begin() and the outcome leaves the step IN_FLIGHT. With the
+    model's own `side_effect_free: true` stripped, the resumed step ESCALATES ("never silently
+    re-run") instead of running again."""
+    from core.mission_runner import MissionRunner, StepStatus
+
+    class Crash(BaseException):
+        """The process dies mid-dispatch (not an Exception: nothing records an outcome)."""
+
+    calls = []
+
+    def run(args):
+        calls.append("t_send")
+        if len(calls) == 1:
+            raise Crash()
+        return {"ok": True}
+    disp = ToolDispatcher([{"action": "t_send", "tier": 1, "scopes": [], "run": run,
+                            "description": "sends something"}])
+    provider = FakeProvider(plan={"goal": "g", "steps": [
+        {"step_id": "send", "action": "t_send", **{k: v for k, v in GATE_CLAIMS.items()
+                                                    if k != "service"}}]})
+    d = daemon(monkeypatch, provider=provider, dispatcher=disp)
+    mid = d.engine.create("send it")
+    with pytest.raises(Crash):
+        d.engine.run(mid)
+    assert calls == ["t_send"]
+    (step,) = d.engine.store.get(mid).plan["steps"]
+    assert "side_effect_free" not in step and "verifier" not in step
+
+    ledger = M.runner_ledger(d.rt)
+    try:
+        outcome = MissionRunner(d.rt, mid, CheckedDispatcher(disp), ledger=ledger).run_step(step, 0)
+    finally:
+        ledger.close()
+    assert calls == ["t_send"], "an IN_FLIGHT step was silently re-run on the model's own claim"
+    assert outcome.status is StepStatus.ESCALATED
+    assert "never silently re-run" in outcome.reason

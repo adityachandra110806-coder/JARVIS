@@ -442,10 +442,17 @@ def test_clone_root_is_writable_for_the_daemon_only():
     assert not any("jarvis-interlock" in p for p in rw[0].split("=", 1)[1].split())   # Council r6
     nightly = next(ln for ln in _unit_lines(NS / "jarvis-nightshift.service") if ln.startswith("ReadWritePaths="))
     assert not any(p.startswith("/srv/jarvis-repos") for p in nightly.split("=", 1)[1].split())
-    # both provisioners create it (jarvis:jarvis 0750) before the unit is verified
+    # the supported provisioner creates it (jarvis:jarvis 0750) before the unit is verified
     prov = _lf_text(PROVISION)
     assert "run install -d -o jarvis -g jarvis -m 0750 /srv/jarvis-repos" in prov
     assert prov.index("/srv/jarvis-repos\n") < prov.index("unit_verifies() {")
+
+
+@pytest.mark.xfail(strict=True, reason="JV-SEC-950: pins the layout body of the retired installer "
+                                       "deploy/wsl/bootstrap-in-wsl.sh (COUNCIL-fix1215-w1 item 7(a)); the "
+                                       "provisioner assertion stays active in the test above")
+def test_pin_retired_bootstrap_creates_the_clone_root():
+    """Split out of test_clone_root_is_writable_for_the_daemon_only."""
     assert "run sudo install -d -o jarvis -g jarvis -m 0750 /srv/jarvis-repos" in _lf_text(WSL / "bootstrap-in-wsl.sh")
 
 

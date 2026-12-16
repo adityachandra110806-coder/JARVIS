@@ -69,10 +69,20 @@ def test_wsl_conf_template_is_lf_by_gitattributes():
 
 
 # ------------------------------------------------------------------ bootstrap (W8)
+# JV-SEC-950 (COUNCIL-fix1215-w1 item 7(a)): bootstrap-in-wsl.sh is retired as an installer and is
+# now only a refusal. The tests below that pin the text of the retired installer body are strict
+# xfails. The safety assertions they made (root-owned HALT, the non-mutating permission check, no
+# HALT removal, owners and modes, no B6 enrollment) are active on the supported provisioner in
+# test_sec950_wsl_bootstrap_retired.py; assertions that still hold for the refusal stay active here.
+_SEC950_RETIRED = ("JV-SEC-950: pins the body of the retired installer deploy/wsl/bootstrap-in-wsl.sh "
+                   "(COUNCIL-fix1215-w1 item 7(a)); the script is now only a refusal")
+
+
 def _bootstrap():
     return _lf_text(WSL / "bootstrap-in-wsl.sh")
 
 
+@pytest.mark.xfail(strict=True, reason=_SEC950_RETIRED)
 def test_bootstrap_creates_b6_layout_with_runbook_owners_and_modes():
     text = _bootstrap()
     lines = [ln.strip() for ln in text.splitlines()]
@@ -97,6 +107,7 @@ def test_bootstrap_creates_b6_layout_with_runbook_owners_and_modes():
     assert text.index('if [ -L "$p" ]') < text.index("sudo touch /etc/jarvis/HALT")
 
 
+@pytest.mark.xfail(strict=True, reason=_SEC950_RETIRED)
 def test_bootstrap_rechecks_halt_path_after_locking_etc_jarvis():
     """Review F3: after /etc/jarvis is root:root 755, re-check it and the HALT symlink right before
     the write, and chown with -h (never follow a link)."""
@@ -110,6 +121,7 @@ def test_bootstrap_rechecks_halt_path_after_locking_etc_jarvis():
     assert not re.search(r"chown root:root /etc/jarvis", _code(text))     # every chown there has -h
 
 
+@pytest.mark.xfail(strict=True, reason=_SEC950_RETIRED)
 def test_bootstrap_read_only_checks_fail_loudly():
     text = _bootstrap()
     assert "set -euo pipefail" in text
@@ -143,6 +155,7 @@ def test_bootstrap_read_only_checks_fail_loudly():
     assert "sudo -l -U jarvis" in text
 
 
+@pytest.mark.xfail(strict=True, reason=_SEC950_RETIRED)
 def test_bootstrap_sudo_review_gate_is_enforced():
     """Review F1: listed grants STOP, an inconclusive answer STOPs, and the operator must type YES
     after reading the output, before any layout command."""
@@ -156,6 +169,7 @@ def test_bootstrap_sudo_review_gate_is_enforced():
     assert 'die "sudo grants apply to jarvis' in text and "was inconclusive" in text
 
 
+@pytest.mark.xfail(strict=True, reason=_SEC950_RETIRED)
 def test_bootstrap_installs_files_from_the_reviewed_commit_and_refuses_cr():
     """Review F2: env files and wsl.conf come from `git show $FULL:path`, never the working tree;
     CR or a BOM refuses."""
@@ -171,11 +185,15 @@ def test_bootstrap_installs_files_from_the_reviewed_commit_and_refuses_cr():
     # FULL is resolved before the first YES, so every later step uses the same commit
     assert text.index('FULL=$(git -C "$APP_SRC" rev-parse --verify "$COMMIT^{commit}")') < \
         text.index('read -r -p "Type YES to continue: "')
-    # the env template is LF by attribute
+
+
+def test_env_template_is_lf_by_gitattributes():
+    # the env template is LF by attribute (split out of the retired-body test above; still active)
     attrs = (ROOT / "01-CORE-ENGINE/deploy/.gitattributes").read_text(encoding="utf-8").splitlines()
     assert "env/*.template text eol=lf" in attrs
 
 
+@pytest.mark.xfail(strict=True, reason=_SEC950_RETIRED)
 def test_bootstrap_copies_app_root_owned_with_jarvis_workspace():
     text = _bootstrap()
     assert 'git -C "$APP_SRC" archive --format=tar "$FULL" 01-CORE-ENGINE |' in text
@@ -202,12 +220,19 @@ def test_bootstrap_does_not_enroll_b6_and_says_so():
         assert forbidden not in code, forbidden
     # CONTRACT-B6-R1 R-6: no HALT removal is even attempted; the check is a non-mutating test -w
     assert [ln.strip() for ln in text.splitlines() if "rm -f /etc/jarvis/HALT" in ln] == []
+
+
+@pytest.mark.xfail(strict=True, reason=_SEC950_RETIRED)
+def test_pin_bootstrap_unhalt_check_and_stage_5b_text():
+    """Split out of test_bootstrap_does_not_enroll_b6_and_says_so (JV-SEC-950): text of the retired body."""
+    text = _bootstrap()
     assert 'if sudo -u "$a" test -w "$p"; then' in text
     assert "Stage 5b" in text and "Decision 20" in text
     assert "reviewed enrollment command" in text and "stays halted" in text
     assert "No unit was installed or started." in text
 
 
+@pytest.mark.xfail(strict=True, reason=_SEC950_RETIRED)
 def test_bootstrap_installs_wsl_conf_for_a_plain_admin_user():
     text = _bootstrap()
     assert "if in_commit deploy/wsl/wsl.conf.template; then" in text
@@ -222,6 +247,8 @@ def test_bootstrap_installs_wsl_conf_for_a_plain_admin_user():
     assert text.index('run sudo cp -p /etc/wsl.conf "$backup"') < text.index('read -r -p "Type YES to replace')
 
 
+@pytest.mark.xfail(strict=True, reason="JV-SEC-950 / JV-SEC-1252: pins the unpinned, unhashed root pip installs "
+                                       "of the retired bootstrap-in-wsl.sh Stage 4 (COUNCIL-fix1215-w1 items 7(a), 16)")
 def test_bootstrap_venv_follows_runbook_stage_4():
     """Review F8: sudo -H, python -I, pytest + capabilities requirements, root normalization."""
     text = _bootstrap()
@@ -491,7 +518,9 @@ def test_phone_app_shows_hint_when_the_api_is_unreachable(tmp_path):
 
 
 # ------------------------------------------------------------ CONTRACT-B6-R1 E-T6 (bootstrap, static)
-def test_e_t6_bootstrap_creates_r1_accounts_and_layout_without_enrolling_or_starting():
+@pytest.mark.xfail(strict=True, reason=_SEC950_RETIRED)
+def test_pin_e_t6_bootstrap_creates_r1_accounts_and_layout():
+    """Split out of the E-T6 test below (JV-SEC-950): text of the retired body."""
     text = _bootstrap()
     lines = [ln.strip() for ln in text.splitlines()]
     for needed in (
@@ -502,6 +531,10 @@ def test_e_t6_bootstrap_creates_r1_accounts_and_layout_without_enrolling_or_star
         assert needed in lines, needed
     assert "run sudo usermod -a -G jarvis-stateread jarvis" in text
     assert "/proc/sys/kernel/yama/ptrace_scope" in text
+
+
+def test_e_t6_bootstrap_creates_r1_accounts_and_layout_without_enrolling_or_starting():
+    text = _bootstrap()
     code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith(("#", "echo", "warn")))
     assert "sysctl" not in code
     for forbidden in ("jarvis-safety-enroll", "jarvis-state-writer", "systemctl enable", "systemctl start"):

@@ -287,3 +287,58 @@ def test_project_run_in_a_task_workspace_without_an_engine_says_runs_are_refused
         iso._ACTIVE.reset(token)
     assert res["sandbox_routing"] == "refusing" and "REFUSED" in res["containment"]
     assert engine.seen[0] is not None                    # routing stays ON: nothing falls back to the host
+
+
+# ------------------------------------------------------------------ JV-REL-202 (review of cb8fbe1)
+def test_app_run_container_argv_carries_the_905s_deadline_from_app_builder(ws, monkeypatch):
+    """The sandboxed app_run path end to end (app_builder.serve -> run_cmd -> routing.route ->
+    DockerRunner.run) against a fake engine launcher: the container argv carries
+    `/usr/bin/timeout -s KILL 905`, i.e. SANDBOX_SERVER_LIFETIME_S (900) + the 5 s grace. The
+    literal is asserted on purpose: a different timeout passed by app_builder fails this test."""
+    import io
+    import subprocess
+    from jarvis_platform.sandbox.docker import DockerRunner
+
+    class Proc:
+        def __init__(self, out=b"", block=None):
+            self.stdout, self.stderr, self.returncode = io.BytesIO(out), io.BytesIO(b""), None
+            self._block = block
+
+        def wait(self, timeout=None):
+            if self._block is not None and not self._block.wait(min(timeout or 30, 30)):
+                raise subprocess.TimeoutExpired("engine", timeout)
+            self.returncode = 137 if self._block is not None else 0
+            return self.returncode
+
+        def kill(self):
+            if self._block is not None:
+                self._block.set()
+
+    released, calls = threading.Event(), []
+
+    def launcher(argv):
+        calls.append(list(argv))
+        verb = argv[1]
+        if verb == "run":
+            return Proc(block=released)
+        if verb == "ps":
+            return Proc(out=b"" if released.is_set() else b"abcdef0123456789\n")
+        if verb in ("kill", "rm"):
+            released.set()
+            return Proc(out=b"abcdef0123456789\n")
+        raise AssertionError(f"unexpected engine call: {argv}")
+
+    runner = use_runner(monkeypatch, DockerRunner("/usr/bin/docker", launcher=launcher,
+                                                  user="1000:1000", sleeper=lambda s: None))
+    routing.register_task_workspace(TASK, ws.root)
+    try:
+        res = app_builder.serve({"name": "demo", "port": 9099})
+        assert res["ok"] is True and res["running"] is True and res["sandbox_task"] == TASK
+        assert ws.host == []
+        (run_argv,) = [c for c in calls if c[1] == "run"]
+        tail = run_argv[run_argv.index(runner.image) + 1:]
+        assert tail == ["/usr/bin/timeout", "-s", "KILL", "905",
+                        "python", "-I", "/work/demo/app.py", "9099"]
+        assert f"jarvis.task={TASK}" in run_argv
+    finally:
+        released.set()

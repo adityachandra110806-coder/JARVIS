@@ -50,6 +50,7 @@ TaskWiringError; the engine then ends the mission FAILED before any step runs.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import threading
 from typing import Any, Dict, Iterator, List, Mapping, Optional
 
@@ -88,6 +89,72 @@ def planner_context(context: Any) -> Dict[str, Any]:
     if not isinstance(context, Mapping):
         return {}
     return {k: v for k, v in context.items() if k != "task"}
+
+
+# ------------------------------------------------------------------ queue-mission action bound
+# JV-GOV-101 (Council fix1215-w1 item 2, option (a)): a mission the daemon runs for a QUEUED item
+# may use these six actions and no others. The set is fixed here, in trusted code. It is never
+# read from a step, a plan, the mission context or the queue row, and nothing can widen it at run
+# time. It only narrows what DAEMON_SCOPES already allows; chat missions are not bound by it.
+NIGHT_SHIFT_ACTIONS = frozenset({
+    "app_write_files", "terminal_read", "terminal_exec", "sandbox_test_run", "code_write",
+    "memory_recall",
+})
+# Bound actions that also need an active task worktree (their git verbs are then limited to
+# workspace.isolation.TASK_GIT_VERBS by isolation.check_task_git).
+WORKTREE_ONLY_ACTIONS = frozenset({"terminal_exec"})
+
+_QUEUE_ACTIONS: contextvars.ContextVar = contextvars.ContextVar(
+    "jarvis_queue_mission_actions", default=None)
+
+
+@contextlib.contextmanager
+def queue_mission_scope() -> Iterator[None]:
+    """Entered by the daemon around ONE queued mission (JarvisDaemon._run_item), before the first
+    plan; it stays in force through every revision and every dispatch of that mission, with or
+    without a task worktree, and is removed when the mission ends (also on an error). It takes no
+    argument on purpose: a caller cannot name a different action set."""
+    token = _QUEUE_ACTIONS.set(NIGHT_SHIFT_ACTIONS)
+    try:
+        yield
+    finally:
+        _QUEUE_ACTIONS.reset(token)
+
+
+def bound_actions() -> Optional[frozenset]:
+    """The action set in force in the calling thread: NIGHT_SHIFT_ACTIONS inside a queued mission,
+    None outside one (no queue bound: chat, tests, direct calls)."""
+    return _QUEUE_ACTIONS.get()
+
+
+def action_refusal(action: Any) -> str:
+    """'' when `action` may be dispatched in the calling thread, else the reason it is refused.
+    Outside a queued mission nothing is refused here. Inside one, an action outside the bound set
+    is refused, and `terminal_exec` is refused unless a task worktree is active."""
+    bound = _QUEUE_ACTIONS.get()
+    if bound is None:
+        return ""
+    if not isinstance(action, str) or action not in bound:
+        return f"action {action!r} is outside the queued-mission action set"
+    if action in WORKTREE_ONLY_ACTIONS:
+        try:
+            from jarvis_platform.workspace import isolation
+            active = isolation.active_workspace() is not None
+        except Exception:   # noqa: BLE001 - cannot tell: fail closed
+            active = False
+        if not active:
+            return f"{action} needs an active task worktree in a queued mission"
+    return ""
+
+
+def bound_catalog(catalog: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The planner's tool catalog as a queued mission may see it: only the bound actions (and
+    `terminal_exec` only with an active task worktree). Outside a queued mission, or with no
+    catalog at all (a test/sim planner without a dispatcher): unchanged. The dispatcher check
+    (`action_refusal`) is the enforcement; this keeps the plan inside the same bound."""
+    if catalog is None or _QUEUE_ACTIONS.get() is None:
+        return catalog
+    return {a: v for a, v in catalog.items() if not action_refusal(a)}
 
 
 _lock = threading.Lock()

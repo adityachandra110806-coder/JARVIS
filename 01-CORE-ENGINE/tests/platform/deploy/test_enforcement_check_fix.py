@@ -127,6 +127,90 @@ def test_enforcement_check_cli_runs_the_real_kernel(kernel_env):
     assert "VERDICT: ADVISORY" in p.stdout and "blocker: kill switch is advisory" in p.stdout
 
 
+# ------------------------------------------------------------ COUNCIL-fix1215-w13 item 5: host qualifier
+WSL2_RELEASE = "5.15.167.4-microsoft-standard-WSL2\n"
+PLAIN_RELEASE = "6.8.0-45-generic\n"
+
+
+def _simulate_host(monkeypatch, tmp_path, release):
+    """Simulate the host through path_containment's own inputs (release=None: unreadable)."""
+    from security import path_containment as pc
+    path = tmp_path / "osrelease"
+    if path.exists():
+        path.unlink()
+    if release is not None:
+        path.write_text(release, encoding="ascii")
+    monkeypatch.setattr(pc, "_is_linux", lambda: True)
+    monkeypatch.setattr(pc, "_OSRELEASE_PATH", str(path))
+    monkeypatch.setattr(pc, "_WSL_MARKER_PATHS", ())
+    for name in ("WSL_INTEROP", "WSL_DISTRO_NAME"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _checker_cli(monkeypatch, capsys, ec, pre_rc, pre, st_rc, st):
+    """Run the checker's main() on CAPTURED preflight/status output of the real bootstrap."""
+    outputs = {"preflight": (pre_rc, pre), "status": (st_rc, st)}
+    monkeypatch.setattr(ec, "run_bootstrap", lambda engine, sub, python=None: outputs[sub])
+    capsys.readouterr()
+    rc = ec.main(["--engine", "unused"])
+    out = capsys.readouterr().out
+    return rc, [ln for ln in out.splitlines() if ln.startswith(("VERDICT:", "  blocker: "))]
+
+
+@pytest.mark.parametrize("release, qualifier", [
+    (WSL2_RELEASE, "VERDICT: ENFORCED | HOST BOUNDARY (WSL2): ENFORCED against the Linux service "
+                   "accounts only; ADVISORY against the Windows user"),
+    (None, "VERDICT: ENFORCED | HOST BOUNDARY UNVERIFIED: ENFORCED against the Linux service "
+           "accounts only; ADVISORY against any user of an outer host"),
+])
+def test_checker_qualifies_enforced_on_wsl2_and_unverified_linux(kernel_env, capsys, monkeypatch,
+                                                                  release, qualifier):
+    ec = _ec()
+    _passing_runtime(monkeypatch)
+    _simulate_host(monkeypatch, kernel_env, release)
+    pre_rc, pre = _run(capsys, "preflight")
+    st_rc, st = _run(capsys, "status")
+    assert "host boundary: " in pre                                  # bootstrap's emitted marker
+    assert ec.summarize(pre_rc, pre, st_rc, st) == ("ENFORCED", [])  # classification unchanged
+    rc, lines = _checker_cli(monkeypatch, capsys, ec, pre_rc, pre, st_rc, st)
+    assert rc == 0                                                   # exit code unchanged
+    assert len(lines) == 1 and lines[0].startswith(qualifier), lines
+
+
+def test_checker_prints_bare_enforced_on_plain_linux(kernel_env, capsys, monkeypatch):
+    ec = _ec()
+    _passing_runtime(monkeypatch)
+    _simulate_host(monkeypatch, kernel_env, PLAIN_RELEASE)
+    pre_rc, pre = _run(capsys, "preflight")
+    st_rc, st = _run(capsys, "status")
+    assert "host boundary" not in pre.lower()
+    rc, lines = _checker_cli(monkeypatch, capsys, ec, pre_rc, pre, st_rc, st)
+    assert (rc, lines) == (0, ["VERDICT: ENFORCED"])
+
+
+@pytest.mark.parametrize("release", [WSL2_RELEASE, None, PLAIN_RELEASE])
+def test_checker_advisory_with_a_blocker_is_unchanged_on_every_host(kernel_env, capsys, monkeypatch, release):
+    ec = _ec()
+    _simulate_host(monkeypatch, kernel_env, release)
+    pre_rc, pre = _run(capsys, "preflight")                          # real kernel: advisory here
+    st_rc, st = _run(capsys, "status")
+    verdict, blockers = ec.summarize(pre_rc, pre, st_rc, st)
+    rc, lines = _checker_cli(monkeypatch, capsys, ec, pre_rc, pre, st_rc, st)
+    assert verdict == "ADVISORY" and rc == 1
+    assert lines[0] == "VERDICT: ADVISORY"
+    assert lines[1:] == ["  blocker: " + b for b in dict.fromkeys(blockers)]
+    assert any(b.startswith("kill switch is advisory") for b in blockers)
+
+
+def test_checker_qualifies_an_unknown_host_boundary_marker():
+    ec = _ec()
+    pre = "host boundary: something-new (enforced against: x)\n"
+    assert ec.display_verdict("ENFORCED", pre, "").startswith("ENFORCED | HOST BOUNDARY")
+    assert ec.display_verdict("ENFORCED", "", "") == "ENFORCED"
+    assert ec.display_verdict("ADVISORY", pre, "") == "ADVISORY"
+    assert ec.display_verdict("UNKNOWN", pre, "") == "UNKNOWN"
+
+
 # ------------------------------------------------------------ systemd unit + env
 def _unit():
     return (ROOT / "deploy/systemd/jarvis-platform.service").read_bytes().decode("utf-8")
@@ -170,23 +254,42 @@ def test_platform_env_example_names_a_real_provider():
     assert msg and "'deterministic'" in msg and "jarvis-platform.env" in msg
 
 
-def test_wsl_bootstrap_starts_halted_and_checks_jarvis_cannot_clear_it():
-    raw = (ROOT / "deploy/wsl/bootstrap-in-wsl.sh").read_bytes()
+def test_wsl_provisioner_starts_halted_and_checks_jarvis_cannot_clear_it():
+    """JV-SEC-950 (COUNCIL-fix1215-w1 items 7(a), 16): bootstrap-in-wsl.sh is retired as an installer.
+    These HALT safety assertions are carried to the supported provisioner and stay active."""
+    raw = (ROOT / "deploy/wsl/provision-jarvis-kernel.sh").read_bytes()
     assert b"\r" not in raw
     text = raw.decode("utf-8")
-    assert "HALT:-0" not in text                         # HALT is no longer opt-in
+    assert "HALT:-0" not in text                         # HALT is not opt-in
     lines = [ln.strip() for ln in text.splitlines()]
     # chown -h: never follow a symlink (review F3 of 66425b4)
-    assert "run sudo touch /etc/jarvis/HALT" in lines and "run sudo chown -h root:root /etc/jarvis/HALT" in lines
+    assert "run touch /etc/jarvis/HALT" in lines and "run chown -h root:root /etc/jarvis/HALT" in lines
     # CONTRACT-B6-R1 R-6: non-mutating write check for both service accounts, after HALT exists
-    assert "for a in jarvis jarvis-state; do" in lines
-    assert 'if sudo -u "$a" test -w "$p"; then' in lines
+    assert "jarvis_cannot_unhalt() { account_cannot_unhalt jarvis; }" in lines
+    assert "state_cannot_unhalt() { account_cannot_unhalt jarvis-state; }" in lines
+    assert '! runuser -u "$a" -- test -w "$p" || { say "$a can write $p"; return 1; }' in lines
     assert not any("rm -f /etc/jarvis/HALT" in ln for ln in lines)
-    assert text.index("sudo touch /etc/jarvis/HALT") < text.index('if sudo -u "$a" test -w "$p"; then')
+    assert text.index("run touch /etc/jarvis/HALT") < text.index(
+        'check "the jarvis account can neither remove HALT nor write in /etc/jarvis" jarvis_cannot_unhalt')
+    assert text.index("run touch /etc/jarvis/HALT") < text.index(
+        'check "the jarvis-state account can neither remove HALT nor write in /etc/jarvis" state_cannot_unhalt')
     assert "wsl.exe -u root" in (ROOT / "deploy/wsl/README.md").read_text(encoding="utf-8")
+    # the retired script never removes HALT either, and is still valid bash
+    retired = (ROOT / "deploy/wsl/bootstrap-in-wsl.sh").read_bytes()
+    assert b"\r" not in retired
+    assert not any("rm -f /etc/jarvis/HALT" in ln for ln in retired.decode("utf-8").splitlines())
     bash = shutil.which("bash")
     if bash and sys.platform != "win32":
+        assert subprocess.run([bash, "-n", str(ROOT / "deploy/wsl/provision-jarvis-kernel.sh")]).returncode == 0
         assert subprocess.run([bash, "-n", str(ROOT / "deploy/wsl/bootstrap-in-wsl.sh")]).returncode == 0
+
+
+@pytest.mark.xfail(strict=True, reason="JV-SEC-950: pins the HALT-creating body of the retired installer "
+                                       "deploy/wsl/bootstrap-in-wsl.sh (COUNCIL-fix1215-w1 item 7(a)); the "
+                                       "active assertions are on provision-jarvis-kernel.sh above")
+def test_pin_wsl_bootstrap_creates_halt_itself():
+    lines = [ln.strip() for ln in (ROOT / "deploy/wsl/bootstrap-in-wsl.sh").read_bytes().decode("utf-8").splitlines()]
+    assert "run sudo touch /etc/jarvis/HALT" in lines
 
 
 # ------------------------------------------------------------ installer

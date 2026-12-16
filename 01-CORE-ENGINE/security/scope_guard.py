@@ -303,9 +303,10 @@ class ScopeGuard:
     def enforcement_report(self) -> dict:
         """Report whether the OS — not this module — is doing the enforcing."""
         unprotected = []
+        owned = path_containment.owned_by_this_process
         for target in sorted(self._forbidden_real | self._forbidden_absolute_real):
             try:
-                os.stat(target)
+                target_info = os.stat(target)
             except FileNotFoundError:
                 pass
             except OSError as exc:
@@ -313,10 +314,36 @@ class ScopeGuard:
             else:
                 if os.access(target, os.W_OK):
                     unprotected.append(target)
+                elif owned(target_info):
+                    # F-006 port (COUNCIL-fix1215-w1 item 13): os.access() alone
+                    # is not evidence. The owner can chmod the file writable.
+                    unprotected.append(
+                        f"{target} (owned by this process's account — it can make the file writable)")
+            if path_containment.comparable(target) in self._safety_resolved:
+                continue    # safety paths: the whole parent chain is walked below
             parent = os.path.dirname(target)
-            if (path_containment.comparable(target) not in self._safety_resolved
-                    and os.path.isdir(parent) and os.access(parent, os.W_OK)):
-                unprotected.append(f"{parent}/ (parent writable — file can be replaced)")
+            # os.path.isdir() swallowed PermissionError, so a parent that could
+            # not be examined was silently not counted. Only a truly missing
+            # parent is skipped; its first existing ancestor is covered below.
+            try:
+                parent_info = os.stat(parent)
+            except FileNotFoundError:
+                parent_info = None
+            except OSError as exc:
+                parent_info = None
+                unprotected.append(f"{parent}/ (cannot verify write-protection: {exc})")
+            if parent_info is not None and stat.S_ISDIR(parent_info.st_mode):
+                if os.access(parent, os.W_OK):
+                    unprotected.append(f"{parent}/ (parent writable — file can be replaced)")
+                elif owned(parent_info):
+                    unprotected.append(
+                        f"{parent}/ (parent owned by this process's account — file can be replaced)")
+            # A writable or owned ancestor can rename the parent away and put
+            # its own directory there, so the parent alone is not evidence.
+            for ancestor in path_containment.ancestor_write_exposure(target):
+                unprotected.append(
+                    f"{ancestor}/ (ancestor writable, owned by this process's account or "
+                    f"unverifiable — parent can be replaced)")
         for target in sorted(self._safety_paths):
             if path_containment.comparable(target) != path_containment.comparable(
                     path_containment.resolve(target)):
@@ -330,6 +357,9 @@ class ScopeGuard:
                         unprotected.append(f"{parent}/ (unverified safety parent)")
                     elif os.access(parent, os.W_OK):
                         unprotected.append(f"{parent}/ (writable safety parent)")
+                    elif owned(info):
+                        unprotected.append(
+                            f"{parent}/ (safety parent owned by this process's account)")
                 except OSError as exc:
                     unprotected.append(f"{parent}/ (unverified safety parent: {exc})")
                 upstream = os.path.dirname(parent)
@@ -337,7 +367,11 @@ class ScopeGuard:
                     break
                 parent = upstream
         enforced = not unprotected
-        return {
+        # JV-SEC-2321 / JV-SEC-1702 (COUNCIL-fix1215-w1 item 10): the result
+        # below is about the Linux account this process runs as. The one
+        # protected host-detection helper adds who that is NOT enforced
+        # against (WSL2: the Windows user). os_enforced is not changed.
+        return path_containment.qualify_enforcement_report({
             "os_enforced": enforced,
             # Retain the report key for compatibility; includes runtime state
             # and explicitly labelled unverifiable targets as well as sources.
@@ -350,4 +384,4 @@ class ScopeGuard:
                 "ScopeGuard is a tripwire, not a boundary, until these are "
                 "chowned to an account JARVIS does not run as."
             ),
-        }
+        })

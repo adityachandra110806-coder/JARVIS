@@ -594,7 +594,12 @@ class JarvisDaemon:
             # context["task"] = {"id", "repo", "budget"} (read by the workspace, budget and report
             # packages). An internal enqueue() without them keeps the old call.
             task = task_context(item)
-            rec = self.engine.run(mid, {"task": task}) if task else self.engine.run(mid)
+            # JV-GOV-101: the queue boundary. Every queued mission (with or without a task
+            # repository) is planned, revised and dispatched inside the fixed queued-mission
+            # action set; the scope is gone again before this method returns.
+            from jarvis_platform.task_wiring import queue_mission_scope
+            with queue_mission_scope():
+                rec = self.engine.run(mid, {"task": task}) if task else self.engine.run(mid)
             ok = str(getattr(rec.state, "value", rec.state)).upper() == "DONE"
             reason = getattr(rec, "reason", "")
         except SystemHalted:

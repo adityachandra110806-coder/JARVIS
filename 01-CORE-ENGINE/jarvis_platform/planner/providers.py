@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import urllib.request
 from typing import Any, Dict, Iterable, Optional
 
@@ -21,6 +22,52 @@ class PlannerProvider:
 
     def plan(self, goal: str, context: Optional[Dict[str, Any]] = None) -> dict:
         raise NotImplementedError
+
+
+class HaltCheckedProvider:
+    """A planner provider that asks the production kill switch before EVERY model call
+    (JV-REL-103, Council fix1215-w1 item 4). Trusted wiring (`jarvis_platform.__main__.
+    build_daemon`) puts it directly around the real provider, under the budget meter, so a call
+    that the meter lets through is still refused after a HALT. Fail closed: a kill switch that
+    cannot be read counts as halted. Refusal = `core.safety.SystemHalted`; the wrapped provider
+    is not called and nothing is sent to it.
+
+    Every other attribute (name, model, last_usage, ...) is read from and written to the wrapped
+    provider, so the meter's usage accounting is unchanged."""
+
+    _OWN = ("_inner", "_kill_switch")
+
+    def __init__(self, inner: Any, kill_switch: Any) -> None:
+        if kill_switch is None or not callable(getattr(kill_switch, "assert_running", None)):
+            raise ProviderError("HaltCheckedProvider needs a kill switch with assert_running()")
+        object.__setattr__(self, "_inner", inner)
+        object.__setattr__(self, "_kill_switch", kill_switch)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(object.__getattribute__(self, "_inner"), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in self._OWN:
+            raise AttributeError(f"{name} is fixed at construction")
+        setattr(self._inner, name, value)
+
+    def _assert_running(self, what: str) -> None:
+        from core.safety import SystemHalted
+        try:
+            self._kill_switch.assert_running(what)
+        except SystemHalted:
+            raise
+        except Exception as exc:
+            raise SystemHalted(f"kill switch unreadable ({type(exc).__name__}): {what} "
+                               "refused") from None
+
+    def plan(self, goal: str, context: Optional[Dict[str, Any]] = None) -> dict:
+        self._assert_running("planner model call (plan)")
+        return self._inner.plan(goal, context)
+
+    def complete(self, system: str, user: str) -> str:
+        self._assert_running("planner model call (complete)")
+        return self._inner.complete(system, user)
 
 
 def allowed_tools(context: Optional[Dict[str, Any]]) -> list:
@@ -117,6 +164,28 @@ def usage_counts(usage: Any, input_keys=("input_tokens", "cache_creation_input_t
     return {"input_tokens": sum(v or 0 for v in tin), "output_tokens": sum(v or 0 for v in tout)}
 
 
+class _ThreadLocalUsage:
+    """`last_usage` kept per thread (JV-BUG-403, Council fix1215-w3 item 20). One provider object
+    is shared by the queue thread and the API threads; with a plain attribute, a call finishing on
+    one thread overwrote the token counts another thread's meter was about to read, so a task was
+    charged for someone else's call. The attribute contract is unchanged for a single thread:
+    None until a call reports usage, set by complete(), assignable (the meter resets it to None)."""
+
+    def _usage_slot(self) -> threading.local:
+        slot = self.__dict__.get("_usage_tls")
+        if slot is None:
+            slot = self.__dict__.setdefault("_usage_tls", threading.local())
+        return slot
+
+    @property
+    def last_usage(self) -> Optional[Dict[str, int]]:
+        return getattr(self._usage_slot(), "value", None)
+
+    @last_usage.setter
+    def last_usage(self, value: Optional[Dict[str, int]]) -> None:
+        self._usage_slot().value = value
+
+
 class FakeProvider(PlannerProvider):
     """Deterministic: one step per allowed tool (first N), in sorted order."""
     name = "fake"
@@ -135,14 +204,14 @@ class FakeProvider(PlannerProvider):
             {"step_id": f"step-{i}", "action": t, "args": {}} for i, t in enumerate(tools)]}
 
 
-class ClaudeProvider(PlannerProvider):
+class ClaudeProvider(_ThreadLocalUsage, PlannerProvider):
     name = "claude"
 
     def __init__(self, model: Optional[str] = None, client: Any = None, max_tokens: int = 2048):
         self.model = model or os.environ.get("JARVIS_CLAUDE_MODEL", "claude-sonnet-5-5")
         self._client = client
         self.max_tokens = max_tokens
-        self.last_usage: Optional[Dict[str, int]] = None   # token counts of the last call (WP-06)
+        self.last_usage = None   # token counts of this thread's last call (WP-06, JV-BUG-403)
 
     def _get_client(self):
         if self._client is None:
@@ -180,14 +249,14 @@ class ClaudeProvider(PlannerProvider):
         return parse_plan_json(self.complete(system, f"GOAL: {goal}" + _revision_note(context)))
 
 
-class OllamaProvider(PlannerProvider):
+class OllamaProvider(_ThreadLocalUsage, PlannerProvider):
     name = "ollama"
 
     def __init__(self, model: Optional[str] = None, url: Optional[str] = None, timeout: float = 120.0):
         self.model = model or os.environ.get("JARVIS_OLLAMA_MODEL", "llama3.1")
         self.url = (url or os.environ.get("JARVIS_OLLAMA_URL") or "http://127.0.0.1:11434").rstrip("/")
         self.timeout = timeout
-        self.last_usage: Optional[Dict[str, int]] = None   # token counts of the last call (WP-06)
+        self.last_usage = None   # token counts of this thread's last call (WP-06, JV-BUG-403)
 
     def plan(self, goal, context=None):
         system = build_system_prompt(allowed_tools(context), (context or {}).get("lessons_block", ""),

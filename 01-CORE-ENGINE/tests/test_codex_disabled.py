@@ -405,8 +405,7 @@ def test_x_t10_sentinel_cannot_be_smuggled_through_step_or_payload(env, test_bin
     assert route.run_one_step(body2, rt=rt2)["refused"] == "CODEX_DISABLED"
 
 
-def test_x_t11_service_step_not_refused_and_routes_to_recovery(env, test_binding,
-                                                              monkeypatch):
+def _t11_captured_wiring(monkeypatch):
     rt = Runtime()
     fake_go(rt)
     captured = {}
@@ -427,13 +426,27 @@ def test_x_t11_service_step_not_refused_and_routes_to_recovery(env, test_binding
     monkeypatch.setattr(route, "build_recovery_authorizer", lambda runtime: runtime.recovery)
     step = {"step_id": "s1", "action": "restart", "service": "nginx", "risk_tier": 1}
     result = route.run_one_step(payload(step=step), rt=rt)
+    return rt, result, captured
+
+
+def test_x_t11_service_step_not_refused_and_routes_to_recovery(env, test_binding,
+                                                              monkeypatch):
+    rt, result, captured = _t11_captured_wiring(monkeypatch)
     assert result["dispatched"] is True and "refused" not in result
     # r2.1 F-6: the ordinary dispatcher exists but is bound to the disabled executable.
     assert isinstance(captured["dispatcher"], CodexCliDispatcher)
     assert captured["dispatcher"].executable is rt.codex_executable
     assert type(rt.codex_executable) is DisabledExecutable
-    assert captured["recovery_dispatcher"].executable is rt.systemctl_executable
+    # JV-GOV-2262 (Council fix1215-w1 item 11): no recovery dispatcher is wired.
+    assert captured["recovery_dispatcher"] is None
     assert captured["health_check"].executable is rt.systemctl_executable
+
+
+@pytest.mark.xfail(strict=True, reason="JV-GOV-2262: pins the pre-fix /route wiring of "
+                   "RecoveryExecutor as recovery_dispatcher; /route now passes None (F-132 hold)")
+def test_x_t11_pin_route_wires_recovery_executor(env, test_binding, monkeypatch):
+    rt, _result, captured = _t11_captured_wiring(monkeypatch)
+    assert captured["recovery_dispatcher"].executable is rt.systemctl_executable
 
 
 def test_x_t18_service_step_ordinary_dispatcher_never_invoked(env, test_binding, monkeypatch):
@@ -486,11 +499,9 @@ _FAKE_SYSTEMCTL_SRC = (
 )
 
 
-def test_x_t11_end_to_end_service_step_real_runner_and_recovery_executor(env, test_binding,
-                                                                        monkeypatch):
+def _t11_end_to_end(env, monkeypatch):
     """Review F-3: a disabled-mode service step through run_one_step with the
-    real MissionRunner and the real RecoveryExecutor (stub systemctl binding);
-    CodexCliDispatcher.__call__ is never entered."""
+    real MissionRunner (stub systemctl binding)."""
     import sys
     import time
     from core.campaign_state import CampaignStateStore
@@ -558,12 +569,34 @@ def test_x_t11_end_to_end_service_step_real_runner_and_recovery_executor(env, te
         payload(step=step, recovery={"timeout_seconds": 10.0,
                                      "health_check_timeout_seconds": 10.0}),
         rt=rt)
+    return result, recovery_calls, codex_calls, launched, shim
+
+
+def test_x_t11_end_to_end_service_step_real_runner_never_enters_codex(env, test_binding,
+                                                                     monkeypatch):
+    """The independent assertions of the former end-to-end test, kept active:
+    a disabled-mode service step is not Codex-refused and never enters
+    CodexCliDispatcher. Since JV-GOV-2262 (Council fix1215-w1 item 11) the step
+    is then denied by MissionRunner's CR-3 refusal: RecoveryExecutor is never
+    called and no process (systemctl included) is launched."""
+    result, recovery_calls, codex_calls, launched, _shim = _t11_end_to_end(env, monkeypatch)
     assert result["dispatched"] is True and "refused" not in result
+    assert codex_calls == []
+    assert result["status"] == "denied", (result["reason"], result["error"])
+    assert "no recovery dispatcher injected" in result["reason"]
+    assert recovery_calls == []
+    assert launched == []
+
+
+@pytest.mark.xfail(strict=True, reason="JV-GOV-2262: pins the pre-fix /route recovery dispatch "
+                   "through the real RecoveryExecutor; /route now passes recovery_dispatcher=None")
+def test_x_t11_end_to_end_service_step_real_runner_and_recovery_executor(env, test_binding,
+                                                                        monkeypatch):
+    result, recovery_calls, _codex_calls, launched, shim = _t11_end_to_end(env, monkeypatch)
     assert result["status"] == "dispatched", (result["reason"], result["error"])
     assert result["result"]["action"] == "restart"
     assert result["result"]["service"] == "widget-svc"
     assert recovery_calls == [("restart", "widget-svc")]
-    assert codex_calls == []
     assert launched and all(argv[0] == str(shim) for argv in launched)
 
 

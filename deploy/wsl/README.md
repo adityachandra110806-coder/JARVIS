@@ -12,23 +12,23 @@ scripts has been run (no WSL2 on the builder host).
   already-registered distro that is not exactly `jarvis-kernel` (W3: fresh distro).
   The only change it can make is `-Import -ImageTar <path you give>` (asks first).
   `-CheckOnly` makes no changes at all.
-- `bootstrap-in-wsl.sh` (inside the distro, as a normal sudo user): creates the `jarvis`
-  account and checks it (system UID range, nologin, own group, locked), STOPs if `sudo -l -U jarvis`
-  lists a grant or is inconclusive and otherwise asks for a second YES; the root-owned
-  `/etc/jarvis` + `/srv/jarvis` layout of runbook Stage 2, including the B6 store
-  `/srv/jarvis/safety` `root:jarvis 1770` and `/var/lib/jarvis-interlock` `root:root 0700`;
-  HALT as a real single-link `root:root 0644` file (touch + chown + chmod, never `ln -s`,
-  Decision 13); then read-only checks that STOP loudly: exact owners/modes, same mount and
-  device as `/` (also `/var`, `/var/lib`, the interlock dir), no POSIX ACLs, `jarvis` cannot
-  remove HALT or write in `/etc/jarvis`.
-  It copies the app root-owned (first install only; redeploys use runbook Stage 3), the env
-  files and `/etc/wsl.conf` (all taken from the reviewed COMMIT with `git archive`/`git show`,
-  never the working tree; CR or a BOM refuses), and a root-owned venv as in runbook Stage 4.
-  A differing `/etc/wsl.conf` is shown, backed up with a timestamp, and replaced only on YES. It does NOT do
-  runbook Stage 5b (B6 enrollment is a STOP, Decision 20): the kernel stays halted, and the
-  script says so. Installs/starts no unit.
+- `bootstrap-in-wsl.sh`: **RETIRED as an installer** (COUNCIL-fix1215-w1 item 7(a),
+  JV-SEC-950). It built the root-owned venv with `pip` installs that were neither pinned nor
+  hash-checked. It now refuses for every argument, before any privileged command, and changes
+  nothing. Use `New-JarvisKernelDistro.ps1` and then `provision-jarvis-kernel.sh` (below).
+- `New-JarvisKernelDistro.ps1` (Windows): creates the dedicated distro from a rootfs tar you
+  give, stages the reviewed commit root-owned inside it, and installs the hardened
+  `/etc/wsl.conf`. It installs no Python package.
+- `provision-jarvis-kernel.sh` (inside the distro, as root): accounts, the root-owned
+  `/etc/jarvis` + `/srv/jarvis` layout of runbook Stage 2, HALT as a real single-link
+  `root:root 0644` file (never removed by the script), the app tree, and the root-owned venv.
+  The venv is built only from the hash-locked `requirements-jarvis-kernel.txt`, with
+  `pip install --require-hashes --only-binary=:all:`. It does NOT do runbook Stage 5b (B6
+  enrollment is a STOP, Decision 20): the kernel stays halted. The unit of record is
+  installed but not enabled and not started.
 - `wsl.conf.template` (W4): `systemd=true`, interop off, `appendWindowsPath=false`,
   automount off, non-root default user. Its header discloses the `wsl -u root` gap.
+  `New-JarvisKernelDistro.ps1` installs it.
 - `copy-api-token.ps1` (Windows): copies `/srv/jarvis/data/api_token` from the distro to
   `%LOCALAPPDATA%\JARVIS\api_token` for the desktop app. It writes the raw token bytes with a
   .NET FileStream (no BOM, no CRLF, no newline) into a new file whose ACL is protected: only you
@@ -65,7 +65,9 @@ So on a laptop:
 - This is not fixed here and cannot be fixed from inside the distro. A real server
   (or a VM with its own login) does not have this gap.
 
-HARDWARE_RUNBOOK.md has no WSL stage; this folder is a convenience path, not a governed
+HARDWARE_RUNBOOK.md Stage 2w describes this host boundary and how preflight, the enforcement
+reports and the Morning Report label it (ENFORCED against the Linux service accounts only,
+ADVISORY against the Windows user). This folder is still a convenience path, not a governed
 procedure.
 
 ## Night Shift host scripts (index)

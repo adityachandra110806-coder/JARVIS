@@ -99,7 +99,9 @@ def _approve_the_fixture_repo(tmp_path, monkeypatch):
 
 def test_halt_is_checked_before_the_budget_and_counts_no_budget_step(tmp_path):
     b = build(tmp_path, 3)
-    b.rt.halt_at = 2                                   # step 0 runs; the halt is seen at step 1
+    # JV-REL-103 added two earlier kill-switch reads (before worktree setup, before the first
+    # plan), so the step-1 read is the 4th: step 0 runs; the halt is seen at step 1
+    b.rt.halt_at = 4
     mid = b.eng.create("g")
     rec = b.eng.run(mid, {"task": {"id": "T-halt", "budget": {"max_steps": 10}}})
     assert rec.state is MissionState.FAILED and rec.reason == "halted by kill switch"
@@ -117,7 +119,8 @@ def test_a_budget_stop_is_not_reported_as_a_runner_error(tmp_path):
     assert rec.reason.startswith("BUDGET_EXCEEDED:steps"), rec.reason
     assert "runner error" not in rec.reason
     assert [i for i, _ in b.runner.seen] == [0]        # the second step was never dispatched
-    assert b.rt.asserts == 2                           # the halt check still ran first for step 1
+    # the halt check still ran first for step 1 (reads: worktree setup, first plan, step 0, step 1)
+    assert b.rt.asserts == 4
 
 
 def test_budget_is_outside_the_task_scope_and_a_budget_stop_releases_the_worktree(tmp_path, monkeypatch):

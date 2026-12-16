@@ -594,7 +594,7 @@ def test_c_t36_exec_verify_lockstep_and_advisory(tmp_path):
 
 # ------------------------------------------------------- Linux-only (L)
 @pytest.mark.skipif(sys.platform != "linux", reason="C-T22 needs POSIX DAC (Linux)")
-def test_c_t22_dac_truth_non_root_proxy(tmp_path):
+def test_c_t22_dac_truth_non_root_proxy(tmp_path, monkeypatch):
     if os.geteuid() == 0:
         pytest.skip("non-root proxy only")
     state = tmp_path / "state"
@@ -607,6 +607,21 @@ def test_c_t22_dac_truth_non_root_proxy(tmp_path):
     try:
         guard = ScopeGuard(repo_root=str(tmp_path / "app"),
                            forbidden_absolute=[str(f) for f in files])
+        # F-006 port (COUNCIL-fix1215-w1 item 13; fifth fixture, found by Linux L1, w13 item 4):
+        # these files, their 0510 parent and tmp_path belong to the test user, who can chmod or
+        # replace them, so the real report is ADVISORY and names the owned file, the owned parent
+        # and the writable owned ancestor.
+        report = guard.enforcement_report()
+        targets = report["writable_governance_targets"]
+        assert report["os_enforced"] is False
+        real_state = os.path.realpath(state)
+        assert f"{os.path.realpath(files[0])} (owned by this process's account — it can make the file writable)" in targets
+        assert f"{real_state}/ (parent owned by this process's account — file can be replaced)" in targets
+        assert any(t.startswith(f"{os.path.realpath(tmp_path)}/ (ancestor writable") for t in targets), targets
+        # C-T22 DAC truth on the file and its parent: ownership and the ancestor walk are taken
+        # out (covered in test_f006_port_enforcement_ancestors.py), the mode bits stay real.
+        monkeypatch.setattr("security.path_containment.current_euid", lambda: None)
+        monkeypatch.setattr("security.path_containment.ancestor_write_exposure", lambda path: [])
         assert guard.enforcement_report()["os_enforced"] is True
         files[0].chmod(0o600)
         report = guard.enforcement_report()

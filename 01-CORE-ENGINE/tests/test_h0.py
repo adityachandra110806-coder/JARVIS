@@ -287,6 +287,9 @@ def test_enforcement_report_absent_db_is_unconfirmed(tmp, monkeypatch):
 @pytest.mark.parametrize("absolute", [False, True])
 @pytest.mark.parametrize("error_type", [PermissionError, OSError])
 def test_scope_report_stat_error_is_not_enforced(tmp, monkeypatch, absolute, error_type):
+    # F-006 port (COUNCIL-fix1215-w1 item 13): this test isolates writability. The files belong to
+    # the test user, so ownership is taken out here; it is covered in test_f006_port_enforcement_ancestors.py.
+    monkeypatch.setattr("security.path_containment.current_euid", lambda: None)
     target = os.path.realpath(os.path.join(tmp, "protected.db"))
     with open(target, "w") as stream:
         stream.write("protected")
@@ -317,6 +320,9 @@ def test_scope_report_stat_error_is_not_enforced(tmp, monkeypatch, absolute, err
 
 @pytest.mark.parametrize("exists", [False, True])
 def test_scope_report_checks_runtime_target_and_parent(tmp, monkeypatch, exists):
+    # F-006 port (COUNCIL-fix1215-w1 item 13): this test isolates writability. The files belong to
+    # the test user, so ownership is taken out here; it is covered in test_f006_port_enforcement_ancestors.py.
+    monkeypatch.setattr("security.path_containment.current_euid", lambda: None)
     repo = os.path.join(tmp, "app")
     os.mkdir(repo)
     os.mkdir(os.path.join(tmp, "state"))
@@ -466,6 +472,14 @@ def test_governance_source_files_and_existing_entries_blocked(repo):
             g.check_path(target, operation="write")
 
 
+@pytest.mark.xfail(strict=True, reason="JV-SEC-2321 / JV-SEC-1702: pins the ScopeGuard report key set from "
+                                       "before the host-boundary fields (COUNCIL-fix1215-w1 item 10)")
+def test_pin_scope_guard_report_key_set_without_host_boundary(repo):
+    """Split out of test_enforcement_report_covers_new_governance_sources."""
+    assert set(ScopeGuard(repo).enforcement_report()) == {
+        "os_enforced", "writable_governance_targets", "verdict"}
+
+
 def test_enforcement_report_covers_new_governance_sources(repo):
     protected = (
         "core/bootstrap.py",
@@ -477,10 +491,14 @@ def test_enforcement_report_covers_new_governance_sources(repo):
 
     report = ScopeGuard(repo).enforcement_report()
 
+    # JV-SEC-2321 / JV-SEC-1702 (COUNCIL-fix1215-w1 item 10): the two host-boundary fields are
+    # part of the report; the three original keys are unchanged.
     assert set(report) == {
         "os_enforced",
         "writable_governance_targets",
         "verdict",
+        "host_root_boundary",
+        "enforced_against",
     }
     assert report["os_enforced"] is False
     assert "ADVISORY ONLY" in report["verdict"]

@@ -43,8 +43,11 @@ class _PlannerAdapter:
     def catalog(self) -> Optional[dict]:
         if self.dispatcher is None:
             return None
+        from jarvis_platform import task_wiring
         from jarvis_platform.tools.outcome import tool_catalog
-        return tool_catalog(self.dispatcher)
+        # JV-GOV-101: a queued mission plans (first plan and every revision) against the bound
+        # action set only; outside a queued mission the catalog is unchanged.
+        return task_wiring.bound_catalog(tool_catalog(self.dispatcher))
 
     def plan(self, goal: str, context: dict) -> dict:
         from jarvis_platform.planner.factory import plan_and_validate, plan_with_catalog
@@ -169,7 +172,11 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     objections = build_objection_hook(data)
     # No approver is wired (F-102 pending): tier-3 steps stay fail-closed (kernel: "absence is not
     # consent") and the engine reports them as "awaiting approval: no approver configured".
-    engine = MissionEngine(rt=rt, planner=_PlannerAdapter(get_provider(), disp),
+    # JV-REL-103: the provider asks THIS runtime's kill switch before every model call (fail
+    # closed); attach_budget() below puts the budget meter around it.
+    from jarvis_platform.planner.providers import HaltCheckedProvider
+    provider = HaltCheckedProvider(get_provider(), rt.kill_switch)
+    engine = MissionEngine(rt=rt, planner=_PlannerAdapter(provider, disp),
                            runner_factory=lambda mid: MissionRunner(rt, mid, disp, ledger=runner_ledger(rt)),
                            store=MissionStore(os.path.join(data, "platform_missions.db")), bus=bus,
                            reflection=reflection, objections=objections)

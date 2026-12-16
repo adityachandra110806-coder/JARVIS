@@ -18,6 +18,11 @@ core.bootstrap has no JSON output, so this parses the text its main() really pri
 
 Fail closed: ENFORCED needs every positive marker below. Anything missing, unparseable or
 contradictory is ADVISORY. The word "ENFORCED" in the output is never trusted by itself.
+
+Host boundary (COUNCIL-fix1215-w13 item 5): on WSL2, or a Linux host whose kernel data could not
+be read, bootstrap prints a marker line `host boundary: <kind> (enforced against: ...)`. The
+displayed ENFORCED verdict is then qualified (ENFORCED against the Linux service accounts only).
+Display only: the verdict classification, the blockers and the exit codes do not change.
 """
 from __future__ import annotations
 
@@ -32,6 +37,17 @@ REQUIRED_OK = ("kill_switch_os_enforced", "scope_guard_os_enforced", "audit_chai
                "workspace_writable", "data_writable", "executable_identity_bound")
 PASS_LINE = "Preflight passed."
 _CHECK = re.compile(r"^\s*\[(ok  |FAIL)\] (\w+) = (True|False)\s*$")
+_HOST_MARKER = re.compile(r"^host boundary: (\S+) \(enforced against: [^)]*\)\s*$")
+# Same kinds as security/path_containment.py (HOST_WSL2, HOST_UNVERIFIED); plain Linux prints none.
+HOST_QUALIFIERS = {
+    "wsl2-windows-user": (
+        "HOST BOUNDARY (WSL2): ENFORCED against the Linux service accounts only; ADVISORY against "
+        "the Windows user, because any process of that user can become root in this distro with "
+        "'wsl -u root'"),
+    "unverified-linux-host": (
+        "HOST BOUNDARY UNVERIFIED: ENFORCED against the Linux service accounts only; ADVISORY "
+        "against any user of an outer host"),
+}
 _HALTED = re.compile(r"^halted:\s+(True|False)\b")
 
 
@@ -119,6 +135,30 @@ def summarize(pre_rc: int, pre_out: str, st_rc: int, st_out: str) -> Tuple[str, 
     return "ENFORCED", []
 
 
+def host_boundary(*texts: str):
+    """The host kind from bootstrap's first 'host boundary:' marker line, None when none is printed."""
+    for text in texts:
+        for line in text.splitlines():
+            m = _HOST_MARKER.match(line)
+            if m:
+                return m.group(1)
+    return None
+
+
+def display_verdict(verdict: str, pre_out: str, st_out: str) -> str:
+    """The verdict as displayed. Only ENFORCED is ever qualified; an unknown marker kind is
+    qualified too (never shown as a bare ENFORCED)."""
+    if verdict != "ENFORCED":
+        return verdict
+    kind = host_boundary(pre_out, st_out)
+    if kind is None:
+        return verdict
+    qualifier = HOST_QUALIFIERS.get(kind, (
+        f"HOST BOUNDARY ({kind}): not a plain Linux host; ENFORCED against the Linux service "
+        "accounts only"))
+    return f"{verdict} | {qualifier}"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--engine", required=True, help="path to 01-CORE-ENGINE")
@@ -127,7 +167,7 @@ def main(argv=None) -> int:
     st_rc, st = run_bootstrap(ns.engine, "status")
     print("=== preflight ===\n" + pre.strip() + "\n=== status ===\n" + st.strip())
     verdict, blockers = summarize(pre_rc, pre, st_rc, st)
-    print("\n=== SUMMARY ===\nVERDICT: " + verdict)
+    print("\n=== SUMMARY ===\nVERDICT: " + display_verdict(verdict, pre, st))
     for b in dict.fromkeys(blockers):
         print("  blocker: " + b)
     return {"ENFORCED": 0, "ADVISORY": 1}.get(verdict, 2)

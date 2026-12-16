@@ -125,6 +125,13 @@ class ToolDispatcher:
         if not isinstance(step, dict):
             raise ToolRefused("step must be a dict")
         action = step.get("action")
+        # JV-GOV-101: inside a queued mission only the fixed queued-mission action set may be
+        # dispatched. The bound is read from trusted wiring state (task_wiring), never from the
+        # step, and is checked before anything else, so no tool code runs for a refused action.
+        from jarvis_platform import task_wiring
+        bound = task_wiring.action_refusal(action)
+        if bound:
+            raise ToolRefused(f"{bound}: refused")
         spec = self._tools.get(action) if isinstance(action, str) else None
         if spec is None:
             raise ToolRefused(f"unknown action {action!r}: refused")

@@ -107,12 +107,26 @@ def test_t1_default_equals_explicit_full(env, monkeypatch):
                                                 "data_writable": True}
 
 
+@pytest.mark.xfail(strict=True, reason="JV-SEC-2321 / JV-SEC-1702: pins the preflight report key set from "
+                                       "before the host_boundary and audit_log sections (COUNCIL-fix1215-w1 item 10)")
+def test_pin_t1_report_key_set_without_host_boundary(env, monkeypatch):
+    """Split out of test_t1_report_keys_are_additive_only."""
+    assert set(make_nominal(monkeypatch).preflight()) == {
+        "go", "checks", "blockers", "executable_security", "autonomy", "halted",
+        "kill_switch", "scope_guard", "safety_binding",
+        "role", "role_valid", "resource_requirements",
+    }
+
+
 def test_t1_report_keys_are_additive_only(env, monkeypatch):
     report = make_nominal(monkeypatch).preflight()
+    # JV-SEC-2321 / JV-SEC-1702 (COUNCIL-fix1215-w1 item 10): two report sections are added
+    # (host_boundary, audit_log). The checks list below, which decides go/no-go, is unchanged.
     assert set(report) == {
         "go", "checks", "blockers", "executable_security", "autonomy", "halted",
         "kill_switch", "scope_guard", "safety_binding",
         "role", "role_valid", "resource_requirements",
+        "host_boundary", "audit_log",
     }
     assert list(report["checks"]) == [
         "kill_switch_os_enforced", "scope_guard_os_enforced", "audit_chain_intact",

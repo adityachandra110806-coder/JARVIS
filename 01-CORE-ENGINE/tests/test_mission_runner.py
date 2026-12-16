@@ -2569,3 +2569,53 @@ def _recovery_route(dispatcher):
     def recovery(action, service):
         return dispatcher({"action": action, "service": service})
     return recovery
+
+
+# ------------------------------------------- 7c. step_id charset (JV-SEC-1050)
+
+@pytest.mark.parametrize("bad", [
+    "s1\ngate: x  tier: 0",        # the forged approval-display line
+    "s1\n", "s1\r", "s\t1", "s 1", " s1",
+    "\x1b[2Js1", "s1\x00", "s/1", "s\\1", 's"1', "sé1", "٣",
+    "a" * 65,
+])
+def test_step_id_with_newline_or_escape_is_malformed(rt, ledger, mission_id, bad):
+    """Council W1 item 8 part (1): an explicit step_id must fullmatch
+    [A-Za-z0-9._:-]{1,64}. Refused as MalformedStep with zero dispatch and no
+    audit trail, on both entry points."""
+    from core.mission_runner import validate_step
+
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    runner = MissionRunner(rt, mission_id, dispatcher, ledger=ledger)
+
+    with pytest.raises(MalformedStep, match="step_id must match"):
+        validate_step(make_step(step_id=bad), 0)
+    with pytest.raises(MalformedStep):
+        runner.run([make_step(), make_step(step_id=bad)])
+    with pytest.raises(MalformedStep):
+        runner.run_step(make_step(step_id=bad), 0)
+
+    assert dispatcher.calls == [], "a step ran although a step_id was malformed"
+    assert rt.audit.verify_chain()["rows"] == 0, "a rejected step_id wrote an audit trail"
+
+
+@pytest.mark.parametrize("good", [
+    "s1", "same", "step-0", "step-24",      # explicit and positional-default shapes
+    "rev1-0", "rev12-3",                    # mission engine revision ids
+    "research-0", "software_engineering-0", # BaseAgent ids ("<agent name>-<n>")
+    "memory-write", "s_1", "a.b:c-D9", "a" * 64,
+])
+def test_plain_step_ids_and_revision_ids_still_validate(rt, ledger, mission_id, good):
+    from core.mission_runner import step_id_for, validate_step
+
+    validate_step(make_step(step_id=good), 0)
+    operator_sets(rt, AutonomyLevel.ACT_AND_REPORT)
+    dispatcher = CountingDispatcher()
+    report = MissionRunner(rt, mission_id, dispatcher, ledger=ledger).run(
+        [make_step(step_id=good)])
+    assert report.outcomes[0].status is StepStatus.DISPATCHED
+    assert report.outcomes[0].step_id == good and len(dispatcher.calls) == 1
+    # The generated positional default always fits the rule itself.
+    for index in (0, 7, 24):
+        validate_step(make_step(step_id=step_id_for(make_step(), index)), index)

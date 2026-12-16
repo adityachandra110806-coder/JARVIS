@@ -17,6 +17,11 @@ Every run is `<engine> run` with, always:
   --pids-limit, --memory (+ equal --memory-swap), --cpus
   --label jarvis.sandbox=1, --label jarvis.task=<task_id>, --name jarvis-sbx-<task>-<random>
   -e KEY=VALUE only for allowlisted keys (plus a fixed HOME/TMPDIR inside the container)
+  <image> /usr/bin/timeout -s KILL <N> <argv>   in-container runtime deadline (JV-REL-201):
+                                         N = ceil(timeout_s) + RUNTIME_GRACE_S. The deadline
+                                         travels with the container, so a container whose
+                                         controller died still ends by itself. The daemon-side
+                                         timeout and kill-by-name stay as they were.
 
 The engine path, image, limits, uid and the network allow flag are bound at construction by
 trusted wiring (jarvis_platform.sandbox.get_runner reads the daemon's own environment). Nothing
@@ -41,6 +46,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -71,6 +77,22 @@ DEFAULT_MAX_TIMEOUT_S = 3600.0
 ENGINE_CMD_TIMEOUT_S = 15.0             # kill / ps / inspect
 ENGINE_ERROR_RC = 125                   # docker/podman: the ENGINE failed, the command did not start
 GIT_NAME = ".git"
+# JV-REL-201 (Council fix1215-w1 item 1a): the in-container runtime deadline. `timeout` is
+# coreutils; /usr/bin/timeout is its path in the Debian-based sandbox image
+# (deploy/sandbox/Dockerfile, python:3.12-slim). An absolute path, so a PATH or a file in the
+# task worktree cannot substitute another program. The grace lets the daemon-side timeout
+# (which reports timed_out and cleans up by name) fire first when the controller is alive.
+CONTAINER_TIMEOUT_BIN = "/usr/bin/timeout"
+RUNTIME_GRACE_S = 5
+# JV-REL-203 (Council fix1215-w3 item 27a): INTERIM control. /work is a read-write bind mount
+# with no size cap, so a run could fill the volume that also holds the audit and state DBs.
+# A run is refused when the filesystem backing the workdir has less than MIN_FREE_BYTES free
+# (or cannot be measured), and a running container is killed when the floor is crossed or the
+# measurement stops working. This is polling (every DISK_POLL_S), not a quota: a fast writer
+# can overshoot the floor between two polls. A host quota (option b) is a separate ruling.
+MIN_FREE_BYTES = 2 * 1024 ** 3
+DISK_POLL_S = 2.0
+DISK_FLOOR_MARK = "sandbox disk floor"
 # Bounded engine-side log per container (REVIEW F7): a chatty process must not fill the host disk.
 LOG_ARGS = {"docker": ("--log-driver", "json-file", "--log-opt", "max-size=1m",
                        "--log-opt", "max-file=1"),
@@ -168,7 +190,7 @@ class DockerRunner:
                  env_allowlist: Iterable[str] = DEFAULT_ENV_ALLOWLIST,
                  output_cap: int = DEFAULT_OUTPUT_CAP,
                  max_timeout_s: float = DEFAULT_MAX_TIMEOUT_S, launcher=None,
-                 userns_keep_id: bool = False, sleeper=None):
+                 userns_keep_id: bool = False, sleeper=None, disk_usage=None):
         if not isinstance(engine_path, str) or not engine_path.strip() or "\x00" in engine_path:
             raise ValueError("engine_path must be a non-empty string")
         if engine_kind not in ENGINES:
@@ -201,6 +223,8 @@ class DockerRunner:
         # same uid inside the container so --user <daemon uid> can write the bind mount
         self.userns_keep_id = userns_keep_id is True and engine_kind == "podman"
         self._sleep = sleeper or time.sleep
+        # measurement seam for tests (shutil.disk_usage-like); the floor itself is not configurable
+        self._disk_usage = disk_usage or shutil.disk_usage
 
     # ---- argv construction (pure: no process is started) ----
     def _workdir(self, workdir: str) -> str:
@@ -273,10 +297,27 @@ class DockerRunner:
             raise SandboxRefused(f"task_id refused: {task_id!r}")
         return task_id
 
+    def _deadline_s(self, timeout_s) -> int:
+        """Whole seconds for the in-container deadline: ceil(timeout_s) + RUNTIME_GRACE_S.
+        `timeout_s` must be a finite number in (0, max_timeout_s]; None means the runner's own
+        maximum (there is no way to build a run argv without a deadline). Raises SandboxRefused."""
+        limit = self.max_timeout_s
+        if timeout_s is None:
+            timeout_s = limit
+        if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) \
+                or not math.isfinite(timeout_s) or not math.isfinite(limit) \
+                or not 0 < timeout_s <= limit:
+            raise SandboxRefused(f"timeout_s must be a finite number in (0, {limit:g}]")
+        return int(math.ceil(timeout_s)) + RUNTIME_GRACE_S
+
     def build_run_argv(self, argv: List[str], *, workdir: str, network: bool = False,
                        env: Optional[dict] = None, task_id: Optional[str] = None,
-                       name: Optional[str] = None, cwd: Optional[str] = None) -> List[str]:
-        """The full `<engine> run ...` argv. Raises SandboxRefused; starts nothing."""
+                       name: Optional[str] = None, cwd: Optional[str] = None,
+                       timeout_s: Optional[float] = None) -> List[str]:
+        """The full `<engine> run ...` argv. Raises SandboxRefused; starts nothing.
+        The command is always wrapped in the in-container runtime deadline (JV-REL-201):
+        `timeout_s` as given to run(), or the runner's maximum when None."""
+        deadline = self._deadline_s(timeout_s)
         if not isinstance(argv, list) or not argv or not all(
                 isinstance(a, str) and "\x00" not in a for a in argv) or not argv[0].strip():
             raise SandboxRefused("argv must be a non-empty list of strings")
@@ -307,7 +348,8 @@ class DockerRunner:
                 "--memory", self.memory, "--memory-swap", self.memory,
                 "--cpus", self.cpus,
                 *self._env_args(env),
-                self.image, *argv]
+                self.image,
+                CONTAINER_TIMEOUT_BIN, "-s", "KILL", str(deadline), *argv]
 
     @staticmethod
     def _new_name(task: str) -> str:
@@ -416,31 +458,69 @@ class DockerRunner:
                      "start-up reaper removes leftovers", name)
         return False
 
+    def _below_disk_floor(self, real_workdir: str) -> Optional[str]:
+        """None when the filesystem backing the workdir has at least MIN_FREE_BYTES free; else
+        why not. Fail closed: a measurement that fails or is not a non-negative integer counts
+        as below the floor (JV-REL-203)."""
+        try:
+            free = self._disk_usage(real_workdir).free
+        except Exception as exc:
+            return f"free space cannot be measured ({type(exc).__name__})"
+        if isinstance(free, bool) or not isinstance(free, int) or free < 0:
+            return "free space cannot be measured (unusable value)"
+        if free < MIN_FREE_BYTES:
+            return (f"{free // (1024 ** 2)} MiB free is below the "
+                    f"{MIN_FREE_BYTES // (1024 ** 3)} GiB floor")
+        return None
+
     # ---- SandboxRunner contract ----
     def run(self, argv: List[str], *, workdir: str, timeout_s: float, network: bool = False,
             env: Optional[dict] = None, task_id: Optional[str] = None,
             cwd: Optional[str] = None) -> SandboxResult:
         """Run argv in a fresh container with `workdir` mounted read-write at /work.
         `cwd` (optional extension to the contract) is a directory inside `workdir` to start in.
+        The same `timeout_s` (+ RUNTIME_GRACE_S) is also the in-container deadline, so the
+        container ends by itself if this controller dies (JV-REL-201).
+        JV-REL-203 (interim): refused when the workdir's filesystem is below MIN_FREE_BYTES
+        free or cannot be measured; killed the same way as a timeout (ok=False, timed_out=False,
+        stderr starts with DISK_FLOOR_MARK) when that happens while it runs.
         On timeout the container is killed by name (`<engine> kill`) and timed_out=True; if that
         kill fails or the engine client stays hung, the client is killed and the container is
         looked up and force-removed by name for about 10 s (_cleanup_by_name)."""
-        if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) \
-                or not 0 < timeout_s <= self.max_timeout_s:
-            raise SandboxRefused(f"timeout_s must be a number in (0, {self.max_timeout_s:g}]")
+        self._deadline_s(timeout_s)       # refuse a bad deadline before anything else
+        if timeout_s is None:
+            raise SandboxRefused(f"timeout_s must be a finite number in (0, {self.max_timeout_s:g}]")
         name = self._new_name(self._task(task_id))
         full = self.build_run_argv(argv, workdir=workdir, network=network, env=env,
-                                   task_id=task_id, name=name, cwd=cwd)
+                                   task_id=task_id, name=name, cwd=cwd, timeout_s=timeout_s)
+        real = self._workdir(workdir)
+        low = self._below_disk_floor(real)
+        if low is not None:                       # JV-REL-203: admission, nothing is started
+            raise SandboxRefused(f"{DISK_FLOOR_MARK}: {low}: refused")
         proc = self._spawn(full)
         tails = [_Tail(s, self.output_cap * 4) for s in (proc.stdout, proc.stderr) if s is not None]
         for t in tails:
             t.start()
-        timed_out = False
+        timed_out, floor_hit = False, None
         try:
             try:
-                proc.wait(timeout=float(timeout_s))
+                # Wait in DISK_POLL_S slices; after each one that the container is still
+                # running, re-measure the free space (JV-REL-203). The slices add up to timeout_s.
+                remaining = float(timeout_s)
+                while True:
+                    piece = min(DISK_POLL_S, remaining)
+                    try:
+                        proc.wait(timeout=piece)
+                        break
+                    except subprocess.TimeoutExpired:
+                        remaining -= piece
+                        if remaining <= 0:
+                            raise
+                        floor_hit = self._below_disk_floor(real)
+                        if floor_hit is not None:
+                            raise
             except subprocess.TimeoutExpired:
-                timed_out = True
+                timed_out = floor_hit is None
                 killed, _, _ = self._engine(["kill", name])   # stops every process in the container
                 clean = killed == 0
                 try:
@@ -460,6 +540,11 @@ class DockerRunner:
         out, err = self._finish(proc, tails)
         rc = proc.returncode if isinstance(proc.returncode, int) else -1
         cap = self.output_cap
+        if floor_hit is not None:                 # killed by the runner: never ok, never "timeout"
+            return SandboxResult(ok=False, returncode=rc, stdout=out[-cap:],
+                                 stderr=(f"{DISK_FLOOR_MARK}: {floor_hit}: container killed\n"
+                                         + err)[-cap:],
+                                 timed_out=False, sandboxed=True, label=SANDBOX_LABEL)
         return SandboxResult(ok=(rc == 0 and not timed_out), returncode=rc, stdout=out[-cap:],
                              stderr=("timeout\n" + err)[-cap:] if timed_out else err[-cap:],
                              timed_out=timed_out, sandboxed=True, label=SANDBOX_LABEL)
