@@ -32,8 +32,16 @@ replaces one reservation of that task by the real usage row. Honest limits: the 
 fixed estimate (DAILY_CALL_RESERVE_USD), not the call's real cost, so the day can end above the
 ceiling by at most the cost of the calls in flight at the cap; a reservation whose call never
 recorded usage is dropped after DAILY_RESERVE_TTL_S; cost is the same price-table estimate as the
-per-task cost, not billing data; and a model call that never reaches check() (a call outside any
-budgeted task) is not covered here.
+per-task cost, not billing data.
+
+Calls without a task (Council fix1215 W10 item 3(iv), option (a)): a paid model call made outside
+any budgeted task has no row for check() to read, so the metered boundary (budget/usage.py) admits
+it with admit_daily(): the same atomic, durable admission and reservation against the same
+ceiling, with no per-task limit and nothing latched. Its usage row reconciles the reservation as
+for a task. release_own_daily() gives back only the calling thread's reservation: it is what the
+metered boundary uses for an attempt that completed with no usable usage, so a concurrent call's
+reservation is never released by it. Honest limit: a call without a task whose provider has no
+configured price is recorded with cost NULL (not invented), so it adds nothing to the day's total.
 """
 from __future__ import annotations
 
@@ -440,6 +448,35 @@ class BudgetGuard:
         with self._lock:
             self._release_one(task_id)
             self._c.commit()
+
+    def release_own_daily(self, task_id: str) -> bool:
+        """JV-GOV-402 (W10 item 3(iv)): the attempt this thread made for `task_id` completed with
+        no usable usage (it failed, or the provider reported none): give back ITS reservation.
+        Strict: only a reservation held by the calling thread is dropped, never another thread's
+        or process's (unlike release_daily(), there is no fall-back to the oldest one). True when
+        a reservation was released; idempotent."""
+        with self._lock:
+            cur = self._c.execute(
+                "DELETE FROM budget_daily_reservations WHERE task_id=? AND holder=?",
+                (str(task_id), self._holder()))
+            self._c.commit()
+            return cur.rowcount > 0
+
+    def admit_daily(self, account: str) -> None:
+        """JV-GOV-402 (W10 item 3(iv)): UTC-day admission for a paid model call that has NO
+        budgeted task. `account` is the usage label the call will be recorded under
+        ("unattributed"). Same atomic, durable admission and reservation as a "model_call"
+        check(); raises BudgetExceeded(limit "daily_cost") and then the call must not be made.
+        Nothing is latched (there is no task row). An id that HAS a budget row is refused: a
+        budgeted task must go through check(), which also applies its own limits."""
+        if not isinstance(account, str) or not account:
+            raise ValueError("account required")
+        with self._lock:
+            if self._row(account) is not None:
+                raise ValueError(f"{account!r} is a budgeted task: use check(), not admit_daily()")
+            detail = self._admit_daily(account)
+        if detail:
+            raise BudgetExceeded(DAILY, account, detail)
 
     def daily_usage(self) -> dict:
         """Read-only view of today's (UTC) spend against the ceiling, for reports."""
