@@ -108,3 +108,161 @@ def test_mnt958_readme_safety_store_owner_group_mode_agree_with_provisioning():
     stated = re.findall(r"`/srv/jarvis/safety` \(`([\w-]+):([\w-]+) (\d{4})`\)", readme)
     assert stated == [(owner, group, mode)], stated
     assert "root:jarvis 1770" not in readme
+
+
+# --------------------------------------------------------------------------- item 49: JV-SEC-953
+
+LIB = NS / "lib-nightshift.sh"
+
+
+def _bash():
+    import os
+    import shutil
+    if os.name != "nt":
+        return shutil.which("bash")
+    for cand in (shutil.which("bash"), r"C:\Program Files\Git\bin\bash.exe",
+                 r"C:\Program Files\Git\usr\bin\bash.exe"):
+        if cand and os.path.isfile(cand) and "windowsapps" not in cand.lower() \
+                and "system32" not in cand.lower():
+            return cand
+    return None
+
+
+needs_bash = pytest.mark.skipif(_bash() is None, reason="no real bash on this host")
+
+# Sources the real library. POLICY, when set, replaces ONLY the descriptor stat seam (a test
+# double, like the ns_as_jarvis double in test_nightshift_host_scripts.py): the real parsing,
+# key screening and export run.
+_ENV_DRIVER = r'''
+set -euo pipefail
+. "$LIB"
+if [ -n "${POLICY:-}" ]; then ns_env_policy() { printf '%s\n' "$POLICY"; }; fi
+unset JARVIS_X JARVIS_Y || true
+rc=0
+ns_load_env "$ENVFILE" || rc=$?
+printf 'RC=%s\nJARVIS_X=%s\nJARVIS_Y=%s\n' "$rc" "${JARVIS_X-<unset>}" "${JARVIS_Y-<unset>}"
+'''
+
+
+def _load(tmp_path, content, policy=None, create=True):
+    import os
+    import subprocess
+    envfile = tmp_path / "x.env"
+    if create:
+        envfile.write_bytes(content.encode())
+    drv = tmp_path / "drv.sh"
+    drv.write_text(_ENV_DRIVER, encoding="utf-8", newline="\n")
+    env = dict(os.environ, LIB=LIB.as_posix(), ENVFILE=envfile.as_posix())
+    env.pop("POLICY", None)
+    if policy is not None:
+        env["POLICY"] = policy
+    res = subprocess.run([_bash(), drv.as_posix()], capture_output=True, text=True, timeout=60,
+                         env=env, stdin=subprocess.DEVNULL)
+    out = dict(ln.split("=", 1) for ln in res.stdout.splitlines() if "=" in ln)
+    return out, res.stderr
+
+
+ROOT_OK = "0 0 644 regular file"
+
+
+@needs_bash
+def test_sec953_root_owned_file_loads_jarvis_x():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        out, err = _load(pathlib.Path(d), "# c\nJARVIS_X=1\n", ROOT_OK)
+    assert out == {"RC": "0", "JARVIS_X": "1", "JARVIS_Y": "<unset>"}, (out, err)
+
+
+@needs_bash
+@pytest.mark.parametrize("key", ["BASH_ENV", "ENV", "PATH", "IFS", "LD_PRELOAD", "PYTHONPATH",
+                                 "PYTHONSTARTUP", "MALLOC_CHECK_", "GCONV_PATH", "GLIBC_TUNABLES",
+                                 "SHELLOPTS", "BASH_FUNC_X"])
+def test_sec953_injection_key_after_a_permitted_assignment_exports_nothing(key):
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        out, err = _load(pathlib.Path(d), f"JARVIS_X=1\n{key}=/tmp/evil\nJARVIS_Y=2\n", ROOT_OK)
+    assert out["RC"] == "1" and out["JARVIS_X"] == "<unset>" and out["JARVIS_Y"] == "<unset>", (out, err)
+    assert "refusing" in err and key in err, err
+
+
+@needs_bash
+@pytest.mark.parametrize("policy", ["1000 0 644 regular file", "0 1000 644 regular file",
+                                    "0 0 664 regular file", "0 0 646 regular file",
+                                    "0 0 644 directory", "0 0 644 fifo", ""],
+                         ids=["user-owned", "group-not-root", "group-writable", "other-writable",
+                              "directory", "fifo", "unreadable-policy"])
+def test_sec953_unsafe_owner_group_mode_or_type_is_refused(policy):
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        out, err = _load(pathlib.Path(d), "JARVIS_X=1\n", policy)
+    assert out["RC"] == "1" and out["JARVIS_X"] == "<unset>", (out, err)
+
+
+@needs_bash
+def test_sec953_missing_file_is_still_skipped():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        out, err = _load(pathlib.Path(d), "", ROOT_OK, create=False)
+    assert out == {"RC": "0", "JARVIS_X": "<unset>", "JARVIS_Y": "<unset>"}, (out, err)
+
+
+def test_sec953_validation_and_parsing_use_the_same_opened_descriptor():
+    lib = _text(LIB)
+    body = _function(lib, "ns_load_env")
+    assert 'exec {fd}<"$file"' in body
+    assert 'ns_env_policy "$fd"' in body
+    assert '<&"$fd"' in body                       # the parser reads the validated descriptor
+    assert '< "$1"' not in body and '< "$file"' not in body
+    # every key is screened before the first export
+    assert body.index("ns_env_key_injected") < body.index("export ")
+
+
+def test_sec953_failure_propagates_through_every_caller():
+    lib = _text(LIB)
+    assert "ns_load_env \"$f\" || return 1" in _function(lib, "ns_load_all_env") \
+        or 'ns_load_env "$f" || return 1' in lib
+    callers = {}
+    for script in sorted(NS.glob("*.sh")):
+        text = _text(script)
+        for ln in text.splitlines():
+            s = ln.strip()
+            if "ns_load_all_env" in s and not s.startswith("#") and not s.startswith("ns_load_all_env()"):
+                callers.setdefault(script.name, []).append(s)
+    assert set(callers) >= {"build-sandbox-image.sh", "nightshift-nightly.sh", "run-acceptance.sh"}, callers
+    for name, lines in callers.items():
+        text = _text(NS / name)
+        assert "set -euo pipefail" in text, name
+        for s in lines:
+            # a bare statement, or the LAST command of an || list: set -e exits on its failure
+            assert s == "ns_load_all_env" or s.endswith("|| ns_load_all_env") \
+                or s.endswith("ns_load_all_env || ns_die \"an environment file was refused\""), (name, s)
+            assert "|| true" not in s and not s.startswith("if "), (name, s)
+
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="real descriptor stat: Linux only")
+def test_sec953_linux_real_stat_refuses_a_file_not_owned_by_root(tmp_path):
+    """FIXED-UNVERIFIED-ON-LINUX until the lead's Ubuntu run: the real ns_env_policy (stat of the
+    opened descriptor) on a file owned by the test user."""
+    import os
+    if os.geteuid() == 0:
+        pytest.skip("run as a non-root user for this leg")
+    out, err = _load(tmp_path, "JARVIS_X=1\n", None)
+    assert out["RC"] == "1" and out["JARVIS_X"] == "<unset>", (out, err)
+
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="real descriptor stat: Linux only")
+def test_sec953_linux_real_stat_root_file_loads_and_injection_is_refused(tmp_path):
+    """FIXED-UNVERIFIED-ON-LINUX: needs root (disposable clone): root:root 0644 file."""
+    import os
+    if os.geteuid() != 0:
+        pytest.skip("needs root on a disposable clone")
+    old = os.umask(0o022)
+    try:
+        out, err = _load(tmp_path, "JARVIS_X=1\n", None)     # created by root: root:root 0644
+    finally:
+        os.umask(old)
+    st = (tmp_path / "x.env").stat()
+    assert (st.st_uid, st.st_gid, st.st_mode & 0o777) == (0, 0, 0o644)
+    assert out["RC"] == "0" and out["JARVIS_X"] == "1", (out, err)
+    out, err = _load(tmp_path, "JARVIS_X=1\nBASH_ENV=/tmp/e\n", None)
+    assert out["RC"] == "1" and out["JARVIS_X"] == "<unset>", (out, err)

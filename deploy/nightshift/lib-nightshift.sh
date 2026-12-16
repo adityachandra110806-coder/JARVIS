@@ -64,8 +64,10 @@ ns_refuse_cr_bom() {
 # ns_parse_kv FILE KEY_REGEX: prints "KEY<TAB>VALUE" for each KEY=VALUE line whose key matches.
 # Values are taken literally (one pair of surrounding double quotes is removed). Nothing in the
 # file is ever evaluated by the shell.
-ns_parse_kv() {
-  local file="$1" re="$2" line key val
+ns_parse_kv() { ns_kv_lines "$2" < "$1"; }
+# ns_kv_lines KEY_REGEX: the same, reading standard input.
+ns_kv_lines() {
+  local re="$1" line key val
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
     case "$line" in ''|'#'*) continue ;; esac
@@ -75,17 +77,54 @@ ns_parse_kv() {
     if ! printf '%s\n' "$key" | grep -Eq "$re"; then continue; fi
     case "$val" in '"'*'"') val="${val#\"}"; val="${val%\"}" ;; esac
     printf '%s\t%s\n' "$key" "$val"
-  done < "$file"
+  done
+}
+# JV-SEC-953 (COUNCIL-fix1215-w6a item 49). ns_env_policy FD: "UID GID MODE TYPE" of the file open
+# on descriptor FD (stat of the descriptor, not of the path name).
+ns_env_policy() { LC_ALL=C stat -L -c '%u %g %a %F' "/proc/self/fd/$1"; }
+# ns_env_key_injected KEY: true for a loader, interpreter or shell injection name. These are never
+# exported from an env file into this root shell (or anything it starts).
+ns_env_key_injected() {
+  case "$1" in
+    LD_*|DYLD_*|PYTHON*|MALLOC_*|BASH_FUNC_*|PERL5*|PERLLIB|RUBYLIB|RUBYOPT|NODE_OPTIONS|NODE_PATH) return 0 ;;
+    BASH_ENV|ENV|PATH|IFS|CDPATH|GLOBIGNORE|SHELLOPTS|BASHOPTS|PS4|PROMPT_COMMAND) return 0 ;;
+    GLIBC_TUNABLES|GCONV_PATH|LOCPATH|NLSPATH|HOSTALIASES|RESOLV_HOST_CONF) return 0 ;;
+  esac
+  return 1
 }
 # ns_load_env FILE: export the KEY=VALUE lines of a root-owned env file (missing file: skipped).
+# JV-SEC-953: the file is opened ONCE; that descriptor must be a regular file owned by root:root
+# with no group or other write bit, and it is the descriptor that is parsed. Every key is
+# screened before anything is exported: one injection key refuses the whole file. Returns 1 on
+# any refusal (ns_load_all_env and its callers fail with it).
 ns_load_env() {
-  local key val
-  [ -f "$1" ] || return 0
+  local file="$1" fd policy uid gid mode kind key val i
+  local -a keys=() vals=()
+  if [ ! -e "$file" ] && [ ! -L "$file" ]; then return 0; fi
+  if ! exec {fd}<"$file"; then ns_warn "$file cannot be opened; refusing it"; return 1; fi
+  policy=$(ns_env_policy "$fd" 2>/dev/null) || policy=""
+  read -r uid gid mode kind <<< "$policy" || true
+  if [ "${uid:-}" != 0 ] || [ "${gid:-}" != 0 ] || ! [[ "${mode:-}" =~ ^[0-7]{3,4}$ ]] ||
+     (( (8#$mode & 8#022) != 0 )) || [[ "${kind:-}" != "regular file" && "${kind:-}" != "regular empty file" ]]; then
+    exec {fd}<&-
+    ns_warn "$file must be a regular root:root file without group or other write (seen: ${policy:-unreadable}); refusing it"
+    return 1
+  fi
   while IFS=$'\t' read -r key val; do
-    export "$key=$val"
-  done < <(ns_parse_kv "$1" '^[A-Z][A-Z0-9_]*$')
+    keys+=("$key"); vals+=("$val")
+  done < <(ns_kv_lines '^[A-Z][A-Z0-9_]*$' <&"$fd")
+  exec {fd}<&-
+  for key in "${keys[@]}"; do
+    if ns_env_key_injected "$key"; then
+      ns_warn "$file sets $key (a loader, interpreter or shell injection name); refusing the whole file"
+      return 1
+    fi
+  done
+  for i in "${!keys[@]}"; do
+    export "${keys[$i]}=${vals[$i]}"
+  done
 }
-ns_load_all_env() { local f; for f in "${NS_ENV_FILES[@]}"; do ns_load_env "$f"; done; }
+ns_load_all_env() { local f; for f in "${NS_ENV_FILES[@]}"; do ns_load_env "$f" || return 1; done; }
 # ns_conf_get FILE KEY: the literal value of KEY in a config file, or empty.
 ns_conf_get() {
   local key val
