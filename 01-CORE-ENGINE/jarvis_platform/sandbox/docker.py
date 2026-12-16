@@ -92,6 +92,7 @@ FIXED_ENV = (("HOME", "/tmp"), ("TMPDIR", "/tmp"), ("PYTHONDONTWRITEBYTECODE", "
 _TASK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]{0,199}(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?"
                        r"(@sha256:[a-f0-9]{64})?$")
+IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")     # an engine image id (JV-SEC-208)
 _USER_RE = re.compile(r"^(\d{1,9})(?::(\d{1,9}))?$")
 _MEMORY_RE = re.compile(r"^[1-9]\d{0,11}[bkmg]?$")
 _CPUS_RE = re.compile(r"^\d{1,3}(\.\d{1,3})?$")
@@ -388,6 +389,13 @@ class DockerRunner:
         return {"rootless": rootless,
                 "detail": "docker SecurityOptions " + ("list" if rootless else "do not list")
                           + " name=rootless"}
+
+    def image_id(self) -> Optional[str]:
+        """The immutable id (`sha256:<64 hex>`) the engine resolves self.image to, or None when
+        the engine does not answer or the answer is not such an id. Read-only (JV-SEC-208)."""
+        rc, out, _ = self._engine(["image", "inspect", "--format", "{{.Id}}", self.image])
+        val = out.strip()
+        return val if rc == 0 and IMAGE_ID_RE.match(val) else None
 
     def engine_seccomp(self) -> Dict[str, object]:
         """Does the engine report seccomp ENABLED with its active DEFAULT profile (JV-SEC-209)?

@@ -179,3 +179,46 @@ def test_sec209_a_runner_without_a_seccomp_probe_is_refused(monkeypatch):
 
     rep = sb.verify_runner_rootless(OnlyRootless(), env={}, in_docker_group=lambda: False)
     assert rep["ok"] is False and rep["status"] == "UNVERIFIED"
+
+# ---------------------------------------------------------------- JV-SEC-208 (item 7)
+TAG = "jarvis-sandbox:py312"
+ID_A, ID_B = "sha256:" + "1" * 64, "sha256:" + "2" * 64
+
+
+def _build(monkeypatch, env, image_ids):
+    import jarvis_platform.sandbox as sb
+    from jarvis_platform.sandbox import docker as sbx_docker
+    eng = FakeEngine({}, image_ids=image_ids)
+    monkeypatch.setattr(sbx_docker, "detect_engine", lambda env=None, which=None: ("docker", ENGINE))
+    monkeypatch.setattr(sbx_docker, "_default_launcher", eng)
+    return sb._build_runner(env), eng
+
+
+@pytest.mark.parametrize("env", [
+    {"JARVIS_SANDBOX_REQUIRE_PIN": "1"},                                    # missing pin
+    {"JARVIS_SANDBOX_REQUIRE_PIN": "1", "JARVIS_SANDBOX_IMAGE_ID": ""},     # empty pin
+    {"JARVIS_SANDBOX_IMAGE_ID": "sha256:XYZ"},                              # malformed pin
+    {"JARVIS_SANDBOX_IMAGE_ID": "1" * 64},                                  # malformed pin
+    {"JARVIS_SANDBOX_IMAGE": TAG, "JARVIS_SANDBOX_IMAGE_ID": ID_B},         # mismatched pin
+    {"JARVIS_SANDBOX_BASE_IMAGE": "python:3.12", "JARVIS_SANDBOX_IMAGE": TAG},  # record w/o id
+])
+def test_sec208_night_shift_refuses_missing_malformed_or_mismatched_pins(monkeypatch, env):
+    runner, eng = _build(monkeypatch, env, {TAG: ID_A})
+    assert runner is None
+    assert not any(c[1] == "run" for c in eng.calls)
+
+
+def test_sec208_matching_pin_launches_by_the_verified_id_even_if_the_tag_moves(monkeypatch, tmp_path):
+    env = {"JARVIS_SANDBOX_REQUIRE_PIN": "1", "JARVIS_SANDBOX_IMAGE": TAG,
+           "JARVIS_SANDBOX_IMAGE_ID": ID_A}
+    runner, eng = _build(monkeypatch, env, {TAG: ID_A})
+    assert runner is not None and runner.image == ID_A
+    eng.image_ids[TAG] = ID_B                         # the tag moves to another image
+    argv = runner.build_run_argv(["python", "-V"], workdir=str(tmp_path))
+    assert ID_A in argv and TAG not in argv
+    assert argv[argv.index(ID_A) + 1:] == ["python", "-V"]
+
+
+def test_sec208_outside_night_shift_the_configured_tag_is_still_used(monkeypatch):
+    runner, _ = _build(monkeypatch, {"JARVIS_SANDBOX_IMAGE": TAG}, {TAG: ID_A})
+    assert runner is not None and runner.image == TAG

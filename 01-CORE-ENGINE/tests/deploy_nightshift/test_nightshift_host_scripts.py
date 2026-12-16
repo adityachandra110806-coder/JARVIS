@@ -155,7 +155,8 @@ def test_nightshift_units_and_dropin():
     assert "ExecStart=__DOCKERD_ROOTLESS__" in engine and "User=root" not in engine
     dropin = _unit_lines(NS / "20-nightshift.conf")
     assert dropin[0] == "[Service]"
-    assert all(ln.startswith("EnvironmentFile=-/etc/jarvis/") for ln in dropin[1:]) and len(dropin) == 4
+    assert all(ln.startswith("EnvironmentFile=-/etc/jarvis/") for ln in dropin[1:4]) and len(dropin) == 5
+    assert dropin[4] == "Environment=JARVIS_SANDBOX_REQUIRE_PIN=1"   # JV-SEC-208 marker (tightens)
 
 
 def test_requirements_are_exact_pins_and_conf_example_parses():
