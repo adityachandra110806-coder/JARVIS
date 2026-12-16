@@ -88,6 +88,10 @@ PUBLICATION_LOCK_TIMEOUT = 2.0
 PUBLICATION_BUSY_TIMEOUT_MS = 500
 RATE_PER_SECOND, RATE_BURST = 50.0, 100.0
 AUDIT_RATE_PER_SECOND, AUDIT_RATE_BURST = 20.0, 20.0
+# JV-REL-808: wall time (monotonic, from accept) after which a state.sock
+# connection reads no further request. The client sends one request per
+# connection; a request already read still runs under its own deadline.
+STATE_CONNECTION_LIMIT = 30.0
 REFUSAL_LOG_INTERVAL = 10.0
 
 # Exactly the statement of IdempotencyLedger.complete (core/idempotency.py
@@ -557,6 +561,7 @@ class StateWriter:
         self.pid = os.getpid() if pid is None else pid
         self.replay = ReplayWindow()
         self._buckets = OrderedDict()
+        self._global_buckets = None
         self._bucket_lock = threading.Lock()
         self._sweep_lock = threading.Lock()
         self._sweep_identities = set()
@@ -595,19 +600,30 @@ class StateWriter:
             raise sp.ProtocolError(sp.ERR_PEER, "credentials differ from the peer")
 
     def _rate_ok(self, peer, verb):
+        """state.sock rate limit (JV-REL-808): buckets are keyed by the
+        authenticated peer UID (a forking client cannot reset its budget by
+        changing PID), and every state.sock request also draws on one global
+        bucket shared by all UIDs. The control socket is never limited here."""
         with self._bucket_lock:
-            buckets = self._buckets.get(peer.pid)
+            if self._global_buckets is None:
+                self._global_buckets = (
+                    TokenBucket(RATE_PER_SECOND, RATE_BURST, self.monotonic),
+                    TokenBucket(AUDIT_RATE_PER_SECOND, AUDIT_RATE_BURST, self.monotonic))
+            key = peer.uid
+            buckets = self._buckets.get(key)
             if buckets is None:
                 buckets = (TokenBucket(RATE_PER_SECOND, RATE_BURST, self.monotonic),
                            TokenBucket(AUDIT_RATE_PER_SECOND, AUDIT_RATE_BURST, self.monotonic))
-                self._buckets[peer.pid] = buckets
+                self._buckets[key] = buckets
                 while len(self._buckets) > 1024:
                     self._buckets.popitem(last=False)
-            self._buckets.move_to_end(peer.pid)
-            if not buckets[0].take():
-                return False
-            if verb in sp.AUDIT_APPEND_VERBS and not buckets[1].take():
-                return False
+            self._buckets.move_to_end(key)
+            audit = verb in sp.AUDIT_APPEND_VERBS
+            for pair in (self._global_buckets, buckets):
+                if not pair[0].take():
+                    return False
+                if audit and not pair[1].take():
+                    return False
             return True
 
     def serve_request(self, socket_name, raw, peer):
@@ -1166,10 +1182,13 @@ def serve_control(writer, listener, stop):
         selector.close()
 
 
-def serve_state(writer, listener, stop, admission_factory=PidfdAdmission):
+def serve_state(writer, listener, stop, admission_factory=PidfdAdmission, *,
+                monotonic=time.monotonic):
     """state.sock: one connection at a time, <= 64 sequential requests, a
     peer silent for 5 s is closed; the SWEEP_PASS pidfd stays open until
-    the reply is sent."""
+    the reply is sent. JV-REL-808: one connection-wide monotonic deadline
+    (STATE_CONNECTION_LIMIT from accept); once it passes no further request
+    is read, so intermittent traffic cannot hold the socket."""
     listener.settimeout(0.5)
     while not stop.is_set() and writer.fatal is None:
         try:
@@ -1177,6 +1196,7 @@ def serve_state(writer, listener, stop, admission_factory=PidfdAdmission):
         except (socket.timeout, InterruptedError):
             continue
         with conn:
+            deadline = monotonic() + STATE_CONNECTION_LIMIT
             peer_ids = _connection_peer(writer, conn)
             if peer_ids is None:
                 continue
@@ -1184,7 +1204,10 @@ def serve_state(writer, listener, stop, admission_factory=PidfdAdmission):
             admission = admission_factory(conn)
             try:
                 for _ in range(sp.STATE_MAX_REQUESTS):
-                    conn.settimeout(sp.STATE_IDLE_LIMIT)
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        break
+                    conn.settimeout(min(sp.STATE_IDLE_LIMIT, remaining))
                     try:
                         data, creds = _receive(conn, sp.REQUEST_CAP)
                     except sp.ProtocolError as exc:

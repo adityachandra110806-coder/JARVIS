@@ -616,6 +616,13 @@ def test_b_t17_rate_limit_burst_and_audit_bucket(env):
     env.mono.now += 10
     codes = [call(env, "AUDIT_RECORD", intent(cid=f"c{i}"))[2] for i in range(21)]
     assert codes[:20] == [None] * 20 and codes[20] == sp.ERR_RATE
+
+
+@pytest.mark.xfail(strict=True, reason="JV-REL-808: rate buckets are keyed by UID, not PID; "
+                   "a second PID of the same UID no longer gets a fresh budget")
+def test_b_t17_legacy_rate_bucket_per_peer_pid(env):
+    for _ in range(101):
+        call(env, "PING", {})
     other = peer(pid=5555)
     assert call(env, "PING", {}, who=other)[0] is True              # per peer pid
 
