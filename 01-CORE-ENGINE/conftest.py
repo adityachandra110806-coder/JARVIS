@@ -13,6 +13,9 @@ explicitly. Production code has no environment or argument override for the
 probe (same pattern as the existing ``binding.ANCHOR`` patching in tests).
 """
 
+import contextlib
+import tempfile
+
 import pytest
 
 
@@ -45,3 +48,34 @@ def _r1_manifest_probe_seam(request, _absent_manifest_probe):
         yield
     finally:
         patch.undo()
+
+# --- JV-MNT-1204 / JV-MNT-1404 (COUNCIL-fix1215-w6c items 7 and 8; owner Decision 85) -------------
+# Tests that use tempfile, or start children that do, used to write into the host's temporary
+# directory and leave tmp* directories there. Every test now runs with the temporary directory
+# pointed at one directory inside pytest's basetemp: tempfile.tempdir for this process, and
+# TMPDIR / TEMP / TMP for it and for the children that inherit its environment. The previous
+# values are restored after each test. pytest's own basetemp rotation removes the files.
+TEMP_ENV_VARS = ("TMPDIR", "TEMP", "TMP")
+
+
+@contextlib.contextmanager
+def temp_paths_redirected(root):
+    patch = pytest.MonkeyPatch()
+    for var in TEMP_ENV_VARS:
+        patch.setenv(var, str(root))
+    patch.setattr(tempfile, "tempdir", str(root))
+    try:
+        yield str(root)
+    finally:
+        patch.undo()
+
+
+@pytest.fixture(scope="session")
+def _host_temp_inside_basetemp(tmp_path_factory):
+    return str(tmp_path_factory.mktemp("host-temp"))
+
+
+@pytest.fixture(autouse=True)
+def _temp_paths_inside_basetemp(_host_temp_inside_basetemp):
+    with temp_paths_redirected(_host_temp_inside_basetemp):
+        yield

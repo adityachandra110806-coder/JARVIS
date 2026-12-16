@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -374,3 +375,62 @@ def test_file_ends_with_a_final_newline(rel):
     raw = (ENGINE / rel).read_bytes()
     assert raw[-1:] == b"\n", f"{rel}: final byte is 0x{raw[-1]:02X}, not 0x0A"
     assert raw[-2:] not in (b"\n\n", b"\r\r"), f"{rel}: more than one final newline"
+
+# === THEME temp (JV-MNT-1204, JV-MNT-1404: temporary paths inside pytest basetemp; Decision 85)
+def _root_conftest(request):
+    want = (ENGINE / "conftest.py").resolve()
+    for plugin in request.config.pluginmanager.get_plugins():
+        origin = getattr(plugin, "__file__", None)
+        if origin and Path(origin).resolve() == want:
+            return plugin
+    raise AssertionError("the 01-CORE-ENGINE conftest.py is not loaded")
+
+
+def _inside(child, parent) -> bool:
+    child, parent = os.path.realpath(str(child)), os.path.realpath(str(parent))
+    try:
+        return os.path.commonpath([child, parent]) == parent
+    except ValueError:      # different drives
+        return False
+
+
+def test_temporary_paths_are_created_inside_pytest_basetemp(tmp_path_factory):
+    base = tmp_path_factory.getbasetemp()
+    assert _inside(tempfile.gettempdir(), base), tempfile.gettempdir()
+    for var in ("TMPDIR", "TEMP", "TMP"):
+        assert _inside(os.environ[var], base), var
+    made_dir = tempfile.mkdtemp()
+    handle, made_file = tempfile.mkstemp()
+    os.close(handle)
+    with tempfile.TemporaryDirectory() as managed:
+        assert _inside(managed, base)
+    assert _inside(made_dir, base) and _inside(made_file, base)
+    # A child process inherits the redirected variables.
+    child = subprocess.run([sys.executable, "-I", "-c", "import tempfile; print(tempfile.mkdtemp())"],
+                           capture_output=True, text=True, timeout=120)
+    assert child.returncode == 0, child.stderr
+    assert _inside(child.stdout.strip(), base), "a child process wrote outside basetemp"
+
+
+def test_temp_redirect_restores_process_settings_after_teardown(request, tmp_path, monkeypatch):
+    plugin = _root_conftest(request)
+    monkeypatch.setenv("TMP", "sentinel-tmp")
+    monkeypatch.setenv("TEMP", "sentinel-temp")
+    monkeypatch.delenv("TMPDIR", raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", "sentinel-dir")
+
+    def restored():
+        return (os.environ["TMP"] == "sentinel-tmp" and os.environ["TEMP"] == "sentinel-temp"
+                and "TMPDIR" not in os.environ and tempfile.tempdir == "sentinel-dir")
+
+    target = tmp_path / "redirected"
+    target.mkdir()
+    with plugin.temp_paths_redirected(target):
+        assert tempfile.gettempdir() == str(target)
+        assert [os.environ[v] for v in plugin.TEMP_ENV_VARS] == [str(target)] * 3
+        assert not restored()
+    assert restored(), "settings were not restored after a normal teardown"
+    with pytest.raises(RuntimeError):
+        with plugin.temp_paths_redirected(target):
+            raise RuntimeError("test body failed")
+    assert restored(), "settings were not restored after a failing test"
