@@ -45,10 +45,17 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from jarvis_platform.evidence import redact as _red
 from jarvis_platform.evidence import store as _ev
+from jarvis_platform.tools.containment import DENIALS_SOURCE as _DENIALS_SOURCE
+from jarvis_platform.tools.containment import MARK as _DENIAL_MARK
 from security import path_containment as _host
 
 VERIFIED = "**VERIFIED**"
 NOT_RECORDED = "**NOT RECORDED**"
+# COUNCIL-fix1215-w6a item 1 (JV-SEC-756): a containment refusal line shown from a stored stderr
+# tail is RECORDED (it is in the record) but never VERIFIED: the contained child writes its own
+# stderr, so the line can be forged or a real one hidden. Forged and genuine lines get the same
+# attribution, the containment result's DENIALS_SOURCE.
+RECORDED = "**RECORDED**"
 MODEL_EXPLAINED = "MODEL-EXPLAINED"
 SECTIONS = ("Request", "Investigated", "Changes", "Commands and exit codes", "Tests pass/fail",
             "Evidence", "Time / tokens / cost", "Blocked actions", "Unresolved", "Decisions needed")
@@ -673,6 +680,18 @@ def _s_commands(rec, L):
                            f"bytes, sha256 {code(_sha(t), 64)}; secrets redacted best-effort); its last "
                            "lines:"))
                 L.extend(_excerpt(t))
+                if name == "stderr_tail":
+                    L.extend(_containment_lines(s, t))
+
+
+def _containment_lines(step: Dict[str, Any], tail: str) -> List[str]:
+    """JV-SEC-756: one RECORDED line per containment refusal line in the shown stderr excerpt
+    (the same redacted last lines _excerpt prints), with the untrusted source attribution."""
+    lines = _red.redact_patterns(tail).splitlines()[-_EXCERPT_LINES:]
+    return [f"- {RECORDED} {_label(step)} containment refusal line from the stored stderr tail "
+            f"(source {_DENIALS_SOURCE}; the child wrote it, so it may be forged and real ones "
+            f"hidden): {code(ln[len(_DENIAL_MARK):].strip(' :'), 240)}"
+            for ln in lines if ln.startswith(_DENIAL_MARK)]
 
 
 def _test_steps(rec) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:

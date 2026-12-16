@@ -68,8 +68,10 @@ DISABLED_LABEL = "DISABLED by trusted wiring (containment=False): no limits, no 
 BOOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_containment_boot.py")
 MARK = "[JARVIS-CONTAINMENT] denied"
 # JV-SEC-756: where "containment_denials" comes from. The child (model-written code) writes its
-# own stderr, so the list can be forged or emptied by it.
-DENIALS_SOURCE = "child stderr (model-writable; not evidence)"
+# own stderr, so the list can be forged or emptied by it. COUNCIL-fix1215-w6a item 1: the value
+# starts with the source token "child-stderr-untrusted"; the Morning Report labels every refusal
+# line it shows from a stored stderr tail RECORDED with this same attribution.
+DENIALS_SOURCE = "child-stderr-untrusted (child stderr; model-writable; not evidence)"
 
 
 class ContainmentUnavailable(RuntimeError):
