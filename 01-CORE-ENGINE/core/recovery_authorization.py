@@ -68,6 +68,11 @@ PERMANENT_DENY: Set[str] = {
     "postgres", "postgresql", "database", "db",
     "vault", "secrets",
     "jarvis", "jarvis-daemon",   # recovering itself is a loop, not a recovery
+    # JV-GOV-305: the real unit names of audit, authentication and database
+    # services (matched on the normalized base name, see _deny_base).
+    "auditd", "systemd-journald", "journald",
+    "sshd", "ssh", "polkit", "sssd",
+    "mariadb", "mysql", "mysqld", "redis",
 }
 
 # Owner Decision 46 (2026-12-11): every JARVIS unit is permanently denied, not
@@ -77,11 +82,18 @@ PERMANENT_DENY: Set[str] = {
 _SELF_UNIT = "jarvis"
 
 
+def _deny_base(name: str) -> str:
+    """The deny-list base of a normalized name: it ends at the first `@`
+    (template instance), `:` (qualifier) or `.` (unit-type suffix such as
+    `.socket` or `.timer`)."""
+    return re.split(r"[@:.]", name, maxsplit=1)[0]
+
+
 def _is_self_unit(name: str) -> bool:
     """`name` is already normalized by RecoveryAuthorizer._norm (trimmed,
     lowercased, trailing `.service` removed). The base name ends at the first
     `@` (template instance), `:` (qualifier) or `.` (unit-type suffix)."""
-    base = re.split(r"[@:.]", name, maxsplit=1)[0]
+    base = _deny_base(name)
     return base == _SELF_UNIT or base.startswith(_SELF_UNIT + "-")
 
 
@@ -176,7 +188,9 @@ class RecoveryAuthorizer:
         # accepted by the malformed-name regex above) fall through to the
         # ordinary REQUIRES_APPROVAL path instead of being FORBIDDEN.
         # Decision 46: any `jarvis` / `jarvis-*` unit is denied the same way.
-        if re.split(r"[@:]", name, maxsplit=1)[0] in PERMANENT_DENY or _is_self_unit(name):
+        # JV-GOV-305: the base also ends at a unit-type suffix, so
+        # "postgresql.socket" and "auditd.service" match their bare names.
+        if _deny_base(name) in PERMANENT_DENY or _is_self_unit(name):
             return Authorization(
                 RecoveryVerdict.FORBIDDEN, 3,
                 f"{name} is on the permanent deny list: auto-recovery would destroy "
