@@ -272,6 +272,8 @@ class BudgetGuard:
         self._listeners: List[Callable[[str, str], None]] = []
         self._wd_stop = threading.Event()
         self._wd_thread: Optional[threading.Thread] = None
+        self._held: Dict[int, tuple] = {}       # JV-GOV-406: rid -> (task, in, out, cost) bounds
+        self._next_rid = 0
         self._c = sqlite3.connect(self.path, check_same_thread=False)
         self._c.executescript("""
         CREATE TABLE IF NOT EXISTS budget_tasks (
@@ -441,6 +443,68 @@ class BudgetGuard:
             if fired:
                 self._fire(task_id, limit)
             raise BudgetExceeded(limit, task_id, detail)
+
+    # ---- JV-GOV-406: per-attempt reservations (in this process; one guard per daemon)
+    def reserve(self, task_id: str, input_tokens: int, output_tokens: int, cost_usd: float) -> int:
+        """Atomically admit ONE metered model attempt: its conservative bound (input + output
+        tokens, and their cost) must fit under the task's ceilings together with the usage
+        already recorded and every reservation still held. Returns a reservation id for
+        settle() / release(). Otherwise raises BudgetExceeded BEFORE the call is dispatched (the
+        task is latched BUDGET_EXCEEDED, as for check())."""
+        tin, tout = int(input_tokens), int(output_tokens)
+        cost = float(cost_usd)
+        if tin < 0 or tout < 0 or not math.isfinite(cost) or cost < 0:
+            raise ValueError("reservation bounds must be >= 0")
+        fired, limit, detail = False, "", ""
+        with self._lock:
+            self.check(task_id, "model_call")   # unregistered / EXCEEDED / wall clock / at ceiling
+            row = self._row(task_id)
+            used_in, used_out, used_cost, _n, _unk = self._sums(task_id)
+            held = [r for r in self._held.values() if r[0] == task_id]
+            held_tokens = sum(r[1] + r[2] for r in held)
+            held_cost = sum(r[3] for r in held)
+            if used_in + used_out + held_tokens + tin + tout > row["max_tokens"]:
+                limit = "tokens"
+                detail = (f"{used_in + used_out} used + {held_tokens} reserved + up to {tin + tout} "
+                          f"for this call > {row['max_tokens']}")
+            elif used_cost + held_cost + cost > row["max_cost_usd"] + _EPS:
+                limit = "cost"
+                detail = (f"${used_cost:.4f} used + ${held_cost:.4f} reserved + up to ${cost:.4f} "
+                          f"for this call > ${row['max_cost_usd']:.4f}")
+            else:
+                self._next_rid += 1
+                self._held[self._next_rid] = (task_id, tin, tout, cost)
+                return self._next_rid
+            fired = self._latch(task_id, limit)
+        if fired:
+            self._fire(task_id, limit)
+        raise BudgetExceeded(limit, task_id, detail)
+
+    def settle(self, rid: int, provider: str, model: str,
+               actual: Optional[tuple] = None) -> None:
+        """Reconcile a reservation once. `actual` = (input_tokens, output_tokens, cost_usd) as
+        recorded from the API's usage report; None = the attempt was SENT but its usage is
+        unknown: the reserved (pessimistic) bound is charged instead. A second settle of the same
+        id, or a released one, records nothing (no double charge)."""
+        with self._lock:
+            r = self._held.pop(rid, None)
+            if r is None:
+                return
+            if actual is None:
+                self.record_usage(r[0], provider, model, r[1], r[2], r[3])
+            else:
+                self.record_usage(r[0], provider, model, actual[0], actual[1], actual[2])
+
+    def release(self, rid: int) -> None:
+        """Drop a reservation without a charge: the call is known not to have been dispatched."""
+        with self._lock:
+            self._held.pop(rid, None)
+
+    def reserved(self, task_id: str) -> tuple:
+        """(tokens, cost) currently held by open reservations of the task."""
+        with self._lock:
+            held = [r for r in self._held.values() if r[0] == task_id]
+        return sum(r[1] + r[2] for r in held), sum(r[3] for r in held)
 
     def record_usage(self, task_id: str, provider: str, model: str, input_tokens: int,
                      output_tokens: int, cost_usd: Optional[float]) -> None:

@@ -16,6 +16,17 @@ class ProviderUnavailable(ProviderError):
     Distinct from a provider that answered with an unusable plan."""
 
 
+class ProviderNotSent(ProviderUnavailable):
+    """JV-REL-408: the call failed BEFORE anything was sent (no SDK, no API key): the metered
+    boundary releases the attempt's budget reservation instead of charging it."""
+
+
+# JV-REL-408: the metered Claude client's per-request timeout (seconds) and SDK retries (none:
+# a retry would be an unmetered extra attempt).
+CLAUDE_TIMEOUT_S = 120.0
+CLAUDE_SDK_MAX_RETRIES = 0
+
+
 class PlannerProvider:
     name = "base"
 
@@ -120,6 +131,7 @@ def usage_counts(usage: Any, input_keys=("input_tokens", "cache_creation_input_t
 class FakeProvider(PlannerProvider):
     """Deterministic: one step per allowed tool (first N), in sorted order."""
     name = "fake"
+    calls_a_model = False   # offline: the metered boundary reserves and charges nothing (GOV-406)
 
     def __init__(self, max_steps: int = 3, plan: Optional[dict] = None):
         self.max_steps = max_steps
@@ -149,7 +161,7 @@ class ClaudeProvider(PlannerProvider):
             try:
                 import anthropic  # lazy
             except ImportError:
-                raise ProviderUnavailable("anthropic SDK not installed") from None
+                raise ProviderNotSent("anthropic SDK not installed") from None
             key = os.environ.get("ANTHROPIC_API_KEY")
             if not key:
                 try:
@@ -158,13 +170,14 @@ class ClaudeProvider(PlannerProvider):
                 except Exception:
                     key = None
             if not key:
-                raise ProviderUnavailable("no Anthropic API key available")
-            self._client = anthropic.Anthropic(api_key=key)
+                raise ProviderNotSent("no Anthropic API key available")
+            self._client = anthropic.Anthropic(api_key=key, timeout=CLAUDE_TIMEOUT_S,
+                                               max_retries=CLAUDE_SDK_MAX_RETRIES)
         return self._client
 
     def complete(self, system: str, user: str) -> str:
         """Raw text completion (used by the build RoleLLM adapter)."""
-        client = self._get_client()
+        client = self._get_client()     # ProviderNotSent: nothing was sent
         try:
             resp = client.messages.create(
                 model=self.model, max_tokens=self.max_tokens, system=system,
