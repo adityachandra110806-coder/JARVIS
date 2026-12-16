@@ -1598,6 +1598,8 @@ INSPECT
   → FINGERPRINT/BASELINE RECHECK
 ```
 
+(Historical qualification, 2026-12-15, fix1215-w5: the "CLAUDE ADJUDICATION" step in the pipeline above was an AI step by the same model family as the work. It was not an independent review and not a human sign-off. See `COUNCIL-FAMILY-AND-SIGNOFF-RULE-2026-12-15.md`.)
+
 ### 14.6 — Authority model
 
 - **Claude Code:** Director / Architect / final architectural judgment /
@@ -7360,6 +7362,8 @@ Every other design/review pair in this leg's history (`G0-design.md`/
 `G1-review.md` through `G0-design-v5.md`/`G1-review-v5.md`) has both
 halves committed; v6 is the one exception.
 
+**Correction (2026-12-15, fix1215-w5):** the decision discussed in this section (CR-004-DEC-1) cited a review file, `G1-review-v6.md`, that was never committed. It is not a reviewed decision. See `COUNCIL-FAMILY-AND-SIGNOFF-RULE-2026-12-15.md` and `SAME-FAMILY-RULINGS-INVENTORY-2026-12-15.md`.
+
 ### 61.2 — What this means, stated precisely
 
 Gap B's `authorize()` leg -- the one that broke twice before (v4 fully
@@ -9621,6 +9625,8 @@ No stage inferred authority from an earlier one. A5 Authority, A5 Outcomes/Execu
 
 **Human Principal ruling:** TRUST/APPROVAL REMEDIATION = ACCEPTED AND CERTIFIED. Scoped specifically to this remediation; does not constitute H0 overall certification or authorize any A5/M8/capability work.
 
+**Qualification (2026-12-15, fix1215-w5):** the passage above is kept as it was recorded at the time. The approval identity behind this ruling was recorded but not authenticated (finding JV-SEC-102). The original orchestration assessment covered the `/route` path only. The platform path at `5eaf45d` (`jarvis_platform/__main__.py:172-173` builds a mission engine that drives `MissionRunner`) falls outside that assessment, so this entry is not a current certification of the platform path. See `STATUS-2026-12-15.md`.
+
 ### 93.3 — State: PASS (Human Principal ruling, with disclosed caveats)
 
 **Finding:** of State's 7 sub-requirements, 6 had strong pre-existing evidence (including a genuine hard-killed-OS-process crash-recovery test, `tests/test_a0_persistent_state.py`). "Contradictory state is detected" had zero located test evidence anywhere -- the sole reason State was INCONCLUSIVE.
@@ -9650,6 +9656,8 @@ No stage inferred authority from an earlier one. A5 Authority, A5 Outcomes/Execu
 ### 93.5 — Orchestration: still INCONCLUSIVE -- ENVIRONMENT LIMITED (undecided)
 
 Direct, full-file code trace of `core/mission_runner.py` (the entire gated `run_step`/`_gated_step` sequence) and `core/route_entrypoint.py` found no bypass of any required gate, and confirmed `route_entrypoint.run_one_step()` calls the same `Runtime.preflight()` method the standalone `bootstrap` CLI uses (not a duplicate). Resolved the historical "zero production callers" vs. "wired" documentation conflict precisely: `MissionRunner` is reachable today via a real, human-invoked CLI (`route_entrypoint.py`, one step per process, driven per its own docstring by an interactive `/route` skill session), plus demo/harness code -- **but nothing in the repository can invoke it autonomously.** `continuous_cycle.run_continuous_cycle`/`run_one_continuous_cycle` (the only unattended-loop-shaped code) has zero callers outside its own test file, no `__main__`, and no systemd/cron/scheduler unit exists anywhere in the repo for it. A live `python -m core.bootstrap preflight` run on the Windows dev host failed immediately (`sqlite3.OperationalError`, exit 1) because the default `JARVIS_HOME=/srv/jarvis` does not exist there -- confirming this environment cannot exercise a full live dispatch, only code-level gate tracing.
+
+**Qualification (2026-12-15, fix1215-w5):** the passage above is kept as it was recorded at the time. The approval identity behind this ruling was recorded but not authenticated (finding JV-SEC-102). The original orchestration assessment covered the `/route` path only. The platform path at `5eaf45d` (`jarvis_platform/__main__.py:172-173` builds a mission engine that drives `MissionRunner`) falls outside that assessment, so this entry is not a current certification of the platform path. See `STATUS-2026-12-15.md`.
 
 **Status unchanged: INCONCLUSIVE -- ENVIRONMENT LIMITED.** Per the governing protocol's §4/§5 (development vs. deployment environment distinction), this remains a decision for the Human Principal: (A) provide a capable environment, (B) explicitly accept the limitation as a recorded constraint (which does not by itself convert this to PASS), or (C) authorize a separately scoped diagnostic. **Undecided as of this entry.**
 
@@ -9872,6 +9880,8 @@ Disposable environments left in place, untouched-`/srv/jarvis`, fully disposable
 **Orchestration = PASS**, on the evidence of §93.13-§93.15 including two independent Fablefy reviews (explicit `model:"fable"` identity per CR-017). **Mandatory qualification, to remain permanently visible in this record:** `RecoveryGuard.observe()` has zero production callers in the current repository. The live dispatch evidence establishes the real deny paths (Tier-3 override, permanent deny list, debounce-on-zero-evidence) genuinely fire under OS enforcement — it does **not** establish that the dangerous ADMIT path is exercisable, or safe, through the actual production entrypoint. Absence of ADMIT-path evidence is not evidence the ADMIT path is safe.
 
 **H0 = PASSED / CERTIFIABLE**, per: Trust=CERTIFIED (§93.2), State=PASS/ACCEPTED (§93.3), Audit=PASS (§93.6), Concurrency=CERTIFIED (§93.12), Orchestration=PASS (this entry) -- all five with their disclosed, permanently-attached limitations intact and unresolved. **H0 passage is a prerequisite clearance, not an implementation authorization.** It does not authorize A5 Authority, A5 Outcomes/Execute/Observe/Integration, A5 activation, M8, or capability expansion -- all remain separately gated, separately authorized, not authorized by this entry.
+
+**Qualification (2026-12-15, fix1215-w5):** the passage above is kept as it was recorded at the time. The approval identity behind this ruling was recorded but not authenticated (finding JV-SEC-102). The original orchestration assessment covered the `/route` path only. The platform path at `5eaf45d` (`jarvis_platform/__main__.py:172-173` builds a mission engine that drives `MissionRunner`) falls outside that assessment, so this entry is not a current certification of the platform path. See `STATUS-2026-12-15.md`.
 
 **CR-013 remains BLOCKED -- HUMAN ARCHITECTURAL DECISIONS REQUIRED.** All three questions (event ingress, event-instance contract, closure semantics) remain explicitly UNDECIDED. No recommendation previously offered is binding. Not resolved, not reinterpreted by this entry.
 
@@ -20435,7 +20445,9 @@ The original 13-row patch is **not** approved verbatim. Final Council acceptance
   - **Open, recorded (not resolved):**
     - C-1 is still open.
     - The EVIDENCE_INDEX.md mtime (18:33) postdates its draft-2 review; unverified whether the content changed. It also still needs the F-092 lifecycle fix (scope ruling (a)).
-    - Checklist item 5 (F-095) does not mention the scope deferral.## SS342 -- Session resume 2026-09-28: Codex credits RETURNED; queue dispatched
+    - Checklist item 5 (F-095) does not mention the scope deferral.
+
+## SS342 -- Session resume 2026-09-28: Codex credits RETURNED; queue dispatched
 
 - Probe (--effort low) returned OK. HEAD 1b883e4, tree unchanged vs SS341.
 - Claim-map/checklist successor drafts present (BLOCKER_CLAIM_MAP.next-DRAFT.md, A5-FINISH-CHECKLIST.next-DRAFT.md); read, NOT yet promoted.
@@ -20959,3 +20971,14 @@ The original 13-row patch is **not** approved verbatim. Final Council acceptance
 - Commits after SS389: cf556b8 through 87aaf21 (git log 1a06c5d..87aaf21, 30 commits). 24 cite a Council ruling in the subject line; 17813b2 cites its authorizing ruling (B19-1) only in the body; cf556b8 (records commit) and the 2026-11-26/27 layout commits b409d6d, 2da722a, 7f122ca and 87aaf21 cite no ruling. A subject citation is not always the authorizing ruling: read the full message (for example, 6b179c0's subject cites B26-1, and its body says B27-1 authorized the commit).
 - Since 2026-11-26 (commit b409d6d) this file is 02-DOCUMENTATION/04-reports-and-reviews/HANDOVER.md; code paths in earlier entries are relative to 01-CORE-ENGINE/.
 - This entry grants no authority and changes no decision.
+
+## SS391 -- Pointer (2026-12-15)
+
+- This section is a discovery pointer only. It backfills nothing.
+- This file has no entries between SS390 (2026-11-28) and this pointer. The records for that period (Council rulings, owner decisions, VM proof results, PR drafts) are on the records branch `records/decision-prep-2026-11-28` of the records repository.
+- The current state as of 2026-12-15 (commit `5eaf45d`, PR #94) is in `STATUS-2026-12-15.md` at the repository root. For current state, read that file before this one; a newer dated `STATUS-*.md` supersedes it.
+- Added under Council ruling COUNCIL-fix1215-w5 item 5 (findings JV-MNT-1600, JV-MNT-614). The glued `## SS342` heading above was split onto its own line in the same change; its text is unchanged.
+
+> ADOPTED - 2026-12-15 by the Council under the owner's delegation (COUNCIL-fix1215-w7). Owner may overrule. Second-person check: pending (the second-person reviewer).
+
+**Authority model, resolved (2026-12-15).** The owner is the root authority. The Council rules on pending decisions by the owner's delegation; the owner can overrule any ruling; the second-person reviewer reviews and merges; irreversible actions, HALT removal, force-pushes and owner-only items wait for the owner. Campaign orders that claim Council sole authority or forbid routing decisions to the owner (HANDOVER 10583, 12162, 12280; REMEDIATION_STATE 18-24; line numbers as at `5eaf45d`) are superseded and are not instructions to agents. Rulings on protected files (kernel, `FORBIDDEN_RELATIVE` and separately frozen files) also need the human sign-off line of the adopted 2026-12-15 family and sign-off rule (`COUNCIL-FAMILY-AND-SIGNOFF-RULE-2026-12-15.md`).

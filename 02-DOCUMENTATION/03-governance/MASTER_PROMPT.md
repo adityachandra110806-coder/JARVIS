@@ -212,6 +212,8 @@ must be reconciled against the repository.
 
 **T1 IS ACCEPTED AND FROZEN.** This records the historical freeze (`HANDOVER.md`); it is final for this directive. Any future reopening of T1 follows section 5 (an owner APPROVE of the exact scope).
 
+(Historical qualification, 2026-12-15, fix1215-w5: the T1 acceptance and freeze were adjudicated by a Claude agent, the same model family as the work, and no human sign-off is recorded for them. The reopening requirement above is unchanged: any future reopening of T1 needs an owner APPROVE of the exact scope. See `COUNCIL-FAMILY-AND-SIGNOFF-RULE-2026-12-15.md`.)
+
 ### T1 requirements
 
 - Keep T1.

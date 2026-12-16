@@ -1,3 +1,5 @@
+> **SUPERSEDED 2026-12-15** by `SECOND-PERSON-ANSWER-SHEET-2026-12-15.md` (same folder). The merge directions below for #60, #65, #68, #49 and #50 are withdrawn: do not merge or reopen them from this sheet; their commits are already inside PR #94. Everything below is kept as history only (finding JV-GOV-1751).
+
 # Answer sheet for Javed: open PRs, 2026-12-09
 
 Claude merges nothing. One line per open PR: what it changes, what you check, merge-order position. Order refreshes the merge-day guide (`JARVIS-MERGE-GUIDE-FOR-JAVED-2026-12-21.md`, steps 1-24) with #60-#69 added as steps 25-34. Master is `aec1c87`. "Retarget" means: change the PR base to `master` after its parent merges. Protected-file PRs carry a written owner Decision in the body; confirm it is filled in. Checks below are from file lists (`gh pr view N --json files`) and prior reviews; none re-run today.
