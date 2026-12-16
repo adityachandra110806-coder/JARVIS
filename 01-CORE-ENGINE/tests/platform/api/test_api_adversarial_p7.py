@@ -136,13 +136,29 @@ def test_approval_forward_never_receives_unauthenticated_requests(tmp_path, b6_b
 
 
 def test_oversized_body_refused(api):
-    # The server refuses without reading an oversized body; depending on timing the client sees the
-    # 400 or a connection abort. Either way nothing is executed.
-    try:
-        code, _ = call(api.base, "POST", "/api/chat", raw=b"{" + b" " * (64 * 1024 + 10) + b"}")
-        assert code in (400, 503)
-    except (ConnectionError, urllib.error.URLError):
-        pass
+    """JV-MNT-1206: the exact result. The server answers an over-limit Content-Length with
+    400 {"error": "message required"} and closes, WITHOUT reading the body. The client sends the
+    headers only (an unread body would let the OS reset the connection before the reply is read)
+    and announces a body that would be a VALID chat message: if the size limit were gone, the
+    server would wait for it (timeout) or answer 503 "executive unavailable", never this 400."""
+    import socket
+    from jarvis_platform.api import server as S
+    msg = b'{"message": "hello"' + b" " * (S.MAX_BODY + 10) + b"}"
+    host, port = api.base.rsplit("/", 1)[1].split(":")
+    with socket.create_connection((host, int(port)), timeout=5) as s:
+        s.sendall(b"POST /api/chat HTTP/1.1\r\nHost: " + host.encode() + b"\r\n"
+                  b"X-Jarvis-Token: " + TOK.encode() + b"\r\nContent-Type: application/json\r\n"
+                  b"Content-Length: " + str(len(msg)).encode() + b"\r\nConnection: close\r\n\r\n")
+        reply = b""
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            reply += chunk
+    head, _, body = reply.partition(b"\r\n\r\n")
+    assert head.split(b"\r\n")[0].split(b" ", 1)[1] == b"400 Bad Request", reply[:300]
+    assert json.loads(body) == {"error": "message required"}
+    assert api.rt.kill_switch.status().halted is False
 
 
 def test_static_traversal_and_other_drive_are_404(api):
