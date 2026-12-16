@@ -61,3 +61,20 @@ def test_sec700_maintenance_main_refuses_without_no_site():
 def test_sec700_maintenance_main_with_both_flags_passes_the_flag_check():
     done = _run_helper_main("-I", "-S")
     assert "must run as /usr/bin/python3 -IS" not in done.stderr, done.stderr
+
+
+# --------------------------------------------------------------------------- item 24: JV-SEC-308
+
+
+def test_sec308_readme_calls_the_injection_checks_detection_after_process_startup():
+    readme = " ".join((ENROLL.parent / "README.md").read_text(encoding="utf-8").split())
+    part = readme.split("JV-SEC-308 (COUNCIL-fix1215-w6a item 24)", 1)[1][:700]
+    for name in ("jarvis-death-check", "jarvis-restart-block-check", "INJECTION_PREFIXES", "LD_*",
+                 "PYTHON*", "MALLOC_*", "INJECTION_NAMES"):
+        assert name in part, name
+    assert "is DETECTION AFTER PROCESS STARTUP" in part
+    assert "cannot prevent what startup already did" in part
+    # the README names the same checks the two helpers carry (the interlock files are unchanged)
+    for helper in ("jarvis-death-check", "jarvis-restart-block-check"):
+        text = (ENROLL.parent / helper).read_text(encoding="utf-8")
+        assert 'INJECTION_PREFIXES = ("LD_", "PYTHON", "MALLOC_")' in text, helper
