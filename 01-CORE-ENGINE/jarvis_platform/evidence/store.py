@@ -155,6 +155,19 @@ def build_step_evidence(step: Any, *, correlation_id: Optional[str] = None, resu
         for key in ("containment", "label"):
             if isinstance(result.get(key), str):
                 ev[key] = result[key][:200]
+        # JV-ARCH-601 (design 2.5 N7, 2.3 N8): the repo tools' file-system label and their
+        # truncated / partial flags reach the record (metadata only, never file text)
+        if isinstance(result.get("fs"), str):
+            ev["fs"] = result["fs"][:80]
+        if isinstance(result.get("truncated"), bool):
+            ev["truncated"] = result["truncated"]
+        files = result.get("files")
+        if isinstance(files, list) and files and all(isinstance(f, dict) for f in files):
+            ev["partial"] = any(f.get("partial") is True for f in files)
+            ev["redacted_view"] = any(f.get("redacted") is True for f in files)
+        for key in ("sha256_before", "sha256_after"):
+            if isinstance(result.get(key), str):
+                ev[key] = result[key][:64]
         for name in ("stdout", "stderr"):
             raw = result.get(name)
             if not isinstance(raw, str):

@@ -233,6 +233,14 @@ def planner_config_error(env: Optional[dict] = None) -> Optional[str]:
     e = os.environ if env is None else env
     raw = (e.get("JARVIS_PLANNER_PROVIDER") or "").strip()
     if raw.lower() in PROVIDERS:
+        # JV-ARCH-601 A (design 4.6): a bad JARVIS_PLANNER_MAX_TOKENS / JARVIS_PLANNER_TIMEOUT_S
+        # refuses startup with exit 78 (not restarted), like a bad provider name
+        from jarvis_platform.planner.providers import planner_limits_error
+        limits = planner_limits_error(dict(e))
+        if limits:
+            return (f"config error: {limits}. Fix the environment file (/etc/jarvis/"
+                    "jarvis-platform.env on a deployed host). Not started; exit code "
+                    f"{EXIT_CONFIG} is not restarted by the systemd unit.")
         return None
     shown = repr(raw) if raw else "unset"
     return (f"config error: JARVIS_PLANNER_PROVIDER is {shown}; it must be one of "

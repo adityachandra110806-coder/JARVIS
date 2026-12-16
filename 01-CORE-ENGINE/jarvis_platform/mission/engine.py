@@ -191,6 +191,7 @@ class MissionStore:
 
 
 HALTED_REASON = "halted by kill switch"
+STEPWISE = "stepwise"
 
 # JV-REL-606 (Council fix1215-w4 item 1; DESIGN-ARCH-601-r2 section 4.5; review note R2-N5).
 BRANCH_KEYS = PlanBudget().branch_keys
@@ -390,6 +391,10 @@ class MissionEngine:
     # no budget supervision, e.g. unit tests). The hook owns every budget decision; the engine only calls it.
     budget: Any = None
 
+    # JV-ARCH-601 D (COUNCIL-fix1215-w4 item 5): "oneshot" (default) or STEPWISE. Set only by
+    # trusted wiring; nothing in production sets it (MODE OFF until the item-6 conditions hold).
+    loop_mode: str = "oneshot"
+
     def _budget_check(self, mid: str, kind: str) -> None:
         if self.budget is not None:
             self.budget.check(mid, kind)   # raises BudgetExceeded -> the hook ends the mission
@@ -431,6 +436,10 @@ class MissionEngine:
             # release and at every git launch; after a HALT the worktree is kept for the operator
             with task_scope(context, mid, halted=self._halted) as ws:
                 with _wiring.task_runtime(ws, key):
+                    if self.loop_mode == STEPWISE and ws is not None:
+                        # JV-ARCH-601 D: trusted configuration AND an active task worktree
+                        from . import stepwise as _stepwise
+                        return _stepwise.run_stepwise(self, mid, context, ws)
                     return self._run(mid, context)
         except (IsolationError, _wiring.TaskWiringError) as exc:
             rec = self.store.get(mid)
