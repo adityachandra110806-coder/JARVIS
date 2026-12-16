@@ -356,7 +356,9 @@ def _pass_structural_conformance(doc: Dict[str, Any]) -> Tuple[str, List[Dict[st
     if isinstance(event_classes, list) and isinstance(doc.get("content_digest"), str):
         try:
             expected = compute_content_digest(event_classes)
-        except TypeError as exc:
+        except (TypeError, ValueError, UnicodeError) as exc:
+            # JV-BUG-1003: text that cannot be encoded for digesting (a lone
+            # surrogate raises UnicodeEncodeError) is a finding, never raised.
             findings.append(_finding(None, "content_digest", f"could not compute: {exc}"))
         else:
             if doc["content_digest"] != expected:
@@ -384,7 +386,9 @@ def _pass_closed_vocabulary_references(doc: Dict[str, Any]) -> Tuple[str, List[D
             responses = cls.get("permitted_responses")
             if isinstance(responses, list):
                 for r in responses:
-                    if r not in CLOSED_RESPONSE_VOCABULARY:
+                    # JV-BUG-1003: a non-string (possibly unhashable) value is
+                    # a finding; membership is never tested on it.
+                    if type(r) is not str or r not in CLOSED_RESPONSE_VOCABULARY:
                         findings.append(
                             _finding(
                                 cid, "permitted_responses",
@@ -412,7 +416,8 @@ def _pass_advisory_field_conformance(doc: Dict[str, Any]) -> Tuple[str, List[Dic
             teb = cls.get("termination_escalation_behavior")
             if isinstance(teb, dict) and "author_expected_planner_outcome" in teb:
                 value = teb["author_expected_planner_outcome"]
-                if value is not None and value not in CLOSED_PLANNER_OUTCOME_VOCABULARY:
+                if value is not None and (type(value) is not str
+                                          or value not in CLOSED_PLANNER_OUTCOME_VOCABULARY):
                     findings.append(
                         _finding(
                             cid,
