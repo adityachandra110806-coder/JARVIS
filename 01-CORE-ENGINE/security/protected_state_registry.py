@@ -206,6 +206,33 @@ SOURCE_ARTIFACTS: Sequence[SourceArtifact] = (
     SourceArtifact("core/objection_entrypoint.py", Classification.PROTECTED,
                     "F-002 Track 2B: the objection-recording entrypoint, canonical "
                     "opener and read-only --verify"),
+) + tuple(
+    # fix1215 W3 item 5 (a), JV-GOV-303: runtime dependencies of the two gate
+    # chokepoints (core/mission_runner.py, core/route_entrypoint.py).
+    SourceArtifact(rel, Classification.PROTECTED, rationale)
+    for rel, rationale in (
+        ("core/plan_safety.py", "plan-safety caps enforced by the gate chokepoint"),
+        ("core/route_entrypoint.py", "production /route entrypoint; second gate chokepoint"),
+        ("core/recovery_executor.py", "recovery dispatch executor wired by /route"),
+        ("core/codex_cli_dispatcher.py", "ordinary dispatcher wired by /route"),
+        ("core/f108_clock.py", "F-108 supervised-dispatch clock"),
+        ("core/f108_errors.py", "F-108 supervised-dispatch error types"),
+        ("core/f108_launcher.py", "F-108 worker launcher"),
+        ("core/f108_output.py", "F-108 worker output handling"),
+        ("core/f108_supervision.py", "F-108 worker supervisor"),
+        ("core/f108_worker.py", "F-108 dispatch worker"),
+        ("infrastructure/guards.py", "RecoveryGuard / BlastRadius implementation"),
+        ("infrastructure/persistent_guards.py", "durable recovery claims and sweep heartbeat"),
+    )
+)
+
+# Protected directory trees (component-aware prefixes), kept in lockstep with
+# security.scope_guard.FORBIDDEN_PREFIXES by tests/test_scope_guard_gov303.py.
+# fix1215 W3 item 5 (a), JV-GOV-303: deploy/ holds the host units, the state
+# tripwire and installer scripts that root runs.
+SOURCE_PREFIXES: Sequence[SourceArtifact] = (
+    SourceArtifact("deploy/", Classification.PROTECTED,
+                   "deployment tree: host units, state tripwire and installer scripts"),
 )
 
 # tools/registry.py is deliberately NOT in SOURCE_ARTIFACTS: it is the stale
@@ -379,6 +406,13 @@ def resolve_runtime_protected_paths(data_dir: str) -> List[str]:
 def source_protected_relative_paths() -> List[str]:
     return [
         a.relative_path for a in SOURCE_ARTIFACTS
+        if a.classification is Classification.PROTECTED
+    ]
+
+
+def source_protected_prefixes() -> List[str]:
+    return [
+        a.relative_path for a in SOURCE_PREFIXES
         if a.classification is Classification.PROTECTED
     ]
 
