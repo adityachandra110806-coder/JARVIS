@@ -139,9 +139,12 @@ Before any model-written code runs it:
         refused (#1); mmap.__new__ refused (named shared memory, tagname is not in the event) (#5);
       - process start (subprocess.Popen, os.system/exec*/spawn*/posix_spawn/fork, os.startfile,
         _winapi.CreateProcess, pty.spawn) and os.kill/killpg of any other process;
-      - Windows: _winapi.CreateFile (same rules as open), CopyFile2, CreateJunction outside the
-        write roots; CreateNamedPipe; OpenProcess of another process; TerminateProcess of anything
-        but the current-process pseudo-handle; any other _winapi event (fail closed);
+      - Windows: _winapi.CreateFile (same rules as open) and CopyFile2 outside the write roots;
+        _winapi.CreateJunction ALWAYS, also with both paths inside the write roots, as
+        os.symlink is (JV-SEC-751-R1, COUNCIL-fix1215-w12 item 1: a contained child does not
+        create directory links); CreateNamedPipe; OpenProcess of another process;
+        TerminateProcess of anything but the current-process pseudo-handle; any other _winapi
+        event (fail closed);
       - Windows registry: every winreg event that creates, sets, deletes, loads, saves, connects
         or changes reflection, and winreg.OpenKey with access beyond KEY_READ;
       - sqlite3.connect of ANY database (":memory:" included) and sqlite3 extension loading;
@@ -257,9 +260,16 @@ WHAT THIS DOES NOT DO (honest limits; this is defence-in-depth, not a boundary):
     FIXED-UNVERIFIED-ON-LINUX until run on Ubuntu. NOT covered:
       - AN UNAUDITED NATIVE CALL (a rename, rmdir or chdir made by native code, or any call
         that raises no audit event) bypasses this like everything else here;
-      - a chdir spelled THROUGH A SYMBOLIC LINK that is retargeted between the check and the
-        call (the symlink-swap race above: os.symlink is refused, so it needs links that
-        already exist inside a write root);
+      - a chdir spelled THROUGH A DIRECTORY LINK (a symbolic link or, on Windows, a junction)
+        that is retargeted between the check and the call (the link-swap race above). The
+        child cannot make such a link through an audited call: os.symlink is refused and,
+        since JV-SEC-751-R1 (COUNCIL-fix1215-w12 item 1), so is _winapi.CreateJunction,
+        always. Until then a Windows child could make junctions inside its write roots,
+        chdir through one to its own working directory and retarget it, after which "."
+        named another directory. What remains needs directory links that ALREADY EXIST
+        inside a write root (for example in a checked-out workspace): the child can still
+        rename the parent of such a link, and on Windows remove a junction with os.remove.
+        This is defence-in-depth, not a boundary (Decision 14);
       - a directory replaced by ANOTHER process (the launcher's side, not the child).
   * A read-only os.open of a relative path through dir_fd on POSIX is checked against the cwd,
     not the directory (its event does not carry dir_fd); ".." in such a path is refused.
@@ -750,9 +760,10 @@ def _t_winapi(event, args, W):
             return ("write outside the private run dir", event + " (no paths)")
         return check_path(args[0], False, event, None) or check_path(args[1], True, event, None)
     if event == "_winapi.CreateJunction":
-        if n < 2:
-            return ("write outside the private run dir", event + " (no paths)")
-        return check_path(args[0], True, event, None) or check_path(args[1], True, event, None)
+        # JV-SEC-751-R1 (COUNCIL-fix1215-w12 item 1): refused outright, like os.symlink, also
+        # when both paths lie inside the write roots. A child that makes its own directory
+        # links can spell its working directory through one and then retarget it.
+        return ("directory junction creation", event + " " + (srepr(args[1]) if n > 1 else ""))
     if event == "_winapi.CreateProcess":
         return ("process start", event)
     if event == "_winapi.OpenProcess":

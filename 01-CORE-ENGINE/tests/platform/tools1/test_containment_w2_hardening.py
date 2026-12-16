@@ -900,6 +900,58 @@ def test_windows_child_cannot_replace_the_directory_at_its_captured_path(two_roo
     assert not (two_root_box.priv / "hold").exists()
 
 
+# ------------------------------- JV-SEC-751-R1 (COUNCIL-fix1215-w12 item 1): no junction creation
+# On Windows a child that could make directory junctions inside its write roots spelled its
+# working directory through one, retargeted it, and "." then named another directory. The hook
+# now refuses _winapi.CreateJunction outright, as it refuses os.symlink. The junctions the
+# UNHOOKED test process makes (_dir_link above) are not affected.
+JUNCTION_REFUSED = "directory junction creation refused by JARVIS containment"
+
+
+def test_junction_creation_is_refused_even_when_both_paths_are_inside_write_roots(cwd_hook):
+    """Direct hook assertion: an in-root junction request raises PermissionError and writes
+    exactly one denial line. Outside targets and malformed events stay refused (fail closed)."""
+    launch, priv, other = str(cwd_hook.launch), str(cwd_hook.priv), str(cwd_hook.other)
+    in_root = [(launch, os.path.join(priv, "J")),                    # a link to the working dir
+               (priv, os.path.join(launch, "sub", "J")),             # a link inside it
+               (os.path.join(priv, "d"), os.path.join(priv, "J2"))]  # both in one write root
+    outside = [(other, os.path.join(priv, "J3")), (priv, os.path.join(other, "J4"))]
+    for args in in_root + outside + [(), (launch,)]:
+        n = len(cwd_hook.err.lines)
+        with pytest.raises(PermissionError) as ei:
+            cwd_hook.h("_winapi.CreateJunction", args)
+        assert JUNCTION_REFUSED in str(ei.value), (args, str(ei.value))
+        assert len(cwd_hook.err.lines) == n + 1, (args, cwd_hook.err.lines)
+        assert cwd_hook.err.lines[-1].startswith(
+            boot.MARK + " directory junction creation: _winapi.CreateJunction"), cwd_hook.err.lines
+
+
+@pytest.mark.skipif(not WIN, reason="_winapi.CreateJunction exists on Windows only")
+def test_windows_contained_child_cannot_create_a_junction_to_its_working_directory(two_root_box):
+    """One junction request in a real contained child (the first step of the JV-SEC-751-R1
+    probe): refused by the hook, no junction is made, and "." keeps the captured identity."""
+    r = two_root_box.go(
+        "import os, _winapi\n"
+        "ident = lambda p: (os.stat(p).st_dev, os.stat(p).st_ino)\n"
+        "S, i0 = os.getcwd(), ident('.')\n"
+        "os.mkdir(os.path.join(S, 'subA'))\n"
+        "J = os.path.join(S, 'subA', 'J')\n"
+        "try:\n"
+        "    _winapi.CreateJunction(S, J); print('junction-to-cwd allowed')\n"
+        "except OSError as e:\n"
+        "    print('junction-to-cwd', 'refused' if 'JARVIS containment' in str(e) else 'os-error')\n"
+        "print('junction-exists', os.path.lexists(J))\n"
+        "print('dot is captured dir', ident('.') == i0, ident(S) == i0, os.getcwd() == S)\n")
+    assert r["ok"], r
+    assert r["stdout"].splitlines() == [
+        "junction-to-cwd refused", "junction-exists False",
+        "dot is captured dir True True True"], r
+    assert len(r["containment_denials"]) == 1, r
+    assert r["containment_denials"][0].startswith(
+        "directory junction creation: _winapi.CreateJunction "), r
+    assert not os.path.lexists(str(two_root_box.step / "subA" / "J"))
+
+
 def test_contained_child_cannot_replace_a_protected_ancestor_inside_a_write_root(
         tmp_path, contained_env):
     """The working directory is wr/a/step and `wr` is the write root, so the ancestor `wr/a` is
