@@ -4,7 +4,7 @@ import json
 import os
 
 A = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPO = r"C:\Users\DELL\Downloads\jarvis-h0"
+REPO = r"C:\Users\<user>\Downloads\jarvis-h0"
 R = json.load(open(os.path.join(A, "index.json"), encoding="utf-8"))["records"]
 tests = sorted(p for p in R if p.endswith(".py") and (p.startswith("tests/") or "/tests/" in p))
 res = {"unconditional_skip": [], "skipif": [], "xfail": [], "no_assertion": [], "live_marked": [], "test_count": 0}

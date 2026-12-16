@@ -21,6 +21,8 @@ All work is pinned to master **`aec1c87`** (superseded by section 9) (re-pinned 
 after the R-crosscheck-docs-prs-1204-r1b review). Paths are relative to `01-CORE-ENGINE/`. If
 master moves before the audit runs, re-pin and re-list the entry points and sinks below first.
 
+> **Scoping correction (2026-12-15, JV-GOV-1752; Council COUNCIL-fix1215-w6c item 45).** Merged into section 9 (Re-scope, COUNCIL-fix1215-w5 item 3), which applies: the old pin `aec1c87` has no `jarvis_platform/`, and the audit is re-pinned to PR #94 at `5eaf45d`. The audit itself remains pending. Second-person check: pending.
+
 Changes between `b42e31e` and `aec1c87` (`git diff --stat b42e31e aec1c87`: 4 files):
 - `capabilities/scheduling_demo.py` was rewritten by PR #30 (F-028) into an in-memory
   simulation: it no longer imports `capabilities.scheduling` and no longer creates, polls or

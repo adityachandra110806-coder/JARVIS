@@ -3,8 +3,8 @@ import glob
 import os
 import re
 
-REPO = r"C:\Users\DELL\Downloads\jarvis-h0"
-A = r"C:\Users\DELL\Downloads\jarvis-audit-2026-09-25"
+REPO = r"C:\Users\<user>\Downloads\jarvis-h0"
+A = r"C:\Users\<user>\Downloads\jarvis-audit-2026-09-25"
 docs = glob.glob(os.path.join(A, "followups", "prep", "*.md")) + glob.glob(os.path.join(A, "followups", "review", "*.md"))
 pat = re.compile(r"`?((?:core|security|infrastructure|capabilities|tools|tests|configs)/[\w./-]+\.(?:py|json|ini)|[A-Z_]+\.md):(\d+)(?:[-,](\d+))?")
 bad, ok = [], 0

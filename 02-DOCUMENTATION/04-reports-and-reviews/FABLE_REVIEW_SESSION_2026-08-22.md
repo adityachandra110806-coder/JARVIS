@@ -438,7 +438,7 @@ instance outside the repo:**
 - Trailing-dot/trailing-space filenames (`file.txt.`, `file.txt `) resolve
   correctly to the same real file via `os.path.realpath()`'s Windows
   normalization — no escape, no false negative.
-- Case-different absolute path (`C:\USERS\DELL\...` vs. the real
+- Case-different absolute path (`C:\USERS\<user>\...` vs. the real
   mixed-case path) resolved and matched correctly — no case-sensitivity
   bypass.
 - Extended-length `\\?\`-prefixed path pointing at the exact same real file

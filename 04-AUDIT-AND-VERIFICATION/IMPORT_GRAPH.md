@@ -1,5 +1,7 @@
 # IMPORT_GRAPH
 
+> **SUPERSEDED as a statement of current status (banner added 2026-12-15, JV-MNT-614 stale-document rule).** This document is a historical record of its own date. What it says exists, is open, is verified or is not built may no longer be true. For current status read [`CURRENT-STATUS-2026-12-15.md`](../CURRENT-STATUS-2026-12-15.md). The scope of this banner is current-status claims only; the text below is unchanged and stays the record of what was written at the time.
+
 Static import graph over tracked Python (AST; relative imports resolved; `from x import y` credited to the owning tracked module). Baseline HEAD `3433984`. Confidence HIGH for static edges; dynamic loading (subprocess of worker scripts, `python -m`) is listed separately in ENTRY_POINTS.md.
 
 ## Layer-level edges (src only, count of module->module edges)

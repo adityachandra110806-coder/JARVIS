@@ -36,7 +36,7 @@
 ## ORIGINAL_DECISION_ARTIFACTS
 
 All three quotations below are recovered verbatim, by direct grep/read, from this session's own transcript file:
-`C:\Users\DELL\.claude\projects\C--Users-DELL-Downloads-jarvis-h0\33e31484-a5f3-4301-9b63-e09cfdd8a2b2.jsonl`
+`C:\Users\<user>\.claude\projects\C--Users-<user>-Downloads-jarvis-h0\33e31484-a5f3-4301-9b63-e09cfdd8a2b2.jsonl`
 (a Claude Code session transcript — a real, persisted file on this machine, but not itself part of this git repository; see DURABILITY below for why that matters and how this record resolves it, following the same treatment as the `.campaign/decisions/CR-001-DEC-1.md`-series precedent for session-scratchpad evidence).
 
 ### Artifact 1 — initial selection instruction

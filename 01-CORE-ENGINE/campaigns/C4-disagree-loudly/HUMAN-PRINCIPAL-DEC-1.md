@@ -26,7 +26,7 @@
 ## ORIGINAL_DECISION_ARTIFACTS
 
 All six quotations below are recovered verbatim, by direct grep/read, from this session's own transcript file:
-`C:\Users\DELL\.claude\projects\C--Users-DELL-Downloads-jarvis-h0\33e31484-a5f3-4301-9b63-e09cfdd8a2b2.jsonl`
+`C:\Users\<user>\.claude\projects\C--Users-<user>-Downloads-jarvis-h0\33e31484-a5f3-4301-9b63-e09cfdd8a2b2.jsonl`
 (the same Claude Code session transcript cited by `campaigns/B2-tool-registry/HUMAN-PRINCIPAL-DEC-1.md`'s Artifacts 1-3 — a real, persisted file on this machine, not itself part of this git repository; see DURABILITY below). Artifact 3's reproduction was independently verified byte-for-byte against the raw transcript (after normalizing only markdown line-wrap, blockquote-prefix whitespace, and blank-line-run spacing between paragraphs — none of which alter any word, character, or piece of typography) via a dedicated Python script, following a Fablefy finding that an earlier draft had silently ASCII-normalized the source's Unicode arrows (→) and curly quotation marks (" " and ‘ ’) despite claiming an unqualified "verbatim, character-for-character" reproduction — corrected in this version.
 
 ### Artifact 1 — design-option selection

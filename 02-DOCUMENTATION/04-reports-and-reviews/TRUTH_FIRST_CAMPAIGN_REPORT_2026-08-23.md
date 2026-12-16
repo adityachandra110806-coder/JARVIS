@@ -1,5 +1,7 @@
 # TRUTH-FIRST CERTIFICATION CAMPAIGN — Final Report (2026-08-23)
 
+> **SUPERSEDED as a statement of current status (banner added 2026-12-15, JV-MNT-614 stale-document rule).** This document is a historical record of its own date. What it says exists, is open, is verified or is not built may no longer be true. For current status read [`CURRENT-STATUS-2026-12-15.md`](../../CURRENT-STATUS-2026-12-15.md). The scope of this banner is current-status claims only; the text below is unchanged and stays the record of what was written at the time.
+
 Governing directive: the user's "TRUTH-FIRST CERTIFICATION CAMPAIGN" message,
 2026-08-23 (22 sections; supersedes the prior CERTIFICATION-ONLY directive's
 narrower evaluation-only scope for this session, explicitly re-authorizing

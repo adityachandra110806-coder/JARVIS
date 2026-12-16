@@ -1,5 +1,7 @@
 # JARVIS HANDOVER
 
+> **Current status (pointer added 2026-12-15, JV-MNT-614):** this file is a historical record that stops at 2026-11-28. For the dated current status of the repository, audited at commit `5eaf45d`, read [`CURRENT-STATUS-2026-12-15.md`](../../CURRENT-STATUS-2026-12-15.md). Nothing below this line was changed by adding this pointer.
+
 **Written:** 2026-08-15, in a fresh Claude Code session against the `jarvis-h0`
 repository on the operator's Windows development machine.
 
@@ -196,7 +198,7 @@ existing `test_pattern_targets_blocked`:
 - `git diff --stat -- core/safety.py`: empty — confirmed untouched.
 - `git ls-files | grep -i SKILL`: no match — confirmed `SKILL.md` still does
   not exist in the repository.
-- HALT file at `C:\Users\DELL\jarvis-runtime\halt\HALT`: confirmed still
+- HALT file at `C:\Users\<user>\jarvis-runtime\halt\HALT`: confirmed still
   present with an unchanged modification timestamp before and after the fix
   — halted state was not disturbed.
 - `git status --short --untracked-files=all` before staging: only
@@ -210,7 +212,7 @@ pattern matching" — `security/scope_guard.py` and `tests/test_h0.py` only.
 ### Runtime / preflight — [PARTIALLY VERIFIED]
 
 **Directly observed on disk this session:**
-- `C:\Users\DELL\jarvis-runtime\` exists with `data/`, `halt/`, `workspace/`
+- `C:\Users\<user>\jarvis-runtime\` exists with `data/`, `halt/`, `workspace/`
   subdirectories and a `jarvis.env` file.
 - `halt/HALT` exists (0 bytes, present).
 - `data/jarvis_safety.db` and `data/jarvis_audit.db` exist (20,480 bytes each
@@ -249,14 +251,14 @@ production readiness.
 ### Runtime environment bug — [PARTIALLY VERIFIED]
 
 **Current state, directly observed this session:**
-- `jarvis.env` at `C:\Users\DELL\jarvis-runtime\jarvis.env` uses forward-slash
-  paths throughout (e.g. `JARVIS_HOME=C:/Users/DELL/jarvis-runtime`).
+- `jarvis.env` at `C:\Users\<user>\jarvis-runtime\jarvis.env` uses forward-slash
+  paths throughout (e.g. `JARVIS_HOME=C:/Users/<user>/jarvis-runtime`).
 - No `.db` files exist anywhere inside the `jarvis-h0` repository
   (`find ... -iname "*.db"` returned nothing).
 - `git status --short --untracked-files=all` is clean — no untracked files of
   any kind in the repo.
 - Runtime DBs (`jarvis_safety.db`, `jarvis_audit.db`) exist at
-  `C:/Users/DELL/jarvis-runtime/data/`, outside the repository, matching
+  `C:/Users/<user>/jarvis-runtime/data/`, outside the repository, matching
   `jarvis.env`'s `JARVIS_DATA` setting.
 
 **Not witnessed this session:** the described incident itself — Git-Bash
@@ -327,7 +329,7 @@ The operator reports `verify_chain()` returned `intact=True`, `rows=0`,
 `tip=genesis` (i.e. `GENESIS = "0"*64` per `core/audit_log.py`), and explains
 the zero-row count as expected because the mission halted before any
 `record_intent()`/dispatch occurred. I did not query
-`C:/Users/DELL/jarvis-runtime/data/jarvis_audit.db` this session, so I cannot
+`C:/Users/<user>/jarvis-runtime/data/jarvis_audit.db` this session, so I cannot
 independently confirm the row count or tip value. The explanation is
 consistent with the audit log's design (writes only happen at
 intent/authorization/approval/outcome, and a halted run before dispatch would
@@ -737,11 +739,11 @@ documents for `test_symlink_escape_is_blocked`; not a new finding.
 
 ### 11.4 — Real runtime verification — [VERIFIED THIS SESSION]
 
-Run directly against the real runtime at `C:\Users\DELL\jarvis-runtime`
+Run directly against the real runtime at `C:\Users\<user>\jarvis-runtime`
 (`python -m core.bootstrap status` / `preflight`, read-only):
 
 ```
-halted:   True  (halt file present: C:/Users/DELL/jarvis-runtime/halt/HALT)
+halted:   True  (halt file present: C:/Users/<user>/jarvis-runtime/halt/HALT)
 autonomy: OBSERVE
 audit:    {'intact': True, 'rows': 0, 'tip': '0000...0000' (genesis)}
 
@@ -1090,12 +1092,12 @@ checked directly, at the filesystem level, before and after this session's
 edits:
 
 ```
-C:\Users\DELL\jarvis-runtime\halt\HALT
+C:\Users\<user>\jarvis-runtime\halt\HALT
   Modify timestamp: 2026-08-14 21:51:13 (unchanged from Section 3's original
   record and Section 11.4's re-check)
 
-C:\Users\DELL\jarvis-runtime\data\jarvis_safety.db
-C:\Users\DELL\jarvis-runtime\data\jarvis_audit.db
+C:\Users\<user>\jarvis-runtime\data\jarvis_safety.db
+C:\Users\<user>\jarvis-runtime\data\jarvis_audit.db
   20,480 bytes each (unchanged size from Section 3's original record)
 ```
 
@@ -1103,7 +1105,7 @@ No runtime file or database was created, modified, or deleted by this
 session. All test fixtures in `tests/test_mission_runner.py` (the `env`
 fixture) construct a throwaway `tmp_path`-based environment via
 `monkeypatch.setenv(...)` and never touch
-`C:\Users\DELL\jarvis-runtime\` — confirmed by reading the fixture (Section
+`C:\Users\<user>\jarvis-runtime\` — confirmed by reading the fixture (Section
 0 of this document's own method does not apply here since this is current
 code, directly read this session, not a prior-session claim).
 
@@ -1260,7 +1262,7 @@ milestone.
 ### 13.7 — Runtime state — [VERIFIED THIS SESSION]
 
 No live `preflight()`/mission execution occurred — this was source-only
-work. HALT file (`C:\Users\DELL\jarvis-runtime\halt\HALT`) modify timestamp
+work. HALT file (`C:\Users\<user>\jarvis-runtime\halt\HALT`) modify timestamp
 unchanged (`2026-08-14 21:51:13`, same as every prior check this session).
 Runtime databases unchanged (20,480 bytes each, same modify time as prior
 checks).
@@ -1815,7 +1817,7 @@ every prior session in this file. Baseline progression across the session:
 
 Unlike prior sessions' `[PARTIALLY VERIFIED]`/operator-reported preflight
 claims, this session ran `python -m core.bootstrap preflight` directly
-against the actual `C:\Users\DELL\jarvis-runtime\jarvis.env` configuration,
+against the actual `C:\Users\<user>\jarvis-runtime\jarvis.env` configuration,
 read-only, output captured verbatim:
 
 ```
@@ -1832,11 +1834,11 @@ autonomy: OBSERVE
   [ok  ] running_as_root = False
 
 BLOCKERS:
-  - kill switch halted: halt file present: C:/Users/DELL/jarvis-runtime/halt/HALT
+  - kill switch halted: halt file present: C:/Users/<user>/jarvis-runtime/halt/HALT
   - kill switch is advisory: ADVISORY ONLY: this process can modify its own halt file...
   - scope guard is advisory: ADVISORY ONLY: this process can write its own governance files...
-  - workspace not nested under app: C:/Users/DELL/jarvis-runtime/workspace must be a
-    strict subtree of C:/Users/DELL/Downloads/jarvis-h0
+  - workspace not nested under app: C:/Users/<user>/jarvis-runtime/workspace must be a
+    strict subtree of C:/Users/<user>/Downloads/jarvis-h0
 
 go: False, exit code 1
 ```
@@ -1845,7 +1847,7 @@ go: False, exit code 1
 `audit={'intact': True, 'rows': 0, 'tip': GENESIS}` — consistent with a
 runtime that has never had `MissionRunner` (or anything else) dispatch
 through it: no `jarvis_intent.db`, `jarvis_recovery_guard.db`, or
-`.checkpoint` file exists anywhere under `C:\Users\DELL\jarvis-runtime\data\`.
+`.checkpoint` file exists anywhere under `C:\Users\<user>\jarvis-runtime\data\`.
 
 **This is the code working correctly, not a code defect.** Two things are
 true simultaneously and must not be conflated:
@@ -1858,7 +1860,7 @@ true simultaneously and must not be conflated:
    real, live violation of the topology this session's Blocker 4 work
    requires, on this specific machine's specific configuration.
 
-**Fixing item 2 requires editing `C:\Users\DELL\jarvis-runtime\jarvis.env`.**
+**Fixing item 2 requires editing `C:\Users\<user>\jarvis-runtime\jarvis.env`.**
 That file lives entirely outside this git repository, on a different
 directory tree, and is this developer machine's specific deployment
 configuration — not repository code. This session deliberately did not touch
@@ -3012,7 +3014,7 @@ exactly one thing: *a read-only, no-cost, no-LLM-call probe* — no real
 
 1. **Windows-native Codex confirmed present and independently runnable:**
    `codex --version` → `codex-cli 0.147.0`, at
-   `C:\Users\DELL\AppData\Roaming\npm\codex`. `codex --help` / `codex exec
+   `C:\Users\<user>\AppData\Roaming\npm\codex`. `codex --help` / `codex exec
    --help` enumerated the real CLI surface, including a global `-C, --cd
    <DIR>` flag ("Tell the agent to use the specified directory as its
    working root") — confirming `CodexCliDispatcher`'s `-C` usage targets a
@@ -3052,7 +3054,7 @@ exactly one thing: *a read-only, no-cost, no-LLM-call probe* — no real
      this host's WSL behavior, not because it was expected.
 5. **A structural fact found by direct inspection, independent of the
    subprocess tests above:** `file` and `cat` on
-   `C:\Users\DELL\AppData\Roaming\npm\codex` show it is a **POSIX shell
+   `C:\Users\<user>\AppData\Roaming\npm\codex` show it is a **POSIX shell
    script** (`#!/bin/sh`), not a compiled `.exe` — it `exec`s `node` (or
    `$basedir/node`) against
    `node_modules/@openai/codex/bin/codex.js`. `codex.cmd` (batch) and
@@ -3319,7 +3321,7 @@ touched, not reopened by this session.
 
 ### 24.1 — Canonical repository
 
-`C:\Users\DELL\Downloads\jarvis-h0`. HEAD before this session's final
+`C:\Users\<user>\Downloads\jarvis-h0`. HEAD before this session's final
 test correction: `6b984a1`. Final commit of this session: `062e1cf`.
 
 ### 24.2 — Repository reality established by direct observation
@@ -9625,7 +9627,7 @@ No stage inferred authority from an earlier one. A5 Authority, A5 Outcomes/Execu
 
 **Human Principal ruling:** TRUST/APPROVAL REMEDIATION = ACCEPTED AND CERTIFIED. Scoped specifically to this remediation; does not constitute H0 overall certification or authorize any A5/M8/capability work.
 
-**Qualification (2026-12-15, fix1215-w5):** the passage above is kept as it was recorded at the time. The approval identity behind this ruling was recorded but not authenticated (finding JV-SEC-102). The original orchestration assessment covered the `/route` path only. The platform path at `5eaf45d` (`jarvis_platform/__main__.py:172-173` builds a mission engine that drives `MissionRunner`) falls outside that assessment, so this entry is not a current certification of the platform path. See `STATUS-2026-12-15.md`.
+**Qualification (2026-12-15, fix1215-w5):** the passage above is kept as it was recorded at the time. The approval identity behind this ruling was recorded but not authenticated (finding JV-SEC-102). The original orchestration assessment covered the `/route` path only. The platform path at `5eaf45d` (`jarvis_platform/__main__.py:172-173` builds a mission engine that drives `MissionRunner`) falls outside that assessment, so this entry is not a current certification of the platform path. See `CURRENT-STATUS-2026-12-15.md`.
 
 ### 93.3 — State: PASS (Human Principal ruling, with disclosed caveats)
 
@@ -9647,7 +9649,7 @@ No stage inferred authority from an earlier one. A5 Authority, A5 Outcomes/Execu
 
 **Incident:** both files, still uncommitted, subsequently **disappeared** from the shared main working tree -- discovered mid-review by Fablefy itself. No pre-deletion SHA-256 existed. **ROOT CAUSE = UNKNOWN** -- no hypothesis (parallel-commission interference, a cleanup operation, tooling) has been confirmed; none should be treated as fact. This incident is the direct cause of the new mandatory-worktree-isolation rule (§93.9).
 
-**Recovery (Director action, explicitly authorized):** created an isolated git worktree (`concurrency-recovery-worktree` branch, `C:\Users\DELL\Downloads\jarvis-h0-worktree-concurrency`, HEAD `7caa86d`, unchanged from main). Reconstructed both files from the single surviving verbatim capture (the Director's own prior file read, preserved in conversation, independently confirmed byte-identical to on-disk content by the original Fablefy review before disappearance). **Classification: RECONSTRUCTION FROM SINGLE VERBATIM CAPTURE -- NOT HASH-VERIFIED RECOVERY** (no pre-deletion hash ever existed to verify against). New baseline SHA-256 recorded: `_recovery_guard_worker.py` = `d4d2fd801e4607e42ceed0388a70945143639d350d47876e262ce244ea3dcbcc`, `test_recovery_guard_cross_process.py` = `9ba828369b45fe0fd92578a82788c34eb7af48b7043b6a8f73fe03f201174e28`.
+**Recovery (Director action, explicitly authorized):** created an isolated git worktree (`concurrency-recovery-worktree` branch, `C:\Users\<user>\Downloads\jarvis-h0-worktree-concurrency`, HEAD `7caa86d`, unchanged from main). Reconstructed both files from the single surviving verbatim capture (the Director's own prior file read, preserved in conversation, independently confirmed byte-identical to on-disk content by the original Fablefy review before disappearance). **Classification: RECONSTRUCTION FROM SINGLE VERBATIM CAPTURE -- NOT HASH-VERIFIED RECOVERY** (no pre-deletion hash ever existed to verify against). New baseline SHA-256 recorded: `_recovery_guard_worker.py` = `d4d2fd801e4607e42ceed0388a70945143639d350d47876e262ce244ea3dcbcc`, `test_recovery_guard_cross_process.py` = `9ba828369b45fe0fd92578a82788c34eb7af48b7043b6a8f73fe03f201174e28`.
 
 **Fresh evidence chain in the isolated worktree:** Director execution -- 5/5 clean runs, 15/15 combined with the pre-existing guard suite, production code (`infrastructure/persistent_guards.py`, `infrastructure/guards.py`, `core/campaign_state.py`) confirmed unmodified throughout. Codex independent reproduction -- **3 attempts, all `INCONCLUSIVE -- ENVIRONMENT LIMITED`**, none reaching test execution (pytest temp-directory discovery failure; a permission mismatch creating a directory outside the worktree; a constrained-language-mode failure creating one inside it), none touching or implicating the code under test. Per the explicit three-attempt budget, retries stopped. Fablefy then independently re-executed the recovered artifact herself (2/2 x 4 runs, 15/15 combined -- matching the Director's figures from a separate execution context), re-verified both hashes, re-traced the exclusivity mechanism, and returned **PASS**, explicitly disclosing: (1) Fablefy's own execution substituted for the unobtainable Codex reproduction -- a reviewer/executor role-conflation from the originally intended chain; (2) all execution was Windows/NTFS-only against an Ubuntu 24.04 production target -- SQLite's cross-process locking guarantee not re-verified there; (3) total run count (~9) bounds but does not eliminate flakiness risk absent a long-duration stress loop.
 
@@ -9657,7 +9659,7 @@ No stage inferred authority from an earlier one. A5 Authority, A5 Outcomes/Execu
 
 Direct, full-file code trace of `core/mission_runner.py` (the entire gated `run_step`/`_gated_step` sequence) and `core/route_entrypoint.py` found no bypass of any required gate, and confirmed `route_entrypoint.run_one_step()` calls the same `Runtime.preflight()` method the standalone `bootstrap` CLI uses (not a duplicate). Resolved the historical "zero production callers" vs. "wired" documentation conflict precisely: `MissionRunner` is reachable today via a real, human-invoked CLI (`route_entrypoint.py`, one step per process, driven per its own docstring by an interactive `/route` skill session), plus demo/harness code -- **but nothing in the repository can invoke it autonomously.** `continuous_cycle.run_continuous_cycle`/`run_one_continuous_cycle` (the only unattended-loop-shaped code) has zero callers outside its own test file, no `__main__`, and no systemd/cron/scheduler unit exists anywhere in the repo for it. A live `python -m core.bootstrap preflight` run on the Windows dev host failed immediately (`sqlite3.OperationalError`, exit 1) because the default `JARVIS_HOME=/srv/jarvis` does not exist there -- confirming this environment cannot exercise a full live dispatch, only code-level gate tracing.
 
-**Qualification (2026-12-15, fix1215-w5):** the passage above is kept as it was recorded at the time. The approval identity behind this ruling was recorded but not authenticated (finding JV-SEC-102). The original orchestration assessment covered the `/route` path only. The platform path at `5eaf45d` (`jarvis_platform/__main__.py:172-173` builds a mission engine that drives `MissionRunner`) falls outside that assessment, so this entry is not a current certification of the platform path. See `STATUS-2026-12-15.md`.
+**Qualification (2026-12-15, fix1215-w5):** the passage above is kept as it was recorded at the time. The approval identity behind this ruling was recorded but not authenticated (finding JV-SEC-102). The original orchestration assessment covered the `/route` path only. The platform path at `5eaf45d` (`jarvis_platform/__main__.py:172-173` builds a mission engine that drives `MissionRunner`) falls outside that assessment, so this entry is not a current certification of the platform path. See `CURRENT-STATUS-2026-12-15.md`.
 
 **Status unchanged: INCONCLUSIVE -- ENVIRONMENT LIMITED.** Per the governing protocol's §4/§5 (development vs. deployment environment distinction), this remains a decision for the Human Principal: (A) provide a capable environment, (B) explicitly accept the limitation as a recorded constraint (which does not by itself convert this to PASS), or (C) authorize a separately scoped diagnostic. **Undecided as of this entry.**
 
@@ -9700,11 +9702,11 @@ Following the Concurrency file-loss incident (§93.4), no two Codex engineering 
 
 ### 93.11 — WSL Ubuntu-24.04 discovery and Linux execution evidence (same session, continued)
 
-**Discovery:** a WSL `Ubuntu-24.04` distribution exists on this host with a real, configured `/etc/jarvis/jarvis.env` (matching CLAUDE.md's documented variables exactly) and `/srv/jarvis`, owned by a `jarvis` user. Current WSL access is as user `aditya` (sudo-group member, but `sudo` requires a password not available this session; `/srv/jarvis` itself is permission-denied). Per explicit Human Principal authorization: read-only inspection and diagnostic/evidentiary work only, no privilege escalation, no credential guessing, no modification of `/srv/jarvis`, governance files, databases, services, or permissions.
+**Discovery:** a WSL `Ubuntu-24.04` distribution exists on this host with a real, configured `/etc/jarvis/jarvis.env` (matching CLAUDE.md's documented variables exactly) and `/srv/jarvis`, owned by a `jarvis` user. Current WSL access is as user `<dev-user>` (sudo-group member, but `sudo` requires a password not available this session; `/srv/jarvis` itself is permission-denied). Per explicit Human Principal authorization: read-only inspection and diagnostic/evidentiary work only, no privilege escalation, no credential guessing, no modification of `/srv/jarvis`, governance files, databases, services, or permissions.
 
-**Significant side-finding (Fablefy, unprompted):** `~/.bash_history` (last modified 2026-08-24, ~11 days before this review) shows this same `aditya` account previously had working sudo and used it to build `/srv/jarvis` from scratch -- creating the `jarvis` user, chowning `core/`, `tools/`, `security/`, `infrastructure/`, `pytest.ini` to root, and running `sudo -u jarvis ... python -m core.bootstrap preflight` and the full test suite against that root-owned tree. **No output/logs from those runs survive anywhere found.** Current `sudo -n -v` confirms a password is required now. So a genuine full-root Orchestration live-dispatch run has happened once, on this machine, by this account -- the result is lost and the access to redo it is not currently available to this session.
+**Significant side-finding (Fablefy, unprompted):** [shell-history detail redacted 2026-12-15, JV-SEC-1504] an inspection of the account's shell history (file name and timestamp redacted 2026-12-15) showed that this same `<dev-user>` account previously had working sudo and used it to build `/srv/jarvis` from scratch -- creating the `jarvis` user, chowning `core/`, `tools/`, `security/`, `infrastructure/`, `pytest.ini` to root, and running `sudo -u jarvis ... python -m core.bootstrap preflight` and the full test suite against that root-owned tree. **No output/logs from those runs survive anywhere found.** Current `sudo -n -v` confirms a password is required now. So a genuine full-root Orchestration live-dispatch run has happened once, on this machine, by this account -- the result is lost and the access to redo it is not currently available to this session.
 
-**Linux execution (isolated, self-owned clone, never touching `/srv/jarvis`):** cloned this repo at HEAD `7caa86d` into `/home/aditya/jarvis-h0-linux-verify` inside the same WSL instance. No outbound network access existed in this WSL instance (pip-to-PyPI timed out on both IPv4/IPv6 despite DNS resolving) -- reused the pure-Python `pytest` package already present in the Windows venv via `PYTHONPATH` rather than installing anything new (Fablefy independently confirmed zero compiled binaries among `pytest`/`_pytest`/`pluggy`/`iniconfig`/`packaging`/`colorama`).
+**Linux execution (isolated, self-owned clone, never touching `/srv/jarvis`):** cloned this repo at HEAD `7caa86d` into `/home/<user>/jarvis-h0-linux-verify` inside the same WSL instance. No outbound network access existed in this WSL instance (pip-to-PyPI timed out on both IPv4/IPv6 despite DNS resolving) -- reused the pure-Python `pytest` package already present in the Windows venv via `PYTHONPATH` rather than installing anything new (Fablefy independently confirmed zero compiled binaries among `pytest`/`_pytest`/`pluggy`/`iniconfig`/`packaging`/`colorama`).
 
 - Hermetic `tests/` suite: Director's run reported `717 passed`; Fablefy's independent fresh run reported `719 passed` -- **discrepancy explained, not a fabrication:** the Director's baseline run occurred before the two recovered Concurrency files were reconstructed into this clone's `tests/` directory; once present, `pytest tests/` naturally collects their 2 tests too (717 + 2 = 719). Flagged plainly as a bookkeeping looseness in this campaign's evidence sequencing, not a discrepancy in the code.
 - The two recovered Concurrency files, reconstructed here from the same single verbatim capture used for the Windows worktree reconstruction: **SHA-256 hashes matched byte-for-byte** across both independent reconstructions (`d4d2fd80...bcc`, `9ba82836...28`). Fablefy confirmed this is consistency between two reconstructions, not verification against a true pre-deletion original -- none exists (per §93.4).
@@ -9748,13 +9750,13 @@ H0 Concurrency: CERTIFIED (Human Principal ruling, §93.12) -- with 6 permanentl
 1. `core/`, `security/`, `infrastructure/`, `tools/`, `pytest.ini`, and the whole app tree chowned `root:root`, group/other write removed -- matches `security/scope_guard.py`'s `FORBIDDEN_RELATIVE` list and `core/safety.py`'s kill-switch-directory check exactly; this is the specific mechanism `enforcement_report()` tests, so reproducing it is sufficient regardless of anything else about the real deployment.
 2. `workspace/` nested under `app/`, owned by the unprivileged test account -- matches `bootstrap.py`'s `workspace_nested_under_app` check and the real `jarvis.env`'s own `JARVIS_WORKSPACE=/srv/jarvis/app/workspace` pattern exactly.
 3. Halt-file directory root-owned, not writable by the unprivileged account -- matches `KillSwitch.enforcement_report()`'s exact check.
-4. Executed as a genuinely unprivileged, non-root account (`aditya`, uid 1000) distinct from the file owner (`root`) -- matches the real deployment's root-owns-governance / unprivileged-service-account split.
+4. Executed as a genuinely unprivileged, non-root account (`<dev-user>`, uid 1000) distinct from the file owner (`root`) -- matches the real deployment's root-owns-governance / unprivileged-service-account split.
 5. `JARVIS_*` environment variable names and structure mirrored exactly from the real `/etc/jarvis/jarvis.env` (§93.11), values pointed at the disposable paths instead.
 
 **Characteristics NOT reproduced, and why the gap does or doesn't matter:**
 1. Not a systemd service -- irrelevant to the specific Orchestration claim under test (whether the code's own gate logic fires correctly), which doesn't depend on the process supervisor.
 2. Not the real `/srv/jarvis` data/state -- fresh, empty disposable databases were created instead; irrelevant to testing gate *logic*, relevant only to questions about real historical state, which this test doesn't claim to answer.
-3. Account is `aditya`, not the real `jarvis` service account -- the mechanism tested (root ownership vs. non-root execution) is identity-agnostic; matters only if the real `jarvis` account has some other special OS-level privilege not reproduced here (not evidenced either way).
+3. Account is `<dev-user>`, not the real `jarvis` service account -- the mechanism tested (root ownership vs. non-root execution) is identity-agnostic; matters only if the real `jarvis` account has some other special OS-level privilege not reproduced here (not evidenced either way).
 4. Python 3.14.4 was used (matching stdlib availability), not 3.12 (no network access in either WSL instance to install 3.12; reused the pure-Python `pytest`/stdlib approach already established in §93.11) -- disclosed as a version-currency gap; nothing observed in the actual gate-sequence code paths exercised is Python-3.12-specific.
 5. `JARVIS_AUTORECOVER_SERVICES` is empty (no real pre-authorized services) -- the test step used no `service` field, so `RecoveryGuard`/`RecoveryAuthorizer` were not exercised by this specific run; this remains a genuinely untested path, not falsely implied as covered.
 6. The `CodexCliDispatcher`'s actual external tool call did not complete -- see below.
@@ -9786,9 +9788,9 @@ H0 Concurrency: CERTIFIED (Human Principal ruling, §93.12) -- with 6 permanentl
 
 **Reviewer identity, stated per CR-017-DEC-1: "Fable-5, via Agent tool with model explicitly set to fable."**
 
-Independently re-verified, not merely re-reading the Director's summary: recomputed the audit hash chain from raw row bytes (reimplemented the canonicalization/hash function from source, not by calling the module's own `verify_chain()`), confirmed all 10 rows internally consistent; confirmed cross-table consistency between `jarvis_audit.db` correlation IDs and `jarvis_intent.db` rows; directly attempted writes as `aditya` against `bootstrap.py`, `pytest.ini`, and the halt directory and got genuine `Permission denied`; read `route_entrypoint.py` directly and confirmed `CodexCliDispatcher` is the only dispatcher the real entrypoint ever constructs (no test-only substitution path exists); independently reproduced the exact Node/codex module-resolution error text by running `codex --version` herself, confirming it originates entirely in Node's own CJS loader, before `codex exec` starts, not in any JARVIS code. **Verdict: the Director's evidence holds up under independent re-verification.**
+Independently re-verified, not merely re-reading the Director's summary: recomputed the audit hash chain from raw row bytes (reimplemented the canonicalization/hash function from source, not by calling the module's own `verify_chain()`), confirmed all 10 rows internally consistent; confirmed cross-table consistency between `jarvis_audit.db` correlation IDs and `jarvis_intent.db` rows; directly attempted writes as `<dev-user>` against `bootstrap.py`, `pytest.ini`, and the halt directory and got genuine `Permission denied`; read `route_entrypoint.py` directly and confirmed `CodexCliDispatcher` is the only dispatcher the real entrypoint ever constructs (no test-only substitution path exists); independently reproduced the exact Node/codex module-resolution error text by running `codex --version` herself, confirming it originates entirely in Node's own CJS loader, before `codex exec` starts, not in any JARVIS code. **Verdict: the Director's evidence holds up under independent re-verification.**
 
-**Correction — a real gap the Director's §93.13 entry did not disclose:** Fablefy read `HARDWARE_RUNBOOK.md` directly and found the real deployment's service account is created via `sudo useradd --system --create-home --shell /usr/sbin/nologin jarvis` — no shell, and by omission no sudo grant — with the runbook's own comment: "*A service account with no shell and no sudo. JARVIS runs as this.*" She then checked this disposable environment's actual account and found **`aditya` is a member of the `sudo` group** (`groups=1000(aditya),4(adm),24(cdrom),27(sudo),30(dip),46(plugdev),100(users)`). This is a genuine, non-cosmetic difference: the real deployment's account is *structurally* incapable of escalating to root under any circumstance; this disposable environment's account could, in principle, `sudo` around every control just demonstrated. **The demonstration proves the code correctly reads and acts on genuine DAC (discretionary access control) bits when they are set correctly — it does NOT prove the account itself is structurally incapable of escalation, which is the stronger property the real deployment's design relies on.** Both `core/safety.py` and `security/scope_guard.py` disclose this scope-of-guarantee honestly in their own docstrings ("does not protect against an attacker with sufficient host/root privilege"); `ScopeGuard`'s advisory Layer 3 (`scan_command()`) already flags `"sudo"` as a risky pattern, showing the designers were aware of this exact class of gap.
+**Correction — a real gap the Director's §93.13 entry did not disclose:** Fablefy read `HARDWARE_RUNBOOK.md` directly and found the real deployment's service account is created via `sudo useradd --system --create-home --shell /usr/sbin/nologin jarvis` — no shell, and by omission no sudo grant — with the runbook's own comment: "*A service account with no shell and no sudo. JARVIS runs as this.*" She then checked this disposable environment's actual account and found **`<dev-user>` is a member of the `sudo` group** (group list redacted 2026-12-15, JV-SEC-1504; it included `sudo`). This is a genuine, non-cosmetic difference: the real deployment's account is *structurally* incapable of escalating to root under any circumstance; this disposable environment's account could, in principle, `sudo` around every control just demonstrated. **The demonstration proves the code correctly reads and acts on genuine DAC (discretionary access control) bits when they are set correctly — it does NOT prove the account itself is structurally incapable of escalation, which is the stronger property the real deployment's design relies on.** Both `core/safety.py` and `security/scope_guard.py` disclose this scope-of-guarantee honestly in their own docstrings ("does not protect against an attacker with sufficient host/root privilege"); `ScopeGuard`'s advisory Layer 3 (`scan_command()`) already flags `"sudo"` as a risky pattern, showing the designers were aware of this exact class of gap.
 
 **Additional disclosed limitations from Fablefy's independent assessment, not previously stated as plainly:**
 - **No dispatch has ever actually succeeded end-to-end**, live or otherwise, in this campaign — all attempts in this disposable environment terminated in `outcome/error` before `codex exec` could run at all. `CodexCliDispatcher`'s own docstring states its sandbox behavior "has NOT been independently verified end-to-end... Treat this as INSPECTED, not PROVEN" — that specific claim remains completely untested by this or any prior evidence.
@@ -9871,7 +9873,7 @@ Repository HEAD: 7caa86d5c6f3af0a35f3106982fb24b7ddd52a21 -- UNCHANGED throughou
 
 **CAMPAIGN FRONTIER UNCHANGED — NO INDEPENDENTLY AUTHORIZED EXECUTABLE WORK REMAINS. REMAINING BLOCKERS REQUIRE HUMAN PRINCIPAL AUTHORITY OR GENUINE EXTERNAL GOVERNANCE INFRASTRUCTURE.**
 
-Disposable environments left in place, untouched-`/srv/jarvis`, fully disposable, pending further direction: `/opt/jarvis-orch-verify` (WSL `Ubuntu`), `jarvis-h0-worktree-concurrency` (git worktree, Windows), `/home/aditya/jarvis-h0-linux-verify` (WSL `Ubuntu-24.04`).
+Disposable environments left in place, untouched-`/srv/jarvis`, fully disposable, pending further direction: `/opt/jarvis-orch-verify` (WSL `Ubuntu`), `jarvis-h0-worktree-concurrency` (git worktree, Windows), `/home/<user>/jarvis-h0-linux-verify` (WSL `Ubuntu-24.04`).
 
 ### 93.17 — Human Principal ruling: Orchestration PASS; H0 PASSED / CERTIFIABLE
 
@@ -9881,7 +9883,7 @@ Disposable environments left in place, untouched-`/srv/jarvis`, fully disposable
 
 **H0 = PASSED / CERTIFIABLE**, per: Trust=CERTIFIED (§93.2), State=PASS/ACCEPTED (§93.3), Audit=PASS (§93.6), Concurrency=CERTIFIED (§93.12), Orchestration=PASS (this entry) -- all five with their disclosed, permanently-attached limitations intact and unresolved. **H0 passage is a prerequisite clearance, not an implementation authorization.** It does not authorize A5 Authority, A5 Outcomes/Execute/Observe/Integration, A5 activation, M8, or capability expansion -- all remain separately gated, separately authorized, not authorized by this entry.
 
-**Qualification (2026-12-15, fix1215-w5):** the passage above is kept as it was recorded at the time. The approval identity behind this ruling was recorded but not authenticated (finding JV-SEC-102). The original orchestration assessment covered the `/route` path only. The platform path at `5eaf45d` (`jarvis_platform/__main__.py:172-173` builds a mission engine that drives `MissionRunner`) falls outside that assessment, so this entry is not a current certification of the platform path. See `STATUS-2026-12-15.md`.
+**Qualification (2026-12-15, fix1215-w5):** the passage above is kept as it was recorded at the time. The approval identity behind this ruling was recorded but not authenticated (finding JV-SEC-102). The original orchestration assessment covered the `/route` path only. The platform path at `5eaf45d` (`jarvis_platform/__main__.py:172-173` builds a mission engine that drives `MissionRunner`) falls outside that assessment, so this entry is not a current certification of the platform path. See `CURRENT-STATUS-2026-12-15.md`.
 
 **CR-013 remains BLOCKED -- HUMAN ARCHITECTURAL DECISIONS REQUIRED.** All three questions (event ingress, event-instance contract, closure semantics) remain explicitly UNDECIDED. No recommendation previously offered is binding. Not resolved, not reinterpreted by this entry.
 
@@ -10340,7 +10342,7 @@ Delivered exactly four files: `core/tool_registry.py` (new -- a frozen `MappingP
 
 **Review chain:**
 - **Fablefy round 1 (implementation):** verdict FAIL -- not for code quality (found correct, well-tested, correctly scoped, zero drive-by changes) but because `campaigns/B2-tool-registry/G0-design.md` itself states no option is authorized ("Proceeding to actual implementation requires a separate, explicit authorization") and no durable, git-tracked record existed selecting Option D anywhere in this repository (`.campaign/decisions/`, `HANDOVER.md`), contrary to this repository's established practice of every CR/A5 cycle beginning from a recorded decision.
-- **Remediation:** `campaigns/B2-tool-registry/HUMAN-PRINCIPAL-DEC-1.md` added, quoting the Human Principal's actual authorization verbatim with exact transcript line numbers/timestamps (session `33e31484-a5f3-4301-9b63-e09cfdd8a2b2.jsonl`, lines 6130/6142/6730), including an explicit new `AskUserQuestion` confirmation obtained specifically because the original "currently leaning Option D" phrasing was judged too tentative to rely on alone.
+- **Remediation:** `campaigns/B2-tool-registry/HUMAN-PRINCIPAL-DEC-1.md` added, quoting the Human Principal's actual authorization verbatim with exact transcript line numbers/timestamps (session `<session-id-redacted>.jsonl`, lines 6130/6142/6730), including an explicit new `AskUserQuestion` confirmation obtained specifically because the original "currently leaning Option D" phrasing was judged too tentative to rely on alone.
 - **Fablefy round 2 (the decision record itself):** verdict PASS WITH FINDINGS. Verified all three quotations byte-exact against the raw transcript (via direct JSON parse, not string-matching), confirmed the record's own honesty framing held up, and cross-checked the record's characterization of two prior Council rulings (`B2-D-7C38`, `B2-R39-7D4C`) against their actual raw logs, finding both accurately represented. Three non-blocking findings -- a self-referential "(Recommended)" label on the confirmation question, an overly-narrow characterization of round 1's FAIL rationale, and a filename (`CR-DEC-1.md`) close enough to the genuine `.campaign/decisions/CR-NNN-DEC-1.md` Council-ruling pattern to risk misreading -- all remediated before merge (file renamed to `HUMAN-PRINCIPAL-DEC-1.md`, `DECISION_ID` updated to `B2-TOOL-REGISTRY-HP-DEC-1`, both findings disclosed in the record's own text rather than silently fixed).
 
 **Merge:** Council ruling (DECISION_ID `B2-MRG-7C94`), invoked under the same session-scoped merge-authority delegation established in SS97.2, APPROVE, conditioned on the Director independently verifying (before merging) that the delegation still applied this session, the starting HEAD/clean-master state, the exact five-file scope, and that all review remediations were genuinely incorporated -- all independently verified. **Merged at `543a706`.** Post-commit hash re-verified identical to the pre-commit, twice-reviewed source for all five files.
@@ -10608,7 +10610,7 @@ T1-A/B/C were implemented directly by the Director rather than delegated to Code
 
 The completed tranche (`TRANCHE_1_REPORT.md`, `FINDINGS.md`, `REVIEW_INDEX.md`, every `campaigns/T1-remediation/G0-design.md`/`G1-review-*.md` file, and `git log edd27fc..HEAD`) was submitted to Council for review. Council read the actual repository rather than trusting the report's prose, independently re-deriving and running both the `388f711` (FAIL) and `0f6510c` (PASS) versions of the T1-B regex fix against the real `core/objection.py` source. Full ruling, preserved verbatim:
 
-> Council ruling, 2026-09-10. Reviewed repository: C:\Users\DELL\Downloads\jarvis-h0, branch master, HEAD 16472ed.
+> Council ruling, 2026-09-10. Reviewed repository: C:\Users\<user>\Downloads\jarvis-h0, branch master, HEAD 16472ed.
 >
 > I read the requested records in the specified order, inspected the source and test changes, compared relevant historical commits, and independently exercised the old and corrected drift-scanner expressions in memory. No files were created, modified, or deleted. I did not rerun pytest because the suite writes files and can exercise Windows Scheduled Tasks.
 >
@@ -10810,7 +10812,7 @@ Complete F-014 implementation against Council's Section 7 specification (`campai
 
 Codex (Astra) implemented Council's exact Section 7 specification (commit `da12736`): six-attempt whole-sequence retry (connect + WAL PRAGMA + schema) with the mandated `0.05*2^attempt + uniform[0,0.02)` backoff formula and no sleep after the final attempt; retry narrowly gated on `sqlite3.OperationalError` with "locked"/"busy" in the message, everything else propagating unwrapped; `threading.local()` per-thread connections (eager init in the constructing thread, lazy elsewhere), structurally matching `core/audit_log.py`'s `AuditLog` ownership idiom but deliberately *stricter* on publish-after-full-init (a disclosed improvement, not a mismatch -- `AuditLog` itself publishes before its own separately-retried schema script completes); `db_path` abspath'd once except the literal `":memory:"`; cross-thread `":memory:"` use raises `RuntimeError` rather than silently handing back a disconnected empty database. New `tests/test_decision_ledger_concurrency.py` (350 lines) covers all six parts of Council's required validation suite, including genuine multiprocess (not just multithread) cold-open coverage via real `subprocess.Popen`.
 
-Astra's own sandbox hit the same recurring Windows `pytest-of-DELL` `PermissionError` seen throughout this campaign and correctly refused to commit rather than force a result. Director independently verified clean in a normal environment (141/141 targeted tests; full suite unchanged from the known 5 pre-existing failures, 1309 passed total) before committing.
+Astra's own sandbox hit the same recurring Windows `pytest-of-<user>` `PermissionError` seen throughout this campaign and correctly refused to commit rather than force a result. Director independently verified clean in a normal environment (141/141 targeted tests; full suite unchanged from the known 5 pre-existing failures, 1309 passed total) before committing.
 
 Fablefy (independent reviewer) then adversarially reviewed the actual committed diff against every numbered Section 7 requirement individually -- not just reading the commit message's claims -- ran the code itself, and additionally devised its own out-of-suite check: pointed `DecisionLedger` at a corrupted non-SQLite file to confirm the narrow retry gate correctly does *not* retry a real `sqlite3.DatabaseError` (as opposed to only proving this via mocks). Zero defects found -- a clean PASS, unlike T1-B-fix's inert-fix FAIL or F-014's own G0 document's multiple correction rounds. Director independently re-verified the retry/backoff source against Council's spec byte-for-byte (six attempts, exact formula, `attempt == 5` excluded from sleep) before accepting the verdict.
 
@@ -11930,7 +11932,7 @@ Once the Codex/`gpt-6-astra` workspace's credits are refilled (an operator/billi
 ### Continuity Instructions
 
 1. Re-verify against actual repository state before acting on anything here.
-2. Before commissioning any further Codex/gpt-6-astra work in this campaign, if a job fails, check its job log (`C:\Users\DELL\.claude\plugins\data\codex-openai-codex\state\jarvis-h0-f131dea54693a8b2\jobs\<job-id>.log`) for the actual failure cause before assuming it produced a ruling or drawing any governance conclusion from a partial/failed run.
+2. Before commissioning any further Codex/gpt-6-astra work in this campaign, if a job fails, check its job log (`C:\Users\<user>\.claude\plugins\data\codex-openai-codex\state\jarvis-h0-f131dea54693a8b2\jobs\<job-id>.log`) for the actual failure cause before assuming it produced a ruling or drawing any governance conclusion from a partial/failed run.
 3. When superseding this section, append a new SS-numbered section and a new HANDOFF version below -- do not edit this section or earlier sections in place.
 
 ## SS141 -- Fourth Council round-trip resumed (credits confirmed refilled) and completed: NOT AUTHORIZED again, catching a real, precisely-pinned defect in the four evidence files' response sections; fixed by the same splice+verify method, resubmitting a sixth time
@@ -11939,12 +11941,12 @@ Once the Codex/`gpt-6-astra` workspace's credits are refilled (an operator/billi
 
 **Council's ruling: `NOT AUTHORIZED`.** This is the fourth real defect found across four evidence-verification round-trips (SS137, SS138, SS139, now SS141), and like the others it is a fidelity defect in the evidence files, not a mechanism defect -- Council explicitly reconfirmed: *"The prompt-fidelity repair passes completely. Implementation authorization remains withheld solely because the requested response-source check fails. No mechanism defect is asserted."*
 
-Council independently re-parsed the transcript (`d0ebb28e-924d-4f63-9113-ddc245ae9dc5.jsonl`) and confirmed all four "Exact prompt sent" sections (the subject of the SS137-SS139 fixes) now match byte-for-byte -- that remediation holds. But it found that the separate "Full raw response (verbatim...)" sections in all four files had never been checked for fidelity before, and all four had been silently altered from the actual transcript source:
+Council independently re-parsed the transcript (`<session-id-redacted>.jsonl`) and confirmed all four "Exact prompt sent" sections (the subject of the SS137-SS139 fixes) now match byte-for-byte -- that remediation holds. But it found that the separate "Full raw response (verbatim...)" sections in all four files had never been checked for fidelity before, and all four had been silently altered from the actual transcript source:
 
 - **Round 1:** curly quotation marks (`"`/`"`, UTF-8 `E2 80 9C`/`E2 80 9D`) replaced with straight ASCII quotes (`"`) in the phrase `"zero durable touches."`.
 - **Round 2:** same curly-to-straight quote substitution in the phrase `"every write"`.
 - **Round 3:** the source's em-dash (`—`, `E2 80 94`) in `"exception—it escalates regardless"` replaced with a plain ` -- ` (space-hyphen-hyphen-space).
-- **Round 4:** the absolute repository-path prefix `C:\Users\DELL\Downloads\jarvis-h0\` silently deleted from all three "Relevant paths" entries (leaving only relative paths), and a trailing period appended after the closing backtick that is not present in the source.
+- **Round 4:** the absolute repository-path prefix `C:\Users\<user>\Downloads\jarvis-h0\` silently deleted from all three "Relevant paths" entries (leaving only relative paths), and a trailing period appended after the closing backtick that is not present in the source.
 
 Council also independently re-confirmed the HEAD citations and the three design-commit correspondences (`541b957`↔`97ae2bf`, `598e890`↔`24f7ff3`, `e40a611`↔`31a4a96`) as accurate -- no new defect there. It named these as **pre-existing** defects (present since before `4f7e87f`, which only touched the prompt sections), not something the SS139 fix introduced.
 
@@ -11980,7 +11982,7 @@ Commit these four corrected evidence files, then resubmit to Council a sixth tim
 
 ### Remediation applied
 
-Rather than trying to reconstruct the full response by concatenating fragmentary transcript excerpts (several exist at different truncation points across the transcript -- lines 3076, 3097, 3105, 3114, 3118 -- each a partial read/preview from the original debugging session), the session located the actual authoritative source: `task-mu1hutst-eu1mse.json`, the stored job-result file for the original Codex/Astra job behind Independent Reviewer round 1, still present in the Codex CLI's own job-state directory (`C:\Users\DELL\.claude\plugins\data\codex-openai-codex\state\jarvis-h0-f131dea54693a8b2\jobs\`). Its `result.rawOutput` field is the complete, original 9,515-character response, independent of any transcript-preview truncation. Verified this matches Council's independently-cited character/byte count exactly, then spliced it into the markdown file, replacing the truncated text (confirmed via string search that the old 4,200-character text is an exact prefix of the recovered full text, ruling out any other divergence between them). Updated the file's disclosure note to describe both fidelity defects found in this section across SS141 and SS142.
+Rather than trying to reconstruct the full response by concatenating fragmentary transcript excerpts (several exist at different truncation points across the transcript -- lines 3076, 3097, 3105, 3114, 3118 -- each a partial read/preview from the original debugging session), the session located the actual authoritative source: `task-mu1hutst-eu1mse.json`, the stored job-result file for the original Codex/Astra job behind Independent Reviewer round 1, still present in the Codex CLI's own job-state directory (`C:\Users\<user>\.claude\plugins\data\codex-openai-codex\state\jarvis-h0-f131dea54693a8b2\jobs\`). Its `result.rawOutput` field is the complete, original 9,515-character response, independent of any transcript-preview truncation. Verified this matches Council's independently-cited character/byte count exactly, then spliced it into the markdown file, replacing the truncated text (confirmed via string search that the old 4,200-character text is an exact prefix of the recovered full text, ruling out any other divergence between them). Updated the file's disclosure note to describe both fidelity defects found in this section across SS141 and SS142.
 
 **Independent verification before committing:** re-ran the exact-substring check on all four files -- confirmed `true` for all four, including round 1's now-complete 9,515-character response.
 
@@ -12488,7 +12490,7 @@ Resubmitted the corrected `P6_INTEGRATED_ACCEPTANCE_REPORT.md` (post-adversarial
 point.
 
 **Starting-state reconciliation (order sections 0/2), performed before any design writing:**
-- Working directory: `C:\Users\DELL\Downloads\jarvis-h0`. Branch: `master`. `HEAD` = `a1328aa`
+- Working directory: `C:\Users\<user>\Downloads\jarvis-h0`. Branch: `master`. `HEAD` = `a1328aa`
   (unchanged since SS157/SS147). `git status` matches exactly what SS148-SS157 already describe:
   modified `FINDINGS.md`, `HANDOVER.md`, `HARDWARE_RUNBOOK.md`, `REMEDIATION_STATE.md`,
   `core/executor.py`, `tests/test_a5_gate.py`, `tests/test_continuous_cycle.py`, `tests/test_h0.py`;
@@ -15939,7 +15941,7 @@ Independent Reviewer's own verification are not interchangeable), a second, sepa
 `codex:codex-rescue` agent (`write: true`, background job `task-mugne4tg-7jca8h`) was dispatched
 with the single narrow job of closing exactly that gap: obtain a genuinely writable temp
 directory (it created, verified, and cleaned up a throwaway `.review_tmp_<random>` directory
-under the repo root after diagnosing that the shared default `pytest-of-DELL` temp directory hit
+under the repo root after diagnosing that the shared default `pytest-of-<user>` temp directory hit
 a `PermissionError: [WinError 5]` unrelated to Batch 3), then run both the full hermetic suite and
 the Batch-3-focused suite itself. Result: full suite **1469 passed, 2 skipped, 21 deselected**
 (the one previously-observed flake passed this run, consistent with it being flaky/environmental,
@@ -16182,7 +16184,7 @@ followed, each testing a specific hypothesis rather than blindly retrying:
    explicitly scoped ("write access exists only so pytest can use a temp dir; no repo edits of any
    kind are authorized, and `git status` must be re-confirmed unchanged before and after") plus
    `--basetemp` pointed at a fresh, uniquely-named directory (the default shared
-   `C:\Users\...\Temp\pytest-of-DELL` hit a separate `PermissionError [WinError 5]`, an
+   `C:\Users\...\Temp\pytest-of-<user>` hit a separate `PermissionError [WinError 5]`, an
    ACL/ownership conflict with that specific pre-existing shared directory, not a general write
    restriction). This combination worked cleanly.
 
@@ -16577,7 +16579,7 @@ can raise `ValueError` (not `ScopeViolation`) on a different-drive path -- still
 ### Independent review (set 1 only) -- genuine gpt-6-astra, FAIL, one real defect
 
 A separate `codex:codex-rescue --write --model gpt-6-astra` session (job `task-muh4xxtf-e7ycz4`,
-Codex session `01a0d940-ff2a-7f93-84e2-bafe1d8cbf58`; model and write mode confirmed from the job
+Codex session `<session-id-redacted>`; model and write mode confirmed from the job
 record; write access scoped to pytest temp only, reviewer confirmed no repo edits) returned
 **FAIL**: replaying identical inputs + `planning_id` against a ledger holding a pre-CR-2 committed
 plan (20 targets, `max_steps=20`) produced a truncated 15-step plan with the **same `plan_id`** and
@@ -16717,7 +16719,7 @@ SS206's 22:26 to 22:22. The session-only job `339b6ad5` fired at 22:22.
 including the SS207 fixes).
 
 **Reviewer:** a fresh `codex:codex-rescue` agent, running the local Codex CLI. Details:
-- job `task-muh78kes-1r0p5u`, Codex session `01a0d97b-dc3d-7910-b8ec-c13ffc5dee53`;
+- job `task-muh78kes-1r0p5u`, Codex session `<session-id-redacted>`;
 - the plugin state record shows `model: "gpt-6-astra"` and the job record shows `write: true`;
 - duration 6m 16s;
 - the prompt was the full `REVIEW_BRIEF.md`;
@@ -16879,7 +16881,7 @@ commit, as Council's condition 1 requires.
 ### Independent Review round 3 -- genuine gpt-6-astra, PASS both sets, no defects
 
 The reviewer was a fresh `codex:codex-rescue` session. Job `task-muh7zaon-rzbxal`, Codex session
-`01a0d98e-d859-7142-a9f1-1dfe0b3f8109`. The plugin state record shows `model: "gpt-6-astra"` and
+`<session-id-redacted>`. The plugin state record shows `model: "gpt-6-astra"` and
 the job record shows `write: true`. Duration was 4m 29s. The verdict is saved verbatim as
 `pending-review-SS205/REVIEW_RESULT_round3.md`. The round-2 verdict is preserved as
 `REVIEW_RESULT_round2.md`, and `REVIEW_RESULT.md` also still holds round 2.
@@ -16997,7 +16999,7 @@ from all of them, per established practice.
 From here on, all implementation follows the Council workflow, per the Human Principal: "from now
 on use the council workflow. dont stop."
 
-**Audit.** The brief is in `C:\Users\DELL\Downloads\jarvis-audit-2026-09-25\AUDIT_PROMPT.md`.
+**Audit.** The brief is in `C:\Users\<user>\Downloads\jarvis-audit-2026-09-25\AUDIT_PROMPT.md`.
 All audit artifacts go outside the repo. The baseline is HEAD `3433984` plus the uncommitted
 HANDOVER.md, which will also gain this section.
 
@@ -17010,7 +17012,7 @@ HANDOVER.md, which will also gain this section.
 is the Director's normal HANDOVER practice and is not part of the audit.
 
 **Brief and artifacts:** everything is outside the repo, in
-`C:\Users\DELL\Downloads\jarvis-audit-2026-09-25\`. That directory holds the brief (the Human
+`C:\Users\<user>\Downloads\jarvis-audit-2026-09-25\`. That directory holds the brief (the Human
 Principal's pasted audit prompt, condensed in `AUDIT_PROMPT.md`), `AUDIT_STATE.yaml` (status
 COMPLETE, phase 12), the 16 required artifacts, and the raw evidence JSON plus the analysis scripts
 in `tools/`. The Human Principal asked for the dead-code check to be done "very thoroughly", so it
@@ -17085,9 +17087,9 @@ follow-ups authorized; retention decisions reserved to the Human Principal
 ### The ruling
 
 - **Council session:** a genuine `codex:codex-rescue --model gpt-6-astra` session, read-only.
-  Job `task-muh950cq-qmxuw2`, Codex session `01a0d9ac-8a14-7361-9b41-66469e72d7dd`.
+  Job `task-muh950cq-qmxuw2`, Codex session `<session-id-redacted>`.
 - **Where it is saved:** verbatim in
-  `C:\Users\DELL\Downloads\jarvis-audit-2026-09-25\COUNCIL_RULING_audit_followups.md`.
+  `C:\Users\<user>\Downloads\jarvis-audit-2026-09-25\COUNCIL_RULING_audit_followups.md`.
 - **Corrections:** recorded in `AUDIT_CORRECTIONS.md`, C-1 to C-12. Per Council, SS212 and the
   completed audit artifacts are **not** rewritten; those corrections supersede them.
 
@@ -17189,11 +17191,11 @@ files. None staged or committed anything.
 - **Package 4:** 5 lines added and 3 changed. Every key governance phrase ("not an active autonomous
   system", "PARTIALLY AUTHORIZED — §6 ONLY", "implementation existence is not operational
   authorization", "not yet integrated") has the same count as at HEAD.
-- Per-package patches are saved in `C:\Users\DELL\Downloads\jarvis-audit-2026-09-25\followups\`.
+- Per-package patches are saved in `C:\Users\<user>\Downloads\jarvis-audit-2026-09-25\followups\`.
 
 ### Independent Review: INCOMPLETE (not a verdict)
 
-- **Job:** `task-muh9hpdf-vilz33`, Codex session `01a0d9b5-a025-70e3-ab96-5c52982715d1`,
+- **Job:** `task-muh9hpdf-vilz33`, Codex session `<session-id-redacted>`,
   `gpt-6-astra`, write mode. It died at 17:58:26Z with **"Your workspace is out of credits."**
 - **What it had checked before it died:** all four patch copies match the current diffs, and the
   Python files are AST-equivalent.
@@ -17256,7 +17258,7 @@ retimed to 03:26; Worker model switches to gpt-6-sol
 
 ### Prep results
 
-All files are outside the repo, in `C:\Users\DELL\Downloads\jarvis-audit-2026-09-25\followups\prep\`
+All files are outside the repo, in `C:\Users\<user>\Downloads\jarvis-audit-2026-09-25\followups\prep\`
 (`INDEX.md` lists them). The repo is unchanged apart from this HANDOVER append.
 
 - **Package 5 (`pytest.ini` `testpaths`).** Static inventory: no tracked tests and no `conftest.py`
@@ -17348,7 +17350,7 @@ and the repository is unchanged apart from this HANDOVER append.
 
 ### Records produced (outside the repo)
 
-In `C:\Users\DELL\Downloads\jarvis-audit-2026-09-25\`:
+In `C:\Users\<user>\Downloads\jarvis-audit-2026-09-25\`:
 
 - `SESSION_LEDGER_2026-09-25.md`: one consolidated record of decisions, commits, Codex jobs,
   caught defects and open items.
@@ -17406,7 +17408,7 @@ wording change needs a Council disposition.
 **Written:** 2026-09-26, about 00:10 IST. The Human Principal said: "i want you to be ready to
 properly present your whole case to the council". Read-only work; nothing was committed.
 
-`C:\Users\DELL\Downloads\jarvis-audit-2026-09-25\followups\prep\COUNCIL-SUBMISSION.md` is written.
+`C:\Users\<user>\Downloads\jarvis-audit-2026-09-25\followups\prep\COUNCIL-SUBMISSION.md` is written.
 It presents every item awaiting Council as a self-contained case: question, evidence with files to
 read, alternatives, Director position, and the requested ruling. The cases are:
 
@@ -17440,7 +17442,7 @@ at 03:26 after the 03:23 credit reset.
 `jarvis-audit-2026-09-25\followups\`. HEAD was `3433984`.
 
 **Reviewer.** A fresh `codex:codex-rescue` session with the brief `REVIEW_BRIEF_pkgs1-4.md`:
-- job `task-muhi427g-3pj0wm`, Codex session `01a0da92-8f4a-7b33-9fee-80204b86837d`;
+- job `task-muhi427g-3pj0wm`, Codex session `<session-id-redacted>`;
 - `model: "gpt-6-astra"` according to plugin state, with `write: true`.
 
 The reviewer confirmed it made no repo edits (before/after status and diff-stat unchanged). The
@@ -17487,9 +17489,9 @@ repair; F-090/F-091/F-092 opened by ruling; register corrections; execution prio
 **Written:** 2026-09-26, about 03:47 IST.
 
 **Council session:** genuine, read-only. Job `task-muhidljc-cn97ji`, Codex session
-`01a0da99-5163-7d63-93a6-9ba86703b7e1`. Plugin state shows `model: "gpt-6-astra"` and
+`<session-id-redacted>`. Plugin state shows `model: "gpt-6-astra"` and
 `write: false`. Duration 7m 55s. The ruling is saved verbatim at
-`C:\Users\DELL\Downloads\jarvis-audit-2026-09-25\followups\COUNCIL_RULING_submission.md`.
+`C:\Users\<user>\Downloads\jarvis-audit-2026-09-25\followups\COUNCIL_RULING_submission.md`.
 
 Council independently confirmed three things itself: the four patches match their diffs
 byte-for-byte, packages 2 and 3 are AST-equivalent, and the runbook's ownership list covers all
@@ -17620,7 +17622,7 @@ The first `--model gpt-6-sol` Worker (priority 2, the register package) failed i
 
 > Codex error: `{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The 'gpt-6-sol' model is not supported when using Codex with a ChatGPT account."}}`
 
-It ran as Codex thread `01a0daa6-98b3-7303-91e2-3c3adcff37c2` and exited with code 1. **No work was
+It ran as Codex thread `<session-id-redacted>` and exited with code 1. **No work was
 performed.** FINDINGS.md is unchanged, and the working tree still shows only package 2
 (`core/a5_gate.py`) and HANDOVER.md as modified.
 
@@ -17657,7 +17659,7 @@ With the Human Principal's explicit approval ("Yes, upgrade and retry"), `npm in
 
 ### Result
 
-The retry (job `task-muhvvwz8-3kkdfy`, thread `01a0dbf3-8b7d-75c1-b0a1-666050ea6e4c`) **failed again**
+The retry (job `task-muhvvwz8-3kkdfy`, thread `<session-id-redacted>`) **failed again**
 with the same error: `The 'gpt-6-sol' model is not supported when using Codex with a ChatGPT
 account.` **The client version was not the cause.** The restriction is tied to the ChatGPT-account
 login type. No work was performed and FINDINGS.md is unchanged.
@@ -17694,8 +17696,8 @@ models. This is disclosed here so Council can weigh it.
 
 After SS224, the previous session dispatched two jobs:
 
-- **The Worker:** Codex `task-muhw061x-qyuh02`, thread `01a0dbf6-8cee-7572-a65d-05d95d4c99b5`, `gpt-6-astra`, 04:26–04:33Z.
-- **The Independent Reviewer:** a fresh session, `task-muhwhs1a-80si1c`, thread `01a0dc03-1afe-7532-a897-74e362a16d8a`, `gpt-6-astra`, 04:39–04:41Z. Verdict: **PASS**, no defects.
+- **The Worker:** Codex `task-muhw061x-qyuh02`, thread `<session-id-redacted>`, `gpt-6-astra`, 04:26–04:33Z.
+- **The Independent Reviewer:** a fresh session, `task-muhwhs1a-80si1c`, thread `<session-id-redacted>`, `gpt-6-astra`, 04:39–04:41Z. Verdict: **PASS**, no defects.
 
 That session ended before either job was logged here, so this section records them.
 
@@ -18586,7 +18588,7 @@ State is unchanged. HEAD is `4b099bb`. R2 `a004af35` and F-090 v2 `56c30cb9` are
 
 ## SS259 -- COUNCIL RULING on R2: correction authorized (exact text); Director substitution + bounded re-review; conditional commit pre-authorized; F-090 v2 review may run concurrently
 
-**Recorded:** 2026-09-26, about 19:14 IST, by the Director (Claude Opus 5.5), immediately on receipt. The ruling is saved as `followups/COUNCIL_RULING_R2.md` (Codex session `01a0ddf2-39a9-7c03-b8ed-1de9a5cf0e28`).
+**Recorded:** 2026-09-26, about 19:14 IST, by the Director (Claude Opus 5.5), immediately on receipt. The ruling is saved as `followups/COUNCIL_RULING_R2.md` (Codex session `<session-id-redacted>`).
 
 **Council verified independently:** exactly F-093 and F-094 are added after F-092; severity, status, the design boundaries and the prohibitions follow D1/D2; the citations, the sweep-confinement description and the F-018 cross-reference are accurate. **The current patch remains FAIL solely for the link defect.**
 
@@ -18697,7 +18699,7 @@ F-093 and F-094 remain OPEN deployment blockers.
 
 ## SS263 -- COUNCIL RULING on F-090 v2: NOT YET ACCEPTED -- two bounded corrections + mandatory Human-Principal-authorized disposable Linux validation; Director note 1 becomes a new finding; F-092 review next
 
-**Recorded:** 2026-09-26, about 19:23 IST, by the Director (Claude Opus 5.5), immediately on receipt. The ruling is saved as `followups/COUNCIL_RULING_F090-v2.md` (Codex session `01a0ddfb-a591-7163-884b-938686c0524f`). **No commit or deployment activation is authorized.** R2's prerequisite is satisfied (`0850e2c`).
+**Recorded:** 2026-09-26, about 19:23 IST, by the Director (Claude Opus 5.5), immediately on receipt. The ruling is saved as `followups/COUNCIL_RULING_F090-v2.md` (Codex session `<session-id-redacted>`). **No commit or deployment activation is authorized.** R2's prerequisite is satisfied (`0850e2c`).
 
 **(a) The complete correction list for this pass:**
 1. The Stage 12 process check becomes **`sudo pgrep -a -u jarvis`**. The existing exit-status handling is retained, and it remains a point-in-time check; exclusive maintenance and the inventory are preserved.
@@ -18771,7 +18773,7 @@ The reviewer's silence on notes 1-3 neither corroborates nor disposes of them.
 
 ## SS265 -- COUNCIL RULING on F-092: experiment ACCEPTED as reproduction evidence; F-092/UNC-009 stay OPEN; FINDINGS update + amended reduced experiment authorized (serialized); CR-7 load prediction withdrawn; queue confirmed
 
-**Recorded:** 2026-09-26, about 19:36 IST, by the Director (Claude Opus 5.5), immediately on receipt. The ruling is saved as `followups/COUNCIL_RULING_F092.md` (Codex session `01a0de07-95a6-76f2-be21-4acca16d0e07`).
+**Recorded:** 2026-09-26, about 19:36 IST, by the Director (Claude Opus 5.5), immediately on receipt. The ruling is saved as `followups/COUNCIL_RULING_F092.md` (Codex session `<session-id-redacted>`).
 
 **(a) Accepted, adopting the independent review.** 84 of 4,500 records failed, all `unauth_POST_16` with WinError 10053; M1 had 0/1,000. The idle contrast is strong and the load contrast weak. M1 does not isolate body consumption from timing.
 - **Mandated wording:** "The later synthetic-load phase had fewer observed failures; this design cannot attribute the reduction to CPU load alone." "Idle" means no injected load. These are instrumented Windows results at 0.01 s polling, not unmodified-suite rates.
@@ -18815,7 +18817,7 @@ The SS263 Linux gate remains mandatory.
 
 ## SS266 -- COUNCIL RULING on the F-091 closure question: closure record required, text prescribed, F-060 pattern (Worker -> bounded review -> Council acceptance); Director brief slip disclosed
 
-**Recorded:** 2026-09-26, about 19:38 IST, by the Director (Claude Opus 5.5), immediately on receipt. The ruling is saved as `followups/COUNCIL_RULING_F091-closure.md` (Codex session `01a0de09-b0f3-7921-9fcc-cb9e8a11ebd4`).
+**Recorded:** 2026-09-26, about 19:38 IST, by the Director (Claude Opus 5.5), immediately on receipt. The ruling is saved as `followups/COUNCIL_RULING_F091-closure.md` (Codex session `<session-id-redacted>`).
 
 **The ruling:**
 - **(a) Yes:** an explicit closure record is required.
@@ -18874,7 +18876,7 @@ The SS263 Linux gate remains mandatory.
 
 ## SS269 -- COUNCIL ACCEPTED the F-091 closure; COMMITTED as b39a382; F-090 v3 correction Worker next
 
-**Written:** 2026-09-26, about 19:45 IST, by the Director (Claude Opus 5.5). The ruling is saved as `followups/COUNCIL_RULING_F091-acceptance.md` (Codex session `01a0de0f-40bd-7a01-838d-209b276cc801`).
+**Written:** 2026-09-26, about 19:45 IST, by the Director (Claude Opus 5.5). The ruling is saved as `followups/COUNCIL_RULING_F091-acceptance.md` (Codex session `<session-id-redacted>`).
 
 **(a) ACCEPTED.** Council **opened the cited records and commit 4b099bb itself**, and confirmed that the earlier "as supplied" facts hold: 29 added test lines, the prior authorization, the execution PASS, the tier 1-to-3 mutation failing on `denied`, and the C12A row 10 citation. The F-060 closure process is satisfied. **This closes the SS266 disclosure:** the evidence has now been independently read.
 
@@ -18965,7 +18967,7 @@ Council's disclosure: its raw-byte comparison was blocked by PowerShell, so byte
 
 ## SS273 -- COUNCIL ACCEPTED F-095 registration; COMMITTED as e2a0458; package 6 next
 
-**Written:** 2026-09-26, about 19:58 IST, by the Director (Claude Opus 5.5). The ruling is saved as `followups/COUNCIL_RULING_F095-register.md` (Codex session `01a0de1b-8765-7171-ad09-9194e85f5b99`).
+**Written:** 2026-09-26, about 19:58 IST, by the Director (Claude Opus 5.5). The ruling is saved as `followups/COUNCIL_RULING_F095-register.md` (Codex session `<session-id-redacted>`).
 
 **The review:** the re-dispatched F-095 review (job `task-muihcs68-91io8a`) gave **PASS on all 6 checks**. Saved as `followups/REVIEW_RESULT_F095-register.md`.
 
@@ -19019,7 +19021,7 @@ Council's disclosure: its raw-byte comparison was blocked by PowerShell, so byte
 - **PASS on all 5 checks:** exactly the 11 bindings; T02 kept and used; the multi-name imports keep their other 8 names; no uses, re-exports or side effects; the AST comparison passes for all 9 files; no other cleanup.
 - Check 5 (collection) passed on the recorded evidence; the sandbox had no writable temp directory.
 
-**Council:** saved as `followups/COUNCIL_RULING_pkg6.md` (Codex session `01a0de22-ffb7-7012-8c7d-ae7d7b71f7b5`).
+**Council:** saved as `followups/COUNCIL_RULING_pkg6.md` (Codex session `<session-id-redacted>`).
 - **(a) ACCEPTED.** B2 is satisfied. The reviewer's collection limitation is acceptable, as it is corroborated by the Director's independent run.
 - **(b)** No correction.
 - **(c)** Package 7 is next under B3. The Worker's step 0 must refresh the consumer searches immediately before implementation and disclose inaccessible scope; the preliminary searches do not suffice. Any new consumer returns the proposal to Council before any edit. Otherwise only the class/separator deletion is permitted, followed by the deployment and importing-consumer tests, Director verification, a bounded review and Council approval.
@@ -19160,7 +19162,7 @@ The F-090 Linux gate is the Human Principal's run.
 - **The reviewer's independent search** covered 17,672 readable files (hidden, untracked and `.worktrees/`) and found only definition copies and audit prose. Its inaccessible set matched exactly the Worker's 30 top-level and 4 nested directories.
 - No raises, catches, imports or re-exports; `capabilities/__init__.py` is empty; there is no `__all__`. `test_deployment.py` is the right test.
 
-**Council:** saved as `followups/COUNCIL_RULING_pkg7.md` (Codex session `01a0df06-6423-7432-945a-1db45e769e32`).
+**Council:** saved as `followups/COUNCIL_RULING_pkg7.md` (Codex session `<session-id-redacted>`).
 - **(a) ACCEPTED.** The disclosed inaccessible directories are **acceptable for this bounded approval**. External-consumer absence remains unproved, and this does not certify universal absence; any newly discovered consumer returns the proposal to Council.
 - **(b)** No correction, and no further tests.
 - **(c)** Next: the F-092 register package (FINDINGS.md only; Worker, Director verification, bounded documentary review, Council). The amended experiment follows it.
@@ -19214,7 +19216,7 @@ The F-090 Linux gate is the Human Principal's run.
 **The review:** job `task-muiqqpgk-5zesbd`. Saved as `followups/REVIEW_RESULT_F092-register.md`.
 - **PASS on all 6 checks**, including placement: "Placement in the finding cell (cell 1) is acceptable and unambiguous."
 
-**Council:** saved as `followups/COUNCIL_RULING_F092-register.md` (Codex session `01a0df0b-ffd5-7ae3-a36b-b1514994c2c9`).
+**Council:** saved as `followups/COUNCIL_RULING_F092-register.md` (Codex session `<session-id-redacted>`).
 - **(a) ACCEPTED.**
 - **(b)** No correction; the placement is acceptable.
 - **(c)** Next is the amended experiment. Submit the design and dry run separately, for confirmation of the [CC] values and the run sequencing **before execution**.
@@ -19248,7 +19250,7 @@ The F-090 Linux gate is the Human Principal's run.
 
 ## SS283 -- COUNCIL RULING on the F-092 experiment: [CC] values CONFIRMED; harness NOT launchable as submitted (5 design discrepancies); Director-authorized corrections; run gated on actual F-087 completion
 
-**Recorded:** 2026-09-27, about 00:23 IST, by the Director (Claude Opus 5.5), immediately on receipt. The ruling is saved as `followups/COUNCIL_RULING_F092-experiment-CC.md` (Codex session `01a0df0d-a8ee-7632-ac03-d4f726420ff8`).
+**Recorded:** 2026-09-27, about 00:23 IST, by the Director (Claude Opus 5.5), immediately on receipt. The ruling is saved as `followups/COUNCIL_RULING_F092-experiment-CC.md` (Codex session `<session-id-redacted>`).
 
 **(a) The [CC] values are CONFIRMED:**
 - a 64 KiB CAP, 4 KiB chunks, a total 1.0 s drain deadline, and 8 non-blocking drain slots;
@@ -19339,7 +19341,7 @@ Preserve the revised harness, and run focused validation of the affected paths u
 
 ## SS286 -- COUNCIL RULING on priority 9: narrow ordering exception GRANTED; revised 12-row register-correction package authorized for preparation (F-087 deferred; F-031 stays OPEN; F-085 normalized)
 
-**Recorded:** 2026-09-27 at 00:27 IST (read from the clock), by the Director (Claude Opus 5.5), immediately on receipt. The ruling is saved as `followups/COUNCIL_RULING_priority9.md` (Codex session `01a0df13-1aed-7e61-999c-e538b2b89bab`).
+**Recorded:** 2026-09-27 at 00:27 IST (read from the clock), by the Director (Claude Opus 5.5), immediately on receipt. The ruling is saved as `followups/COUNCIL_RULING_priority9.md` (Codex session `<session-id-redacted>`).
 
 **(a) Proceed now.** This explicitly supersedes "no intervening ordering exception" **solely for priority 9**.
 - **Process:** Worker, Director verification, bounded documentary review, Council, then one FINDINGS-only commit. It must **finish before F-092 starts**.
@@ -19405,7 +19407,7 @@ The original 13-row patch is **not** approved verbatim. Final Council acceptance
 
 **Written:** 2026-09-27 at 00:39 IST (read from the clock), by the Director (Claude Opus 5.5).
 
-**The Council ruling:** saved as `followups/COUNCIL_RULING_priority9-commit.md` (Codex session `01a0df1c-7863-7e72-b209-3ec62fc4b4fa`). Job `task-muirg6wo-7io3wx` was dispatched at 00:36:16, ran for 48 s, and **finished at about 00:37:04**.
+**The Council ruling:** saved as `followups/COUNCIL_RULING_priority9-commit.md` (Codex session `<session-id-redacted>`). Job `task-muirg6wo-7io3wx` was dispatched at 00:36:16, ran for 48 s, and **finished at about 00:37:04**.
 - **1a ACCEPT:** one FINDINGS.md-only commit is authorized, with the entire staged diff byte-identical to `fdb5d69f07e241c03914863e8ffc7d4edafafb01` against HEAD `e6bd824`.
 - **1b:** no correction.
 - **2a (iii): STOP the F-087 series** and preserve it as descriptive evidence. Stop further launches, and identify any interrupted run separately. This supersedes the requirement to finish all 76 runs before F-092; all other F-092 gates remain. Council noted that runs.tsv already had 9 completed runs, so the 8-run analysis is a historical snapshot.
@@ -19500,7 +19502,7 @@ The original 13-row patch is **not** approved verbatim. Final Council acceptance
 ## SS291 -- COUNCIL RULING on the A5 FINAL CERTIFICATION CAMPAIGN: LIMITED AUTHORIZATION; FULL A5 CERTIFICATION BLOCKED
 
 **Recorded:** 2026-09-27 at 00:45:16 IST (read from the clock), by the Director (Claude Opus 5.5), immediately on receipt.
-- **The ruling, preserved character-for-character** as returned: `followups/A5-FINAL-CERTIFICATION/COUNCIL_RULING_A5-campaign-authorization.md` (Codex session `01a0df21-df7b-7952-9062-df3d2dbb9e0d`).
+- **The ruling, preserved character-for-character** as returned: `followups/A5-FINAL-CERTIFICATION/COUNCIL_RULING_A5-campaign-authorization.md` (Codex session `<session-id-redacted>`).
 - **Issued** 2026-09-27 00:43 IST. **Applies to** HEAD `594488ca8e0459fce1fb80c095760034156a40a4` and the disclosed working changes. **Material changes require scope revalidation.**
 
 **Summary (the preserved file is authoritative; this is an index, not a paraphrase-substitute):**
@@ -20277,7 +20279,7 @@ The original 13-row patch is **not** approved verbatim. Final Council acceptance
   - **Lesson:** the cwd must contain every write target.
 - **Re-dispatched with unchanged briefs:**
   - O2 v2: cwd jarvis-audit-2026-09-25, task-muk2aymx-4egpmd.
-  - F-090 v4: cwd C:\Users\DELL\Downloads (needs both HARDWARE_RUNBOOK.md and followups), task-muk2azg9-jx6bw5.
+  - F-090 v4: cwd C:\Users\<user>\Downloads (needs both HARDWARE_RUNBOOK.md and followups), task-muk2azg9-jx6bw5.
 - **Still running:**
   - A5 S3: read-only, task-muk27nse-1pf5ux. Save its answer verbatim to A5-FINAL-CERTIFICATION/S3-READINESS-REFRESH.md.
   - F-092 tooling fix: a Claude subagent (no Codex). Report: f092-gate-b/FIX-v2-REPORT.md.
@@ -20384,7 +20386,7 @@ The original 13-row patch is **not** approved verbatim. Final Council acceptance
 - **Resume point:**
   1. Probe credits.
   2. Run the return validation (§24).
-  3. Dispatch by priority, within budget: F-092 tooling re-review (cwd jarvis-audit-2026-09-25); F-090 v4 Worker (cwd C:\Users\DELL\Downloads); O2 v2 Worker (cwd jarvis-audit-2026-09-25); S3 (cwd jarvis-h0, read-only); C-1 Council.
+  3. Dispatch by priority, within budget: F-092 tooling re-review (cwd jarvis-audit-2026-09-25); F-090 v4 Worker (cwd C:\Users\<user>\Downloads); O2 v2 Worker (cwd jarvis-audit-2026-09-25); S3 (cwd jarvis-h0, read-only); C-1 Council.
   4. Then the TEMPLATE review briefs, per SS338.
 ## SS340 -- Degraded mode, continued (HP directive #2, ~23:07 IST): preservation snapshot, C-2 materiality question, CERT_STATE rev5 promoted; mode stays WAITING (CODEX)
 
@@ -20976,7 +20978,7 @@ The original 13-row patch is **not** approved verbatim. Final Council acceptance
 
 - This section is a discovery pointer only. It backfills nothing.
 - This file has no entries between SS390 (2026-11-28) and this pointer. The records for that period (Council rulings, owner decisions, VM proof results, PR drafts) are on the records branch `records/decision-prep-2026-11-28` of the records repository.
-- The current state as of 2026-12-15 (commit `5eaf45d`, PR #94) is in `STATUS-2026-12-15.md` at the repository root. For current state, read that file before this one; a newer dated `STATUS-*.md` supersedes it.
+- The current state as of 2026-12-15 (commit `5eaf45d`, PR #94) is in `CURRENT-STATUS-2026-12-15.md` at the repository root. For current state, read that file before this one; a newer dated `CURRENT-STATUS-*.md` supersedes it.
 - Added under Council ruling COUNCIL-fix1215-w5 item 5 (findings JV-MNT-1600, JV-MNT-614). The glued `## SS342` heading above was split onto its own line in the same change; its text is unchanged.
 
 > ADOPTED - 2026-12-15 by the Council under the owner's delegation (COUNCIL-fix1215-w7). Owner may overrule. Second-person check: pending (the second-person reviewer).

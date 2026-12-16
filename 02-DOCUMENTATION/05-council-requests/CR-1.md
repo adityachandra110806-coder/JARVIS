@@ -1,5 +1,7 @@
 # CR-1 — F-060: wire `resume_after_restart()` into the A5 driver, or leave it as a tested-but-unwired exception path?
 
+> **SUPERSEDED as a statement of current status (banner added 2026-12-15, JV-MNT-614 stale-document rule).** This document is a historical record of its own date. What it says exists, is open, is verified or is not built may no longer be true. The 2026-12-15 audit lists this council request as resolved but unmarked; this file does not record its resolution and must not be read as an open question. For current status read [`CURRENT-STATUS-2026-12-15.md`](../../CURRENT-STATUS-2026-12-15.md). The scope of this banner is current-status claims only; the text below is unchanged and stays the record of what was written at the time.
+
 ## Question
 
 Should `core/a5_gate.py`'s `resume_after_restart()` be wired into the real A5 driver

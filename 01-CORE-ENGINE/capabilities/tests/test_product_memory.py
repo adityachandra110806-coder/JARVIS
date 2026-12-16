@@ -7,8 +7,8 @@ from capabilities.product_memory import ProductMemory
 def test_remember_recall_roundtrip(tmp_path):
     db = str(tmp_path / "mem.db")
     m = ProductMemory(db)
-    m.remember("user:aditya", "favorite_language", "python")
-    assert m.recall("user:aditya", "favorite_language") == "python"
+    m.remember("user:alice", "favorite_language", "python")
+    assert m.recall("user:alice", "favorite_language") == "python"
     m.close()
 
 
@@ -43,13 +43,13 @@ def test_survives_real_process_boundary(tmp_path):
     writer = (
         "from capabilities.product_memory import ProductMemory\n"
         f"m = ProductMemory({db!r})\n"
-        "m.remember('user:aditya', 'last_topic', 'jarvis tier-1 campaign')\n"
+        "m.remember('user:alice', 'last_topic', 'jarvis tier-1 campaign')\n"
         "m.close()\n"
     )
     reader = (
         "from capabilities.product_memory import ProductMemory\n"
         f"m = ProductMemory({db!r})\n"
-        "print(m.recall('user:aditya', 'last_topic'))\n"
+        "print(m.recall('user:alice', 'last_topic'))\n"
         "m.close()\n"
     )
     proc1 = subprocess.run(

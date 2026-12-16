@@ -1,6 +1,6 @@
 # Volume I spec: Identity (Mission/Memory/entity ID scheme)
 
-Status: **Fixed** (canonical document, Fixed / Emerging / Disposable rule: "Mission/Memory ID schemes" should almost never change once set). Draft for owner review; Second-person check: pending (Javed). Describes `01-CORE-ENGINE/core/identity.py` as it exists.
+Status: **Fixed** (canonical document, Fixed / Emerging / Disposable rule: "Mission/Memory ID schemes" should almost never change once set). Draft for owner review; Second-person check: pending (second-person reviewer). Describes `01-CORE-ENGINE/core/identity.py` as it exists.
 
 ## Stable interface
 

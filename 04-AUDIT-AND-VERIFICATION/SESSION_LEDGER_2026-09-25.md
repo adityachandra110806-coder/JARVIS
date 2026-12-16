@@ -88,7 +88,7 @@ Model and write mode were confirmed from plugin state for every review and Counc
 
 | Location | Contents |
 |---|---|
-| `C:\Users\DELL\Downloads\jarvis-audit-2026-09-25\` | Audit: 16 artifacts, `AUDIT_STATE.yaml`, `AUDIT_CORRECTIONS.md`, `COUNCIL_RULING_audit_followups.md`, this ledger |
+| `C:\Users\<user>\Downloads\jarvis-audit-2026-09-25\` | Audit: 16 artifacts, `AUDIT_STATE.yaml`, `AUDIT_CORRECTIONS.md`, `COUNCIL_RULING_audit_followups.md`, this ledger |
 | `…\followups\` | Package 1–4 patches, the review brief, the failed-review record |
 | `…\followups\prep\` | Package 5–7 prep, DEAD-002 proposal, CR-5/6/7 drafts, the Stage I plan, `INDEX.md` |
 | `…\followups\review\` | Director pre-review of packages 1–4; uncertainty resolutions |

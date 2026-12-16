@@ -17,6 +17,7 @@ import pytest
 import core.bootstrap as bootstrap
 from jarvis_platform import __main__ as M
 from jarvis_platform.planner.factory import PROVIDERS
+from tests._halt_scan import halt_removal_lines
 
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 pytestmark = pytest.mark.skipif(not (ROOT / "deploy").is_dir(),
@@ -268,7 +269,7 @@ def test_wsl_provisioner_starts_halted_and_checks_jarvis_cannot_clear_it():
     assert "jarvis_cannot_unhalt() { account_cannot_unhalt jarvis; }" in lines
     assert "state_cannot_unhalt() { account_cannot_unhalt jarvis-state; }" in lines
     assert '! runuser -u "$a" -- test -w "$p" || { say "$a can write $p"; return 1; }' in lines
-    assert not any("rm -f /etc/jarvis/HALT" in ln for ln in lines)
+    assert halt_removal_lines(text) == []
     assert text.index("run touch /etc/jarvis/HALT") < text.index(
         'check "the jarvis account can neither remove HALT nor write in /etc/jarvis" jarvis_cannot_unhalt')
     assert text.index("run touch /etc/jarvis/HALT") < text.index(

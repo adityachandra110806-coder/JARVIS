@@ -10,7 +10,7 @@ The separate controller account, protected authority store, constrained publicat
 
 ## 2. Repository Snapshot Reviewed
 
-Repository root: C:\Users\DELL\Downloads\jarvis-h0.
+Repository root: C:\Users\<user>\Downloads\jarvis-h0.
 
 Verified HEAD: **8be690c81ad82e563988a2201d04fffee4741d0d**. This matches the supplied snapshot. The initial verification explicitly changed to the repository root before running git rev-parse HEAD; a subsequent read-only verification returned the same value. Review date: 2026-09-18.
 

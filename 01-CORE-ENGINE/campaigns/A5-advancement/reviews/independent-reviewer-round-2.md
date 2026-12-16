@@ -24,7 +24,7 @@ substantive instruction, silently substituted plain hyphens for the original's e
 Council's independent transcript diff caught this. The text below is spliced in directly from
 the extracted file, unedited.*
 
-You are acting in the role of "Independent Reviewer" for the JARVIS repo's A5 Advancement Campaign (repository: C:\Users\DELL\Downloads\jarvis-h0, HEAD = 598e890). This role is distinct from both "Council" (governance/ruling authority) and "Worker" (implementer). You are a fresh session with no prior context on this campaign beyond what's in this prompt. READ-ONLY — do not write, edit, or modify any files.
+You are acting in the role of "Independent Reviewer" for the JARVIS repo's A5 Advancement Campaign (repository: C:\Users\<user>\Downloads\jarvis-h0, HEAD = 598e890). This role is distinct from both "Council" (governance/ruling authority) and "Worker" (implementer). You are a fresh session with no prior context on this campaign beyond what's in this prompt. READ-ONLY — do not write, edit, or modify any files.
 
 Your task: independently, adversarially review the design document at `campaigns/A5-advancement/G0-design-F041.md` — now at its 5th correction round (§8 records what changed and why in round 5; the rest of the document is the current, corrected state). A prior Independent Reviewer pass (round 1, on round 4 of the document) found six defect categories, all supposedly corrected in this round 5. Do not trust that self-report — verify independently whether the corrections are actually complete and correct, and separately look for anything else wrong on your own fresh read.
 

@@ -1,5 +1,7 @@
 # VERIFICATION — REMEDIATION ORDERING DOCUMENT
 
+> **SUPERSEDED as a statement of current status (banner added 2026-12-15, JV-MNT-614 stale-document rule).** This document is a historical record of its own date. What it says exists, is open, is verified or is not built may no longer be true. For current status read [`CURRENT-STATUS-2026-12-15.md`](../../CURRENT-STATUS-2026-12-15.md). The scope of this banner is current-status claims only; the text below is unchanged and stays the record of what was written at the time.
+
 **Verdict: the ordering is broadly correct and a clear improvement on the
 previous plan.** Seven defects, one of them a safety regression. Then what I
 executed against it.

@@ -19,7 +19,7 @@ substantive instruction, silently substituted plain hyphens for the original's e
 Council's independent transcript diff caught this. The text below is spliced in directly from
 the extracted file, unedited.*
 
-You are acting in the role of "Independent Reviewer" for the JARVIS repo's A5 Advancement Campaign (repository: C:\Users\DELL\Downloads\jarvis-h0, HEAD = 55c5a18). This role is distinct from both "Council" and "Worker". Fresh session, no prior context. READ-ONLY — do not write, edit, or modify any files.
+You are acting in the role of "Independent Reviewer" for the JARVIS repo's A5 Advancement Campaign (repository: C:\Users\<user>\Downloads\jarvis-h0, HEAD = 55c5a18). This role is distinct from both "Council" and "Worker". Fresh session, no prior context. READ-ONLY — do not write, edit, or modify any files.
 
 CONTEXT: Your predecessor (Independent Reviewer round 3) reviewed `campaigns/A5-advancement/G0-design-F041.md` at round 6 and returned verdict `NEEDS-CORRECTION`, finding exactly one low-severity issue: a third existing docstring (`CycleOutcome.STOPPED` in `core/continuous_cycle.py`) also needed the same kind of "becomes inaccurate under this design" correction that two other docstrings already received. That fix was applied in round 7 (documented in the design's own §5 and §10).
 
@@ -37,7 +37,7 @@ Produce a short report: PASS (round 3's finding is fully and correctly resolved,
 *Extracted programmatically from this session's own transcript (line 3723, a queue-operation
 notification whose embedded `<result>` tag carries the reviewer's response) via a Node script,
 and spliced in directly -- no manual retyping. A prior version of this section (now superseded)
-had silently dropped the absolute repository-path prefix (`C:\Users\DELL\Downloads\jarvis-h0\`)
+had silently dropped the absolute repository-path prefix (`C:\Users\<user>\Downloads\jarvis-h0\`)
 from all three "Relevant paths" entries, leaving only the relative paths, and appended a
 trailing period that is not in the source -- Council's SS141 independent byte-level comparison
 against the transcript caught this. The text below is spliced in unedited from the extracted
@@ -51,7 +51,7 @@ PASS
 
 (c) No remaining issue on this narrow point — Section 5 requires all three docstring updates during implementation and its descriptions of the other two match current source; Section 10 consistently records the STOPPED finding and its round-7 fix. (`core/continuous_cycle.py:164-171,197-199`; design §5, lines 296-316; §10, lines 551-557.)
 
-Relevant paths: `C:\Users\DELL\Downloads\jarvis-h0\campaigns\A5-advancement\G0-design-F041.md`, `C:\Users\DELL\Downloads\jarvis-h0\core\continuous_cycle.py`, `C:\Users\DELL\Downloads\jarvis-h0\FINDINGS.md`
+Relevant paths: `C:\Users\<user>\Downloads\jarvis-h0\campaigns\A5-advancement\G0-design-F041.md`, `C:\Users\<user>\Downloads\jarvis-h0\core\continuous_cycle.py`, `C:\Users\<user>\Downloads\jarvis-h0\FINDINGS.md`
 ---
 
 *This file preserves the review verbatim, as returned by the session, for independent

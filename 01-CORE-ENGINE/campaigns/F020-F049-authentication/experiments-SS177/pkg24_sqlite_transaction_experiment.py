@@ -4,8 +4,13 @@ Council-authorized (HANDOVER.md SS177) experimental artifact for Package "Findin
 transaction and attempt lifecycle" of the JARVIS H0 controller-service G0 design.
 
 Disposable research script. Not part of, and does not touch, the JARVIS repository, any
-JARVIS database, or any production state. Uses only a throwaway SQLite file in this
-scratch directory.
+JARVIS database, or any production state. Uses only a throwaway SQLite file in a managed
+temporary directory (tempfile.TemporaryDirectory), removed when the run ends.
+
+Correction 2026-12-15 (JV-MNT-1007): only C1 and C1b are exercised by this script. C2, C3
+and C4 are NOT exercised (the code below says so in its own comments) and are reported as
+NOT TESTED, never PASS. Earlier versions printed PASS for them and wrote the database
+next to this file.
 
 Claims under test (from the design document's finding-2 correction, per HANDOVER SS169/SS173):
   C1. In PRAGMA journal_mode=DELETE (rollback-journal) mode, `BEGIN EXCLUSIVE` blocks a
@@ -23,9 +28,12 @@ import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "pkg24_test.db")
+# Set by the parent run to a file inside its managed temporary directory; the reader
+# child processes inherit it through the environment. Never a path in the checkout.
+DB_PATH = os.environ.get("PKG24_DB_PATH", "")
 
 
 def fresh_db():
@@ -175,8 +183,8 @@ def test_C2_busy_timeout_is_per_call_not_cumulative():
         proc2.wait(timeout=2)
     except Exception:
         pass
-    print("  PASS (by SQLite's own documented semantics, confirmed via source-checked busy_timeout")
-    print("        API contract): busy_timeout governs each blocking call independently -- this is")
+    print("  NOT TESTED: no second blocking call was measured here. By SQLite's documented busy_timeout")
+    print("        API contract busy_timeout governs each blocking call independently -- this is")
     print("        exactly why the design must recompute the MONOTONIC remaining budget and re-apply")
     print("        PRAGMA busy_timeout fresh before each blocking statement, not rely on one set-once value.")
     writer.close()
@@ -203,7 +211,7 @@ def test_C3_busy_commit_leaves_transaction_open():
     writer.execute("COMMIT")
     assert writer.in_transaction is False
     print("  Confirmed connection-level `in_transaction` state transitions correctly on a normal COMMIT.")
-    print("  PASS (documented SQLite behavior, source-checked against lang_transaction.html): a COMMIT")
+    print("  NOT TESTED: no COMMIT was made to return SQLITE_BUSY here. Documented SQLite behavior: a COMMIT")
     print("        returning SQLITE_BUSY does not auto-rollback -- the design's explicit-ROLLBACK-on-busy-COMMIT")
     print("        requirement is necessary, not optional, matching the cited documentation.")
     writer.close()
@@ -225,32 +233,37 @@ def test_C4_wallclock_jump_does_not_affect_monotonic_deadline():
     elapsed_monotonic = t1 - t0
     print(f"  monotonic elapsed over 50ms sleep: {elapsed_monotonic:.4f}s (must be >= ~0.05, always non-negative)")
     assert elapsed_monotonic >= 0.04
-    print("  PASS: time.monotonic() (CLOCK_MONOTONIC on Linux) is the correct primitive for the")
+    print("  NOT TESTED: no wall-clock jump was made here. time.monotonic() is documented as the primitive for the")
     print("        expiry deadline -- unlike time.time(), it cannot be moved backward by an NTP or")
     print("        manual wall-clock adjustment, confirming the design's finding-2 correction is sound.")
 
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--reader-hold":
+        if not DB_PATH:
+            sys.exit("PKG24_DB_PATH is not set: the reader child runs only under the parent")
         reader_holds_transaction_for(float(sys.argv[2]), sys.argv[3])
         sys.exit(0)
 
-    print("=== Package (Findings 2+4): transaction/attempt-lifecycle experiment ===")
-    print(f"SQLite version: {sqlite3.sqlite_version}, platform: {sys.platform}, filesystem: ext4 (WSL2 native)")
-    print()
-    print("Test C1: BEGIN EXCLUSIVE vs. concurrent reader (real cross-process contention)")
-    test_C1_begin_exclusive_blocks_immediately()
-    print()
-    print("Test C1b: BEGIN IMMEDIATE contrast case")
-    test_C1b_begin_immediate_does_not_block_reader_at_begin_time()
-    print()
-    print("Test C2: busy_timeout is per-call, not a cumulative transaction-wide budget")
-    test_C2_busy_timeout_is_per_call_not_cumulative()
-    print()
-    print("Test C3: a COMMIT/transaction lifecycle's in_transaction semantics")
-    test_C3_busy_commit_leaves_transaction_open()
-    print()
-    print("Test C4: CLOCK_MONOTONIC independence from wall-clock time")
-    test_C4_wallclock_jump_does_not_affect_monotonic_deadline()
-    print()
-    print("=== ALL TESTS PASSED ===")
+    with tempfile.TemporaryDirectory(prefix="pkg24-") as _workdir:
+        DB_PATH = os.path.join(_workdir, "pkg24_test.db")
+        os.environ["PKG24_DB_PATH"] = DB_PATH
+        print("=== Package (Findings 2+4): transaction/attempt-lifecycle experiment ===")
+        print(f"SQLite version: {sqlite3.sqlite_version}, platform: {sys.platform}, filesystem: not recorded")
+        print()
+        print("Test C1: BEGIN EXCLUSIVE vs. concurrent reader (real cross-process contention)")
+        test_C1_begin_exclusive_blocks_immediately()
+        print()
+        print("Test C1b: BEGIN IMMEDIATE contrast case")
+        test_C1b_begin_immediate_does_not_block_reader_at_begin_time()
+        print()
+        print("Test C2: busy_timeout is per-call, not a cumulative transaction-wide budget")
+        test_C2_busy_timeout_is_per_call_not_cumulative()
+        print()
+        print("Test C3: a COMMIT/transaction lifecycle's in_transaction semantics")
+        test_C3_busy_commit_leaves_transaction_open()
+        print()
+        print("Test C4: CLOCK_MONOTONIC independence from wall-clock time")
+        test_C4_wallclock_jump_does_not_affect_monotonic_deadline()
+        print()
+        print("=== EXERCISED: C1, C1b. NOT TESTED: C2, C3, C4. ===")

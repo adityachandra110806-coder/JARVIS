@@ -1,6 +1,6 @@
 # Volume I spec: Audit and approval log schema
 
-Status: **Fixed from day one** (canonical document: "the approval log schema ... must be Fixed from day one, because it's the audit trail that makes every future action reviewable"; the UI above it is Disposable). Draft for owner review; Second-person check: pending (Javed). Based on `01-CORE-ENGINE/core/audit_log.py`.
+Status: **Fixed from day one** (canonical document: "the approval log schema ... must be Fixed from day one, because it's the audit trail that makes every future action reviewable"; the UI above it is Disposable). Draft for owner review; Second-person check: pending (second-person reviewer). Based on `01-CORE-ENGINE/core/audit_log.py`.
 
 ## Stable interface
 
@@ -16,6 +16,8 @@ Statuses derived by `reconstruct(correlation_id)` (`ActionStatus`): `not_attempt
 API: `record_intent`, `record_authorization`, `record_approval`, `record_outcome`, `reconstruct`, `reconstruct_step`, `verify_chain`, `close`. A separate checkpoint mechanism (`_append_checkpoint`, `_read_checkpoints`) witnesses the tip externally.
 
 What counts as confirmation: an `approval`-phase row whose `decision` is an explicit approve, carrying the approver `actor` and the `apr_` ID in `payload_json`. Absence of an approval row is not approval.
+
+**Known violation (added 2026-12-15, JV-SEC-102 record side; see also JV-GOV-1800):** at `5eaf45d` `core/audit_log.py` `record_approval` writes `payload_json` as `{}`, so an approval row does not carry the `apr_` ID and nothing in the audit trail ties consent to one single-use approval. The fix for this is ruled separately under JV-GOV-1800; this entry only records that the sentence above is not yet true. Status qualifier (JV-GOV-1802): this spec's "Fixed" status is qualified, pending reconciliation.
 
 ## Invariants
 

@@ -293,7 +293,7 @@ fresh starting point, not a rushed continuation.
   (committed verbatim, `91b2364`). **Authority-model discrepancy recorded, not resolved** (same
   issue the prior campaign's own Campaign Order raised): see the note at the top of that file
   and `campaigns/B2-tool-registry/HUMAN-PRINCIPAL-DEC-1.md`.
-- **Canonical tree:** `C:\Users\DELL\Downloads\jarvis-h0`, branch `master`, HEAD at Phase 1 start
+- **Canonical tree:** `C:\Users\<user>\Downloads\jarvis-h0`, branch `master`, HEAD at Phase 1 start
   `397e043`. `git status` clean except pre-existing untracked scratch/log clutter. 12 alternate
   worktrees present, all read-only evidence, none targeted.
 - **Phase 1 (state reconstruction) status: COMPLETE.** Per Campaign Order §31, no A5 production
@@ -396,7 +396,7 @@ fresh starting point, not a rushed continuation.
 
 ## Canonical working tree
 
-- **Absolute path:** `C:\Users\DELL\Downloads\jarvis-h0`
+- **Absolute path:** `C:\Users\<user>\Downloads\jarvis-h0`
 - **Branch:** `master`
 - **Starting commit (HEAD):** `edd27fcd74dcdd505fef33ae5bcaaf60b64b11ab`
 - **`git status` at campaign start:** clean (no tracked-file changes); pre-existing untracked clutter only (`.pytest_tmp_*` directories, `.worktrees/`, `codex/` — all predate this campaign, not created by it)
@@ -426,7 +426,7 @@ fresh starting point, not a rushed continuation.
   5. `capabilities/tests/test_reflection_integration_evidence.py::test_promoted_reflection_state_does_not_reach_subsequent_execution`
   - Root cause confirmed by direct traceback read: `core/mission_runner.py:481`'s `MalformedStep` — the new B-2 registry tier cross-check correctly rejects `run_python` steps that self-declare `risk_tier=1` when `core/tool_registry.py` independently records tier 3 (`capabilities/local_dispatcher.py` DECISION_RECORD F-C2-3). This is `capabilities/reflection.py`'s known mistier bug (F-013 in FINDINGS.md) now surfacing as loud, fail-closed test failures rather than a silent wrong-tier execution — exactly as SS101 previously described. **Out of Tranche 1 scope** (Campaign Order §14 lists it as a finding to preserve, not a T1 target).
 - **Deselected (5):** `@pytest.mark.live` tests, excluded by default `addopts` — not run, not evidence either way for anything in this ledger.
-- Full raw output preserved at: `C:\Users\DELL\AppData\Local\Temp\claude\C--Users-DELL-Downloads-jarvis-h0\81d8bc23-a682-4f67-9c02-db1e0ed619de\tasks\bigqiboem.output` (session-local, not part of the repo).
+- Full raw output preserved at: `C:\Users\<user>\AppData\Local\Temp\claude\C--Users-<user>-Downloads-jarvis-h0\<session-id-redacted>\tasks\bigqiboem.output` (session-local, not part of the repo).
 
 ## G0/G1 convention (as discovered, not invented)
 

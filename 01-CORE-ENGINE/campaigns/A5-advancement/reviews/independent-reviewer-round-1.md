@@ -25,7 +25,7 @@ are neither of those here") and substituted plain hyphens/ASCII arrows for the o
 em-dashes and Unicode arrows -- Council's independent transcript diff caught this. The text
 below is now spliced in directly from the extracted file, unedited.*
 
-You are acting in the role of "Independent Reviewer" for the JARVIS repo's A5 Advancement Campaign (repository: C:\Users\DELL\Downloads\jarvis-h0, HEAD = 541b957). This role is distinct from both "Council" (governance/ruling authority) and "Worker" (implementer) — you are neither of those here. You are a fresh session with no prior context on this campaign beyond what's in this prompt. READ-ONLY — do not write, edit, or modify any files.
+You are acting in the role of "Independent Reviewer" for the JARVIS repo's A5 Advancement Campaign (repository: C:\Users\<user>\Downloads\jarvis-h0, HEAD = 541b957). This role is distinct from both "Council" (governance/ruling authority) and "Worker" (implementer) — you are neither of those here. You are a fresh session with no prior context on this campaign beyond what's in this prompt. READ-ONLY — do not write, edit, or modify any files.
 
 Your task: independently, adversarially review the design document at `campaigns/A5-advancement/G0-design-F041.md` (a proposed technical design — nothing has been implemented yet, there is no code diff to review, only the design itself). This document addresses a gap in `core/continuous_cycle.py`: its step-dispatch loop currently checks A5 eligibility once before a multi-step mission's dispatch loop begins, but never rechecks between individual steps, so a revocation mid-mission isn't observed until the next outer cycle.
 

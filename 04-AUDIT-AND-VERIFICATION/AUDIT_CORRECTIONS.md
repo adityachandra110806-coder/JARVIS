@@ -1,6 +1,6 @@
 # Audit corrections (Council ruling, 2026-09-25 ~23:20 IST)
 
-**Source:** a genuine Council session (`codex:codex-rescue --model gpt-6-astra`, read-only; job `task-muh950cq-qmxuw2`, Codex session `01a0d9ac-8a14-7361-9b41-66469e72d7dd`). The ruling is saved verbatim as `COUNCIL_RULING_audit_followups.md`.
+**Source:** a genuine Council session (`codex:codex-rescue --model gpt-6-astra`, read-only; job `task-muh950cq-qmxuw2`, Codex session `<session-id-redacted>`). The ruling is saved verbatim as `COUNCIL_RULING_audit_followups.md`.
 
 **How to read this file:** Council **accepted the audit as a qualified static census and triage record, not as exhaustive proof of absence or blanket cleanup authority.** Per Council, the completed artifacts are *not* rewritten. Each correction below supersedes the named statement.
 

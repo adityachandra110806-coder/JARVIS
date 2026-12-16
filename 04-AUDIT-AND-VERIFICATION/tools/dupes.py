@@ -1,5 +1,5 @@
 import ast, sys
-REPO=r"C:\Users\DELL\Downloads\jarvis-h0"
+REPO=r"C:\Users\<user>\Downloads\jarvis-h0"
 pairs={"resource_key_for":["core/campaign_registration.py","core/coordinator.py","core/eligibility_streak.py"],
        "payload_hash":["core/decision_ledger.py","core/idempotency.py"],
        "_excerpt":["capabilities/local_dispatcher.py","core/codex_cli_dispatcher.py"],

@@ -156,7 +156,7 @@ def test_heal_only_config_service():
         a.heal("sshd")
     assert not any(c[:2] == ["systemctl", "restart"] for c in run.calls)
     with pytest.raises(TypeError):          # the API no longer takes a self-asserted reviewer
-        a.heal("jarvis", "javed")
+        a.heal("jarvis", "bob")
 
 
 _GOV1250 = ("JV-GOV-1250 / JV-GOV-206 (COUNCIL-fix1215-w3 item 11): pins the prohibited "

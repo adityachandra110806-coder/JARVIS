@@ -1,4 +1,12 @@
 """
+SUPERSEDED (2026-12-15, JV-MNT-1008). This script is retired as an executable repro.
+It is kept only as a record of the F-009 reproduction of 2026-09. It is stale against
+the current capabilities/research.py, and running it unchanged could attempt a real
+outbound connection (see the note about 8.8.8.8 below). Direct invocation now exits
+with status 2 before any import of the research module, any socket use or any worker
+thread, with or without --live. The regression tests for F-009 are the evidence now.
+The original text follows unchanged.
+
 Tranche 2 / F-009 fresh reproduction: DNS-rebinding TOCTOU against
 capabilities.research.fetch_and_extract, run against the CURRENT canonical
 tree (not a throwaway script from a prior session -- this one is committed
@@ -55,6 +63,22 @@ tranche's own G0 design).
 
 from __future__ import annotations
 
+import sys as _sys
+
+_SUPERSEDED = (
+    "repro_dns_rebinding.py is SUPERSEDED and retired (JV-MNT-1008): it does not run. "
+    "No network connection, server or worker thread was started. --live does not re-enable it."
+)
+
+
+def _refuse_superseded() -> "None":
+    print(_SUPERSEDED, file=_sys.stderr)
+    raise SystemExit(2)
+
+
+if __name__ == "__main__":
+    _refuse_superseded()
+
 import http.server
 import socket
 import sys
@@ -81,6 +105,7 @@ class _MarkerHandler(http.server.BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    _refuse_superseded()  # retired: nothing below runs
     server = http.server.HTTPServer(("127.0.0.1", 0), _MarkerHandler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)

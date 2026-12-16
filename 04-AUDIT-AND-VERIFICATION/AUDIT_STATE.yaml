@@ -1,5 +1,5 @@
 audit_id: jarvis-h0-census-2026-09-25
-repository: C:\Users\DELL\Downloads\jarvis-h0
+repository: C:\Users\<user>\Downloads\jarvis-h0
 baseline_commit: 3433984e095882908c74dd379b26f3606e567252
 baseline_note: "Tracked diff at baseline = HANDOVER.md only (uncommitted by established practice; SS211 is its last section). 45 untracked top-level entries (pre-existing scratch dirs/logs). Baseline artifacts in baseline/."
 started_at: "2026-09-25 22:56 IST"

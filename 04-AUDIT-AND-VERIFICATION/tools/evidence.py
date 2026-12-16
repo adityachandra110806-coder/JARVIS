@@ -1,5 +1,5 @@
 import json, os, re, collections
-A=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); REPO=r"C:\Users\DELL\Downloads\jarvis-h0"
+A=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); REPO=r"C:\Users\<user>\Downloads\jarvis-h0"
 idx=json.load(open(os.path.join(A,"index.json"),encoding="utf-8")); R=idx["records"]
 g=json.load(open(os.path.join(A,"graph.json"),encoding="utf-8"))["py"]
 reach=json.load(open(os.path.join(A,"reach.json")))["reach"]

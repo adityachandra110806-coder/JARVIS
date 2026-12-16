@@ -1,6 +1,6 @@
 # Volume I spec: Trust and approval tiers 0-3
 
-Status: **Fixed** (canonical document: "Trust Engine API" is Fixed; section 5.6 defines the tiers). Draft for owner review; Second-person check: pending (Javed).
+Status: **Fixed** (canonical document: "Trust Engine API" is Fixed; section 5.6 defines the tiers). Draft for owner review; Second-person check: pending (second-person reviewer).
 
 ## Tiers (canonical section 5.6)
 
@@ -22,7 +22,13 @@ Status: **Fixed** (canonical document: "Trust Engine API" is Fixed; section 5.6 
 
 1. Tier 3 is never auto-approved and never inherits a past approval; each approval names one action instance (`apr_` ID, `correlation_id`).
 2. An approval expires (TTL) and is single-use. Expiry, cap overflow, transport error and a missing broker all mean DENIED.
+   - **Known violation (added 2026-12-15, JV-GOV-106, open):** in `jarvis_platform/approval/store.py`, a consume refused under HALT leaves the challenge `approved`, so it can still be spent after HALT clears, within the TTL. "Single-use" does not hold on that path. On the `/route` path nothing is single-use either (JV-SEC-102).
 3. The daemon cannot approve its own request; the approver is a separate, human-held credential path.
+   - **Known violation (added 2026-12-15, JV-SEC-102, open):** on the `/route` path (`core/route_entrypoint.py`) a Tier-3 approval is a self-asserted JSON value in the payload of the process that runs the step. The reviewed F-102 broker is not wired in at `5eaf45d`. This invariant does not hold on that path.
 4. Every decision is written to the audit log (APPROVAL phase) before the action runs; see AUDIT-APPROVAL-LOG-SCHEMA.md.
 5. Lowering a tier requirement is a protected change needing an owner Decision. Raising a tier is always allowed.
 6. Tier numbers are the interface; names and UI wording are Disposable.
+
+## Status qualifier (added 2026-12-15, JV-GOV-1802)
+
+Invariants 2 and 3 carry known-violation entries above. This spec's "Fixed" status is **qualified, pending reconciliation**: do not sign it as "Fixed" until JV-SEC-102 and JV-GOV-106 are closed or the invariants are changed by an owner Decision. This note records the gap only; it lowers no requirement.

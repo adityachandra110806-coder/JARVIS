@@ -9,7 +9,7 @@ import os
 import re
 import sys
 
-REPO = r"C:\Users\DELL\Downloads\jarvis-h0"
+REPO = r"C:\Users\<user>\Downloads\jarvis-h0"
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "index.json")
 
 tracked = [f for f in open(os.path.join(os.path.dirname(OUT), "baseline", "tracked.z"), "rb")
