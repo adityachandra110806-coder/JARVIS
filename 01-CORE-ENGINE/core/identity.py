@@ -36,6 +36,9 @@ Corrected approach below:
       STRICT  — new IDs must be canonical (use on the write path today)
       LEGACY  — accept canonical or legacy (use on the read path today)
       SEALED  — canonical only, everywhere (switch on after migration)
+    SEALED currently has the same validation behavior as STRICT: validate()
+    accepts exactly the canonical IDs in both modes. A distinct SEALED
+    behavior is deferred until the migration is reviewed (JV-MNT-1551).
   * `audit_ids()` — reports how many stored IDs would fail STRICT, and
     changes nothing. Run this before deciding anything.
 
@@ -105,6 +108,9 @@ def is_legacy(value: str) -> bool:
 
 
 def validate(value: str, mode: IdMode = IdMode.LEGACY, field: str = "id") -> str:
+    """Validate `value` under `mode`. SEALED currently has the same
+    validation behavior as STRICT (canonical only); a distinct SEALED
+    behavior is deferred until the migration is reviewed (JV-MNT-1551)."""
     # JV-GOV-1004: every supported mode is an explicit branch; an unknown
     # mode raises instead of falling through to the permissive LEGACY path.
     if mode == IdMode.STRICT or mode == IdMode.SEALED:
