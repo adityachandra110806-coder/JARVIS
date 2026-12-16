@@ -8,6 +8,10 @@ id, and `verify_chain()`), the objection log and the budget usage records.
   * Anything the planner/model wrote (its step descriptions) is confined to a MODEL-EXPLAINED
     block and is never tagged VERIFIED.
   * A value that no record holds is tagged **NOT RECORDED**: it is never guessed.
+  * A value from a store that processes running as jarvis can alter (the objection log,
+    JV-GOV-803), or that the code under test wrote itself (test counts, failing test ids and the
+    test verdict, JV-SEC-405), is tagged **RECORDED**: it is what the record says, not
+    independently verified.
   * The first line states the audit chain status and the final mission state. FAILED and
     BUDGET_EXCEEDED are stated plainly.
 
@@ -48,6 +52,10 @@ from jarvis_platform.evidence import store as _ev
 from security import path_containment as _host
 
 VERIFIED = "**VERIFIED**"
+# A stored value from a store that processes running as jarvis can alter, or that the code under
+# test wrote itself (JV-GOV-803, JV-SEC-405): it is what the record says, never independently
+# verified. Never confused with VERIFIED (is_verified_line is False for it).
+RECORDED = "**RECORDED**"
 NOT_RECORDED = "**NOT RECORDED**"
 MODEL_EXPLAINED = "MODEL-EXPLAINED"
 SECTIONS = ("Request", "Investigated", "Changes", "Commands and exit codes", "Tests pass/fail",
@@ -140,6 +148,10 @@ def _utc(t: Any) -> str:
 
 def v(text: str) -> str:
     return f"- {VERIFIED} {text}"
+
+
+def recorded(text: str) -> str:
+    return f"- {RECORDED} {text}"
 
 
 def is_verified_line(line: str) -> bool:
@@ -278,12 +290,13 @@ def _objections(src: Sources, paths: Dict[str, str], mission_id: Optional[str]) 
     if not mission_id:
         return {"known": False, "why": "no mission"}
     log = src.objection_log
+    if log is None:
+        # JV-GOV-803: never construct ObjectionLog here (its constructor creates the directory,
+        # sets WAL, and may replay a pending record). Read committed rows through a read-only view.
+        if not os.path.isfile(os.path.join(paths["objections_dir"], _OBJ_DB)):
+            return {"known": False, "why": "no objection log exists in the data directory"}
+        return _objections_readonly(paths["objections_dir"], mission_id)
     try:
-        if log is None:
-            if not os.path.isfile(os.path.join(paths["objections_dir"], "objections.sqlite3")):
-                return {"known": False, "why": "no objection log exists in the data directory"}
-            from core.objection import ObjectionLog
-            log = ObjectionLog(paths["objections_dir"])
         items = log.history(mission_id=mission_id)
     except Exception as exc:
         return {"known": False, "why": f"objection log unreadable ({type(exc).__name__})"}
@@ -291,6 +304,100 @@ def _objections(src: Sources, paths: Dict[str, str], mission_id: Optional[str]) 
         {"category": getattr(o.primary_category, "name", str(o.primary_category)),
          "evidence": o.evidence, "raised_at": o.raised_at, "correlation_id": o.correlation_id}
         for o in items]}
+
+
+_OBJ_DB = "objections.sqlite3"
+_OBJ_LOCK = "objections.checkpoint.lock"
+_OBJECTION_LOCK_TIMEOUT = 5.0
+
+
+class _ObjectionLogBusy(Exception):
+    pass
+
+
+def _lock_existing(path: str, timeout: float):
+    """Take the objection writer's checkpoint lock WITHOUT creating the lock file (r+b; a missing
+    file raises). Returns the open handle; the caller unlocks with _unlock."""
+    handle = open(path, "r+b")
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return handle
+        except OSError:
+            if time.monotonic() >= deadline:
+                handle.close()
+                raise _ObjectionLogBusy() from None
+            time.sleep(0.01)
+
+
+def _unlock(handle) -> None:
+    try:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
+def _objections_readonly(directory: str, mission_id: str) -> Dict[str, Any]:
+    """JV-GOV-803: committed objection rows for `mission_id`, read without writing anything in
+    `directory`. Under the writer's own checkpoint lock (so no append is in progress), the database
+    and any WAL file are COPIED to a private temporary directory and only the copy is opened: the
+    source database is never checkpointed, no SQLite sidecar is created or modified in the source
+    directory, and a pending (uncommitted) record is never replayed or shown. The row hash chain
+    and the objection_head watermark of the copy are checked. Any failure is NOT RECORDED."""
+    import shutil
+    import sqlite3
+    import tempfile
+    from contextlib import closing
+    db = os.path.join(directory, _OBJ_DB)
+    try:
+        from core.objection import _hash as _obj_hash
+        handle = _lock_existing(os.path.join(directory, _OBJ_LOCK), _OBJECTION_LOCK_TIMEOUT)
+    except _ObjectionLogBusy:
+        return {"known": False, "why": "objection log busy (a writer holds its lock); no safe read"}
+    except Exception as exc:
+        return {"known": False, "why": f"objection log unreadable ({type(exc).__name__}); no safe read"}
+    tmp = tempfile.mkdtemp(prefix="jarvis-report-objections-")
+    try:
+        try:
+            copy = os.path.join(tmp, _OBJ_DB)
+            shutil.copyfile(db, copy)
+            if os.path.isfile(db + "-wal"):
+                shutil.copyfile(db + "-wal", copy + "-wal")
+        finally:
+            _unlock(handle)
+        with closing(sqlite3.connect(copy, isolation_level=None)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = [dict(r) for r in conn.execute("SELECT * FROM objections ORDER BY seq")]
+            head = conn.execute("SELECT rows, tip FROM objection_head WHERE id=1").fetchone()
+        previous = "0" * 64
+        for row in rows:
+            fields = {k: val for k, val in row.items() if k not in ("prev_hash", "row_hash")}
+            if row["prev_hash"] != previous or row["row_hash"] != _obj_hash(previous, fields):
+                return {"known": False, "why": "objection log unreadable (row hash chain broken)"}
+            previous = row["row_hash"]
+        if (head is None and rows) or (head is not None and tuple(head) != (len(rows), previous)):
+            return {"known": False, "why": "objection log unreadable (watermark mismatch)"}
+    except Exception as exc:
+        return {"known": False, "why": f"objection log unreadable ({type(exc).__name__})"}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return {"known": True, "items": [
+        {"category": r["primary_category"], "evidence": r["evidence"], "raised_at": r["raised_at"],
+         "correlation_id": r["correlation_id"]}
+        for r in rows if r["mission_id"] == mission_id]}
 
 
 def _has_budget_record(u: Any) -> bool:
@@ -679,6 +786,9 @@ def _test_steps(rec) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
     return [(s, _evd(s)["tests"]) for s in rec["ev"]["steps"] if isinstance(_evd(s).get("tests"), dict)]
 
 
+_SELF_REPORTED = "self-reported by the test run (not verified)"
+
+
 def _s_tests(rec, L):
     runs = _test_steps(rec)
     if not runs:
@@ -688,20 +798,24 @@ def _s_tests(rec, L):
         if t.get("parsed") is not True:
             L.append(v(f"{_label(s)}: a test command ran but its summary could not be parsed; {_exit_text(s)}"))
             continue
-        L.append(v(f"{_label(s)} test run: {int(t.get('passed', 0))} passed, {int(t.get('failed', 0))} failed, "
-                   f"{int(t.get('errors', 0))} errors, {int(t.get('skipped', 0))} skipped; {_exit_text(s)}; "
-                   f"pytest summary as printed by the test run {code(t.get('summary_line'), 300)}"))
+        # JV-SEC-405: counts, failing ids and the verdict come from output the code under test
+        # controls (a conftest.py can print "5 passed" and force exit 0): RECORDED, self-reported.
+        L.append(recorded(f"{_label(s)} test run: {int(t.get('passed', 0))} passed, {int(t.get('failed', 0))} "
+                          f"failed, {int(t.get('errors', 0))} errors, {int(t.get('skipped', 0))} skipped; "
+                          f"{_exit_text(s)}; pytest summary as printed by the test run "
+                          f"{code(t.get('summary_line'), 300)}; {_SELF_REPORTED}"))
         for tid in (t.get("failed_ids") or []):
-            L.append(v(f"{_label(s)} failing test: {code(tid, 300)}"))
+            L.append(recorded(f"{_label(s)} failing test: {code(tid, 300)}; {_SELF_REPORTED}"))
         total = t.get("failed_ids_total")
         if isinstance(total, int) and total > len(t.get("failed_ids") or []):
-            L.append(v(f"{_label(s)}: {total - len(t['failed_ids'])} more failing test id(s) were not stored"))
+            L.append(recorded(f"{_label(s)}: {total - len(t['failed_ids'])} more failing test id(s) were not "
+                              f"stored; {_SELF_REPORTED}"))
     s, t = runs[-1]
     if t.get("parsed") is True:
         bad = int(t.get("failed", 0)) + int(t.get("errors", 0))
         rc = s.get("returncode")
         # REVIEW-features N3: a missing exit code is NOT RECORDED, never "tests passed"
-        L.append(v(f"last recorded test run ({_label(s)}): " + (
+        L.append(recorded(f"last recorded test run ({_label(s)}), {_SELF_REPORTED}: " + (
             f"TESTS FAILED ({bad} failed or errored)" if bad or rc not in (0, None)
             else "test result NOT RECORDED (no exit code was recorded; not counted as passed)"
             if rc is None else "tests passed")))
@@ -804,11 +918,12 @@ def _s_blocked(rec, L):
     if not o.get("known"):
         L.append(f"- {NOT_RECORDED} objections: {o.get('why')}")
     elif not o["items"]:
-        L.append(v("the objection log holds no objection for this mission"))
+        # JV-GOV-803: the objection log is jarvis-writable evidence: RECORDED, not VERIFIED
+        L.append(recorded("the objection log holds no objection for this mission"))
     else:
         for it in o["items"]:
-            L.append(v(f"objection [{code(it['category'], 60)}] raised {_utc(it['raised_at'])}: "
-                       f"{code(it['evidence'], 600)}"))
+            L.append(recorded(f"objection [{code(it['category'], 60)}] raised {_utc(it['raised_at'])}: "
+                              f"{code(it['evidence'], 600)}"))
 
 
 def _s_unresolved(rec, L, checks):
@@ -838,8 +953,8 @@ def _s_unresolved(rec, L, checks):
     if runs and runs[-1][1].get("parsed") is True:
         t = runs[-1][1]
         if int(t.get("failed", 0)) + int(t.get("errors", 0)):
-            L.append(v(f"the last recorded test run has {int(t.get('failed', 0))} failing and "
-                       f"{int(t.get('errors', 0))} errored test(s)"))
+            L.append(recorded(f"the last recorded test run has {int(t.get('failed', 0))} failing and "
+                              f"{int(t.get('errors', 0))} errored test(s); {_SELF_REPORTED}"))
     plan = m.get("plan") if isinstance(m.get("plan"), dict) else {}
     ran = {str(s.get("step_id")) for s in ev["steps"]}
     for i, st in enumerate(plan.get("steps") or []):

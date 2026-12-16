@@ -3,7 +3,7 @@
 // tests). Change that file first, then this one; tests/platform/api/test_api_contract_p7.py checks both.
 export type Gate = "killswitch" | "autonomy" | "scope" | "recovery" | "audit";
 export const GATES: Gate[] = ["killswitch", "autonomy", "scope", "recovery", "audit"];
-export type GateResult = { result: "pass" | "deny" | "not_reached"; reason?: string };
+export type GateResult = { result: "pass" | "deny" | "not_reached" | "not_evaluated"; reason?: string };
 export type Step = { index: number; step_id: string; status: string; reason: string; gates: Partial<Record<Gate, GateResult>> };
 export type MissionSummary = { id: string; goal: string; state: string; reason: string; updated_at: number };
 export type Mission = { id: string; goal: string; state: string; reason: string; steps: Step[] };

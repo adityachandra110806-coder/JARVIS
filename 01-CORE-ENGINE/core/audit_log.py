@@ -271,11 +271,17 @@ class AuditLog:
                 prev = entry["checkpoint_hash"]
         return entries
 
-    def _append_checkpoint(self, seq: int, row_hash: str, recorded_at: float) -> None:
-        try:
-            entries = self._read_checkpoints()
-        except FileNotFoundError:
-            entries = []
+    def _append_checkpoint(
+        self, seq: int, row_hash: str, recorded_at: float,
+        entries: Optional[list[Dict[str, Any]]] = None,
+    ) -> None:
+        # JV-PERF-302: `_append` passes the entries it has already read and
+        # validated under the same append lock; only other callers re-read.
+        if entries is None:
+            try:
+                entries = self._read_checkpoints()
+            except FileNotFoundError:
+                entries = []
         expected_seq = len(entries) + 1
         if seq != expected_seq:
             raise RuntimeError(
@@ -403,6 +409,25 @@ class AuditLog:
             db_rows = conn.execute(
                 "SELECT seq, row_hash FROM audit_log ORDER BY seq"
             ).fetchall()
+            # JV-SEC-301: compare the watermark with the committed rows before
+            # writing a checkpoint. A genuine pre-COMMIT interruption leaves
+            # chain_head unchanged and matching, so it still recovers below; a
+            # deleted committed tail row would otherwise look like that orphan
+            # and be re-chained over.
+            head = conn.execute(
+                "SELECT rows, tip FROM chain_head WHERE id = 1"
+            ).fetchone()
+            db_tip = db_rows[-1][1] if db_rows else GENESIS
+            if head is None:
+                if db_rows:
+                    raise RuntimeError(
+                        "audit append refused: watermark missing but records exist"
+                    )
+            elif head[0] != len(db_rows) or head[1] != db_tip:
+                raise RuntimeError(
+                    f"audit tail removed: watermark records {head[0]} row(s), "
+                    f"database holds {len(db_rows)}; append refused"
+                )
             pending_orphans = self._checkpoint_orphans(db_rows, checkpoints)
             last_db_seq = db_rows[-1][0] if db_rows else 0
             checkpoint_count = len(checkpoints)
@@ -418,7 +443,7 @@ class AuditLog:
             prev = db_rows[-1][1] if db_rows else GENESIS
             row_hash = self._hash(prev, canon)
             seq = checkpoint_count + 1
-            self._append_checkpoint(seq, row_hash, f["recorded_at"])
+            self._append_checkpoint(seq, row_hash, f["recorded_at"], checkpoints)
 
             for attempt in range(6):
                 try:

@@ -24,6 +24,17 @@ ISOLATED_PYTEST_REASON = ("pytest is not importable by `python -I` on this host 
                           "needs pytest in the interpreter's own site-packages (venv or system)")
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _inject_sim_binding():
+    """JV-ARCH-2261: the [SIMULATED] sim harness no longer imports tests/; this non-deployed
+    wiring injects the TEST-ONLY emulation for every platform test that boots a Sim world."""
+    from jarvis_platform.sim import harness
+    from tests.platform import _b6_test_binding
+    harness.install_sim_binding(_b6_test_binding)
+    yield
+    harness.install_sim_binding(None)
+
+
 @pytest.fixture
 def b6_binding(monkeypatch):
     """TEST-ONLY: call ``b6_binding(db, halt)`` before building a Runtime/KillSwitch on those paths."""

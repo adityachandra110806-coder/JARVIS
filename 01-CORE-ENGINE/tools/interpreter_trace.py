@@ -106,6 +106,7 @@ TAINT_NAMES: Set[str] = {
     "payload", "input_payload", "effective_input_payload", "arguments",
     "params", "expression", "template", "target", "destination", "src",
     "objective", "prompt", "plan", "step", "action_input", "tool_input",
+    "argv",   # JV-SEC-1000: the platform's tools take the model's command as `argv`
 }
 
 # Containers whose subscripts are model-controlled.
@@ -178,6 +179,16 @@ SINKS: Sequence[Tuple[str, Severity, str]] = (
     ("asyncio.create_subprocess_exec",  Severity.HIGH,     "asyncio subprocess"),
     ("subprocess_shell",       Severity.CRITICAL, "event-loop shell execution"),
     ("subprocess_exec",        Severity.HIGH,     "event-loop subprocess"),
+    # JV-SEC-1000: the platform's named subprocess wrappers. The tracer follows one hop only,
+    # so terminal.run -> run_cmd -> containment/procs -> Popen was never connected; treating
+    # each wrapper as a sink closes that gap without a multi-hop call graph. Dotted names also
+    # match through absolute import aliases (from ... import containment as box -> box.spawn).
+    ("run_cmd",                Severity.HIGH,     "subprocess wrapper (CRITICAL if shell=True)"),
+    ("contained_python",       Severity.HIGH,     "contained-python argv builder (then executed)"),
+    ("containment.run",        Severity.HIGH,     "subprocess wrapper (CRITICAL if shell=True)"),
+    ("containment.spawn",      Severity.HIGH,     "subprocess wrapper (CRITICAL if shell=True)"),
+    ("cm.spawn",               Severity.HIGH,     "subprocess wrapper (containment imported as cm)"),
+    ("procs.run",              Severity.HIGH,     "subprocess wrapper (CRITICAL if shell=True)"),
     ("eval",                   Severity.CRITICAL, "python evaluation"),
     ("exec",                   Severity.CRITICAL, "python execution"),
     ("compile",                Severity.CRITICAL, "python compilation"),

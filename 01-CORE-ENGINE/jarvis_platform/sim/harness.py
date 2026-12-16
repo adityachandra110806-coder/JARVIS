@@ -40,12 +40,38 @@ def b6_binding_mode() -> str:
 
     With B6 (PR #83) in the tree, a Windows host cannot verify the protected-HALT binding and the
     production Runtime halts at start (Owner Decision 33: no production bypass). Each sim world
-    therefore installs the TEST-ONLY emulation from tests/platform/_b6_test_binding.py on its own
-    disposable enrollment, in-process, and undoes it when the world closes."""
+    therefore installs the TEST-ONLY emulation (tests/platform/_b6_test_binding.py) on its own
+    disposable enrollment, in-process, and undoes it when the world closes. JV-ARCH-2261: that
+    emulation is INJECTED by non-deployed wiring (install_sim_binding); this module imports nothing
+    from tests/."""
     if not _b6_present():
         return "B6 safety binding code not present in this build (no emulation installed)"
-    from tests.platform._b6_test_binding import LABEL
-    return LABEL
+    if _SIM_BINDING is None:
+        return SIM_BINDING_NOT_INJECTED
+    return _SIM_BINDING.LABEL
+
+
+# JV-ARCH-2261 (COUNCIL-fix1215-w3 item 9): the simulation binding is injected, never imported.
+# It is any object with LABEL and enroll_test_binding(db, halt, monkeypatch) -- in practice the
+# TEST-ONLY module tests/platform/_b6_test_binding.py, installed by tests/platform/conftest.py and
+# by the non-deployed entry point `python -m tests.platform.sim_entry`. With B6 present and no
+# binding injected, a sim world refuses to boot (fail closed; no production bypass).
+SIM_BINDING_NOT_INJECTED = ("no simulation binding injected: a sim world refuses to boot (run the sim "
+                            "through `python -m tests.platform.sim_entry`)")
+_SIM_BINDING: Any = None
+
+
+class SimBindingNotInjected(RuntimeError):
+    pass
+
+
+def install_sim_binding(binding: Any) -> None:
+    """SIM/TEST ONLY: inject the TEST-ONLY B6 emulation (None removes it)."""
+    global _SIM_BINDING
+    if binding is not None and not (hasattr(binding, "LABEL") and callable(
+            getattr(binding, "enroll_test_binding", None))):
+        raise TypeError("a simulation binding needs LABEL and enroll_test_binding()")
+    _SIM_BINDING = binding
 
 
 SIM_PREFLIGHT_WAIVER = "sim_preflight (SIM/TEST ONLY: host-OS blockers waived)"
@@ -163,6 +189,9 @@ class Sim:
 
     def _boot(self) -> None:
         refuse_in_r1()          # before any environment change, file or store
+        binding = _SIM_BINDING
+        if _b6_present() and binding is None:   # JV-ARCH-2261: injected, never imported
+            raise SimBindingNotInjected(SIM_BINDING_NOT_INJECTED)
         t = self.base
         app = os.path.join(t, "app")
         os.makedirs(os.path.join(app, "core"))
@@ -188,9 +217,8 @@ class Sim:
             # emulation (a disposable enrollment under this world's temp dir), the way #83's own
             # tests do. Undone in close(). The production daemon never runs this code.
             from pytest import MonkeyPatch
-            from tests.platform._b6_test_binding import enroll_test_binding
             self._b6_patch = MonkeyPatch()
-            enroll_test_binding(env["JARVIS_SAFETY_DB"], self.halt_file, self._b6_patch)
+            binding.enroll_test_binding(env["JARVIS_SAFETY_DB"], self.halt_file, self._b6_patch)
 
         from core.autonomy import AutonomyLevel
         from core.idempotency import IdempotencyLedger

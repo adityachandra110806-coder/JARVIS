@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from capabilities.demo_harness import build_throwaway_runtime, run_project
+from capabilities.demo_harness import run_project
+from tests._demo_runtime import build_throwaway_runtime  # JV-ARCH-2261
 from capabilities.reflection import run_reflection_cycle
 
 
@@ -22,8 +23,7 @@ def test_promoted_reflection_state_does_not_reach_subsequent_execution(tmp_path)
         control = run_project(rt, steps)
 
         rule, lessons, fragment = run_reflection_cycle(
-            n_applied=20, n_holdout=15, seed=2
-        )
+            n_applied=20, n_holdout=15, seed=2, runtime_factory=build_throwaway_runtime)
         assert rule.status == "active"
         assert lessons[0].strategy == "require_execution_verification"
         assert "require_execution_verification" in fragment
