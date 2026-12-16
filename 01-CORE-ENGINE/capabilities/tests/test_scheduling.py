@@ -26,6 +26,7 @@ from capabilities.scheduling import (
     delete_task,
     task_exists,
 )
+from capabilities.tests._io_guard import io_guard  # noqa: F401  (JV-SEC-1202 fixture)
 
 
 def _future_hhmm(minutes_ahead: int = 120) -> str:
@@ -162,46 +163,46 @@ def test_create_with_past_time_raises_schedulingerror_before_calling_schtasks():
 # ---------------------------------------------------------------------------
 
 
-def test_create_with_non_str_task_name_raises_schedulingerror():
+def test_create_with_non_str_task_name_raises_schedulingerror(io_guard):
     with pytest.raises(SchedulingError):
         create_one_shot_task(None, "cmd.exe /c exit", _future_hhmm())
 
 
-def test_create_with_non_str_command_raises_schedulingerror():
+def test_create_with_non_str_command_raises_schedulingerror(io_guard):
     with pytest.raises(SchedulingError):
         create_one_shot_task(_unique_task_name("bad_command"), 123, _future_hhmm())
 
 
-def test_create_with_empty_command_raises_schedulingerror():
+def test_create_with_empty_command_raises_schedulingerror(io_guard):
     with pytest.raises(SchedulingError):
         create_one_shot_task(_unique_task_name("empty_command"), "", _future_hhmm())
 
 
-def test_create_with_empty_task_name_raises_schedulingerror():
+def test_create_with_empty_task_name_raises_schedulingerror(io_guard):
     with pytest.raises(SchedulingError):
         create_one_shot_task("", "cmd.exe /c exit", _future_hhmm())
 
 
-def test_create_with_oversized_command_raises_schedulingerror():
+def test_create_with_oversized_command_raises_schedulingerror(io_guard):
     with pytest.raises(SchedulingError, match="exceeds"):
         create_one_shot_task(
             _unique_task_name("oversized_command"), "x" * 8001, _future_hhmm()
         )
 
 
-def test_create_with_oversized_task_name_raises_schedulingerror():
+def test_create_with_oversized_task_name_raises_schedulingerror(io_guard):
     with pytest.raises(SchedulingError, match="exceeds"):
         create_one_shot_task(
             "x" * 261, "cmd.exe /c exit", _future_hhmm()
         )
 
 
-def test_delete_with_non_str_task_name_raises_schedulingerror():
+def test_delete_with_non_str_task_name_raises_schedulingerror(io_guard):
     with pytest.raises(SchedulingError):
         delete_task(None)
 
 
-def test_task_exists_with_non_str_task_name_raises_schedulingerror():
+def test_task_exists_with_non_str_task_name_raises_schedulingerror(io_guard):
     with pytest.raises(SchedulingError):
         task_exists(None)
 

@@ -9,6 +9,7 @@ import pytest
 from capabilities import local_dispatcher
 from capabilities.documents import generate_pdf, validate_pdf
 from capabilities.local_dispatcher import LocalDispatchError, LocalDispatcher
+from capabilities.tests._io_guard import io_guard  # noqa: F401  (JV-SEC-1202 fixture)
 
 
 @pytest.fixture
@@ -878,12 +879,12 @@ def test_web_fetch_requires_url(dispatcher):
         dispatcher({"action": "web_fetch", "args": {}})
 
 
-def test_web_fetch_rejects_non_str_url(dispatcher):
+def test_web_fetch_rejects_non_str_url(dispatcher, io_guard):
     with pytest.raises(LocalDispatchError):
         dispatcher({"action": "web_fetch", "args": {"url": 12345}})
 
 
-def test_web_fetch_rejects_invalid_timeout(dispatcher):
+def test_web_fetch_rejects_invalid_timeout(dispatcher, io_guard):
     with pytest.raises(LocalDispatchError):
         dispatcher({
             "action": "web_fetch",
@@ -892,7 +893,7 @@ def test_web_fetch_rejects_invalid_timeout(dispatcher):
 
 
 @pytest.mark.parametrize("max_excerpt", [-1, 0, True, 1.5, "2000", None])
-def test_web_fetch_rejects_invalid_max_excerpt(dispatcher, max_excerpt):
+def test_web_fetch_rejects_invalid_max_excerpt(dispatcher, max_excerpt, io_guard):
     with pytest.raises(LocalDispatchError, match=r"args\.max_excerpt must be a positive int"):
         dispatcher({
             "action": "web_fetch",
@@ -901,7 +902,7 @@ def test_web_fetch_rejects_invalid_max_excerpt(dispatcher, max_excerpt):
 
 
 @pytest.mark.parametrize("max_response_bytes", [-1, 0, True, 1.5, "1000", None])
-def test_web_fetch_rejects_invalid_max_response_bytes(dispatcher, max_response_bytes):
+def test_web_fetch_rejects_invalid_max_response_bytes(dispatcher, max_response_bytes, io_guard):
     with pytest.raises(LocalDispatchError, match=r"args\.max_response_bytes must be a positive int"):
         dispatcher({
             "action": "web_fetch",
@@ -909,7 +910,7 @@ def test_web_fetch_rejects_invalid_max_response_bytes(dispatcher, max_response_b
         })
 
 
-def test_web_fetch_rejects_url_exceeding_length_cap(dispatcher):
+def test_web_fetch_rejects_url_exceeding_length_cap(dispatcher, io_guard):
     from capabilities.local_dispatcher import _MAX_FETCH_URL_CHARS
 
     prefix = "http://example.com/"
@@ -987,7 +988,7 @@ def test_check_task_exists_false_for_task_never_created(dispatcher):
     assert result["exists"] is False
 
 
-def test_schedule_task_requires_task_name(dispatcher):
+def test_schedule_task_requires_task_name(dispatcher, io_guard):
     with pytest.raises(LocalDispatchError):
         dispatcher({
             "action": "schedule_task",
@@ -995,7 +996,7 @@ def test_schedule_task_requires_task_name(dispatcher):
         })
 
 
-def test_schedule_task_requires_command(dispatcher):
+def test_schedule_task_requires_command(dispatcher, io_guard):
     with pytest.raises(LocalDispatchError):
         dispatcher({
             "action": "schedule_task",
@@ -1006,7 +1007,7 @@ def test_schedule_task_requires_command(dispatcher):
         })
 
 
-def test_schedule_task_requires_start_time_hhmm(dispatcher):
+def test_schedule_task_requires_start_time_hhmm(dispatcher, io_guard):
     with pytest.raises(LocalDispatchError, match=r"schedule_task requires args\.start_time_hhmm"):
         dispatcher({
             "action": "schedule_task",
@@ -1018,7 +1019,7 @@ def test_schedule_task_requires_start_time_hhmm(dispatcher):
 
 
 @pytest.mark.parametrize("task_name", ["JarvisDispatchTest_*", "JarvisDispatchTest_?"])
-def test_schedule_task_rejects_wildcard_task_name(dispatcher, task_name):
+def test_schedule_task_rejects_wildcard_task_name(dispatcher, task_name, io_guard):
     with pytest.raises(LocalDispatchError, match="wildcard task names are forbidden"):
         dispatcher({
             "action": "schedule_task",
@@ -1071,12 +1072,12 @@ def test_schedule_task_propagates_real_past_time_rejection(dispatcher):
         })
 
 
-def test_unschedule_task_requires_task_name(dispatcher):
+def test_unschedule_task_requires_task_name(dispatcher, io_guard):
     with pytest.raises(LocalDispatchError):
         dispatcher({"action": "unschedule_task", "args": {}})
 
 
-def test_check_task_exists_requires_task_name(dispatcher):
+def test_check_task_exists_requires_task_name(dispatcher, io_guard):
     with pytest.raises(LocalDispatchError):
         dispatcher({"action": "check_task_exists", "args": {}})
 

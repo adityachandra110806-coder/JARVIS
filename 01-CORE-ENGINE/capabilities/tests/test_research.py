@@ -7,6 +7,7 @@ import pytest
 
 from capabilities import research
 from capabilities.research import ResearchError, fetch_and_extract
+from capabilities.tests._io_guard import io_guard  # noqa: F401  (JV-SEC-1202 fixture)
 
 
 def test_rejects_non_http_scheme(tmp_path):
@@ -233,7 +234,7 @@ def test_loopback_target_allowed_with_explicit_opt_out(local_http_server):
     assert result.status == 200
 
 
-def test_link_local_target_refused_by_default():
+def test_link_local_target_refused_by_default(io_guard):
     with pytest.raises(ResearchError, match="SSRF protection"):
         fetch_and_extract("http://169.254.169.254/", timeout=1.0)
 
