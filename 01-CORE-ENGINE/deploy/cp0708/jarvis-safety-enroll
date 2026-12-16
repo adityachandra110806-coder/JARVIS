@@ -1856,9 +1856,29 @@ def _parse_args(argv):
     return parser.parse_args(argv)
 
 
+def _partial_evidence(ctx, argv, outcome):
+    """JV-MNT-700 (COUNCIL-fix1215-w6a item 9): the one evidence record of an Outcome exit, with
+    the progress available at that point. Written to stderr so the outcome line on stdout and the
+    exit code stay exactly as before (stdout and stderr are both captured off-host, Stage 5b)."""
+    command = argv[0] if argv and argv[0] in ("prepare", "commit", "verify") else None
+    record = {"record": "jarvis-safety-enroll partial", "contract": "CONTRACT-B6-R1 r2.4 section 4",
+              "command": command, "outcome": outcome.line(), "exit_code": outcome.code,
+              "context": ctx is not None, "utc": _utc_now()}
+    evidence = ctx.evidence if ctx is not None else {"b0": [], "steps": [], "children": {}}
+    current = getattr(ctx, "current", None)
+    record.update({
+        "installation_id": getattr(current, "installation_id", None),
+        "host_key": getattr(ctx, "host_key", None),
+        "entry_state": evidence.get("entry_state"),
+        "steps": evidence["steps"], "children": evidence["children"], "b0": evidence["b0"],
+    })
+    return json.dumps(record, separators=(",", ":"), ensure_ascii=True, default=str)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     lock = None
+    ctx = None
     try:
         _require_root()
         args = _parse_args(argv)
@@ -1880,10 +1900,19 @@ def main(argv=None):
     except Outcome as outcome:
         if isinstance(outcome, Interrupted):
             _err(f"detail: {outcome.detail}")
+        try:
+            _err(_partial_evidence(ctx, argv, outcome))
+        except Exception as exc:  # noqa: BLE001 - the record is best-effort; the outcome stands
+            _err(f"partial evidence unavailable: {_why(exc)}")
         _out(outcome.line())
         return outcome.code
     except Exception as exc:  # noqa: BLE001 - an unexpected failure is never a success
-        _out(f"STOP: unexpected failure: {_why(exc)}")
+        stop = Stop(f"unexpected failure: {_why(exc)}")
+        try:
+            _err(_partial_evidence(ctx, argv, stop))
+        except Exception as inner:  # noqa: BLE001
+            _err(f"partial evidence unavailable: {_why(inner)}")
+        _out(stop.line())
         return 4
     finally:
         if isinstance(lock, int):
