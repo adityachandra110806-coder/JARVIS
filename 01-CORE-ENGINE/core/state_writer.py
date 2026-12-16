@@ -62,7 +62,8 @@ from infrastructure.persistent_guards import (
     RECONCILIATION_GRACE_SECONDS,
     _HEARTBEAT_RESOURCE_KEY,
     _open_campaign_state_with_retry,
-    _scan_all_pending_claim_services,
+    MalformedClaimError,
+    _scan_pending_claims,
     reconcile_service,
     write_heartbeat,
 )
@@ -967,11 +968,19 @@ class StateWriter:
         try:
             cs_pub.conn.execute(f"PRAGMA busy_timeout={PUBLICATION_BUSY_TIMEOUT_MS}")
             reservation_store = RecoveryReservationStore(guard)
-            services = sorted(_scan_all_pending_claim_services(claims))
+            # JV-REL-855: a malformed claim row is reported, stays blocking and
+            # withholds release; it no longer aborts the pass before publication.
+            pending, withheld, malformed = _scan_pending_claims(claims)
+            services = sorted(pending)
+            for key in malformed:
+                self._journal(f"STATE-WRITER-SWEEP-MALFORMED-CLAIM key_sha256="
+                              f"{hashlib.sha256(key.encode('utf-8', 'surrogatepass')).hexdigest()}")
             results, failures = {}, []
             counts = _load_failure_counts(cs)
             for service in services:
                 try:
+                    if service in withheld:
+                        raise MalformedClaimError(withheld[service])
                     reconcile_service(cs, reservation_store, claims, guard, service, now,
                                       RECONCILIATION_GRACE_SECONDS)
                     results[service] = "ok"

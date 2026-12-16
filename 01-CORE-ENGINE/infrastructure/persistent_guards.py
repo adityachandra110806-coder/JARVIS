@@ -105,7 +105,7 @@ import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from core.campaign_state import CampaignStateStore, ResourceRecord
 from infrastructure.guards import (
@@ -534,19 +534,56 @@ def _scan_all_pending_claim_services(campaign_state_db_path: str) -> Set[str]:
     against sourcing this list from `RecoveryAuthorizer.pre_authorized`
     instead; independently confirmed fixed by
     `G1-review-reconciliation-scheduler-v2.md`)."""
+    return _scan_pending_claims(campaign_state_db_path)[0]
+
+
+class MalformedClaimError(Exception):
+    """A pending claim row could not be parsed; release stays withheld."""
+
+
+def _scan_pending_claims(
+    campaign_state_db_path: str,
+) -> Tuple[Set[str], Dict[str, str], List[str]]:
+    """JV-REL-855: (services, withheld, malformed_keys). A malformed pending
+    claim row (unparseable payload, no string `service`, or a `service` that
+    does not own the row's key) no longer aborts the whole sweep before its
+    heartbeat: it is reported in `malformed_keys` and stays blocking -- it is
+    never counted as free and its lease is never released on its account.
+    `withheld` maps every service whose release must be withheld this pass to
+    the reason: the service(s) whose key prefix the malformed row carries, or
+    EVERY pending service when the affected service cannot be determined."""
     conn = sqlite3.connect(campaign_state_db_path, isolation_level=None, timeout=30.0)
     try:
         rows = conn.execute(
-            "SELECT state_payload FROM resource_state "
+            "SELECT resource_key, state_payload FROM resource_state "
             "WHERE resource_key LIKE 'recovery\\_claim:%' ESCAPE '\\' AND state != 'terminal'"
         ).fetchall()
     finally:
         conn.close()
     services: Set[str] = set()
-    for (payload_raw,) in rows:
-        if payload_raw:
-            services.add(json.loads(payload_raw)["service"])
-    return services
+    malformed: List[str] = []
+    for resource_key, payload_raw in rows:
+        try:
+            service = json.loads(payload_raw)["service"]
+            if (type(service) is not str or not service or type(resource_key) is not str
+                    or not resource_key.startswith(_claim_resource_key(service, ""))):
+                raise ValueError("claim service does not own its key")
+        except Exception:  # noqa: BLE001 - any malformed row is reported, never skipped
+            malformed.append(str(resource_key))
+            continue
+        services.add(service)
+    withheld: Dict[str, str] = {}
+    for key in malformed:
+        owners = [s for s in services if key.startswith(_claim_resource_key(s, ""))]
+        if owners:
+            for service in owners:
+                withheld[service] = f"malformed claim row {key!r}: release withheld"
+        else:
+            for service in services:
+                withheld.setdefault(
+                    service, f"malformed claim row {key!r} of undetermined service: "
+                             f"release withheld")
+    return services, withheld, malformed
 
 
 def reconcile_service(

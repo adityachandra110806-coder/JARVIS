@@ -87,7 +87,8 @@ from infrastructure.persistent_guards import (
     RECOVERY_CLAIM_STATE_FILENAME,
     RECONCILIATION_GRACE_SECONDS,
     _open_campaign_state_with_retry,
-    _scan_all_pending_claim_services,
+    MalformedClaimError,
+    _scan_pending_claims,
     reconcile_service,
     write_heartbeat,
 )
@@ -190,13 +191,18 @@ def _sweep_pass_body(rt: Any, preflight: Dict[str, Any]) -> Dict[str, Any]:
         reservation_store = RecoveryReservationStore(reservation_path(rt))
         now = time.time()
 
-        services = sorted(_scan_all_pending_claim_services(claim_state_path(rt)))
+        # JV-REL-855: malformed claim rows are reported, stay blocking, and
+        # withhold release; they no longer abort the pass before its heartbeat.
+        pending, withheld, malformed = _scan_pending_claims(claim_state_path(rt))
+        services = sorted(pending)
         results: Dict[str, str] = {}
         failure_counts = _load_failure_counts(cs)
         persistent_failures = []
 
         for service in services:
             try:
+                if service in withheld:
+                    raise MalformedClaimError(withheld[service])
                 reconcile_service(
                     cs, reservation_store,
                     claim_state_path(rt), reservation_path(rt),
@@ -222,6 +228,7 @@ def _sweep_pass_body(rt: Any, preflight: Dict[str, Any]) -> Dict[str, Any]:
             "swept": True,
             "results": results,
             "persistent_failures": persistent_failures,
+            "malformed_claims": malformed,
         }
     finally:
         cs.close()
