@@ -8,7 +8,7 @@ import types
 
 import pytest
 
-from tests.test_cp0708_enroll import ENROLL, MAINTENANCE, Host, load_enroll
+from tests.test_cp0708_enroll import CUSTODY, ENROLL, MAINTENANCE, Host, load_enroll
 
 
 @pytest.fixture
@@ -192,6 +192,44 @@ def test_mnt701_helper_loader_hashes_the_bytes_it_compiles():
     assert 'code = compile(raw, str(path), "exec")' in body
     assert 'LOADED_SOURCE_SHA256[f"core/{name}.py"] = hashlib.sha256(raw).hexdigest()' in body
     assert "LOADED_SOURCE_SHA256 = {}" in text.split("def _load_installed_core():")[0]
+
+
+# --------------------------------------------------------------------------- item 11: JV-GOV-700
+
+EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+
+@pytest.mark.parametrize("kwargs,why", [
+    ({"custody_sha256": "0" * 64}, "--custody-sha256 is degenerate"),
+    ({"custody_sha256": "a" * 64}, "--custody-sha256 is degenerate"),
+    ({"custodian_confirmation_sha256": "f" * 64}, "--custodian-confirmation-sha256 is degenerate"),
+    ({"custody_sha256": EMPTY_SHA256}, "--custody-sha256 is degenerate"),
+    ({"custodian_confirmation_sha256": EMPTY_SHA256}, "--custodian-confirmation-sha256 is degenerate"),
+    ({"custodian_confirmation_sha256": CUSTODY}, "equals --custody-sha256"),
+], ids=["custody-zeros", "custody-repeated-a", "confirmation-repeated-f", "custody-empty-digest",
+        "confirmation-empty-digest", "custody-equals-confirmation"])
+def test_gov700_degenerate_custody_values_are_refused(host, kwargs, why):
+    prep = host.prepared()
+    before = host.snapshot()
+    code, out, _ = host.commit(prep, **kwargs)
+    assert code == 1 and out.startswith("REFUSED: ") and why in out, out
+    assert host.snapshot() == before and not (host.anchor / "INSTALLED").exists()
+
+
+def test_gov700_valid_distinct_digests_are_accepted_and_still_labelled_attested(host):
+    prep = host.prepared()
+    code, out, _ = host.commit(prep)
+    assert code == 0, out
+    line = out.strip().splitlines()[-2]
+    assert '"acknowledgement":"operator-attested"' in line and '"custody":"attested-not-verified"' in line
+
+
+@pytest.mark.xfail(strict=True, reason="JV-GOV-700")
+def test_gov700_legacy_repeated_character_custody_was_accepted(host):
+    """The legacy acceptance (the old test default "a" * 64 / "b" * 64), isolated."""
+    prep = host.prepared()
+    code, out, _ = host.commit(prep, custody_sha256="a" * 64, custodian_confirmation_sha256="b" * 64)
+    assert code == 0, out
 
 
 # --------------------------------------------------------------------------- item 24: JV-SEC-308

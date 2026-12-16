@@ -54,7 +54,10 @@ GROUP = ("root:x:0:\n"
          "jarvis-state:x:1000:\n"
          "jarvis:x:1001:\n"
          "jarvis-stateread:x:1002:jarvis\n")
-CUSTODY, CUSTODIAN = "a" * 64, "b" * 64
+# JV-GOV-700 (COUNCIL-fix1215-w6a item 11): distinct, non-degenerate digests (sha256 of two
+# fixed test strings); one-repeated-character values are refused since that fix.
+CUSTODY = "3c0428e5f648935b02e2384723756dd4101bfc5e7c6e8b8bb06fc94437d0f2d0"
+CUSTODIAN = "d4fe588305767ef7f53fe368e3557921512215431fda21e49642bf8d30cf762c"
 AUTHORIZATION = "Decision 47 disposable test"
 
 

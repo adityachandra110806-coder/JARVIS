@@ -115,6 +115,7 @@ INTERLOCK_DROPIN = "10-cp0708-interlock.conf"
 UNIT_DIRS = ("etc/systemd/system", "usr/local/lib/systemd/system", "run/systemd/system")
 INTENT_FIELDS = ("event", "operation", "installation_id", "host_key", "utc", "manifest_sha256")
 HEX64 = re.compile(r"[0-9a-f]{64}")
+EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 MACHINE_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 UTC_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 ACCOUNT_PATTERN = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
@@ -1499,6 +1500,16 @@ def _attestation_checks(args):
     if (args.custodian_confirmation_sha256 is None
             or not HEX64.fullmatch(args.custodian_confirmation_sha256)):
         raise Refused("--custodian-confirmation-sha256 <64 lowercase hex> is required")
+    # JV-GOV-700 (COUNCIL-fix1215-w6a item 11): degenerate values are refused. These digests stay
+    # operator-attested (recorded "attested-not-verified"); off-host verification is the owner's.
+    for option, value in (("--custody-sha256", args.custody_sha256),
+                          ("--custodian-confirmation-sha256", args.custodian_confirmation_sha256)):
+        if len(set(value)) == 1 or value == EMPTY_SHA256:
+            raise Refused(f"{option} is degenerate (one repeated character or the SHA-256 of "
+                          "empty content)")
+    if args.custodian_confirmation_sha256 == args.custody_sha256:
+        raise Refused("--custodian-confirmation-sha256 equals --custody-sha256 (they must be the "
+                      "digests of two different records)")
     text = args.authorization
     if text is None or not 1 <= len(text) <= 200 or any(not " " <= ch <= "~" for ch in text):
         raise Refused("--authorization must be 1-200 printable ASCII characters")
