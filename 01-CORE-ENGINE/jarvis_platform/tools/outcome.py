@@ -127,9 +127,59 @@ def _note_evidence(step: Any, result: Any) -> None:
         pass
 
 
+_MAX_REDACT_DEPTH = 32
+WITHHELD = "[REDACTION FAILED: result withheld]"
+
+
+def _redact_value(value: Any, depth: int = 0) -> Any:
+    """A copy of `value` with every string VALUE (at any depth of dicts, lists and tuples) passed
+    through evidence.redact. Keys, numbers, booleans and None are kept as they are."""
+    from jarvis_platform.evidence.redact import redact_count
+    if depth > _MAX_REDACT_DEPTH:
+        raise ValueError("result nested too deeply to redact")
+    if isinstance(value, str):
+        return redact_count(value)[0] if value else value
+    if isinstance(value, dict):
+        return {k: _redact_value(v, depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_value(v, depth + 1) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_value(v, depth + 1) for v in value)
+    if isinstance(value, (bytes, bytearray)):
+        return redact_count(bytes(value).decode("utf-8", "replace"))[0]
+    return value
+
+
+def redacted_result(result: Any) -> Any:
+    """JV-SEC-404 (Council fix1215-w1 item 5): what a SUCCESSFUL dispatch returns to the kernel,
+    which writes it verbatim into the append-only audit OUTCOME row. A redacted copy; the raw
+    result was already handed to the evidence path (`_note_evidence`), which keeps its own
+    counts and redaction metadata. A dict result with a string `stdout` / `stderr` also carries
+    `stdout_sha256` / `stderr_sha256`: the SHA-256 of the ORIGINAL stream (UTF-8), so the row can
+    be matched to the raw output without storing it. Best-effort pattern redaction, not a
+    guarantee. Fail closed: if the copy cannot be built, the result is withheld, never passed raw."""
+    try:
+        clean = _redact_value(result)
+        if isinstance(result, dict):
+            import hashlib
+            for name in ("stdout", "stderr"):
+                raw = result.get(name)
+                if isinstance(raw, str):
+                    clean[f"{name}_sha256"] = hashlib.sha256(
+                        raw.encode("utf-8", "replace")).hexdigest()
+        return clean
+    except Exception as exc:   # noqa: BLE001
+        out: Dict[str, Any] = {"redaction_failed": True, "detail": WITHHELD,
+                               "error_type": type(exc).__name__}
+        if isinstance(result, dict) and isinstance(result.get("ok"), bool):
+            out["ok"] = result["ok"]
+        return out
+
+
 class CheckedDispatcher:
     """Wraps a dispatcher: same call contract, but `ok: False` results raise (see module docstring).
-    Refusal subclasses unknown to the engine are normalised to a known non-retriable name."""
+    Refusal subclasses unknown to the engine are normalised to a known non-retriable name.
+    A successful result is returned as a redacted copy (`redacted_result`, JV-SEC-404)."""
 
     def __init__(self, inner: Any) -> None:
         self.inner = inner
@@ -150,7 +200,9 @@ class CheckedDispatcher:
                 raise
             raise ToolRefused(f"{type(exc).__name__}: {exc}") from None
         _note_evidence(step, result)   # WP-07: keep returncode/stdout/stderr BEFORE ok=False raises
-        return check_result(step.get("action") if isinstance(step, dict) else None, result)
+        # classification reads the ORIGINAL result; only a successful one is returned (redacted)
+        return redacted_result(
+            check_result(step.get("action") if isinstance(step, dict) else None, result))
 
     def recovery(self, action: str, service: str) -> Any:
         fn = getattr(self.inner, "recovery", None)
@@ -158,7 +210,7 @@ class CheckedDispatcher:
             raise ToolRefused("no recovery dispatch available: refused")
         result = fn(action, service)
         _note_evidence({"action": action, "service": service}, result)   # WP-07
-        return check_result(action, result)
+        return redacted_result(check_result(action, result))
 
 
 def tool_catalog(dispatcher: Any) -> Optional[Dict[str, Dict[str, Any]]]:

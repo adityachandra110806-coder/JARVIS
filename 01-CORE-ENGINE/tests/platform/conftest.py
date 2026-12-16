@@ -45,3 +45,17 @@ def isolated_pytest_ok():
 def needs_isolated_pytest(isolated_pytest_ok):
     if not isolated_pytest_ok:
         pytest.skip(ISOLATED_PYTEST_REASON)
+
+@pytest.fixture(autouse=True)
+def _no_leftover_call_meter():
+    """JV-REL-103: build_daemon() sets a PROCESS-WIDE call meter that carries the daemon's kill
+    switch. One process is one daemon in production; in a test process the meter of a daemon
+    built by an earlier test would outlive it, and its kill switch (bound to that test's temp
+    dir) correctly reads as halted afterwards, refusing later tests' vision / tier-3 model
+    calls. Each test therefore ends with no active meter."""
+    yield
+    try:
+        from jarvis_platform.budget.usage import set_active_meter
+    except ImportError:
+        return
+    set_active_meter(None)

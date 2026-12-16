@@ -67,12 +67,25 @@ class Enrollment:
         return cls(entries, live)
 
 
+def display_id(value: str) -> str:
+    """One ID as the operator display shows it (JV-SEC-1050, Council fix1215-w1 item 8): a JSON
+    string literal in printable ASCII only. A planner-chosen mission_id or step_id therefore
+    cannot start a new display line (no raw CR/LF or any other line separator) and cannot send a
+    terminal escape (no raw control character, DEL included). json.loads() gives the ID back."""
+    return json.dumps(value, ensure_ascii=True).replace("\x7f", "\\u007f")
+
+
 def render(row: dict) -> str:
+    """The text the operator reads before deciding. One fact per line; every model-influenced
+    value (both IDs, the step, the dispatch, each reason) is JSON-escaped, so the only `gate:`
+    line is the one written here. Consumers (api/server.py enrich_pending) decode this format and
+    treat a display with more than one gate line as malformed."""
     body = ChallengeBody.from_dict(parse_strict(row["body_json"]))
     lines = [
         f"challenge: {row['challenge_id']}",
         f"gate: {body.gate}  tier: {body.effective_risk_tier}",
-        f"mission: {body.mission_id}  index: {body.index}  step_id: {body.step_id}",
+        f"mission: {display_id(body.mission_id)}  index: {body.index}  "
+        f"step_id: {display_id(body.step_id)}",
         "step: " + json.dumps(body.step, sort_keys=True, ensure_ascii=True),
         "dispatch: " + json.dumps(dict(body.dispatch), sort_keys=True, ensure_ascii=True),
     ]

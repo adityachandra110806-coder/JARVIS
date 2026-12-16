@@ -541,9 +541,13 @@ class DockerRunner:
         rc = proc.returncode if isinstance(proc.returncode, int) else -1
         cap = self.output_cap
         if floor_hit is not None:                 # killed by the runner: never ok, never "timeout"
+            # JV-REL-203a: the marker stays at the START of the capped diagnostic. Callers find
+            # the kill by that prefix; a plain tail cut dropped it when the child wrote more
+            # stderr than the cap. The child's stderr keeps the room that is left (its tail).
+            head = f"{DISK_FLOOR_MARK}: {floor_hit}: container killed\n"[:cap]
+            room = cap - len(head)
             return SandboxResult(ok=False, returncode=rc, stdout=out[-cap:],
-                                 stderr=(f"{DISK_FLOOR_MARK}: {floor_hit}: container killed\n"
-                                         + err)[-cap:],
+                                 stderr=head + (err[-room:] if room > 0 else ""),
                                  timed_out=False, sandboxed=True, label=SANDBOX_LABEL)
         return SandboxResult(ok=(rc == 0 and not timed_out), returncode=rc, stdout=out[-cap:],
                              stderr=("timeout\n" + err)[-cap:] if timed_out else err[-cap:],
@@ -557,6 +561,26 @@ class DockerRunner:
         if rc != 0:
             return []
         return [x for x in out.split() if _ID_RE.match(x)]
+
+    def running_containers(self, task_id: str) -> int:
+        """How many sandbox containers labelled jarvis.task=<task_id> the ENGINE reports as
+        running (JV-SEC-204, Council fix1215-w3 item 28 / w10 item 3(i)): 0 means the engine
+        answered and listed none. UNKNOWN is never 0: when the engine cannot be started, does not
+        answer in time, exits non-zero, or prints anything that is not a container id, this
+        raises SandboxUnavailable and the caller must treat occupancy as unknown (refuse).
+        Read-only: one `ps`, nothing is killed or removed. The count includes containers this
+        process started itself."""
+        if not isinstance(task_id, str) or not _TASK_RE.match(task_id):
+            raise ValueError(f"task_id refused: {task_id!r}")
+        rc, out, _ = self._engine(["ps", "-q", "--no-trunc", "--filter",
+                                   f"label={SANDBOX_MARK_LABEL}", "--filter",
+                                   f"label={TASK_LABEL_KEY}={task_id}"])
+        if rc != 0:
+            raise SandboxUnavailable(f"container occupancy unknown: engine ps failed (rc {rc})")
+        ids = out.split()
+        if not all(_ID_RE.match(x) for x in ids):
+            raise SandboxUnavailable("container occupancy unknown: engine ps output not understood")
+        return len(set(ids))
 
     def stop_task(self, task_id: str) -> int:
         """Kill every running sandbox container labelled jarvis.task=<task_id>; returns the count."""

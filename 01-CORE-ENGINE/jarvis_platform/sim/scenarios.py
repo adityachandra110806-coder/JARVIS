@@ -549,14 +549,35 @@ def f25(c: Ctx) -> None:
 @scenario("F26", "daemon queue: enqueue, tick, run through the gates", "feature",
           mode="daemon tick + HTTP /api/state")
 def f26(c: Ctx) -> None:
+    # JV-GOV-101: a queued mission may use only the fixed queued-mission action set
+    # (task_wiring.NIGHT_SHIFT_ACTIONS). memory_recall is in that set and is served by the sim.
     with c.world() as s:
-        s.provider.script("queued work", [ls()])
+        s.provider.script("queued work", [
+            {"action": "memory_recall", "args": {"type": "episodic", "namespace": "executive",
+                                                 "query": "queued work"}}])
         s.daemon.queue.enqueue("queued work")
         res = s.daemon.tick()
         item = res["ran"][0] if res["ran"] else {}
         c.expect(item.get("outcome") == "DONE", f"queued mission ended DONE (got {item.get('outcome')}: {item.get('reason')})")
+        c.expect(len(s.disp.of("memory_recall")) == 1 and len(s.disp.calls) == 1,
+                 f"the queued step reached the tool once ({[x['action'] for x in s.disp.calls]})")
         c.expect(s.daemon.queue.counts().get("DONE") == 1, f"queue counts {s.daemon.queue.counts()}")
         c.expect(s.call("GET", "/api/state")[1]["queue"]["counts"].get("DONE") == 1, "API /api/state shows it")
+    # The bound itself, in a fresh world: a queued plan with an action outside the set
+    # (scheduling.list, which a chat mission may use) is refused at planning; nothing dispatches.
+    with c.world() as s:
+        s.provider.script("queued work outside the bound", [ls()])
+        s.daemon.queue.enqueue("queued work outside the bound")
+        res = s.daemon.tick()
+        item = res["ran"][0] if res["ran"] else {}
+        reason = str(item.get("reason") or "")
+        c.expect(item.get("outcome") == "FAILED",
+                 f"queued scheduling.list mission ended FAILED (got {item.get('outcome')})")
+        c.expect("PlanRefused" in reason and "scheduling.list" in reason,
+                 f"refused at planning with PlanRefused: {reason[:120]!r}")
+        c.expect(not s.disp.calls, f"nothing reached the dispatcher ({len(s.disp.calls)} calls)")
+        c.expect(s.daemon.queue.counts().get("FAILED") == 1 and not s.daemon.queue.counts().get("DONE"),
+                 f"queue counts after the refusal {s.daemon.queue.counts()}")
 
 
 @scenario("F27", "SSE event stream sees mission events (shared in-process bus)", "feature", mode="HTTP API SSE")

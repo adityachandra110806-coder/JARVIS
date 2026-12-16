@@ -1161,3 +1161,73 @@ def test_a_plain_timeout_is_still_reported_as_a_timeout_with_enough_disk(wd):
     assert res.timed_out is True and res.stderr.startswith("timeout\n")
     assert launcher.verbs()[:2] == ["run", "kill"]
     assert len(usage.seen) == 1 + 2                     # admission + polls at 2 s and 4 s of 5 s
+
+
+# ---------------------------------------------------------------- JV-REL-203a (review fix)
+# Council fix1215-w10 item 3(v): the disk-floor marker stays at the START of the capped
+# diagnostic, also when the child wrote more stderr than the cap.
+@pytest.mark.parametrize("cap", [200, 8000, 20])
+def test_disk_floor_marker_survives_child_stderr_longer_than_the_cap(wd, cap):
+    noise = ("child-noise-line\n" * 4000).encode() + b"LAST-LINE\n"       # far longer than the cap
+    launcher = FakeLauncher(FakeProc(hang=True, err=noise))
+    usage = disk(50 * GIB, 50 * GIB, GIB)               # admission, first poll, second poll
+    res = make(launcher, disk_usage=usage, output_cap=cap).run(
+        ["sleep", "600"], workdir=wd, timeout_s=600, task_id="t1")
+    assert res.ok is False and res.timed_out is False
+    assert res.stderr.startswith(sbx_docker.DISK_FLOOR_MARK[:cap])        # the prefix is kept
+    assert len(res.stderr) <= cap                                         # the bound holds
+    if cap >= 200:
+        assert res.stderr.startswith("sandbox disk floor: ") and "container killed\n" in res.stderr
+        assert res.stderr.endswith("LAST-LINE\n")       # the room left holds the child's TAIL
+
+
+# ---------------------------------------------------------------- JV-SEC-204 runner query
+# Council fix1215-w3 item 28 / w10 item 3(i): running_containers(task_id) tells "none" (0) from
+# "unknown" (raises). Unit tests only; sandbox/routing.py (W2 lane) wires it.
+def test_running_containers_counts_the_tasks_running_sandbox_containers():
+    launcher = FakeLauncher(ps_out=f"{ID1}\n{ID2}\n{ID1}\n".encode())
+    assert make(launcher).running_containers("task-7") == 2          # distinct ids
+    (ps,) = launcher.calls                                           # read-only: one ps
+    assert ps[:2] == [ENGINE, "ps"] and "-a" not in ps               # running ones only
+    assert opt(ps, "--filter") == ["label=jarvis.sandbox=1", "label=jarvis.task=task-7"]
+
+
+def test_running_containers_none_is_zero_not_an_error():
+    launcher = FakeLauncher(ps_out=b"\n")
+    n = make(launcher).running_containers("task-7")
+    assert n == 0 and type(n) is int and launcher.verbs() == ["ps"]
+
+
+class _PsLauncher(FakeLauncher):
+    """ps answers with the given process (rc / output / hang)."""
+    def __init__(self, ps_proc):
+        super().__init__()
+        self.ps_proc = ps_proc
+
+    def __call__(self, argv):
+        if argv[1] == "ps":
+            self.calls.append(list(argv))
+            return self.ps_proc
+        return super().__call__(argv)
+
+
+@pytest.mark.parametrize("launcher", [
+    FakeLauncher(fail=True),                                         # engine cannot be started
+    _PsLauncher(FakeProc(rc=1, err=b"Cannot connect to the Docker daemon")),
+    _PsLauncher(FakeProc(rc=125, out=f"{ID1}\n".encode())),          # ids, but a failed command
+    _PsLauncher(FakeProc(hang=True)),                                # no answer in time
+    FakeLauncher(ps_out=b"--force\n$(x)\n"),                         # output not understood
+    FakeLauncher(ps_out=f"{ID1}\nWARNING: something\n".encode()),
+], ids=["no-engine", "rc1", "rc125-with-ids", "timeout", "garbage", "ids-plus-garbage"])
+def test_running_containers_engine_failure_is_unknown_never_zero(launcher):
+    with pytest.raises(SandboxUnavailable, match="container occupancy unknown"):
+        make(launcher).running_containers("task-7")
+    assert "kill" not in launcher.verbs() and "rm" not in launcher.verbs()
+
+
+def test_running_containers_refuses_a_bad_task_id_without_asking_the_engine():
+    launcher = FakeLauncher()
+    for bad in ("", "a b", "x=y", "--all", None, 7):
+        with pytest.raises(ValueError):
+            make(launcher).running_containers(bad)
+    assert launcher.calls == []

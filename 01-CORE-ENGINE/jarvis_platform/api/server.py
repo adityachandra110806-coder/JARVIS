@@ -92,22 +92,54 @@ class SyncUnavailable(RuntimeError):
 SYNC_PAGE = 200     # most changes one GET returns / one POST may carry
 
 
+APPROVAL_DISPLAY_MALFORMED = ("malformed approval display (more than one gate line): not available "
+                              "for approval")
+_JSON_STRING = r'"(?:[^"\\]|\\.)*"'
+# approval/decide.py render(): both IDs are JSON string literals (decide.display_id, JV-SEC-1050)
+_MISSION_LINE = re.compile(rf"mission: ({_JSON_STRING})  index: \d+  step_id: ({_JSON_STRING})")
+
+
+def _display_ids(line: str) -> Optional[tuple]:
+    """(mission_id, step_id) decoded from a render() mission line, or None when the line is not in
+    that exact format (the old raw format included)."""
+    m = _MISSION_LINE.fullmatch(line)
+    if m is None:
+        return None
+    try:
+        ids = (json.loads(m.group(1)), json.loads(m.group(2)))
+    except ValueError:
+        return None
+    return ids if all(isinstance(x, str) for x in ids) else None
+
+
 def enrich_pending(item: dict, rendered: Optional[str] = None) -> dict:
     """One broker LIST row (challenge_id, gate, full_digest, expires) as the UI reads it: adds `id`
     and, when the broker's SHOW text is available, `tier`, `mission_id`, `action` and `reason`.
-    Unparseable text adds nothing (the UI then shows the challenge id and 'Tier ?')."""
+    Unparseable text adds nothing (the UI then shows the challenge id and 'Tier ?').
+
+    JV-SEC-1050 (Council fix1215-w1 item 8): the mission line is decoded from the JSON-escaped
+    display format; for the gate and mission lines the FIRST match is kept, never a later one. A
+    display with more than one `gate:` line is malformed: the row is still listed by id, marked
+    `malformed: True`, with a fixed `reason` and NOTHING taken from the text (no tier, action or
+    mission_id), so it is not offered for approval on forged content."""
     out = dict(item)
     if isinstance(out.get("challenge_id"), str):
         out["id"] = out["challenge_id"]
+    lines = (rendered or "").splitlines()
+    if sum(1 for line in lines if line.startswith("gate:")) > 1:
+        out["malformed"] = True
+        out["reason"] = APPROVAL_DISPLAY_MALFORMED
+        return out
     reasons: List[str] = []
-    for line in (rendered or "").splitlines():
+    for line in lines:
         m = re.fullmatch(r"gate: \S+  tier: (-?\d+)", line)
         if m:
-            out["tier"] = int(m.group(1))
+            out.setdefault("tier", int(m.group(1)))
             continue
-        m = re.fullmatch(r"mission: (\S+)  index: \d+  step_id: .*", line)
-        if m:
-            out["mission_id"] = m.group(1)
+        if line.startswith("mission: "):
+            ids = _display_ids(line)
+            if ids is not None:
+                out.setdefault("mission_id", ids[0])
             continue
         try:
             if line.startswith("step: "):
