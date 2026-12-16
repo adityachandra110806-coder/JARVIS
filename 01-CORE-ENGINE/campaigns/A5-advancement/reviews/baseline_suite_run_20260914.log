@@ -22,7 +22,7 @@ $ .venv/Scripts/python.exe -m pytest -q tests capabilities/tests -W error::pytes
 ============================== warnings summary ===============================
 capabilities/tests/test_image_understanding.py::test_dominant_colors_includes_background
 capabilities/tests/test_image_understanding.py::test_dominant_colors_n_larger_than_actual_distinct_colors
-  C:\Users\DELL\Downloads\jarvis-h0\capabilities\image_understanding.py:78: DeprecationWarning: Image.Image.getdata is deprecated and will be removed in Pillow 14 (2027-10-15). Use get_flattened_data instead.
+  C:\Users\<user>\Downloads\jarvis-h0\capabilities\image_understanding.py:78: DeprecationWarning: Image.Image.getdata is deprecated and will be removed in Pillow 14 (2027-10-15). Use get_flattened_data instead.
     counts = Counter(rgb.getdata())
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html

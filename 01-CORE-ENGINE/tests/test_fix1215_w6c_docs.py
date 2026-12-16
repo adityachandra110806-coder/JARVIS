@@ -194,26 +194,9 @@ _PROFILE = re.compile(r"(?i)(C:[\\/]+Users[\\/]+|/mnt/c/Users/|C--Users-|pytest-
 _HOME = re.compile(r"/home/(aditya|javed)\b", re.I)
 _UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
 _GROUPS = re.compile(r"groups=\d+\(")
-# Tracked files that still carry the local profile path at this commit and that this wave did
-# not own (campaign records and campaign evidence). They are listed so that the scan stays
-# exact everywhere else; removing an entry here is the test for redacting that file.
-PROFILE_PATH_PENDING = {
-    "01-CORE-ENGINE/.campaign/evidence/concurrency-recovery-evidence.jsonl",
-    "01-CORE-ENGINE/.campaign/evidence/wsl-linux-execution-evidence.jsonl",
-    "01-CORE-ENGINE/campaigns/A5-advancement/reviews/baseline_suite_run_20260914.log",
-    "01-CORE-ENGINE/campaigns/A5-advancement/reviews/independent-reviewer-round-1.md",
-    "01-CORE-ENGINE/campaigns/A5-advancement/reviews/independent-reviewer-round-2.md",
-    "01-CORE-ENGINE/campaigns/A5-advancement/reviews/independent-reviewer-round-3.md",
-    "01-CORE-ENGINE/campaigns/A5-advancement/reviews/independent-reviewer-round-4.md",
-    "01-CORE-ENGINE/campaigns/B2-tool-registry/HUMAN-PRINCIPAL-DEC-1.md",
-    "01-CORE-ENGINE/campaigns/C4-disagree-loudly/HUMAN-PRINCIPAL-DEC-1.md",
-    "01-CORE-ENGINE/campaigns/F020-F049-authentication/"
-    "ASTRA-F020-F049-INDEPENDENT-SECURITY-ASSESSMENT.md",
-    "01-CORE-ENGINE/campaigns/defect-remediation-2026-09-20/pending-review-SS205/REVIEW_BRIEF.md",
-    "01-CORE-ENGINE/campaigns/defect-remediation-2026-09-20/pending-review-SS205/REVIEW_RESULT.md",
-    "01-CORE-ENGINE/campaigns/defect-remediation-2026-09-20/pending-review-SS205/"
-    "REVIEW_RESULT_round2.md",
-}
+# The 13 campaign record and evidence files that were pending at 7d35606 are redacted too
+# (fix1215 W6c round 3), so nothing is excused: the scan is exact for every root below.
+PROFILE_PATH_PENDING: set = set()
 
 
 def _doc_files():

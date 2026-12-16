@@ -23,7 +23,7 @@ substantive instruction, silently substituted plain hyphens for the original's e
 Council's independent transcript diff caught this. The text below is spliced in directly from
 the extracted file, unedited.*
 
-You are acting in the role of "Independent Reviewer" for the JARVIS repo's A5 Advancement Campaign (repository: C:\Users\DELL\Downloads\jarvis-h0, HEAD = e40a611). This role is distinct from both "Council" and "Worker". You are a fresh session with no prior context beyond this prompt. READ-ONLY — do not write, edit, or modify any files.
+You are acting in the role of "Independent Reviewer" for the JARVIS repo's A5 Advancement Campaign (repository: C:\Users\<user>\Downloads\jarvis-h0, HEAD = e40a611). This role is distinct from both "Council" and "Worker". You are a fresh session with no prior context beyond this prompt. READ-ONLY — do not write, edit, or modify any files.
 
 Your task: independently, adversarially review `campaigns/A5-advancement/G0-design-F041.md`, now at its 6th correction round (§9 documents what changed in round 6 — verify each claim there independently, don't trust the self-report). Two prior Independent Reviewer passes (rounds 1 and 2) each found real defects, corrected in rounds 5 and 6 respectively. Verify round 6's corrections actually hold, and separately look fresh for anything else wrong — including anything the first two passes might have missed.
 
@@ -66,7 +66,7 @@ Reviewed HEAD `e40a611f50cd793e8658f4994d56b8482da5fc7c`. This was a read-only s
 
    The revised resolution and inline comment are appropriately scoped. In the real driver, reaching the step loop establishes that the coordinator’s gate returned `PROCEED`, the handoff was readable, the dispatch-time gate also returned `PROCEED`, and graph validation passed. This holds for `OCCUPIED` as well as `PUBLISHED`: the coordinator evaluates eligibility before checking occupancy.
 
-   Thus the comment describes two evaluations **in this invocation**, without assuming this invocation originally published the handoff. Earlier exits remain excluded. See [design:68–92 and 159–171](C:/Users/DELL/Downloads/jarvis-h0/campaigns/A5-advancement/G0-design-F041.md:68), [coordinator:280–303](C:/Users/DELL/Downloads/jarvis-h0/core/coordinator.py:280), and [continuous_cycle:263–367](C:/Users/DELL/Downloads/jarvis-h0/core/continuous_cycle.py:263).
+   Thus the comment describes two evaluations **in this invocation**, without assuming this invocation originally published the handoff. Earlier exits remain excluded. See [design:68–92 and 159–171](C:/Users/<user>/Downloads/jarvis-h0/campaigns/A5-advancement/G0-design-F041.md:68), [coordinator:280–303](C:/Users/<user>/Downloads/jarvis-h0/core/coordinator.py:280), and [continuous_cycle:263–367](C:/Users/<user>/Downloads/jarvis-h0/core/continuous_cycle.py:263).
 
 2. **Test 6b’s `side_effect_free=False`: confirmed, with precise fixture requirements.**
 
@@ -74,7 +74,7 @@ Reviewed HEAD `e40a611f50cd793e8658f4994d56b8482da5fc7c`. This was a read-only s
 
    Crucially, **the persisted entry must carry `False`**. Both the atomic claim and MissionRunner’s preview use the existing entry’s declaration. Setting only the retry’s step field cannot override an existing `True`. With a matching existing `FAILED`/`IN_FLIGHT` entry persisted as `False`, and earlier safety gates satisfied, the retry reaches `VERIFY_FIRST`/`ESCALATE`; MissionRunner returns `StepStatus.ESCALATED` for either. The design’s “same shape” initial fixture can satisfy this.
 
-   Evidence: [idempotency:377–424](C:/Users/DELL/Downloads/jarvis-h0/core/idempotency.py:377), [idempotency:457–478](C:/Users/DELL/Downloads/jarvis-h0/core/idempotency.py:457), [mission_runner:1196–1244](C:/Users/DELL/Downloads/jarvis-h0/core/mission_runner.py:1196). Coordinator-translated steps do omit `side_effect_free`, matching the documented `False` default ([coordinator:207–254](C:/Users/DELL/Downloads/jarvis-h0/core/coordinator.py:207)).
+   Evidence: [idempotency:377–424](C:/Users/<user>/Downloads/jarvis-h0/core/idempotency.py:377), [idempotency:457–478](C:/Users/<user>/Downloads/jarvis-h0/core/idempotency.py:457), [mission_runner:1196–1244](C:/Users/<user>/Downloads/jarvis-h0/core/mission_runner.py:1196). Coordinator-translated steps do omit `side_effect_free`, matching the documented `False` default ([coordinator:207–254](C:/Users/<user>/Downloads/jarvis-h0/core/coordinator.py:207)).
 
 3. **Test 4’s synchronous boundary-timing injection: confirmed constructible.**
 
@@ -82,17 +82,17 @@ Reviewed HEAD `e40a611f50cd793e8658f4994d56b8482da5fc7c`. This was a read-only s
 
    This preserves the actual `run_one_step()`/MissionRunner call chain. Passing a callable as `dispatcher_config` itself would not be the correct injection mechanism.
 
-   The fixture must use dispatchable steps: ordinary coordinator-translated steps default to Tier 3, while the driver supplies no approval. The existing low-tier handoff fixture demonstrates an appropriate test setup without changing the real gates. See [route_entrypoint:487–517](C:/Users/DELL/Downloads/jarvis-h0/core/route_entrypoint.py:487), [dispatcher wrapper:347–351](C:/Users/DELL/Downloads/jarvis-h0/core/route_entrypoint.py:347), and [existing fixture:172–184](C:/Users/DELL/Downloads/jarvis-h0/tests/test_continuous_cycle.py:172).
+   The fixture must use dispatchable steps: ordinary coordinator-translated steps default to Tier 3, while the driver supplies no approval. The existing low-tier handoff fixture demonstrates an appropriate test setup without changing the real gates. See [route_entrypoint:487–517](C:/Users/<user>/Downloads/jarvis-h0/core/route_entrypoint.py:487), [dispatcher wrapper:347–351](C:/Users/<user>/Downloads/jarvis-h0/core/route_entrypoint.py:347), and [existing fixture:172–184](C:/Users/<user>/Downloads/jarvis-h0/tests/test_continuous_cycle.py:172).
 
 4. **Dispatch-to-audit process-death window: confirmed.**
 
    MissionRunner dispatches at line 1362, updates the idempotency ledger at lines 1380–1385, and only subsequently writes the audit outcome at line 1417 or 1438. Process death can occur between these operations.
 
-   Intent and authorization audit rows already exist before dispatch, so the precise missing evidence is the **outcome row**, not necessarily all audit evidence for that step. The revised paragraph’s outcome-specific limitation is correct. See [mission_runner:1334–1438](C:/Users/DELL/Downloads/jarvis-h0/core/mission_runner.py:1334) and [design:247–261](C:/Users/DELL/Downloads/jarvis-h0/campaigns/A5-advancement/G0-design-F041.md:247).
+   Intent and authorization audit rows already exist before dispatch, so the precise missing evidence is the **outcome row**, not necessarily all audit evidence for that step. The revised paragraph’s outcome-specific limitation is correct. See [mission_runner:1334–1438](C:/Users/<user>/Downloads/jarvis-h0/core/mission_runner.py:1334) and [design:247–261](C:/Users/<user>/Downloads/jarvis-h0/campaigns/A5-advancement/G0-design-F041.md:247).
 
 5. **§7 item 5 versus §8: confirmed consistent.**
 
-   Both now describe the independent-review mechanism as qualified by Council. §7 distinguishes that qualification from a clean review and from Council’s separate implementation authorization. §8 records the earlier unsuccessful review; §9 records the subsequent correction round. There is no remaining substantive contradiction on that question. See [design:428–451](C:/Users/DELL/Downloads/jarvis-h0/campaigns/A5-advancement/G0-design-F041.md:428).
+   Both now describe the independent-review mechanism as qualified by Council. §7 distinguishes that qualification from a clean review and from Council’s separate implementation authorization. §8 records the earlier unsuccessful review; §9 records the subsequent correction round. There is no remaining substantive contradiction on that question. See [design:428–451](C:/Users/<user>/Downloads/jarvis-h0/campaigns/A5-advancement/G0-design-F041.md:428).
 
 6. **The two newly in-scope documentation corrections: confirmed.**
 
@@ -100,13 +100,13 @@ Reviewed HEAD `e40a611f50cd793e8658f4994d56b8482da5fc7c`. This was a read-only s
 
    > Nothing is dispatched; occupancy is left untouched
 
-   Its preceding text limits the cause to a non-`PROCEED`, non-`STOPPED` `evaluate_cycle()` recheck. The proposed mid-walk `UNKNOWN` return broadens both the cause and the possible dispatch history. The design correctly requires documenting both cases. See [continuous_cycle:164–172](C:/Users/DELL/Downloads/jarvis-h0/core/continuous_cycle.py:164).
+   Its preceding text limits the cause to a non-`PROCEED`, non-`STOPPED` `evaluate_cycle()` recheck. The proposed mid-walk `UNKNOWN` return broadens both the cause and the possible dispatch history. The design correctly requires documenting both cases. See [continuous_cycle:164–172](C:/Users/<user>/Downloads/jarvis-h0/core/continuous_cycle.py:164).
 
    The current `step_results` documentation reads:
 
    > Each entry is one `core.route_entrypoint.run_one_step()` return value, in dispatch order, only when `outcome` is CONSUMED or a mid-mission PREFLIGHT_REFUSED.
 
-   The proposed returns additionally populate it for `STOPPED` and `WITHHELD_AT_EXECUTE_RECHECK`. The proposed correction is accurate. See [continuous_cycle:197–200](C:/Users/DELL/Downloads/jarvis-h0/core/continuous_cycle.py:197) and [design:296–307](C:/Users/DELL/Downloads/jarvis-h0/campaigns/A5-advancement/G0-design-F041.md:296).
+   The proposed returns additionally populate it for `STOPPED` and `WITHHELD_AT_EXECUTE_RECHECK`. The proposed correction is accurate. See [continuous_cycle:197–200](C:/Users/<user>/Downloads/jarvis-h0/core/continuous_cycle.py:197) and [design:296–307](C:/Users/<user>/Downloads/jarvis-h0/campaigns/A5-advancement/G0-design-F041.md:296).
 
 **New finding — low severity: a third affected outcome docstring is omitted.**
 
@@ -116,7 +116,7 @@ Reviewed HEAD `e40a611f50cd793e8658f4994d56b8482da5fc7c`. This was a read-only s
 
 Under the proposed implementation, **both evaluations can return `PROCEED`**, followed by a per-step peek returning `INELIGIBLE`, producing `CycleOutcome.STOPPED`. Neither evaluation returned `A5GateVerdict.STOPPED`, contrary to that documentation.
 
-Add this third correction explicitly to §5: document `STOPPED` arising from either existing gate stop or a per-step `INELIGIBLE` observation, including after partial dispatch. Terminal behavior remains unchanged. Evidence: [current STOPPED documentation:145–148](C:/Users/DELL/Downloads/jarvis-h0/core/continuous_cycle.py:145), [proposed return:176–187](C:/Users/DELL/Downloads/jarvis-h0/campaigns/A5-advancement/G0-design-F041.md:176).
+Add this third correction explicitly to §5: document `STOPPED` arising from either existing gate stop or a per-step `INELIGIBLE` observation, including after partial dispatch. Terminal behavior remains unchanged. Evidence: [current STOPPED documentation:145–148](C:/Users/<user>/Downloads/jarvis-h0/core/continuous_cycle.py:145), [proposed return:176–187](C:/Users/<user>/Downloads/jarvis-h0/campaigns/A5-advancement/G0-design-F041.md:176).
 
 The fresh review otherwise supports the narrow design: shared eligibility resolution preserves A1 semantics; the proposed peek adds no streak writes; successful same-value state transitions really do increment `generation`; and the existing outer loop retains cycle results and terminates on `STOPPED`. The disclosed audit and persistence limitations remain limitations, not newly solved guarantees.
 
