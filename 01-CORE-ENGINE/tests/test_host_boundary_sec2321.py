@@ -259,6 +259,25 @@ def test_preflight_report_with_unreadable_host_data_is_unverified(runtime_env, t
         assert "HOST BOUNDARY UNVERIFIED: " in report[section]["verdict"], section
 
 
+def test_preflight_kill_switch_section_on_wsl2_with_unprotected_safety_db_carries_both_disclosures(
+        runtime_env, tmp_path, monkeypatch):
+    """COUNCIL-fix1215-w13 item 1: simulated WSL2 and a safety DB this process can write. The SAME
+    kill_switch section carries the safety-DB disclosure and the host qualifier; os_enforced and
+    the blockers are those of plain Linux. Fails if either reporting transform is taken out."""
+    plain_report = _preflight(monkeypatch, tmp_path, PLAIN_RELEASE, nominal=True)
+    report = _preflight(monkeypatch, tmp_path, WSL2_RELEASE, nominal=True)
+    ks = report["kill_switch"]
+    assert ks["safety_db_source_enforced"] is False                 # the test store is writable here
+    assert ks["host_root_boundary"] == "wsl2-windows-user"
+    assert ks["enforced_against"] == "linux-service-accounts-only"
+    assert ks["verdict"].startswith(KS_ENFORCED)
+    assert bootstrap.SAFETY_DB_SOURCE_NOTE in ks["verdict"]
+    assert "HOST BOUNDARY (WSL2): ENFORCED against the Linux service accounts only" in ks["verdict"]
+    assert ks["os_enforced"] is True and report["checks"]["kill_switch_os_enforced"] is True
+    assert report["blockers"] == plain_report["blockers"]
+    assert not any(b.startswith("kill switch is advisory") for b in report["blockers"])
+
+
 @pytest.mark.parametrize("command", ["preflight", "status"])
 def test_bootstrap_cli_prints_the_host_boundary_only_when_it_applies(runtime_env, tmp_path, monkeypatch, capsys, command):
     _host(monkeypatch, tmp_path, PLAIN_RELEASE)

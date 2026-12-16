@@ -755,7 +755,14 @@ def disclose_safety_db_source(report, db_path) -> dict:
     binding and is copied unchanged, so no preflight blocker is added or
     removed. ``safety_db_source_enforced`` is True only if the safety DB, its
     directory and every directory above it are protected from this process;
-    an ENFORCED verdict is qualified when that is not so."""
+    an ENFORCED verdict is qualified when that is not so.
+
+    Reporting scope (COUNCIL-fix1215-w13 item 1): a direct caller of
+    ``KillSwitch.enforcement_report()`` or ``SafetyReader.enforcement_report()``,
+    the enrollment command included, gets neither this safety-DB disclosure
+    nor the host qualifier (``path_containment.qualify_enforcement_report``).
+    The reporting scope is preflight, ``status``, the Morning Report and the
+    runbook."""
     out = dict(report)
     protected = path_containment.write_protected_from_this_process(db_path)
     out["safety_db_source_enforced"] = protected
