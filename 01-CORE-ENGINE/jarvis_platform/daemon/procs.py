@@ -458,15 +458,23 @@ def run(argv, **kw: Any) -> "subprocess.CompletedProcess":
     """subprocess.run(capture_output=True, text=True) for an UNCONTAINED command (tools/_common
     run_cmd), with the child registered to the current task and, on timeout, the WHOLE tree
     killed (subprocess.run kills only the direct child). No resource limits are applied here.
-    Processes the command leaves behind when it ends normally stay registered to the task."""
+    Processes the command leaves behind when it ends normally stay registered to the task.
+    JV-REL-205 (COUNCIL-fix1215-w3 item 17): `text=False` keeps bytes output (no decoding), for
+    callers such as workspace/isolation's git launches that read binary patches; the default
+    stays text with errors="replace"."""
     from jarvis_platform.tools import containment as cm
     timeout = kw.pop("timeout", None)
-    for k in ("capture_output", "text", "shell", "stdout", "stderr"):
+    text = kw.pop("text", True) is not False
+    for k in ("capture_output", "shell", "stdout", "stderr"):
         kw.pop(k, None)
-    kw.setdefault("errors", "replace")
+    if text:
+        kw.setdefault("errors", "replace")
+    else:
+        kw.pop("errors", None)
+        kw.pop("encoding", None)
     try:
         p, job = cm.spawn(list(argv), None, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          text=True, shell=False, **kw)
+                          text=text, shell=False, **kw)
     except cm.ContainmentUnavailable as exc:
         raise ProcessTrackingUnavailable(
             f"process-tree tracking could not be applied ({exc}): refused, nothing was run") from None

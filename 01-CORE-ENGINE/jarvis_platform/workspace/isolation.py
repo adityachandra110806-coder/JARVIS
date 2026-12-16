@@ -276,11 +276,22 @@ def _guarded_git(argv: List[str], kw: Dict[str, Any], guard: tuple) -> subproces
 
 def _launch(argv: List[str], kw: Dict[str, Any]) -> subprocess.CompletedProcess:
     """Every host git process of this module starts here: during a HALT-aware scope close it is
-    HALT-checked and registered (_guarded_git); otherwise a plain subprocess.run."""
+    HALT-checked and registered (_guarded_git); otherwise it runs through daemon.procs.run
+    (JV-REL-205, COUNCIL-fix1215-w3 item 17): registered to the current task, so the halt
+    watcher's kill_all and kill_task(task) reach it, and a timeout kills its whole tree. Same
+    result shape, exit code and text/bytes behaviour as subprocess.run(capture_output=True):
+    without `text=True` the output stays bytes. A process that cannot be tracked is refused
+    (IsolationError), never run untracked."""
     guard = _CLEANUP.get()
     if guard is not None:
         return _guarded_git(argv, kw, guard)
-    return subprocess.run(argv, **kw)
+    from jarvis_platform.daemon import procs
+    run_kw = dict(kw)
+    run_kw["text"] = kw.get("text") is True
+    try:
+        return procs.run(argv, **run_kw)
+    except procs.ProcessTrackingUnavailable as exc:
+        raise IsolationError(f"git could not be tracked: {exc}") from None
 
 
 def _git(args: List[str], cwd: str, *, ceiling: Optional[str] = None,

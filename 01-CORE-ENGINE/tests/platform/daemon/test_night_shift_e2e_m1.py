@@ -389,6 +389,11 @@ def test_halt_tripped_while_the_sandbox_runs_stops_the_container_and_the_task(wo
     assert w.d.engine.budget.kills == {}                # the halt, not the budget, stopped it
 
     assert_wiring_closed(key)
+    # JV-REL-205 (fix1215 W3 item 17): isolation's git now runs through daemon.procs.run, so
+    # while the watcher still reads HALT it kills or refuses every new git, including this
+    # test's own out-of-band fingerprint below. The watcher's work is asserted above; stop it
+    # (clears the halted mirror; the kill switch itself stays tripped) before inspecting.
+    w.d.halt_watcher.stop()
     # Council S3: no host git after the HALT; the worktree is kept for operator cleanup
     assert_user_repo_untouched(w, before, key, released=False)
     assert_planner_never_saw_the_task(w)

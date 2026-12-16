@@ -10,7 +10,6 @@ Only services named in config are ever touched; anything else is refused.
 from __future__ import annotations
 
 import re
-import subprocess
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from jarvis_platform.tools.batch2._common import fail, ok, safe, tool
@@ -20,7 +19,11 @@ Runner = Callable[[List[str]], Any]  # returns object with .returncode/.stdout
 
 
 def _default_runner(argv: List[str]) -> Any:
-    return subprocess.run(argv, capture_output=True, text=True, timeout=30, shell=False)
+    """JV-REL-205 (COUNCIL-fix1215-w3 item 17): through daemon.procs.run, so the child is
+    registered to the current task (the halt watcher's kill_all and kill_task reach it) and a
+    timeout kills its whole tree. Same text output, 30 s timeout and exit code as before."""
+    from jarvis_platform.daemon import procs
+    return procs.run(argv, timeout=30)
 
 
 class HealthMonitor:
