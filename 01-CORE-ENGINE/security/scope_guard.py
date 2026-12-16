@@ -244,10 +244,16 @@ class ScopeGuard:
         candidate_cmp = path_containment.comparable(candidate)
         lexical_cmp = path_containment.comparable(os.path.abspath(os.path.join(self.repo_root, path)))
 
+        # A registered HALT / safety-state path, or any directory that contains
+        # one (an ancestor, compared per path component), is refused on every
+        # combination of the lexical and the resolved candidate and of the
+        # lexical and the resolved registered path (COUNCIL-fix1215-w15 item 4,
+        # GOV-303 O-1: the lexical candidate is now also compared with the
+        # resolved registered paths).
         if (
             candidate_cmp in self._forbidden_absolute_real_cmp
             or any(path_containment.is_within(protected, lexical_cmp)
-                   for protected in self._safety_lexical)
+                   for protected in self._safety_lexical | self._safety_resolved)
             or any(path_containment.is_within(protected, candidate_cmp)
                    for protected in self._safety_lexical | self._safety_resolved)
         ):
