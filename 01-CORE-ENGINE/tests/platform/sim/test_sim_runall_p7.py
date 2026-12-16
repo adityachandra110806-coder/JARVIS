@@ -283,7 +283,8 @@ def test_scenarios_report_the_missing_pytest_cause_when_python_I_cannot_import_i
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([engine_root] + [p for p in sys.path if p and os.path.isdir(p)])
     out = tmp_path / "sim.json"
-    run = subprocess.run([str(py), "-m", "jarvis_platform.sim", "run-all", "--only", "F17,F19,F25",
+    run = subprocess.run([str(py), "-m", "tests.platform.sim_entry", "run-all",   # JV-ARCH-2261 wiring
+                          "--only", "F17,F19,F25",
                           "--json", str(out), "--workdir", str(tmp_path / "work")],
                          cwd=engine_root, env=env, stdin=subprocess.DEVNULL, capture_output=True,
                          text=True, timeout=900)

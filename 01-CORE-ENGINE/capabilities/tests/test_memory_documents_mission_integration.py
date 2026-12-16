@@ -12,7 +12,7 @@ import os
 
 import pytest
 
-from capabilities.demo_harness import build_throwaway_runtime
+from tests._demo_runtime import build_throwaway_runtime  # JV-ARCH-2261: test support
 from capabilities.documents import generate_pdf
 from capabilities.local_dispatcher import LocalDispatcher
 from core.audit_log import ActionStatus
@@ -392,7 +392,6 @@ def test_development_harness_refuses_cleanly_when_runtime_stores_unopened(
         return rt
 
     calls = []
-    monkeypatch.setattr(harness, "build_throwaway_runtime", unopened_runtime)
     monkeypatch.setattr(
         harness, "LocalDispatcher", lambda *a, **k: calls.append("dispatcher")
     )
@@ -404,7 +403,7 @@ def test_development_harness_refuses_cleanly_when_runtime_stores_unopened(
     )
 
     with pytest.raises(RuntimeError, match="runtime stores unopened") as info:
-        harness.run_development_integration_harness(str(tmp_path))
+        harness.run_development_integration_harness(str(tmp_path), unopened_runtime)
 
     assert "simulated startup store blocker" in str(info.value)
     assert calls == []
@@ -415,7 +414,7 @@ def test_development_harness_still_runs_with_open_stores(tmp_path):
         run_development_integration_harness,
     )
 
-    evidence = run_development_integration_harness(str(tmp_path))
+    evidence = run_development_integration_harness(str(tmp_path), build_throwaway_runtime)
 
     assert evidence["preflight"]["go"] is False
     assert evidence["statuses"] and evidence["audit_chain"]["intact"] is True

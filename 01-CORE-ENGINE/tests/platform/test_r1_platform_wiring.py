@@ -453,7 +453,8 @@ def test_sim_and_capability_harnesses_refuse_in_r1(mode, request, tmp_path):
             pass
     root = tmp_path / "demo"
     with pytest.raises(demo_harness.HarnessRefusedInR1, match=demo_harness.HARNESS_LEGACY_ONLY):
-        demo_harness.build_throwaway_runtime(str(root))
+        from tests import _demo_runtime   # JV-ARCH-2261: the builder is test support
+        _demo_runtime.build_throwaway_runtime(str(root))
     assert not root.exists()
     with pytest.raises(demo_harness.HarnessRefusedInR1):
         mdh.run_development_integration_harness(str(root))

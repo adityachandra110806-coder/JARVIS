@@ -1,7 +1,7 @@
 """Tests for capabilities/demo_harness.py's own process hygiene.
 
 The demos themselves (#2/#3/#5 real MissionRunner execution) are already
-exercised end-to-end by running `main()` directly here — this is
+exercised end-to-end by running `main(runtime_factory=build_throwaway_runtime)` directly here — this is
 deliberately not mocked, since the whole point of demo_harness.py is to be
 a real, non-mocked execution path.
 """
@@ -13,10 +13,10 @@ import tempfile
 import pytest
 
 from capabilities.demo_harness import (
-    build_throwaway_runtime,
     main,
     run_project,
 )
+from tests._demo_runtime import build_throwaway_runtime  # JV-ARCH-2261: test support
 
 
 @pytest.mark.live
@@ -42,7 +42,7 @@ def test_main_completes_and_cleans_up_its_own_temp_root(monkeypatch):
 
     monkeypatch.setattr("capabilities.demo_harness.tempfile.mkdtemp", _tracking_mkdtemp)
 
-    rc = main()
+    rc = main(runtime_factory=build_throwaway_runtime)
 
     assert rc == 0
     assert len(created_roots) == 1
