@@ -752,7 +752,9 @@ def test_written_content_does_not_taint_a_pure_delete_of_that_path(tmp_path):
     assert findings == []
 
 
-_DELETE_AND_EXEC_SRC = """
+def test_delete_sinks_still_flag_tainted_paths_and_content_still_flags_execution(tmp_path):
+    # True-positive variants of the case above must stay reported.
+    p = _write(tmp_path, "d.py", """
         import os, shutil, pathlib, subprocess, sys
         def handler(payload):
             script_path = "/tmp/job.py"
@@ -765,34 +767,17 @@ _DELETE_AND_EXEC_SRC = """
             os.chmod(script_path, 0o755)
             shutil.move(script_path, "/etc/cron.d/job")
             subprocess.run([sys.executable, script_path])
-    """
-
-
-def test_delete_sinks_still_flag_tainted_paths_and_content_still_flags_execution(tmp_path):
-    # True-positive variants of the case above must stay reported.
-    p = _write(tmp_path, "d.py", _DELETE_AND_EXEC_SRC)
+    """)
     findings, _ = scan_file(p)
-    sinks = sorted(_sinks(findings), key=lambda s: s[2])
-    assert sinks[:6] == [
+    assert sorted(_sinks(findings), key=lambda s: s[2]) == [
         (Severity.HIGH.value, "os.remove", 7),
         (Severity.HIGH.value, "unlink", 8),
         (Severity.HIGH.value, "shutil.rmtree", 9),
         (Severity.HIGH.value, "unlink", 10),
         (Severity.HIGH.value, "os.chmod", 11),
         (Severity.HIGH.value, "shutil.move", 12),
+        (Severity.HIGH.value, "subprocess.run", 13),
     ]
-    # Detection of the execution of model-written content stays active (JV-MNT-1002: its
-    # severity is now CRITICAL; the old HIGH expectation is the strict xfail below).
-    assert [s[1:] for s in sinks[6:]] == [("subprocess.run", 13)]
-    assert sinks[6][0] in (Severity.CRITICAL.value, Severity.HIGH.value)
-
-
-@pytest.mark.xfail(strict=True, reason="JV-MNT-1002: a tainted argv at a recognized process "
-                   "launch sink is CRITICAL, no longer HIGH")
-def test_execution_of_written_content_is_high(tmp_path):
-    p = _write(tmp_path, "d.py", _DELETE_AND_EXEC_SRC)
-    findings, _ = scan_file(p)
-    assert (Severity.HIGH.value, "subprocess.run", 13) in _sinks(findings)
 
 
 @pytest.mark.parametrize("delete_call, sink", [

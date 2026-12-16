@@ -54,13 +54,6 @@ def test_constant_argv_into_wrapper_is_not_flagged(tmp_path, name, imp, call):
 
 def test_argv_into_subprocess_run_is_flagged(tmp_path):
     findings = _scan(tmp_path, "import subprocess\ndef go(argv):\n    subprocess.run(argv)\n")
-    assert [f.sink for f in findings] == ["subprocess.run"]
-
-
-@pytest.mark.xfail(strict=True, reason="JV-MNT-1002: a tainted argv at a recognized process "
-                   "launch sink is CRITICAL, no longer HIGH")
-def test_argv_into_subprocess_run_is_high(tmp_path):
-    findings = _scan(tmp_path, "import subprocess\ndef go(argv):\n    subprocess.run(argv)\n")
     assert [f.severity for f in findings] == [Severity.HIGH.value]
 
 

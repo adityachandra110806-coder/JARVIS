@@ -3,8 +3,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 from capabilities.security_assistant import scan_for_hardcoded_secrets, run_interpreter_trace
 
 
@@ -45,12 +43,11 @@ def test_real_interpreter_trace_invocation_against_this_repo(tmp_path):
     output = _trace_this_repo(tmp_path)
     assert "CRITICAL" in output
     assert int(output.split("CRITICAL:")[1].split()[0]) >= 0
-    # Detection stays active: the dispatcher's launch site is reported (HIGH before, CRITICAL now).
+    # Detection stays active: the dispatcher's launch site is reported (HIGH: JV-MNT-1002 w17
+    # item 1, its argv carries no model payload data; the script content rule is HIGH).
     assert "local_dispatcher.py" in output
 
 
-@pytest.mark.xfail(strict=True, reason="JV-MNT-1002: tainted argv at the capabilities' process "
-                   "launch sinks (local_dispatcher, scheduling, voice) is now CRITICAL, not HIGH")
 def test_real_interpreter_trace_of_this_repo_has_no_critical(tmp_path):
     output = _trace_this_repo(tmp_path)
     assert int(output.split("CRITICAL:")[1].split()[0]) == 0

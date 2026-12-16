@@ -74,6 +74,13 @@ WHAT IT MISSES (stated so a clean report is not over-read):
     iteration over a handle, aliases such as q = Path(p), handles bound through a
     tuple target (a, b = open(f), 1) or stored in a container, and nested
     functions reading a file written in the enclosing function are not resolved.
+  * A process launch (subprocess.*, run_cmd, containment/procs wrappers, ...) is
+    CRITICAL only when its command/argv VALUES carry data from a recognized model
+    or plan payload source (MODEL_PAYLOAD_SOURCES: payload["cmd"], step.get(...),
+    a parameter named payload/plan/step/...). A wrapper's own parameter name
+    (argv, cmd, command, args) alone stays HIGH, as does a constant argv that runs
+    a file with tainted written content. The source list is name-based: model data
+    under another name is reported HIGH, never dropped (JV-MNT-1002).
   * YAML exemptions require unambiguous module-scope PyYAML imports; visible
     rebinding anywhere in the file fails closed, even in unrelated scopes.
     Custom safe subclasses, factories, and runtime mutations are not resolved.
@@ -224,9 +231,11 @@ SINKS: Sequence[Tuple[str, Severity, str]] = (
     ("adb",                    Severity.HIGH,     "android command"),
 )
 
-# JV-MNT-1002 (COUNCIL-fix1215-w6b item 45, option a): recognized process-launch sinks. A
-# model-influenced command/argv here is CRITICAL, like os.execv. Taint only in another argument
-# (cwd=, env=, input=, ...) keeps the table severity. Value: which positional arguments are the
+# JV-MNT-1002 (COUNCIL-fix1215-w6b item 45, option a; refined by COUNCIL-fix1215-w17 item 1):
+# recognized process-launch sinks. A command/argv with data flow from a recognized model or plan
+# payload source (MODEL_PAYLOAD_SOURCES) is CRITICAL, like os.execv. A wrapper's own parameter
+# NAME alone (argv, cmd, command, args, ...) keeps the table severity (HIGH), as does taint only
+# in another argument (cwd=, env=, input=, ...). Value: which positional arguments are the
 # command/argv (index of the first one); keywords that name the command are below.
 _LAUNCH_SINK_ARGV_START: Dict[str, int] = {
     "subprocess.run": 0, "subprocess.Popen": 0, "subprocess.call": 0,
@@ -237,6 +246,24 @@ _LAUNCH_SINK_ARGV_START: Dict[str, int] = {
 # Launch sinks that take the whole argv as *args rather than one sequence argument.
 _LAUNCH_SINK_VARARGS: Set[str] = {"asyncio.create_subprocess_exec", "subprocess_exec"}
 _LAUNCH_ARGV_KEYWORDS: Set[str] = {"args", "argv", "cmd", "command", "program"}
+
+# JV-MNT-1002 (w17 item 1): recognized model or plan payload sources. A parameter with one of
+# these names, or a subscript/accessor on one (payload["cmd"], plan.get("x")), is model data.
+# Generic containers (args, params, kwargs) and wrapper parameter names are taint, not model data.
+MODEL_PAYLOAD_SOURCES: Set[str] = {
+    "payload", "input_payload", "effective_input_payload", "arguments", "plan", "step",
+    "action", "tool_input", "action_input",
+}
+
+
+class _ModelTaint(str):
+    """A taint reason whose data flow starts at a MODEL_PAYLOAD_SOURCES source (JV-MNT-1002).
+    Propagation keeps the type, so a launch sink can tell model data from a wrapper parameter."""
+
+
+def _carry(origin: Optional[str], text: str) -> str:
+    """`text` as a model taint reason if `origin` is one, else as plain taint."""
+    return _ModelTaint(text) if isinstance(origin, _ModelTaint) else text
 
 
 @dataclass
@@ -428,7 +455,10 @@ class FunctionTracer(ast.NodeVisitor):
 
         for arg in self._all_args(func):
             if arg.arg.lower() in TAINT_NAMES:
-                self.tainted[arg.arg] = f"parameter {arg.arg!r}"
+                # Which parameters are taint is unchanged; model data is a subset (JV-MNT-1002).
+                why = f"parameter {arg.arg!r}"
+                self.tainted[arg.arg] = (_ModelTaint(why) if arg.arg.lower()
+                                         in MODEL_PAYLOAD_SOURCES else why)
 
     @staticmethod
     def _all_args(func) -> List[ast.arg]:
@@ -441,38 +471,58 @@ class FunctionTracer(ast.NodeVisitor):
 
     # ------------------------------------------------------------ taint check
 
-    def _taint_reason(self, node: ast.AST) -> Optional[str]:
-        """Why is this expression tainted, if it is?"""
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Name) and sub.id in self.tainted:
-                return self.tainted[sub.id]
-            if isinstance(sub, ast.Subscript):
-                base = _dotted(sub.value).split(".")[0]
+    def _container_origin(self, base: str) -> Optional[str]:
+        """Model-ness of a subscript/accessor on `base` (JV-MNT-1002): a recognized payload
+        source, or a name bound from model data, is model data; other containers are not."""
+        if base in MODEL_PAYLOAD_SOURCES:
+            return _ModelTaint()
+        return self.tainted.get(base)
+
+    def _sub_reason(self, sub: ast.AST) -> Optional[str]:
+        """Why this one AST node (not its children) is tainted, if it is."""
+        if isinstance(sub, ast.Name) and sub.id in self.tainted:
+            return self.tainted[sub.id]
+        if isinstance(sub, ast.Subscript):
+            base = _dotted(sub.value).split(".")[0]
+            if base in TAINT_CONTAINERS or base in self.tainted:
+                # Label only: render the real expression (plan.steps[0],
+                # not plan['0']). Detection is decided above by `base`.
+                key = (repr(sub.slice.value) if isinstance(sub.slice, ast.Constant)
+                       else "...")
+                return _carry(self._container_origin(base), f"{_label(sub.value)}[{key}]")
+        if isinstance(sub, ast.Call):
+            readback = self._readback_reason(sub)
+            if readback:
+                return readback
+            callee = _dotted(sub.func)
+            method = callee.rsplit(".", 1)[-1] if "." in callee else ""
+            if method in CONTAINER_ACCESSORS:
+                base = callee.rsplit(".", 1)[0].split(".")[0]
                 if base in TAINT_CONTAINERS or base in self.tainted:
-                    # Label only: render the real expression (plan.steps[0],
-                    # not plan['0']). Detection is decided above by `base`.
-                    key = (repr(sub.slice.value) if isinstance(sub.slice, ast.Constant)
-                           else "...")
-                    return f"{_label(sub.value)}[{key}]"
-            if isinstance(sub, ast.Call):
-                readback = self._readback_reason(sub)
-                if readback:
-                    return readback
-                callee = _dotted(sub.func)
-                method = callee.rsplit(".", 1)[-1] if "." in callee else ""
-                if method in CONTAINER_ACCESSORS:
-                    base = callee.rsplit(".", 1)[0].split(".")[0]
-                    if base in TAINT_CONTAINERS or base in self.tainted:
-                        key = ""
-                        if sub.args and isinstance(sub.args[0], ast.Constant):
-                            key = str(sub.args[0].value)
-                        receiver = callee.rsplit(".", 1)[0]
-                        return f"{receiver}.{method}({key!r})"
-            if isinstance(sub, ast.Attribute):
-                base = _dotted(sub).split(".")[0]
-                if base in self.tainted:
-                    return self.tainted[base]
+                    key = ""
+                    if sub.args and isinstance(sub.args[0], ast.Constant):
+                        key = str(sub.args[0].value)
+                    receiver = callee.rsplit(".", 1)[0]
+                    return _carry(self._container_origin(base), f"{receiver}.{method}({key!r})")
+        if isinstance(sub, ast.Attribute):
+            base = _dotted(sub).split(".")[0]
+            if base in self.tainted:
+                return self.tainted[base]
         return None
+
+    def _taint_reason(self, node: ast.AST, model_only: bool = False) -> Optional[str]:
+        """Why is this expression tainted, if it is? With model_only, only a reason whose data
+        flow starts at a recognized model/plan payload source counts (JV-MNT-1002)."""
+        for sub in ast.walk(node):
+            why = self._sub_reason(sub)
+            if why and (not model_only or isinstance(why, _ModelTaint)):
+                return why
+        return None
+
+    def _flow_reason(self, node: ast.AST) -> Optional[str]:
+        """The reason a value bound from `node` carries: model data first, so a mixed
+        expression (argv + payload["x"]) keeps its model origin (JV-MNT-1002)."""
+        return self._taint_reason(node, model_only=True) or self._taint_reason(node)
 
     def _open_path_arg(self, call: ast.Call) -> Optional[ast.AST]:
         """The path argument of a builtin open(...) call, else None."""
@@ -497,8 +547,8 @@ class FunctionTracer(ast.NodeVisitor):
             if isinstance(receiver, ast.Name) and receiver.id in self.read_handles:
                 key = self.read_handles[receiver.id]
                 written = self.file_content.get(key)
-                return (f"read-back of {written} via {receiver.id}.{method}"
-                        f" at line {call.lineno}") if written else None
+                return _carry(written, f"read-back of {written} via {receiver.id}.{method}"
+                              f" at line {call.lineno}") if written else None
             if isinstance(receiver, ast.Call):
                 path = self._open_path_arg(receiver)
         elif method in ("read_text", "read_bytes"):
@@ -508,7 +558,7 @@ class FunctionTracer(ast.NodeVisitor):
         if path is None:
             return None
         written = self.file_content.get(self._path_key(path))
-        return (f"read-back of {written} via {_label(call)} at line {call.lineno}"
+        return (_carry(written, f"read-back of {written} via {_label(call)} at line {call.lineno}")
                 if written else None)
 
     def _snippet(self, lineno: int) -> str:
@@ -601,7 +651,7 @@ class FunctionTracer(ast.NodeVisitor):
         return None
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        why = self._taint_reason(node.value)
+        why = self._flow_reason(node.value)
         if why:
             for tgt in node.targets:
                 for sub in ast.walk(tgt):
@@ -614,7 +664,7 @@ class FunctionTracer(ast.NodeVisitor):
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if node.value:
-            why = self._taint_reason(node.value)
+            why = self._flow_reason(node.value)
             if why and isinstance(node.target, ast.Name):
                 self.tainted[node.target.id] = why
         self.generic_visit(node)
@@ -627,7 +677,7 @@ class FunctionTracer(ast.NodeVisitor):
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         # c += payload["x"]: the old value of c is kept, the new part is tainted.
-        why = self._taint_reason(node.value)
+        why = self._flow_reason(node.value)
         if why:
             self._taint_targets(node.target, why)
         self.generic_visit(node)
@@ -635,15 +685,15 @@ class FunctionTracer(ast.NodeVisitor):
     def visit_For(self, node: ast.For) -> None:
         # Tainted before the body is visited; loop-carried taint created later
         # in the body is not fed back into earlier statements (no fixpoint).
-        why = self._taint_reason(node.iter)
+        why = self._flow_reason(node.iter)
         if why:
-            self._taint_targets(node.target, f"iteration over {why}")
+            self._taint_targets(node.target, _carry(why, f"iteration over {why}"))
         self.generic_visit(node)
 
     visit_AsyncFor = visit_For
 
     def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
-        why = self._taint_reason(node.value)
+        why = self._flow_reason(node.value)
         if why:
             self._taint_targets(node.target, why)
         self.generic_visit(node)
@@ -655,9 +705,9 @@ class FunctionTracer(ast.NodeVisitor):
         self.tainted = saved.copy()
         for gen in node.generators:
             self.visit(gen.iter)
-            why = self._taint_reason(gen.iter)
+            why = self._flow_reason(gen.iter)
             if why:
-                self._taint_targets(gen.target, f"iteration over {why}")
+                self._taint_targets(gen.target, _carry(why, f"iteration over {why}"))
             for cond in gen.ifs:
                 self.visit(cond)
         for expr in results:
@@ -696,7 +746,10 @@ class FunctionTracer(ast.NodeVisitor):
         candidates += [kw.value for kw in node.keywords
                        if kw.arg is None or kw.arg in _LAUNCH_ARGV_KEYWORDS]
         for arg in candidates:
-            why = self._taint_reason(arg) or self._file_reason(arg)
+            # The VALUES in the argv must carry model data. A constant argv that runs a file
+            # whose written content is tainted (python script.py) keeps the table severity:
+            # that is the written-content rule, not the argv rule (w17 item 1).
+            why = self._taint_reason(arg, model_only=True)
             if why:
                 return why
         return None
@@ -705,12 +758,12 @@ class FunctionTracer(ast.NodeVisitor):
         if (isinstance(node.func, ast.Attribute) and node.func.attr == "write"
                 and isinstance(node.func.value, ast.Name)
                 and node.func.value.id in self.file_handles and node.args):
-            why = self._taint_reason(node.args[0])
+            why = self._flow_reason(node.args[0])
             if why:
                 key, path = self.file_handles[node.func.value.id]
-                self.file_content[key] = (
+                self.file_content[key] = _carry(why, (
                     f"written content from {why} via {node.func.value.id}.write"
-                    f" at line {node.lineno} -> path {path}")
+                    f" at line {node.lineno} -> path {path}"))
         dotted = _dotted(node.func)
         sink = self._resolved_sink(dotted)
 
