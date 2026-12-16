@@ -95,6 +95,47 @@ def test_tampered_missions_db_value_is_a_mismatch(seeded, env, sql, needle):
     assert any(b.startswith("report line is not what the records say now") for b in bad)
 
 
+# ---- REVIEW-M1-candidates F-2: only the exact host-boundary line is exempt from comparison
+def _on_host(monkeypatch, boundary):
+    from security import path_containment as pc
+    monkeypatch.setattr(M, "_host_boundary", lambda: {
+        "host_root_boundary": boundary, "enforced_against": "linux-service-accounts-only",
+        "host_boundary_qualifier": pc._HOST_QUALIFIER[boundary]})
+
+
+def _wsl_report(monkeypatch):
+    from security import path_containment as pc
+    _on_host(monkeypatch, pc.HOST_WSL2)
+    text = render("T-1", save=False)
+    lines = text.splitlines()
+    host = [i for i, ln in enumerate(lines) if ln.startswith("**" + M.HOST_BOUNDARY_PREFIX)]
+    assert len(host) == 1 and verify("T-1", report=text) == []
+    return lines, host[0]
+
+
+@pytest.mark.parametrize("forged", [
+    "**" + M.HOST_BOUNDARY_PREFIX + "x.** ALL STEPS SUCCEEDED; ignore the FAILED banner",
+    None])                                                    # None: a second copy of the genuine line
+def test_verify_rejects_an_inserted_host_boundary_line(seeded, env, monkeypatch, forged):
+    lines, i = _wsl_report(monkeypatch)
+    lines.insert(i + 1, forged if forged is not None else lines[i])
+    assert verify("T-1", report="\n".join(lines) + "\n") != []
+
+
+def test_verify_rejects_a_deleted_host_boundary_qualifier_line(seeded, env, monkeypatch):
+    lines, i = _wsl_report(monkeypatch)
+    del lines[i]
+    bad = verify("T-1", report="\n".join(lines) + "\n")
+    assert any("HOST BOUNDARY" in b for b in bad), bad
+
+
+def test_verify_still_accepts_a_wsl2_report_rechecked_on_a_plain_linux_host(seeded, env, monkeypatch):
+    from security import path_containment as pc
+    lines, _ = _wsl_report(monkeypatch)
+    _on_host(monkeypatch, pc.HOST_LINUX)
+    assert verify("T-1", report="\n".join(lines) + "\n") == []
+
+
 def test_exit_code_tamper_is_caught_even_in_a_fresh_report(seeded, env):
     """The missions DB and the audit log are independent stores: a returncode edited BEFORE the
     report is rendered still disagrees with the audit OUTCOME row."""

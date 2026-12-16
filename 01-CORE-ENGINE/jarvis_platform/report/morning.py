@@ -373,13 +373,25 @@ def collect(task_id: Any, sources: Optional[Sources] = None) -> Dict[str, Any]:
 HOST_BOUNDARY_PREFIX = "HOST BOUNDARY, observed on this host when the report was made (not a record): "
 
 
+_HOST_DETECTION_FAILED = {"host_root_boundary": "unknown", "enforced_against": "unknown",
+                          "host_boundary_qualifier": "HOST BOUNDARY UNVERIFIED: host detection failed; treat "
+                                                     "kill-switch and file-ownership enforcement as ADVISORY"}
+
+
 def _host_boundary() -> Dict[str, Any]:
     try:
         return dict(_host.host_boundary_report())
     except Exception:  # noqa: BLE001 - a report must still render; say the boundary is unknown
-        return {"host_root_boundary": "unknown", "enforced_against": "unknown",
-                "host_boundary_qualifier": "HOST BOUNDARY UNVERIFIED: host detection failed; treat "
-                                           "kill-switch and file-ownership enforcement as ADVISORY"}
+        return dict(_HOST_DETECTION_FAILED)
+
+
+def _known_host_lines() -> frozenset:
+    """REVIEW-M1-candidates F-2: the exact host-boundary lines this renderer can emit (one per known
+    qualifier). Only these are exempt from comparison, like the exact `Generated ...` footer."""
+    hosts = [{"host_root_boundary": b, "host_boundary_qualifier": q}
+             for b, q in getattr(_host, "_HOST_QUALIFIER", {}).items() if q]
+    hosts.append(_HOST_DETECTION_FAILED)
+    return frozenset(_host_boundary_lines({"host_boundary": h})[0].rstrip() for h in hosts)
 
 
 def _host_boundary_lines(rec: Dict[str, Any]) -> List[str]:
@@ -956,12 +968,13 @@ def _save(task_id: Any, sources: Optional[Sources], text: str) -> bool:
 def _comparable(text: str) -> List[str]:
     """The lines verify() compares: every non-blank line, trailing space dropped. Only the
     `Generated <clock time> ...` footer is normalised (it is clock time, not a record)."""
-    out = []
+    out, host_lines = [], _known_host_lines()
     for ln in text.splitlines():
         ln = ln.rstrip()
         if ln:
-            if ln.startswith("**" + HOST_BOUNDARY_PREFIX):
-                continue        # observed on the rendering host, not a record: never compared
+            if ln in host_lines:
+                continue        # an exact host line is observed on the rendering host, not a record;
+                                # verify() still checks its count and presence. Anything else is compared.
             out.append("Generated <clock time>" if _FOOTER.match(ln) else ln)
     return out
 
@@ -984,7 +997,18 @@ def verify(task_id: Any, *, sources: Optional[Sources] = None, report: Optional[
         except OSError:
             out.append(f"no saved report for task {task_id}: nothing to compare (render it first)")
     if report is not None:
-        fresh, saved = _comparable(render_records(rec)), _comparable(report)
+        fresh_text = render_records(rec)
+        fresh, saved = _comparable(fresh_text), _comparable(report)
+        # F-2: the exempt host line may appear at most once, and the line this host renders now
+        # must be in the report (a deleted qualifier is a mismatch). A report rendered on WSL2 and
+        # re-checked on a host that renders no host line is still accepted.
+        known = _known_host_lines()
+        saved_host = [ln.rstrip() for ln in report.splitlines() if ln.rstrip() in known]
+        if len(saved_host) > 1:
+            out.append(f"the report has {len(saved_host)} HOST BOUNDARY lines (at most one is rendered)")
+        for ln in (ln.rstrip() for ln in fresh_text.splitlines() if ln.rstrip() in known):
+            if ln not in saved_host:
+                out.append(f"HOST BOUNDARY line this host renders is missing from the report: {ln.strip()}")
         if not any(is_verified_line(ln) for ln in saved):
             out.append("the report contains no VERIFIED line")
         have, want = Counter(saved), Counter(fresh)
