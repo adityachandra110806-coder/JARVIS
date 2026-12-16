@@ -1,4 +1,6 @@
-"""A2 -- bounded deterministic planning within an operator-owned authority envelope.
+"""DORMANT A0-A5 (JV-MNT-611): reviewed, merged, not activated; not reachable from any live entry point.
+
+A2 -- bounded deterministic planning within an operator-owned authority envelope.
 
 JARVIS may decide HOW to pursue an objective already authorized upstream
 (A1), but it may not decide WHAT it is authorized to do. This module keeps

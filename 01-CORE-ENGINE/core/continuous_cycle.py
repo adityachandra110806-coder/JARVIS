@@ -1,4 +1,5 @@
-"""
+"""DORMANT A0-A5 (JV-MNT-611): reviewed, merged, not activated; not reachable from any live entry point.
+
 A5 §6 continuous-cycle driver.
 
 Authorization

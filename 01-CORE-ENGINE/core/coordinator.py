@@ -1,4 +1,5 @@
-"""
+"""DORMANT A0-A5 (JV-MNT-611): reviewed, merged, not activated; not reachable from any live entry point.
+
 Coordinator -- the bounded, one-shot runtime component that sequences
 A1 -> A5 -> A2 -> occupancy CAS -> handoff publication, accepted by this
 repository's M5/M6/M6.5/M6.6 architecture-design campaign. This module

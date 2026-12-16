@@ -1,4 +1,6 @@
-"""Deterministic selection within an operator-owned objective boundary.
+"""DORMANT A0-A5 (JV-MNT-611): reviewed, merged, not activated; not reachable from any live entry point.
+
+Deterministic selection within an operator-owned objective boundary.
 
 The selector may choose only among objectives made eligible by the authority
 source. Ambiguity parks the cycle rather than silently manufacturing policy,

@@ -1,4 +1,5 @@
-"""
+"""DORMANT A0-A5 (JV-MNT-611): reviewed, merged, not activated; not reachable from any live entry point.
+
 Campaign registration -- the INTENT -> DecisionLedger -> CONFIRMED
 recovery protocol built on `core/campaign_state.py`. G2 implementation
 of the protocol specified in

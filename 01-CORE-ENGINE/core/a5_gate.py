@@ -1,4 +1,5 @@
-"""
+"""DORMANT A0-A5 (JV-MNT-611): reviewed, merged, not activated; not reachable from any live entry point.
+
 A5 authorization/eligibility gate -- the narrow, mandatory boundary through
 which one operational cycle for one objective_id must pass before any
 consequential (execution) behavior may occur.

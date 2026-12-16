@@ -1,4 +1,5 @@
-"""
+"""DORMANT A0-A5 (JV-MNT-611): reviewed, merged, not activated; not reachable from any live entry point.
+
 A5 UNKNOWN-eligibility-streak -- narrow durable-state consumer, built on
 the existing, unmodified `core/campaign_state.py` primitive. Implements
 the mechanism approved by the A5 UNKNOWN-streak design gate

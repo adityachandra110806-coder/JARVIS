@@ -1,4 +1,6 @@
-"""A3 -- bounded execution of one fixed sandbox write.
+"""DORMANT A0-A5 (JV-MNT-611): reviewed, merged, not activated; not reachable from any live entry point.
+
+A3 -- bounded execution of one fixed sandbox write.
 
 The A2->A3 boundary is explicit: a plan artifact is never treated as
 permission to act.  A3 independently re-validates the plan against the
