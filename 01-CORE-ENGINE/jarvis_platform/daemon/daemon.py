@@ -590,8 +590,11 @@ class JarvisDaemon:
             n = procs.reap_leftovers()
             errs = procs.drain_errors() if n else []
         except Exception as exc:
+            # JV-REL-1054: a reap that cannot be verified refuses the start (leftover process
+            # groups of a previous daemon may still run; their ledger entries are kept)
             self._audit("reap_failed", "deny", f"leftover process check failed: {type(exc).__name__}")
-            return
+            raise DaemonRefused(f"leftover process reap could not be verified: "
+                                f"{type(exc).__name__}: {str(exc)[:160]}") from None
         if n:
             self._audit("reaped", "info", f"{n} leftover process tree(s) of a previous daemon killed"
                         + (f"; errors={len(errs)}: " + " | ".join(e[:100] for e in errs[-3:]) if errs else ""))
