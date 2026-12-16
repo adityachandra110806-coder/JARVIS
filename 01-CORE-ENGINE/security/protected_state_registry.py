@@ -223,6 +223,14 @@ SOURCE_ARTIFACTS: Sequence[SourceArtifact] = (
         ("core/f108_worker.py", "F-108 dispatch worker"),
         ("infrastructure/guards.py", "RecoveryGuard / BlastRadius implementation"),
         ("infrastructure/persistent_guards.py", "durable recovery claims and sweep heartbeat"),
+        # fix1215 W3 item 5 (b): rest of the chokepoints' runtime import
+        # closure (tests/test_scope_guard_import_closure.py).
+        ("core/__init__.py", "package init executed on every core import"),
+        ("core/campaign_state.py", "durable CAS state store used by the chokepoints"),
+        ("core/idempotency.py", "idempotency ledger consulted by the runner"),
+        ("core/persistent_recovery_authorizer.py", "durable recovery authorizer state"),
+        ("infrastructure/__init__.py", "package init executed on every infrastructure import"),
+        ("security/__init__.py", "package init executed on every security import"),
     )
 )
 

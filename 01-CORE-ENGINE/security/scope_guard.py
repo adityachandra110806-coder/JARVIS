@@ -145,6 +145,15 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
     "core/f108_worker.py",
     "infrastructure/guards.py",
     "infrastructure/persistent_guards.py",
+    # added (fix1215 W3 item 5 (b), JV-GOV-303): the rest of the chokepoints'
+    # repository-local runtime import closure, including package __init__
+    # modules executed on import (tests/test_scope_guard_import_closure.py).
+    "core/__init__.py",
+    "core/campaign_state.py",
+    "core/idempotency.py",
+    "core/persistent_recovery_authorizer.py",
+    "infrastructure/__init__.py",
+    "security/__init__.py",
 )
 
 # Directory trees JARVIS may never write, relative to the repository root
