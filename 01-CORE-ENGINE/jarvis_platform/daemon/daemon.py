@@ -582,8 +582,30 @@ class JarvisDaemon:
         except Exception as exc:
             return {"error": f"{type(exc).__name__}"}
 
+    def _provenance_refusal(self, item) -> Optional[str]:
+        """JV-SEC-107: the queue row's submit authorization, checked against the kernel audit log
+        before any mission exists (intake.submit_provenance_refusal). Fail closed."""
+        try:
+            from .intake import submit_provenance_refusal
+            return submit_provenance_refusal(getattr(self.rt, "audit", None), item)
+        except Exception as exc:
+            return f"provenance unreadable: the check could not be made ({type(exc).__name__})"
+
+    def _refuse_item(self, item, why: str) -> Dict[str, Any]:
+        """A claimed row without a valid submit authorization: no mission is created, the row is
+        FAILED with the reason, and a deny row is audited (best effort; the refusal stands)."""
+        from .intake import redact_text
+        reason = redact_text(f"task refused before mission creation: {why}")
+        self._audit("task_refused", "deny", f"queue id={item.id}: {why}")
+        self.queue.finish(item.id, QState.FAILED, reason)
+        self._publish("daemon.task_refused", {"queue_id": item.id, "reason": reason[:300]})
+        return {"queue_id": item.id, "mission_id": "", "outcome": "FAILED", "reason": reason}
+
     def _run_item(self, item) -> Dict[str, Any]:
         """One queued mission through the Mission Engine (-> MissionRunner -> the five gates)."""
+        why = self._provenance_refusal(item)
+        if why:
+            return self._refuse_item(item, why)
         self.state.set_current({"queue_id": item.id, "goal": item.goal})
         mid = ""
         try:

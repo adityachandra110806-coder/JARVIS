@@ -1,8 +1,17 @@
-"""Durable mission queue (SQLite). Higher priority first, then FIFO."""
+"""Durable mission queue (SQLite). Higher priority first, then FIFO.
+
+JV-SEC-107 (COUNCIL-fix1215-w6b item 3): every row carries the correlation id of the audited
+submit authorization that created it (`submit_corr`, unique per row). The daemon checks that
+authorization against the row's immutable fields (`submit_binding`) before it creates a mission
+(jarvis_platform.daemon.intake.submit_provenance_refusal). The queue DB lives in its own
+directory, owner-only (0700) on POSIX (`prepare_queue_db`)."""
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sqlite3
+import stat
 import threading
 import time
 from dataclasses import dataclass
@@ -36,6 +45,8 @@ class QueueItem:
     repo: str = ""
     budget_json: str = ""
     actor: str = ""
+    # JV-SEC-107: correlation id of the audited submit authorization ("" = none: refused at claim)
+    submit_corr: str = ""
 
     @property
     def budget(self) -> Dict[str, Any]:
@@ -48,10 +59,41 @@ class QueueItem:
 
 
 _COLS = ("id,goal,priority,state,mission_id,reason,strategy,created_at,started_at,finished_at,"
-         "repo,budget_json,actor")
+         "repo,budget_json,actor,submit_corr")
 # Columns added after the first release: (name, DDL). Added to an existing DB by _migrate().
 _ADDED_COLS = (("repo", "TEXT NOT NULL DEFAULT ''"), ("budget_json", "TEXT NOT NULL DEFAULT ''"),
-               ("actor", "TEXT NOT NULL DEFAULT ''"))
+               ("actor", "TEXT NOT NULL DEFAULT ''"), ("submit_corr", "TEXT NOT NULL DEFAULT ''"))
+
+def stored_submission(goal: Any, priority: Any = 5, strategy: Any = "", repo: Any = "",
+                      budget: Any = None, actor: Any = "") -> Dict[str, Any]:
+    """The submission fields exactly as a queue row stores them (validated). enqueue() writes
+    these values and submit_binding() hashes them, so both always agree."""
+    if not isinstance(goal, str) or not goal.strip():
+        raise ValueError("goal required")
+    if not isinstance(repo, str) or not isinstance(actor, str) or not isinstance(strategy, str):
+        raise ValueError("repo, actor and strategy must be text")
+    if budget is not None and not isinstance(budget, dict):
+        raise ValueError("budget must be a dict")
+    return {"goal": goal.strip(), "priority": int(priority), "strategy": strategy, "repo": repo,
+            "budget_json": json.dumps(budget, sort_keys=True) if budget else "",
+            "actor": actor[:200]}
+
+
+def submit_binding(corr: str, fields: Dict[str, Any]) -> str:
+    """SHA-256 over the submit correlation id and the immutable submission fields of one queue
+    row (goal, priority, strategy, repo, budget_json, actor). The submit audit row carries it."""
+    doc = {"v": 1, "corr": corr, "goal": fields["goal"], "priority": int(fields["priority"]),
+           "strategy": fields["strategy"], "repo": fields["repo"],
+           "budget_json": fields["budget_json"], "actor": fields["actor"]}
+    raw = json.dumps(doc, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("ascii")).hexdigest()
+
+
+def item_binding(item: "QueueItem") -> str:
+    """submit_binding() recomputed from what the queue row holds now."""
+    return submit_binding(item.submit_corr, {
+        "goal": item.goal, "priority": item.priority, "strategy": item.strategy,
+        "repo": item.repo, "budget_json": item.budget_json, "actor": item.actor})
 
 
 class MissionQueue:
@@ -88,6 +130,10 @@ class MissionQueue:
                     # another process added it between the check and the ALTER: fine if it is there
                     if name not in self._columns():
                         raise
+            # JV-SEC-107: one submit authorization belongs to exactly one queue row
+            self._c.execute("CREATE UNIQUE INDEX IF NOT EXISTS q_submit_corr ON queue(submit_corr) "
+                            "WHERE submit_corr != ''")
+            self._c.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -96,25 +142,29 @@ class MissionQueue:
     @staticmethod
     def _item(r) -> QueueItem:
         return QueueItem(r[0], r[1], r[2], QState(r[3]), r[4], r[5], r[6], r[7], r[8], r[9],
-                         r[10] or "", r[11] or "", r[12] or "")
+                         r[10] or "", r[11] or "", r[12] or "", r[13] or "")
 
     def enqueue(self, goal: str, priority: int = 5, strategy: str = "", *, repo: str = "",
-                budget: Optional[Dict[str, Any]] = None, actor: str = "") -> int:
+                budget: Optional[Dict[str, Any]] = None, actor: str = "",
+                submit_corr: str = "") -> int:
         """Queue one task. repo/budget/actor are stored as given: callers that take them from a
-        person (CLI, API) validate them first (jarvis_platform.daemon.intake)."""
-        if not isinstance(goal, str) or not goal.strip():
-            raise ValueError("goal required")
-        if not isinstance(repo, str) or not isinstance(actor, str):
-            raise ValueError("repo and actor must be text")
-        if budget is not None and not isinstance(budget, dict):
-            raise ValueError("budget must be a dict")
-        budget_json = json.dumps(budget, sort_keys=True) if budget else ""
+        person (CLI, API) validate them first (jarvis_platform.daemon.intake).
+
+        JV-SEC-107: `submit_corr` (required) is the correlation id of the audit row that
+        authorized this submission; intake.submit_task() is the one production writer. A row
+        without it is refused here, and the daemon refuses any row whose authorization does not
+        match its fields."""
+        fields = stored_submission(goal, priority, strategy, repo, budget, actor)
+        if (not isinstance(submit_corr, str) or not submit_corr or len(submit_corr) > 100
+                or "\x00" in submit_corr):
+            raise ValueError("submit_corr required: queue rows come from an audited submission "
+                             "(jarvis_platform.daemon.intake.submit_task)")
         with self._lock:
             cur = self._c.execute(
-                "INSERT INTO queue (goal,priority,state,strategy,created_at,repo,budget_json,actor) "
-                "VALUES (?,?,?,?,?,?,?,?)",
-                (goal.strip(), int(priority), QState.QUEUED.value, strategy, self.clock(),
-                 repo, budget_json, actor[:200]))
+                "INSERT INTO queue (goal,priority,state,strategy,created_at,repo,budget_json,actor,"
+                "submit_corr) VALUES (?,?,?,?,?,?,?,?,?)",
+                (fields["goal"], fields["priority"], QState.QUEUED.value, fields["strategy"],
+                 self.clock(), fields["repo"], fields["budget_json"], fields["actor"], submit_corr))
             self._c.commit()
             return int(cur.lastrowid)
 

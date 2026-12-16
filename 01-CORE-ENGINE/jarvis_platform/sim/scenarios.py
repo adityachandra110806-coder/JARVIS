@@ -11,6 +11,7 @@ import time
 import urllib.request
 from typing import Any, Callable, List, Optional
 
+from ..daemon import intake
 from . import services as svc
 from .harness import Sim
 
@@ -571,7 +572,9 @@ def f26(c: Ctx) -> None:
         s.provider.script("queued work", [
             {"action": "memory_recall", "args": {"type": "episodic", "namespace": "executive",
                                                  "query": "queued work"}}])
-        s.daemon.queue.enqueue("queued work")
+        # JV-SEC-107: queued work comes from an audited submission (simulation actor)
+        intake.submit_task(s.daemon.queue, s.daemon.rt.audit, goal="queued work", repo="", budget={},
+                           actor="sim")
         res = s.daemon.tick()
         item = res["ran"][0] if res["ran"] else {}
         c.expect(item.get("outcome") == "DONE", f"queued mission ended DONE (got {item.get('outcome')}: {item.get('reason')})")
@@ -583,7 +586,9 @@ def f26(c: Ctx) -> None:
     # (scheduling.list, which a chat mission may use) is refused at planning; nothing dispatches.
     with c.world() as s:
         s.provider.script("queued work outside the bound", [ls()])
-        s.daemon.queue.enqueue("queued work outside the bound")
+        # JV-SEC-107: queued work comes from an audited submission (simulation actor)
+        intake.submit_task(s.daemon.queue, s.daemon.rt.audit, goal="queued work outside the bound", repo="", budget={},
+                           actor="sim")
         res = s.daemon.tick()
         item = res["ran"][0] if res["ran"] else {}
         reason = str(item.get("reason") or "")

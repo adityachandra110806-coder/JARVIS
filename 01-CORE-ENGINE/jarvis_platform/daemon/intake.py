@@ -18,10 +18,11 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
-from .queue import MissionQueue, QState, QueueItem
+from .queue import MissionQueue, QState, QueueItem, stored_submission, submit_binding
 
 MAX_GOAL = 8000
 MAX_REPO_PATH = 4096
@@ -190,19 +191,106 @@ def audit_task(audit: Any, actor: str, decision: str, detail: str,
         return None
 
 
+SUBMIT_PREFIX = "task.submit: binding="
+_QUEUED_ROW = re.compile(r"^task\.queued: id=(\d+);")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
 def submit_task(queue: MissionQueue, audit: Any, *, goal: str, repo: str, budget: Dict[str, Any],
-                actor: str) -> int:
-    """Audit, then enqueue. goal/repo/budget must already be validated. Raises AuditUnavailable."""
+                actor: str, priority: int = 5, strategy: str = "") -> int:
+    """Audit, then enqueue. goal/repo/budget must already be validated. Raises AuditUnavailable.
+
+    JV-SEC-107: the submit row (AUTHORIZATION, allow, this actor) starts with
+    `task.submit: binding=<sha256>;`, the hash of its correlation id and the row's immutable
+    fields as stored (queue.submit_binding); the queue row keeps the correlation id. The daemon
+    checks both before it creates a mission (submit_provenance_refusal)."""
+    from core.identity import EntityType, new_id
+    fields = stored_submission(goal, priority, strategy, repo, budget, actor)
+    corr = new_id(EntityType.CORRELATION)
+    binding = submit_binding(corr, fields)
     digest = hashlib.sha256(goal.encode("utf-8")).hexdigest()[:16]
     corr = audit_task(audit, actor, "allow",
-                      f"task.submit: repo={repo[:160]}; budget={json.dumps(budget, sort_keys=True)}; "
-                      f"goal_sha256={digest}; goal={goal[:120]}")
+                      f"{SUBMIT_PREFIX}{binding}; repo={repo[:160]}; "
+                      f"budget={json.dumps(budget, sort_keys=True)}; "
+                      f"goal_sha256={digest}; goal={goal[:120]}", corr)
     if not corr:
         raise AuditUnavailable(f"{_audit_problem(audit)}: task not queued")
-    tid = queue.enqueue(goal, repo=repo, budget=budget, actor=actor)
+    tid = queue.enqueue(goal, priority, strategy, repo=repo, budget=budget, actor=actor,
+                        submit_corr=corr)
     # second row ties the queue id to the submit row (same correlation id); best effort
-    audit_task(audit, actor, "info", f"task.queued: id={tid}; goal_sha256={digest}", corr)
+    audit_task(audit, actor, "info", f"task.queued: id={tid}; goal_sha256={digest}; "
+                                     f"binding={binding}", corr)
     return tid
+
+
+def _provenance_rows(audit: Any, corr: str) -> List[Dict[str, Any]]:
+    """The audit rows of one correlation id as dicts (phase, actor, decision, reason). R1: the
+    state writer's AUDIT_READ_BY_CORRELATION; legacy: the kernel AuditLog's own table. Raises
+    when the read fails."""
+    from jarvis_platform import r1_audit
+    if r1_audit.is_r1_audit(audit):
+        rows, _cut = r1_audit.read_by_correlation(audit, corr)
+        return [r for r in rows if isinstance(r, dict)]
+    got = audit.conn.execute(
+        "SELECT phase, actor, decision, reason FROM audit_log WHERE correlation_id=? ORDER BY seq",
+        (corr,)).fetchall()
+    return [dict(zip(("phase", "actor", "decision", "reason"), r)) for r in got]
+
+
+def submit_provenance_refusal(audit: Any, item: QueueItem) -> Optional[str]:
+    """JV-SEC-107: why the daemon must NOT create a mission for this queue row, or None when a
+    trusted submit authorization binds it. Checked before mission creation:
+      - the row carries a submit correlation id (else: provenance missing);
+      - the audit log is readable (else: provenance unreadable);
+      - an AUTHORIZATION `allow` row of that correlation id, written for the row's actor, starts
+        with `task.submit: binding=<h>;` where <h> is recomputed from the row's current goal,
+        priority, strategy, repo, budget and actor (else: provenance mismatch). A matching
+        correlation id alone is not enough;
+      - no `task.queued` row of that correlation id names another queue id (else: mismatch).
+    Fail closed: any error is a refusal."""
+    corr = item.submit_corr
+    if not corr:
+        return ("provenance missing: this task has no audited submit authorization; submit it "
+                "again (python -m jarvis_platform submit or POST /api/tasks)")
+    if audit is None:
+        return "provenance unreadable: audit log unavailable"
+    try:
+        rows = _provenance_rows(audit, corr)
+    except Exception as exc:
+        return f"provenance unreadable: the audit log could not be read ({type(exc).__name__})"
+    try:
+        from jarvis_platform import r1_audit
+        from .queue import item_binding
+        expected = item_binding(item)
+        actors = {item.actor}
+        if r1_audit.is_r1_audit(audit):
+            from core.state_protocol import ACTOR_PREFIX
+            actors = {ACTOR_PREFIX + item.actor}       # the state writer stamps its peer prefix
+        submit_ok = truncated = False
+        for r in rows:
+            reason = r.get("reason")
+            if isinstance(reason, dict):        # R1 reply-side truncation (F-4): not checkable
+                truncated = True
+            if str(r.get("phase", "")).lower() != "authorization" or not isinstance(reason, str):
+                continue
+            m = _QUEUED_ROW.match(reason)
+            if m and int(m.group(1)) != item.id:
+                return (f"provenance mismatch: the submit authorization belongs to queue id "
+                        f"{m.group(1)}, not {item.id}")
+            if (reason.startswith(SUBMIT_PREFIX) and r.get("decision") == "allow"
+                    and r.get("actor") in actors):
+                h = reason[len(SUBMIT_PREFIX):len(SUBMIT_PREFIX) + 64]
+                if _HEX64.match(h) and reason[len(SUBMIT_PREFIX) + 64:].startswith(";") \
+                        and h == expected:
+                    submit_ok = True
+    except Exception as exc:
+        return f"provenance unreadable: the audit rows could not be checked ({type(exc).__name__})"
+    if not submit_ok and truncated:
+        return "provenance unreadable: an audit row was truncated in the state writer's reply"
+    if not submit_ok:
+        return ("provenance mismatch: no audited submit authorization matches this task's "
+                "submitted fields")
+    return None
 
 
 def _audit_problem(audit: Any) -> str:
