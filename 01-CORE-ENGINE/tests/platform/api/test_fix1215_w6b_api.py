@@ -343,3 +343,48 @@ def test_sec512_acl_failure_refuses_service(tmp_path, monkeypatch, existing):
         api_server.load_or_create_token(str(tmp_path))
     if not existing:                                       # no token was ever written
         assert (tmp_path / "api_token").read_text(encoding="utf-8") == ""
+
+
+# ---------------------------------------------------------------- JV-MNT-411 (item 17)
+@pytest.fixture
+def no_meter(monkeypatch):
+    from jarvis_platform.budget import usage
+    monkeypatch.setattr(usage, "_ACTIVE", None)
+
+
+PRICES_BAD = ["{not json", '{"claude": {"m": {"input_per_mtok": -1, "output_per_mtok": 1}}}']
+PRICES_OK = '{"claude": {"m": {"input_per_mtok": 1, "output_per_mtok": 2}}}'
+
+
+@pytest.mark.parametrize("raw", PRICES_BAD)
+def test_mnt411_malformed_override_is_surfaced_in_api_state(state_api, monkeypatch, no_meter, raw):
+    monkeypatch.setenv("JARVIS_BUDGET_PRICES_JSON", raw)
+    code, body = call(state_api(_Dial(None)), "GET", "/api/state")
+    assert code == 200 and body["price_table"]["fallback"] is True
+    assert "JARVIS_BUDGET_PRICES_JSON unusable" in body["price_table"]["error"]
+
+
+def test_mnt411_valid_override_shows_no_error_in_api_state(state_api, monkeypatch, no_meter):
+    monkeypatch.setenv("JARVIS_BUDGET_PRICES_JSON", PRICES_OK)
+    code, body = call(state_api(_Dial(None)), "GET", "/api/state")
+    assert body["price_table"] == {"fallback": False, "error": ""}
+
+
+def _cost_lines():
+    from jarvis_platform.report import morning
+    lines = []
+    morning._s_cost({"ev": {"mission": {"created_at": 1, "updated_at": 2}, "steps": []},
+                     "usage": {"known": False, "why": "test"}}, lines)
+    return lines
+
+
+@pytest.mark.parametrize("raw", PRICES_BAD)
+def test_mnt411_malformed_override_is_named_in_the_morning_report(monkeypatch, no_meter, raw):
+    monkeypatch.setenv("JARVIS_BUDGET_PRICES_JSON", raw)
+    assert any("price table is unusable" in ln and "JARVIS_BUDGET_PRICES_JSON" in ln
+               for ln in _cost_lines())
+
+
+def test_mnt411_valid_override_adds_no_report_warning(monkeypatch, no_meter):
+    monkeypatch.setenv("JARVIS_BUDGET_PRICES_JSON", PRICES_OK)
+    assert not any("price table" in ln for ln in _cost_lines())

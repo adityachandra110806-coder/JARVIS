@@ -38,6 +38,15 @@ _ORIGIN_OK = re.compile(r"^(tauri://localhost|https?://tauri\.localhost|"
                         r"https?://(localhost|127\.0\.0\.1)(:\d+)?)$")
 
 
+def _price_table_status() -> dict:
+    """JV-MNT-411: the configured price table's safe error diagnostic ({"fallback", "error"})."""
+    try:
+        from jarvis_platform.budget.usage import price_table_status
+        return price_table_status()
+    except Exception as exc:   # noqa: BLE001
+        return {"fallback": True, "error": f"price table status unavailable: {type(exc).__name__}"}
+
+
 class TokenFileInsecure(RuntimeError):
     """JV-SEC-512: the API token file's owner-only ACL could not be set or verified (Windows).
     The API is not served with it."""
@@ -583,7 +592,8 @@ class _Handler(BaseHTTPRequestHandler):
                 "autonomy": lvl, "current_mission": snap.get("current_mission"),
                 "queue": {"counts": (snap.get("queue") or {}).get("counts", {}),
                           "head": (snap.get("queue") or {}).get("head", [])},
-                "notices": snap.get("notices", [])}
+                "notices": snap.get("notices", []),
+                "price_table": _price_table_status()}
 
     def _missions(self) -> list:
         e = self.ctx.engine

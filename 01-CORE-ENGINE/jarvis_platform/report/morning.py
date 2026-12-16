@@ -763,6 +763,14 @@ def _s_cost(rec, L):
         wall = "unreadable"
     L.append(v(f"wall-clock time from mission creation to its last record update: {wall}"))
     L.append(v(f"step rows recorded: {len(rec['ev']['steps'])}"))
+    try:   # JV-MNT-411: a configured price table that could not be used is named here
+        from jarvis_platform.budget.usage import price_table_status
+        pts = price_table_status()
+    except Exception as exc:   # noqa: BLE001
+        pts = {"fallback": True, "error": f"price table status unavailable: {type(exc).__name__}"}
+    if pts.get("fallback"):
+        L.append(f"- WARNING: cost estimates use the built-in prices: the configured price table "
+                 f"is unusable ({code(pts.get('error'), 200)})")
     u = rec["usage"]
     if not u.get("known"):
         L.append(f"- {NOT_RECORDED} tokens and cost: not recorded ({u.get('why')})")

@@ -224,6 +224,19 @@ def active_meter() -> Optional[CallMeter]:
     return _ACTIVE
 
 
+def price_table_status(env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+    """JV-MNT-411: whether cost estimates use the configured price table or fell back to the
+    built-in prices. The running meter's table when there is one, else the environment's.
+    {"fallback": bool, "error": safe diagnostic ('' when none)}. Never raises."""
+    try:
+        meter = active_meter() if env is None else None
+        prices = meter.prices if meter is not None else PriceTable.from_env(env)
+        err = str(getattr(prices, "error", "") or "")
+    except Exception as exc:   # noqa: BLE001
+        err = f"price table unreadable: {type(exc).__name__}"
+    return {"fallback": bool(err), "error": err[:200]}
+
+
 class MeteredProvider:
     """Wraps a planner provider (ClaudeProvider / OllamaProvider / any with plan()/complete()).
 
