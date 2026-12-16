@@ -1,6 +1,17 @@
 """Local API: http.server + SSE. Never executes tools; everything goes through the
 Executive / MissionEngine / MissionRunner. No un-halt endpoint, no autonomy raise.
-/api/sync/changes reads/writes the desktop sync data store (signed changes, no tool runs)."""
+/api/sync/changes reads/writes the desktop sync data store (signed changes, no tool runs).
+
+Write inventory (JV-GOV-2182): POST /api/sync/changes is a DELIBERATE consequential write
+OUTSIDE MissionRunner (no AutonomyDial, ScopeGuard or tier check). It writes only the desktop
+sync key/value store (tools/batch2/sync.py `_s()`, an in-memory SQLite store: its contents live
+as long as this process and are lost at restart). Its actual controls: the API bearer token,
+the 1..SYNC_PAGE batch limit, the HALT refusal, the HMAC signature of every change checked before
+any is applied, the integer-timestamp refusal, the store's clock-skew check, and one audit row
+per batch (no audit log, or a failed audit write: 503, nothing applied; JV-GOV-507). Synced
+values are NOT an input of the planner, memory or executive: no module under
+jarvis_platform/planner, memory or executive may read the store, directly or through a
+platform wrapper (guard test tests/platform/api/test_fix1215_w6b_api.py)."""
 from __future__ import annotations
 
 import hmac

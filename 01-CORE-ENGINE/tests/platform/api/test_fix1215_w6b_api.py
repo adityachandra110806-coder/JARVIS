@@ -83,3 +83,75 @@ def test_gov507_valid_signed_batch_with_a_recording_audit_is_applied(sync_api):
     code, body = call(base, "POST", "/api/sync/changes", {"changes": [ch]})
     assert code == 200 and body["applied"] == 1 and desk.get("groceries") == ["milk"]
     assert audit.rows == [("allow", "api.sync.changes: applying 1 signed change(s) from phone")]
+
+
+# ---------------------------------------------------------------- JV-GOV-2182 (item 25)
+import ast
+from pathlib import Path
+
+PLATFORM = Path(__file__).resolve().parents[3] / "jarvis_platform"
+GUARDED = ("planner", "memory", "executive")
+# the store itself, and every platform wrapper that hands it out
+FORBIDDEN_MODULES = ("jarvis_platform.tools.batch2.sync", "jarvis_platform.api.server",
+                     "jarvis_platform.api")
+FORBIDDEN_NAMES = {"SyncStore", "_desktop_sync_store", "sync_store", "changes_page"}
+
+
+def sync_store_uses(src: str, module: str) -> list:
+    """Findings: imports of the sync store or a wrapper, and names that reach it."""
+    out = []
+    pkg = module.rsplit(".", 1)[0]
+    for node in ast.walk(ast.parse(src)):
+        mods = []
+        if isinstance(node, ast.Import):
+            mods = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = pkg.split(".")
+                base = ".".join(parts[:len(parts) - node.level + 1] + ([base] if base else []))
+            mods = [base] + [f"{base}.{a.name}" for a in node.names]
+        for m in mods:
+            if any(m == f or m.startswith(f + ".") for f in FORBIDDEN_MODULES) \
+                    or m.endswith("batch2.sync") or m == "jarvis_platform.tools.batch2" and any(
+                        a.name == "sync" for a in getattr(node, "names", [])):
+                out.append(f"import {m}")
+        if isinstance(node, ast.Name) and node.id in FORBIDDEN_NAMES:
+            out.append(f"name {node.id}")
+        if isinstance(node, ast.Attribute) and node.attr in FORBIDDEN_NAMES:
+            out.append(f"attribute {node.attr}")
+        if isinstance(node, ast.Constant) and node.value in FORBIDDEN_MODULES:
+            out.append(f"dynamic import {node.value}")
+    return out
+
+
+@pytest.mark.parametrize("src", [
+    "from jarvis_platform.tools.batch2 import sync\nv = sync._s().get('k')\n",
+    "from jarvis_platform.tools.batch2.sync import SyncStore\n",
+    "from ..tools.batch2 import sync\n",
+    "import jarvis_platform.api.server as s\nstore = s._desktop_sync_store()\n",
+    "def f(ctx):\n    return ctx.sync_store().get('k')\n",
+    "import importlib\nm = importlib.import_module('jarvis_platform.tools.batch2.sync')\n",
+])
+def test_gov2182_guard_catches_a_synthetic_forbidden_dependency(src):
+    assert sync_store_uses(src, "jarvis_platform.planner.synthetic")
+
+
+def test_gov2182_planner_memory_and_executive_do_not_consume_the_sync_store():
+    findings = {}
+    files = []
+    for pkg in GUARDED:
+        for py in sorted((PLATFORM / pkg).rglob("*.py")):
+            files.append(py)
+            mod = "jarvis_platform." + ".".join(py.relative_to(PLATFORM).with_suffix("").parts)
+            hits = sync_store_uses(py.read_text(encoding="utf-8"), mod)
+            if hits:
+                findings[str(py.relative_to(PLATFORM))] = hits
+    assert len(files) > 5                                    # the live tree was really scanned
+    assert findings == {}
+
+
+def test_gov2182_the_api_inventory_records_the_sync_write():
+    import jarvis_platform.api.server as server
+    doc = server.__doc__
+    assert "OUTSIDE MissionRunner" in doc and "in-memory" in doc and "JV-GOV-2182" in doc
