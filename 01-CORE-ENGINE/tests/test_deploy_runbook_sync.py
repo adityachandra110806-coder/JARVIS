@@ -32,6 +32,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._halt_scan import halt_removal_lines
+
 ENGINE = Path(__file__).resolve().parents[1]
 REPO = ENGINE.parent
 DOCS = REPO / "02-DOCUMENTATION"
@@ -573,7 +575,7 @@ def test_e_t8_runbook_text_gates():
     assert "WP-B-CONFIRM" not in rb
     # no HALT removal and no deletion loop in Stage 2 / 5b; the write checks are non-mutating
     for text in (s2, s5b, s5c, s6, s12):
-        assert "rm -f /etc/jarvis/HALT" not in text
+        assert halt_removal_lines(text) == []
         assert not re.search(r"\brm\b[^\n]*HALT", text)
     assert 'if sudo -u "$a" test -w "$p"; then echo "STOP: $a can write $p"' in s2
     assert "PASS: neither jarvis nor jarvis-state can write /etc/jarvis or HALT" in s2

@@ -17,6 +17,7 @@ import pytest
 import core.bootstrap as bootstrap
 from jarvis_platform import __main__ as M
 from jarvis_platform.planner.factory import PROVIDERS
+from tests._halt_scan import halt_removal_lines
 
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 pytestmark = pytest.mark.skipif(not (ROOT / "deploy").is_dir(),
@@ -181,7 +182,7 @@ def test_wsl_bootstrap_starts_halted_and_checks_jarvis_cannot_clear_it():
     # CONTRACT-B6-R1 R-6: non-mutating write check for both service accounts, after HALT exists
     assert "for a in jarvis jarvis-state; do" in lines
     assert 'if sudo -u "$a" test -w "$p"; then' in lines
-    assert not any("rm -f /etc/jarvis/HALT" in ln for ln in lines)
+    assert halt_removal_lines(text) == []
     assert text.index("sudo touch /etc/jarvis/HALT") < text.index('if sudo -u "$a" test -w "$p"; then')
     assert "wsl.exe -u root" in (ROOT / "deploy/wsl/README.md").read_text(encoding="utf-8")
     bash = shutil.which("bash")

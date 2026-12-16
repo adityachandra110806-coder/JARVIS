@@ -163,6 +163,82 @@ def test_halt_removal_scan_passes_read_only_probes(line):
     assert halt_removal_lines(f"#!/bin/sh\n{line}\n") == []
 
 
+# B2-L3 (COUNCIL-fix1215-w10 item 8): forms the first scan missed. Each entry is inert text and
+# the single logical line the scan must return for it.
+B2_L3_FORMS = (
+    # the parent directory as the target
+    ("rm -rf /etc/jarvis", "rm -rf /etc/jarvis"),
+    ("sudo rm -rf -- /etc/jarvis/", "sudo rm -rf -- /etc/jarvis/"),
+    ("mv /etc/jarvis /tmp/j", "mv /etc/jarvis /tmp/j"),
+    # a continued command
+    ("rm -f \\\n    /etc/jarvis/HALT", "rm -f /etc/jarvis/HALT"),
+    ("sudo mv -T -- \\\n  /etc/jarvis/HALT \\\n  /root/HALT.old", "sudo mv -T -- /etc/jarvis/HALT /root/HALT.old"),
+    ('Remove-Item -Force `\n    "$HaltFile"', 'Remove-Item -Force "$HaltFile"'),
+    # a glob that matches the marker's name
+    ("rm -f /etc/jarvis/H*", "rm -f /etc/jarvis/H*"),
+    ("rm -f /etc/jarvis/*", "rm -f /etc/jarvis/*"),
+    ("rm /etc/jarvis/HAL?", "rm /etc/jarvis/HAL?"),
+    ("unlink /etc/jarvis/[H]ALT", "unlink /etc/jarvis/[H]ALT"),
+    # lowercase and mixed-case variable names
+    ('rm -f "$halt"', 'rm -f "$halt"'),
+    ('rm -f -- "${halt_file}"', 'rm -f -- "${halt_file}"'),
+    ("os.remove(halt_path)", "os.remove(halt_path)"),
+    ('mv "$halt_path" /tmp/x', 'mv "$halt_path" /tmp/x'),
+    # PowerShell
+    ("Remove-Item /etc/jarvis/HALT", "Remove-Item /etc/jarvis/HALT"),
+    ("remove-item -LiteralPath $env:JARVIS_HALT_FILE -Force", "remove-item -LiteralPath $env:JARVIS_HALT_FILE -Force"),
+    ("Move-Item $HaltFile $HaltFile.bak", "Move-Item $HaltFile $HaltFile.bak"),
+    ("Remove-Item -Recurse -Force /etc/jarvis", "Remove-Item -Recurse -Force /etc/jarvis"),
+)
+B2_L3_NEGATIVE_CONTROLS = (
+    # read-only HALT checks
+    'test -e "$halt" || die "HALT missing"',
+    '[ -f "$halt_path" ] && echo halted',
+    "Test-Path /etc/jarvis/HALT",
+    "Get-Item -LiteralPath $HaltFile | Select-Object Length",
+    "ls -l /etc/jarvis /etc/jarvis/H*",
+    "stat -c '%U' /etc/jarvis/",
+    'if [ -e /etc/jarvis/HALT ]; then \\\n  echo halted; fi',
+    # unrelated removals: HARDWARE_RUNBOOK.md Stage 12 (lines 2872 and 412 at 7d35606) and others
+    'if [ -e "$p" ] || [ -L "$p" ]; then rm -f -- "$p"; fi',
+    'sudo rm -rf --one-file-system -- "$STAGE/previous"',
+    "rm -f /etc/jarvis/jarvis.env.tmp",
+    "rm -f /etc/jarvis/*.tmp",
+    "rm -rf /etc/jarvis-old",
+    "mv /tmp/jarvis.env.new /etc/jarvis/",
+    "mv /etc/jarvis/safety-manifest.json.new /etc/jarvis/safety-manifest.json",
+    'rm -rf "$halt_test_dir"',
+    "Remove-Item $tmp -Force",
+    "rm -f /tmp/x; test -e /etc/jarvis/HALT",
+    "A code span at a line end: `rm -f /tmp/x`\nthen the marker /etc/jarvis/HALT is read.",
+)
+
+
+@pytest.mark.parametrize("text,expected", B2_L3_FORMS)
+def test_halt_removal_scan_recognizes_the_review_b2_l3_forms_as_inert_text(text, expected):
+    from tests._halt_scan import halt_removal_lines
+
+    assert halt_removal_lines(f"#!/bin/sh\nset -eu\n  {text}\necho done\n") == [expected]
+
+
+@pytest.mark.parametrize("text", B2_L3_NEGATIVE_CONTROLS)
+def test_halt_removal_scan_passes_read_only_checks_and_unrelated_removals(text):
+    from tests._halt_scan import halt_removal_lines
+
+    assert halt_removal_lines(f"#!/bin/sh\n{text}\necho done\n") == []
+
+
+def test_older_halt_text_checks_use_the_scan():
+    sync = _read(ENGINE / "tests/test_deploy_runbook_sync.py")
+    enforce = _read(ENGINE / "tests/platform/deploy/test_enforcement_check_fix.py")
+    for text in (sync, enforce):
+        assert "from tests._halt_scan import halt_removal_lines" in text
+        assert '"rm -f /etc/jarvis/HALT" not in' not in text
+        assert '"rm -f /etc/jarvis/HALT" in ln' not in text
+    assert "assert halt_removal_lines(text) == []" in sync
+    assert "assert halt_removal_lines(text) == []" in enforce
+
+
 def test_no_halt_removal_checks_use_the_extended_scan_and_exact_results():
     ns = _read(ENGINE / "tests/deploy_nightshift/test_nightshift_host_scripts.py")
     wsl = _read(ENGINE / "tests/platform/deploy/test_wsl_deploy_w8_w9.py")
