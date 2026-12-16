@@ -23,6 +23,7 @@ from jarvis_platform.api import ApiContext, make_server
 from jarvis_platform.daemon import MissionQueue
 from jarvis_platform.workspace import approved_repos as ar
 from jarvis_platform.workspace import isolation as iso
+from tests._hermetic_git import hermetic_git_env
 
 TOK = "t" * 43
 
@@ -340,7 +341,8 @@ def test_api_accepts_an_approved_repo(env, api, monkeypatch):
 
 # ------------------------------------------------------------------ isolation (defence in depth)
 def git(cwd, *args):
-    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
+    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True,
+                       env=hermetic_git_env())
     assert p.returncode == 0, p.stderr
     return p.stdout.strip()
 

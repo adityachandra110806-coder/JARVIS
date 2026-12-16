@@ -19,6 +19,7 @@ from jarvis_platform.planner.providers import FakeProvider
 from jarvis_platform.tools import _common, terminal
 from jarvis_platform.tools._common import ToolError
 from jarvis_platform.workspace import isolation as iso
+from tests._hermetic_git import hermetic_git_env
 
 READ, EXEC, _ADMIN = (t["run"] for t in terminal.TOOLS)
 HOOKS = ("pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-checkout")
@@ -26,7 +27,8 @@ HOOKS = ("pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-
 
 def git(cwd, *args, check=True):
     """Plain, UNHARDENED git: the fixture's and the assertions' own view of a repository."""
-    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
+    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True,
+                       env=hermetic_git_env())
     if check:
         assert p.returncode == 0, p.stderr
     return p.stdout.strip()

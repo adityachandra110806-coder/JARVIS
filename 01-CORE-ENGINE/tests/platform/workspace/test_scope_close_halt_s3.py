@@ -13,10 +13,12 @@ import pytest
 
 from jarvis_platform.daemon import procs
 from jarvis_platform.workspace import isolation as iso
+from tests._hermetic_git import hermetic_git_env
 
 
 def git(cwd, *args):
-    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
+    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True,
+                       env=hermetic_git_env())
     assert p.returncode == 0, p.stderr
     return p.stdout.strip()
 

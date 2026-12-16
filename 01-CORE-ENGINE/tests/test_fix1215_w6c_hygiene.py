@@ -62,6 +62,9 @@ PLAIN_GIT_HELPER_FILES = (
     "tests/platform/brain/test_task_wiring_p4f1.py",
     "tests/platform/daemon/test_night_shift_e2e_m1.py",
     "tests/deploy_nightshift/test_nightshift_host_scripts.py",
+    "tests/platform/workspace/test_approved_repos_p4f2.py",
+    "tests/platform/workspace/test_repo_isolation_wp03.py",
+    "tests/platform/workspace/test_scope_close_halt_s3.py",
 )
 
 
