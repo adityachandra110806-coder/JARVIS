@@ -45,6 +45,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from jarvis_platform.evidence import redact as _red
 from jarvis_platform.evidence import store as _ev
+from security import path_containment as _host
 
 VERIFIED = "**VERIFIED**"
 NOT_RECORDED = "**NOT RECORDED**"
@@ -363,7 +364,34 @@ def collect(task_id: Any, sources: Optional[Sources] = None) -> Dict[str, Any]:
             "audit_available": audit is not None, "audit_rows_truncated": cut,
             "audit_rows_unreadable": unreadable,
             "objections": _objections(src, paths, ev.get("mission_id")),
-            "usage": _usage(src, paths, ids), "paths": paths}
+            "usage": _usage(src, paths, ids), "paths": paths,
+            # JV-SEC-2321 / JV-SEC-1702: observed on this host now, through the kernel's one
+            # host-detection helper. It is not a stored record.
+            "host_boundary": _host_boundary()}
+
+
+HOST_BOUNDARY_PREFIX = "HOST BOUNDARY, observed on this host when the report was made (not a record): "
+
+
+def _host_boundary() -> Dict[str, Any]:
+    try:
+        return dict(_host.host_boundary_report())
+    except Exception:  # noqa: BLE001 - a report must still render; say the boundary is unknown
+        return {"host_root_boundary": "unknown", "enforced_against": "unknown",
+                "host_boundary_qualifier": "HOST BOUNDARY UNVERIFIED: host detection failed; treat "
+                                           "kill-switch and file-ownership enforcement as ADVISORY"}
+
+
+def _host_boundary_lines(rec: Dict[str, Any]) -> List[str]:
+    """Header lines for a host whose root is reachable from outside the Linux accounts (WSL2, or
+    unreadable host data). Nothing on plain Linux or off Linux."""
+    host = rec.get("host_boundary") or {}
+    qualifier = host.get("host_boundary_qualifier")
+    if not qualifier:
+        return []
+    return [f"**{HOST_BOUNDARY_PREFIX}{code(host.get('host_root_boundary'), 60)}.** "
+            f"{prose(qualifier, 400)}. This applies to the kill switch (HALT), the scope guard and "
+            "the audit log's file ownership on this host.", ""]
 
 
 # ------------------------------------------------------------------ derived values
@@ -860,6 +888,7 @@ def render_records(rec: Dict[str, Any], now: Optional[float] = None) -> str:
     fs = final_state(m, rec["usage"])
     L: List[str] = [f"{VERIFIED} AUDIT CHAIN: {chain['status']} | FINAL MISSION STATE: {fs}", "",
                     f"# Morning Report: task {code(rec['task_id'], 120)}", ""]
+    L += _host_boundary_lines(rec)
     if chain["status"] != "INTACT":
         L += [f"**The audit chain is {chain['status']} ({_clean(chain['reason'], 200).replace('*', '')}). "
               "Audit-derived lines below are NOT trustworthy until this is resolved.**", ""]
@@ -931,6 +960,8 @@ def _comparable(text: str) -> List[str]:
     for ln in text.splitlines():
         ln = ln.rstrip()
         if ln:
+            if ln.startswith("**" + HOST_BOUNDARY_PREFIX):
+                continue        # observed on the rendering host, not a record: never compared
             out.append("Generated <clock time>" if _FOOTER.match(ln) else ln)
     return out
 

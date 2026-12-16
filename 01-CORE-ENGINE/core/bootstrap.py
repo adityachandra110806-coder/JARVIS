@@ -566,9 +566,16 @@ class Runtime:
         status = (SafetyStatus(True, [HaltSource.FAIL_CLOSED], store_blocker)
                   if store_blocker else self.kill_switch.status())
         binding = self.kill_switch.binding_report()
-        ks = disclose_safety_db_source(self.kill_switch.enforcement_report(),
-                                       getattr(self.kill_switch, "db_path", None))
+        # JV-SEC-2321 / JV-SEC-1702 (COUNCIL-fix1215-w1 item 10): the host
+        # qualification for the kill switch is added here, at the reporting
+        # boundary, for the same reason as the safety-DB disclosure
+        # (core/safety.py stays byte-identical). ScopeGuard adds its own.
+        # Labels only: os_enforced and every blocker below are unchanged.
+        ks = path_containment.qualify_enforcement_report(
+            disclose_safety_db_source(self.kill_switch.enforcement_report(),
+                                      getattr(self.kill_switch, "db_path", None)))
         sg = self.scope_guard.enforcement_report()
+        host = path_containment.host_boundary_report()
         chain = self.audit.verify_chain() if self.audit is not None else {"reason": "store unopened"}
         level = self.autonomy.current() if self.autonomy is not None else None
         real_app = os.path.realpath(self.app)
@@ -686,7 +693,46 @@ class Runtime:
             "kill_switch": ks,
             "scope_guard": sg,
             "safety_binding": binding,
+            "host_boundary": host,
+            "audit_log": audit_log_boundary_report(host),
         }
+
+
+AUDIT_LOG_TAMPER_NOTE = (
+    "TAMPER-EVIDENT: SHA-256 hash chain with a deletion watermark; not "
+    "tamper-proof at the OS level"
+)
+
+
+def audit_log_boundary_report(host) -> dict:
+    """The AuditLog host qualifier, added at bootstrap's reporting boundary
+    because core/audit_log.py is frozen (COUNCIL-fix1215-w1 item 10).
+    ``host`` is ``path_containment.host_boundary_report()``. Says who the
+    audit files' ownership protection does not hold against; it does not
+    read or change the audit log."""
+    qualifier = host.get("host_boundary_qualifier", "")
+    return {
+        "host_root_boundary": host.get("host_root_boundary"),
+        "enforced_against": host.get("enforced_against"),
+        "verdict": (f"{AUDIT_LOG_TAMPER_NOTE} | {qualifier}" if qualifier
+                    else AUDIT_LOG_TAMPER_NOTE),
+    }
+
+
+def host_boundary_lines(report) -> list:
+    """The preflight lines for a host whose root is reachable from outside the
+    Linux accounts (WSL2, or unreadable host data). Empty on plain Linux and
+    off Linux, so that output is unchanged there."""
+    host = report.get("host_boundary") or {}
+    qualifier = host.get("host_boundary_qualifier")
+    if not qualifier:
+        return []
+    return [
+        f"host boundary: {host.get('host_root_boundary')} "
+        f"(enforced against: {host.get('enforced_against')})",
+        f"  {qualifier}",
+        "  applies to: kill switch, scope guard and audit log file ownership",
+    ]
 
 
 SAFETY_DB_SOURCE_NOTE = (
@@ -749,6 +795,8 @@ def main(argv=None) -> int:
         print(f"halted:   {st.halted}  ({st.detail})")
         print(f"autonomy: {rt.autonomy.current().name}")
         print(f"audit:    {rt.audit.verify_chain()}")
+        for line in host_boundary_lines({"host_boundary": path_containment.host_boundary_report()}):
+            print(line)
         return 0
 
     report = rt.preflight()
@@ -766,6 +814,8 @@ def main(argv=None) -> int:
         codex_code = next((b.split(": ", 1)[1] for b in report["blockers"]
                            if b.startswith("executable configuration: ")), "UNKNOWN")
         print(f"codex dispatch: REFUSED ({codex_code})")
+    for line in host_boundary_lines(report):
+        print(line)
     print()
     for name, ok in report["checks"].items():
         mark = "ok  " if (ok if name != "running_as_root" else not ok) else "FAIL"
@@ -777,6 +827,9 @@ def main(argv=None) -> int:
         print("\nDo not start the daemon until these are resolved.")
         return 1
     print("\nPreflight passed. All known protected paths passed writability checks.")
+    qualifier = (report.get("host_boundary") or {}).get("host_boundary_qualifier")
+    if qualifier:
+        print(f"NOTE: {qualifier}")
     return 0
 
 

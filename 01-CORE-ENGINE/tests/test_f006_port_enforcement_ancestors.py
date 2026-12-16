@@ -334,6 +334,7 @@ def test_preflight_carries_the_disclosure_and_keeps_its_blockers(tmp_path, monke
     report = rt.preflight()
     assert report["kill_switch"]["safety_db_source_enforced"] is False   # a test store this process can write
     assert report["checks"]["kill_switch_os_enforced"] is own["os_enforced"]
-    assert {k: v for k, v in report["kill_switch"].items() if k != "safety_db_source_enforced"} == own
+    added = {"safety_db_source_enforced", "host_root_boundary", "enforced_against"}   # the last two: item 10
+    assert {k: v for k, v in report["kill_switch"].items() if k not in added} == own
     assert f"kill switch is advisory: {own['verdict']}" in report["blockers"]
     assert report["go"] is False

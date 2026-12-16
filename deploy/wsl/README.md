@@ -65,7 +65,9 @@ So on a laptop:
 - This is not fixed here and cannot be fixed from inside the distro. A real server
   (or a VM with its own login) does not have this gap.
 
-HARDWARE_RUNBOOK.md has no WSL stage; this folder is a convenience path, not a governed
+HARDWARE_RUNBOOK.md Stage 2w describes this host boundary and how preflight, the enforcement
+reports and the Morning Report label it (ENFORCED against the Linux service accounts only,
+ADVISORY against the Windows user). This folder is still a convenience path, not a governed
 procedure.
 
 ## Night Shift host scripts (index)

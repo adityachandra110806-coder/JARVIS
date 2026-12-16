@@ -302,6 +302,51 @@ symlink is still present. This is by design (owner Decision 13, 2026-12-10).
 
 **STOP unless it prints PASS.** If either account can write there, the kill switch is decoration.
 
+**What this PASS covers.** It shows that the two Linux service accounts cannot clear the halt. It
+says nothing about anyone who can become root on this machine by another route. On a WSL2 host
+that includes every process of the Windows user (Stage 2w below).
+
+### STAGE 2w — WSL2 HOST BOUNDARY (only when this host is a WSL2 distro)
+
+Status: **FIXED-UNVERIFIED-ON-HOST.** The labels below are implemented and unit-tested; the live
+preflight on an authorized WSL2 host has not been run (JV-SEC-2321 / JV-SEC-1702,
+COUNCIL-fix1215-w1 item 10, option (b); owner Decision 70, ACCEPT-RISK).
+
+On WSL2, any process running as the Windows user can run `wsl -u root` (or
+`wsl.exe -d <distro> -u root`) and become root in the distro with no password. Such a process can
+remove `/etc/jarvis/HALT`, change `/etc/jarvis/jarvis.env`, or change the ownership of any
+governance file. Nothing inside the distro can prevent this (`deploy/wsl/README.md`). The Stage 2
+layout is therefore:
+
+- **ENFORCED against the Linux service accounts** (`jarvis`, `jarvis-state`), exactly as on any
+  Linux host, and
+- **ADVISORY against the Windows user** and anything running in that Windows session.
+
+How JARVIS reports it. One protected helper (`security/path_containment.py`,
+`host_root_boundary()`) reads `/proc/sys/kernel/osrelease` and the WSL markers. The result is
+shown, without changing any check or blocker:
+
+| Where | What you see on WSL2 |
+|---|---|
+| `python -m core.bootstrap preflight` and `status` | a `host boundary: wsl2-windows-user (enforced against: linux-service-accounts-only)` block, and a closing `NOTE:` after `Preflight passed.` |
+| preflight report, `kill_switch` and `scope_guard` | `host_root_boundary`, `enforced_against`, and an `ENFORCED ... \| HOST BOUNDARY (WSL2): ...` verdict |
+| preflight report, `audit_log` | the same two fields and a qualified tamper-evidence verdict (the audit log code itself is unchanged) |
+| Morning Report | a `HOST BOUNDARY, observed on this host ...` line under the title |
+
+If the host data cannot be read on Linux, the boundary is reported as `unverified-linux-host` with
+the same advisory wording; it is never reported as plain Linux. On a plain Linux host none of
+these lines appear and the verdicts are unchanged.
+
+What does **not** change: `kill_switch_os_enforced` and `scope_guard_os_enforced` keep their
+meaning (the Linux account running the daemon), and every Stage 6 blocker stays a blocker. A
+Stage 6 PASS on WSL2 is a PASS against the Linux service accounts only.
+
+**Owner rule (i), Decision 70.** While a Night Shift run is armed, Windows-side development
+agents (Claude Code, Codex, or any other tool running in the Windows session) are not run during
+unattended nights, and they never use `wsl -u root` or any other WSL root access. Their Windows
+identity reaches distro root outside every control in this runbook. Removing HALT stays the
+owner's own act (Stage 15).
+
 ---
 
 ## STAGE 3 — GET THE CODE ON

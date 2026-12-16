@@ -367,7 +367,11 @@ class ScopeGuard:
                     break
                 parent = upstream
         enforced = not unprotected
-        return {
+        # JV-SEC-2321 / JV-SEC-1702 (COUNCIL-fix1215-w1 item 10): the result
+        # below is about the Linux account this process runs as. The one
+        # protected host-detection helper adds who that is NOT enforced
+        # against (WSL2: the Windows user). os_enforced is not changed.
+        return path_containment.qualify_enforcement_report({
             "os_enforced": enforced,
             # Retain the report key for compatibility; includes runtime state
             # and explicitly labelled unverifiable targets as well as sources.
@@ -380,4 +384,4 @@ class ScopeGuard:
                 "ScopeGuard is a tripwire, not a boundary, until these are "
                 "chowned to an account JARVIS does not run as."
             ),
-        }
+        })

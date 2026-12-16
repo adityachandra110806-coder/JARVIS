@@ -213,3 +213,128 @@ def ancestor_write_exposure(path: str) -> list[str]:
 
     exposed.append(current)   # depth bound reached: cannot verify
     return exposed
+
+
+# --------------------------------------------------------------------------
+# Host root boundary (JV-SEC-2321 / JV-SEC-1702, COUNCIL-fix1215-w1 item 10,
+# option (b); owner Decision 70 ACCEPT-RISK).
+#
+# Every OS-enforcement check in this repository asks one question: can the
+# Linux account this process runs as write the protected object? On a WSL2
+# distro that is not the whole boundary. Any process of the Windows user can
+# run `wsl -u root` and become root inside the distro with no password, so a
+# root-owned HALT file or governance file is protected against the Linux
+# service accounts only. The helpers below are the ONE place that detects
+# this, so the ScopeGuard report, bootstrap's kill-switch and audit-log
+# sections, preflight and the Morning Report all say the same thing.
+#
+# The result only ever ADDS a qualification to a report. It never changes
+# `os_enforced` and never adds or removes a preflight blocker. No function
+# here takes the answer as an argument, and the environment and marker paths
+# are read only as extra evidence FOR WSL2, so nothing a caller or the
+# environment supplies can make a WSL2 host report as plain Linux.
+# It lives in this module because this module is already protected governance
+# state (FORBIDDEN_RELATIVE) and imports only `os`.
+# --------------------------------------------------------------------------
+HOST_LINUX = "linux"
+HOST_WSL2 = "wsl2-windows-user"
+HOST_UNVERIFIED = "unverified-linux-host"
+HOST_NOT_LINUX = "not-linux"
+
+_OSRELEASE_PATH = "/proc/sys/kernel/osrelease"
+_WSL_MARKER_PATHS = (
+    "/proc/sys/fs/binfmt_misc/WSLInterop",
+    "/proc/sys/fs/binfmt_misc/WSLInterop-late",
+    "/run/WSL",
+    "/usr/lib/wsl",
+)
+_WSL_ENV_NAMES = ("WSL_INTEROP", "WSL_DISTRO_NAME")
+
+_ENFORCED_AGAINST = {
+    HOST_LINUX: "local-unprivileged-accounts",
+    HOST_WSL2: "linux-service-accounts-only",
+    HOST_UNVERIFIED: "linux-service-accounts-only",
+    HOST_NOT_LINUX: "not-applicable",
+}
+_HOST_QUALIFIER = {
+    HOST_LINUX: "",
+    HOST_NOT_LINUX: "",
+    HOST_WSL2: (
+        "HOST BOUNDARY (WSL2): ENFORCED against the Linux service accounts only; "
+        "ADVISORY against the Windows user, because any process of that user can "
+        "become root in this distro with 'wsl -u root'"
+    ),
+    HOST_UNVERIFIED: (
+        "HOST BOUNDARY UNVERIFIED: the Linux host data could not be read, so this "
+        "is ENFORCED against the Linux service accounts only and ADVISORY against "
+        "any user of an outer host"
+    ),
+}
+
+
+def _is_linux() -> bool:
+    return os.name == "posix" and os.uname().sysname == "Linux"
+
+
+def host_root_boundary() -> str:
+    """Which kind of host this process runs on, for the enforcement reports.
+
+    `HOST_WSL2` when the kernel release names Microsoft/WSL or any WSL marker
+    (environment name or marker path) is present; `HOST_UNVERIFIED` when this
+    is Linux but the kernel release could not be read (reported with the same
+    advisory qualification as WSL2); `HOST_LINUX` for a plain Linux host;
+    `HOST_NOT_LINUX` elsewhere (ownership is not enforced there at all, and
+    the reports already say ADVISORY)."""
+    try:
+        if not _is_linux():
+            return HOST_NOT_LINUX
+    except Exception:  # noqa: BLE001 - cannot tell -> unverified, never "plain"
+        return HOST_UNVERIFIED
+    release = ""
+    try:
+        with open(_OSRELEASE_PATH, "r", encoding="ascii", errors="replace") as handle:
+            release = handle.read(512).strip().lower()
+    except Exception:  # noqa: BLE001 - unreadable host data
+        release = ""
+    if "microsoft" in release or "wsl" in release:
+        return HOST_WSL2
+    try:
+        if any(os.environ.get(name) for name in _WSL_ENV_NAMES):
+            return HOST_WSL2
+        if any(os.path.lexists(marker) for marker in _WSL_MARKER_PATHS):
+            return HOST_WSL2
+    except Exception:  # noqa: BLE001
+        return HOST_UNVERIFIED
+    if not release:
+        return HOST_UNVERIFIED
+    return HOST_LINUX
+
+
+def host_boundary_report() -> dict:
+    """The host-boundary fields every enforcement report carries, detected now:
+    `host_root_boundary`, `enforced_against`, and `host_boundary_qualifier`
+    (the sentence to show next to an enforcement result; "" when no
+    qualification applies)."""
+    boundary = host_root_boundary()
+    return {
+        "host_root_boundary": boundary,
+        "enforced_against": _ENFORCED_AGAINST[boundary],
+        "host_boundary_qualifier": _HOST_QUALIFIER[boundary],
+    }
+
+
+def qualify_enforcement_report(report) -> dict:
+    """A copy of an enforcement report with the host-boundary fields added,
+    and with the qualification appended to its verdict when that verdict
+    claims ENFORCED on a host whose root is reachable from outside the Linux
+    accounts. An ADVISORY verdict is left as it is: it already claims
+    nothing. `os_enforced` and every other existing key are copied unchanged."""
+    out = dict(report)
+    host = host_boundary_report()
+    out["host_root_boundary"] = host["host_root_boundary"]
+    out["enforced_against"] = host["enforced_against"]
+    verdict = out.get("verdict")
+    qualifier = host["host_boundary_qualifier"]
+    if qualifier and isinstance(verdict, str) and verdict.startswith("ENFORCED"):
+        out["verdict"] = f"{verdict} | {qualifier}"
+    return out
