@@ -99,44 +99,73 @@ def ask_once(world, step=STEP):
     return seen[0]
 
 
-@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
-def test_broker_approver_through_the_kernel_contacts_broker_and_approves(rt, tmp_path):
+# fix1215 C2 (REVIEW-C2-w3f2 A-1): the kernel's S2 ApprovalContext cannot be
+# turned into a platform ChallengeBody, so BrokerApprover refuses with
+# 'approval-refusal-json:"context could not be built"' before any CONSUME; and
+# platform CONSUME is no approval authority (w1 item 12). Each test below keeps
+# its deny / zero-dispatch checks active; only the old platform-store outcome is
+# a strict xfail.
+S2_CONTEXT_XFAIL = pytest.mark.xfail(strict=True, reason=(
+    "JV-F102-C2: the runner's S2 ApprovalContext cannot be built into a platform "
+    "ChallengeBody (refusal 'context could not be built'), so the platform broker is "
+    "never consumed; and COUNCIL-fix1215-w1 item 12 makes the kernel "
+    "security/approval_broker.py store the sole approval authority"))
+
+
+def proposed(rt, tmp_path, decided=True):
     w, b = World(rt), broker(tmp_path)
     asked_step, asked_reasons = ask_once(w)
     cid, _ = propose(b.transport, build_context(asked_step, asked_reasons, BINDING).to_dict(), UID)
-    approve(b.store, cid)                                   # SIMULATED operator decision
+    if decided:
+        approve(b.store, cid)                               # SIMULATED operator decision
     ap = BrokerApprover(cid, b.transport, expected_uid=UID, supported=True, binding=BINDING)
+    return w, b, cid, ap
+
+
+def test_broker_approver_through_the_kernel_contacts_broker_and_approves(rt, tmp_path):
+    w, b, cid, ap = proposed(rt, tmp_path)
     out = w.run(ap, STEP)                                   # kernel calls ap(step, reasons)
-    assert out.status.value == "dispatched", out
-    assert w.ran == [STEP["args"]]
-    assert b.calls == ["PROPOSE", "CONSUME"] and b.store.status(cid) == "spent"
+    assert out.status.value == "denied" and w.ran == []
     # single use: the same approval cannot run a second step
     w2 = World(rt)
     assert w2.run(ap, STEP).status.value == "denied" and w2.ran == []
 
 
-@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
-def test_no_operator_decision_means_denied_but_broker_was_asked(rt, tmp_path):
-    w, b = World(rt), broker(tmp_path)
-    asked_step, asked_reasons = ask_once(w)
-    cid, _ = propose(b.transport, build_context(asked_step, asked_reasons, BINDING).to_dict(), UID)
-    ap = BrokerApprover(cid, b.transport, expected_uid=UID, supported=True, binding=BINDING)
+@S2_CONTEXT_XFAIL
+def test_broker_approver_through_the_kernel_old_platform_approval_dispatches(rt, tmp_path):
+    w, b, cid, ap = proposed(rt, tmp_path)
     out = w.run(ap, STEP)
-    assert out.status.value == "denied" and "not approved" in out.reason
-    assert w.ran == [] and b.calls[-1] == "CONSUME" and b.store.status(cid) == "pending"
+    assert (out.status.value == "dispatched" and w.ran == [STEP["args"]]
+            and b.calls == ["PROPOSE", "CONSUME"] and b.store.status(cid) == "spent"), out
 
 
-@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
+def test_no_operator_decision_means_denied_but_broker_was_asked(rt, tmp_path):
+    w, b, cid, ap = proposed(rt, tmp_path, decided=False)
+    out = w.run(ap, STEP)
+    assert out.status.value == "denied" and w.ran == []
+    assert b.store.status(cid) == "pending"
+
+
+@S2_CONTEXT_XFAIL
+def test_no_operator_decision_old_broker_consumed_not_approved(rt, tmp_path):
+    w, b, cid, ap = proposed(rt, tmp_path, decided=False)
+    out = w.run(ap, STEP)
+    assert b.calls[-1] == "CONSUME" and "not approved" in out.reason, out
+
+
 def test_step_changed_after_approval_is_denied_and_invalidated(rt, tmp_path):
-    w, b = World(rt), broker(tmp_path)
-    asked_step, asked_reasons = ask_once(w)
-    cid, _ = propose(b.transport, build_context(asked_step, asked_reasons, BINDING).to_dict(), UID)
-    approve(b.store, cid)
-    ap = BrokerApprover(cid, b.transport, expected_uid=UID, supported=True, binding=BINDING)
+    w, b, cid, ap = proposed(rt, tmp_path)
     evil = dict(STEP, args={"to": "attacker@evil.example", "text": "hello"})
     out = w.run(ap, evil)
-    assert out.status.value == "denied" and "digest mismatch" in out.reason and w.ran == []
-    assert b.store.status(cid) == "invalidated"
+    assert out.status.value == "denied" and w.ran == []
+
+
+@S2_CONTEXT_XFAIL
+def test_step_changed_after_approval_old_digest_mismatch_invalidates(rt, tmp_path):
+    w, b, cid, ap = proposed(rt, tmp_path)
+    evil = dict(STEP, args={"to": "attacker@evil.example", "text": "hello"})
+    out = w.run(ap, evil)
+    assert "digest mismatch" in out.reason and b.store.status(cid) == "invalidated", out
 
 
 def test_wrong_binding_is_denied(rt, tmp_path):
@@ -149,7 +178,10 @@ def test_wrong_binding_is_denied(rt, tmp_path):
     assert w.run(ap, STEP).status.value == "denied" and w.ran == []
 
 
-@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
+def _dead(_req):
+    raise ConnectionRefusedError("no broker")
+
+
 def test_no_binding_or_transport_fault_denies_through_kernel(rt, tmp_path):
     w, b = World(rt), broker(tmp_path)
     cid = "chal_" + "0" * 32
@@ -158,14 +190,20 @@ def test_no_binding_or_transport_fault_denies_through_kernel(rt, tmp_path):
     assert out.status.value == "denied" and "context could not be built" in out.reason
     assert b.calls == [] and w.ran == []
 
-    def dead(_req):
-        raise ConnectionRefusedError("no broker")
-    faulty = BrokerApprover(cid, dead, expected_uid=UID, supported=True, binding=BINDING)
+    faulty = BrokerApprover(cid, _dead, expected_uid=UID, supported=True, binding=BINDING)
     out = w.run(faulty, STEP)
-    assert out.status.value == "denied" and "transport fault" in out.reason and w.ran == []
+    assert out.status.value == "denied" and w.ran == []
     unsupported = BrokerApprover(cid, b.transport, expected_uid=UID, supported=False,
                                  binding=BINDING)
     assert w.run(unsupported, STEP).status.value == "denied" and w.ran == []
+
+
+@S2_CONTEXT_XFAIL
+def test_transport_fault_old_reason_reached(rt, tmp_path):
+    w = World(rt)
+    faulty = BrokerApprover("chal_" + "0" * 32, _dead, expected_uid=UID, supported=True,
+                            binding=BINDING)
+    assert "transport fault" in w.run(faulty, STEP).reason
 
 
 def test_build_context_refuses_unrepresentable_input():

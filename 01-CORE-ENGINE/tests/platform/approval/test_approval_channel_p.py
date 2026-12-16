@@ -45,27 +45,46 @@ def test_server_refuses_when_unsupported(tmp_path):
         BrokerServer(st, "x", enrollment=ENROLL, halt_present=lambda: False, supported=False)
 
 
-@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
-def test_end_to_end_via_loopback_transport(tmp_path):
-    srv, st = server(tmp_path)
-    t = loop_transport(srv)
-    cid, digest = propose(t, make_body(), UID)
-    approve(st, cid)
-    ap = BrokerApprover(cid, t, expected_uid=UID, supported=True)
-    ok, did, principal = ap(context=make_body())
-    assert ok and principal == "aditya" and did.startswith("dec_")
-    assert ap(context=make_body())[0] is False  # replay
+# fix1215 C2 (REVIEW-C2-w3f2 A-1): platform CONSUME is no approval authority
+# (w1 item 12), so the deny checks below stay active and only the old platform
+# store outcomes (approval, its own refusal reasons) are strict xfails.
+PLATFORM_STORE_XFAIL = pytest.mark.xfail(strict=True, reason=(
+    "JV-F102-C2: pins the platform DecisionStore as an approval authority (approving, or "
+    "reaching its own refusal reason); COUNCIL-fix1215-w1 item 12 makes the kernel "
+    "security/approval_broker.py store the sole authority (platform CONSUME never approves)"))
 
 
-@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
-def test_mutated_context_denied_and_invalidated(tmp_path):
-    srv, st = server(tmp_path)
+def approved_challenge(tmp_path, halt=lambda: False):
+    srv, st = server(tmp_path, halt=halt)
     t = loop_transport(srv)
     cid, _ = propose(t, make_body(), UID)
     approve(st, cid)
-    ap = BrokerApprover(cid, t, expected_uid=UID, supported=True)
-    assert ap(context=make_body(step={"action": "x"})) == (False, "digest mismatch", None)
-    assert st.status(cid) == "invalidated"
+    return st, cid, BrokerApprover(cid, t, expected_uid=UID, supported=True)
+
+
+def test_end_to_end_via_loopback_transport(tmp_path):
+    st, cid, ap = approved_challenge(tmp_path)
+    assert ap(context=make_body())[0] is False  # platform store never approves
+    assert ap(context=make_body())[0] is False  # replay
+
+
+@PLATFORM_STORE_XFAIL
+def test_end_to_end_old_platform_store_approves(tmp_path):
+    st, cid, ap = approved_challenge(tmp_path)
+    ok, did, principal = ap(context=make_body())
+    assert ok and principal == "aditya" and did.startswith("dec_")
+
+
+def test_mutated_context_denied_and_invalidated(tmp_path):
+    st, cid, ap = approved_challenge(tmp_path)
+    assert ap(context=make_body(step={"action": "x"}))[0] is False
+
+
+@PLATFORM_STORE_XFAIL
+def test_mutated_context_old_digest_mismatch_invalidates(tmp_path):
+    st, cid, ap = approved_challenge(tmp_path)
+    assert (ap(context=make_body(step={"action": "x"})) == (False, "digest mismatch", None)
+            and st.status(cid) == "invalidated")
 
 
 def test_wrong_peer_uid_denied(tmp_path):
@@ -133,13 +152,14 @@ def test_propose_busy(tmp_path):
         {"ok": False, "err": "busy"}
 
 
-@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
 def test_halt_denies_via_server(tmp_path):
-    srv, st = server(tmp_path, halt=lambda: True)
-    t = loop_transport(srv)
-    cid, _ = propose(t, make_body(), UID)
-    approve(st, cid)
-    ap = BrokerApprover(cid, t, expected_uid=UID, supported=True)
+    st, cid, ap = approved_challenge(tmp_path, halt=lambda: True)
+    assert ap(context=make_body())[0] is False
+
+
+@PLATFORM_STORE_XFAIL
+def test_halt_old_platform_reason_halt_present(tmp_path):
+    st, cid, ap = approved_challenge(tmp_path, halt=lambda: True)
     assert ap(context=make_body()) == (False, "halt present", None)
 
 
