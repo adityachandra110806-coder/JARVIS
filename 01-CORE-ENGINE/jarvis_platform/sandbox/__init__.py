@@ -269,6 +269,22 @@ def verify_runner_rootless(runner, env=None, in_docker_group=None, now=None) -> 
     if rootless is not True:
         return {"status": "UNVERIFIED", "ok": False, "cached": False,
                 "detail": f"not verified rootless: {detail}"}
+    # JV-SEC-209: affirmative evidence of seccomp with the engine's active default profile on
+    # the same endpoint, or no sandbox work is admitted (a custom profile is DEFERRED).
+    sprobe = getattr(runner, "engine_seccomp", None)
+    if not callable(sprobe):
+        return {"status": "UNVERIFIED", "ok": False, "cached": False,
+                "detail": "the runner cannot report whether its engine enforces seccomp"}
+    try:
+        ssec = sprobe()
+    except Exception as exc:   # noqa: BLE001 - fail closed
+        return {"status": "CHECK_FAILED", "ok": False, "cached": False,
+                "detail": f"seccomp check failed: {type(exc).__name__}"}
+    if not isinstance(ssec, dict) or ssec.get("seccomp") is not True:
+        sdetail = str(ssec.get("detail", "")) if isinstance(ssec, dict) else "no usable answer"
+        return {"status": "UNVERIFIED", "ok": False, "cached": False,
+                "detail": f"seccomp not verified (default profile required): {sdetail}"}
+    detail = f"{detail}; {ssec.get('detail', '')}"
     try:
         fp_after = endpoint_fingerprint(runner, env)
     except Exception:          # noqa: BLE001

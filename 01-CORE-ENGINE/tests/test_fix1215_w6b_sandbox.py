@@ -102,3 +102,80 @@ def test_rel207_a_failed_removal_is_not_counted():
                      rm_fails={C_CREATED})
     assert make(eng).stop_task("task-7") == 1
     assert C_CREATED in eng.containers and C_RUNNING not in eng.containers
+
+
+# ---------------------------------------------------------------- JV-SEC-209 (item 8)
+DOCKER_Q, PODMAN_ROOTLESS_Q, PODMAN_SEC_Q = ("{{json .SecurityOptions}}",
+                                             "{{.Host.Security.Rootless}}",
+                                             "{{json .Host.Security}}")
+
+
+def _docker_opts(*opts):
+    return {DOCKER_Q: (0, json.dumps(["name=rootless", *opts]).encode())}
+
+
+def _podman_sec(sec, rc=0):
+    raw = sec if isinstance(sec, bytes) else json.dumps(sec).encode()
+    return {PODMAN_ROOTLESS_Q: (0, b"true\n"), PODMAN_SEC_Q: (rc, raw)}
+
+
+SECCOMP_CASES = [
+    # engine, info answers, expected engine_seccomp()["seccomp"]
+    ("docker", _docker_opts("name=seccomp,profile=builtin"), True),           # enabled
+    ("docker", _docker_opts("name=seccomp,profile=default"), True),           # enabled (older)
+    ("docker", _docker_opts("name=seccomp,profile=unconfined"), False),       # disabled
+    ("docker", _docker_opts("name=cgroupns"), False),                         # absent
+    ("docker", {DOCKER_Q: (0, b"not json")}, None),                           # unreadable
+    ("docker", {DOCKER_Q: (1, b"")}, None),                                   # unreadable
+    ("podman", _podman_sec({"seccompEnabled": True,
+                            "seccompProfilePath": "/usr/share/containers/seccomp.json",
+                            "rootless": True}), True),                        # enabled
+    ("podman", _podman_sec({"seccompEnabled": False, "seccompProfilePath": "",
+                            "rootless": True}), False),                       # disabled
+    ("podman", _podman_sec({"seccompEnabled": True, "seccompProfilePath": "",
+                            "rootless": True}), False),                       # no active profile
+    ("podman", _podman_sec({"rootless": True}), False),                       # absent
+    ("podman", _podman_sec(b"", rc=125), None),                               # unreadable
+    ("podman", _podman_sec(b"garbage"), None),                                # unreadable
+]
+
+
+@pytest.mark.parametrize("kind,info,expect", SECCOMP_CASES)
+def test_sec209_engine_seccomp_needs_affirmative_evidence(kind, info, expect):
+    eng = FakeEngine({}, info=info)
+    r = make(eng, engine_kind=kind)
+    assert r.engine_seccomp()["seccomp"] is expect
+    assert [c[1] for c in eng.calls] == ["info"]                     # read-only, no container
+
+
+@pytest.mark.parametrize("kind,info,expect", SECCOMP_CASES)
+def test_sec209_sandbox_gate_admits_only_rootless_with_seccomp(kind, info, expect, monkeypatch):
+    import jarvis_platform.sandbox as sb
+    monkeypatch.setattr(sb, "_verified", {})
+    r = make(FakeEngine({}, info=info), engine_kind=kind)
+    rep = sb.verify_runner_rootless(r, env={}, in_docker_group=lambda: False)
+    assert rep["ok"] is (expect is True)
+    assert rep["status"] == ("ROOTLESS" if expect is True else "UNVERIFIED")
+
+
+def test_sec209_rootless_check_is_preserved(monkeypatch):
+    import jarvis_platform.sandbox as sb
+    monkeypatch.setattr(sb, "_verified", {})
+    info = {DOCKER_Q: (0, json.dumps(["name=seccomp,profile=builtin"]).encode())}  # rootful
+    rep = sb.verify_runner_rootless(make(FakeEngine({}, info=info)), env={},
+                                    in_docker_group=lambda: False)
+    assert rep["status"] == "ADVISORY" and rep["ok"] is False
+
+
+def test_sec209_a_runner_without_a_seccomp_probe_is_refused(monkeypatch):
+    import jarvis_platform.sandbox as sb
+    monkeypatch.setattr(sb, "_verified", {})
+
+    class OnlyRootless:
+        engine_kind, engine_path = "podman", "/usr/bin/podman"
+
+        def engine_security(self):
+            return {"rootless": True, "detail": "rootless"}
+
+    rep = sb.verify_runner_rootless(OnlyRootless(), env={}, in_docker_group=lambda: False)
+    assert rep["ok"] is False and rep["status"] == "UNVERIFIED"

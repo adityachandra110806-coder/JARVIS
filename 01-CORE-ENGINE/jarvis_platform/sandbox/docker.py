@@ -389,6 +389,51 @@ class DockerRunner:
                 "detail": "docker SecurityOptions " + ("list" if rootless else "do not list")
                           + " name=rootless"}
 
+    def engine_seccomp(self) -> Dict[str, object]:
+        """Does the engine report seccomp ENABLED with its active DEFAULT profile (JV-SEC-209)?
+        {"seccomp": True | False | None, "detail": str}. True only on affirmative evidence;
+        False = disabled, unconfined or not reported; None = no usable answer. Read-only `info`
+        query; starts no container. A custom profile is DEFERRED by the Council.
+          docker: `info --format {{json .SecurityOptions}}` lists "name=seccomp,profile=builtin"
+                  (older engines: "profile=default")
+          podman: `info --format {{json .Host.Security}}` has seccompEnabled true and a
+                  seccompProfilePath (the default profile file)"""
+        if self.engine_kind == "podman":
+            rc, out, _ = self._engine(["info", "--format", "{{json .Host.Security}}"])
+            try:
+                sec = json.loads(out) if rc == 0 else None
+            except ValueError:
+                sec = None
+            if not isinstance(sec, dict):
+                return {"seccomp": None, "detail": "podman info gave no usable answer"}
+            low = {str(k).lower(): v for k, v in sec.items()}
+            enabled, profile = low.get("seccompenabled"), low.get("seccompprofilepath")
+            if enabled is True and isinstance(profile, str) and profile.strip():
+                return {"seccomp": True,
+                        "detail": f"podman reports seccomp enabled, profile {profile.strip()}"}
+            if enabled is True:
+                return {"seccomp": False, "detail": "podman reports seccomp enabled but no "
+                                                    "active profile"}
+            return {"seccomp": False, "detail": f"podman reports seccompEnabled={enabled!r}"}
+        rc, out, _ = self._engine(["info", "--format", "{{json .SecurityOptions}}"])
+        try:
+            opts = json.loads(out) if rc == 0 else None
+        except ValueError:
+            opts = None
+        if not isinstance(opts, list) or not all(isinstance(o, str) for o in opts):
+            return {"seccomp": None, "detail": "docker info gave no usable answer"}
+        for o in opts:
+            parts = [p.strip() for p in o.split(",")]
+            if parts and parts[0] == "name=seccomp":
+                prof = next((p[len("profile="):] for p in parts[1:] if p.startswith("profile=")),
+                            "")
+                if prof in ("builtin", "default"):
+                    return {"seccomp": True,
+                            "detail": f"docker reports seccomp with profile={prof}"}
+                return {"seccomp": False,
+                        "detail": f"docker reports seccomp profile={prof or 'none'}"}
+        return {"seccomp": False, "detail": "docker SecurityOptions do not list seccomp"}
+
     def _cleanup_by_name(self, name: str) -> bool:
         """Make sure no container called `name` is left (REVIEW F6). Used when the kill-by-name
         after a timeout/interrupt did not work: the container may not have been created yet, and

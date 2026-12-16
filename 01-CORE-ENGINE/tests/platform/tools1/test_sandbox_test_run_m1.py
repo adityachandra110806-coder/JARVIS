@@ -877,6 +877,9 @@ class _SecRunner(FakeRunner):
             raise OSError("engine down")
         return {"rootless": self.rootless, "detail": f"rootless={self.rootless}"}
 
+    def engine_seccomp(self):    # JV-SEC-209: the gate also needs seccomp evidence
+        return {"seccomp": True, "detail": "fake runner: seccomp default profile (test)"}
+
 
 def _real_sandbox(monkeypatch):
     import jarvis_platform.sandbox as real
