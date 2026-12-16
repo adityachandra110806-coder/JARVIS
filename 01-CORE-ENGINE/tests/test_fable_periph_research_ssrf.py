@@ -144,13 +144,8 @@ def test_public_addresses_are_allowed(address):
     assert research._is_blocked_ip(ipaddress.ip_address(address)) is False
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "A3-FC-5 (recorded under F-040, which Council closed with no blocklist "
-    "change; this pin is not a policy decision): deprecated IPv6 site-local "
-    "fec0::/10 (RFC 3879) reports is_global=True / is_private=False on "
-    "Python 3.12.10, so _is_blocked_ip() lets fec0::1 through. It XPASSes if "
-    "fec0::1 becomes blocked, by a separately decided policy change or by a "
-    "change in Python's address classification"))
+# JV-SEC-1607 (fix1215 W6b): fec0::/10 is in research._DENY_NETWORKS; the former A3-FC-5 strict
+# xfail is removed (the positive safety assertion now passes on every interpreter).
 def test_deprecated_site_local_ipv6_is_blocked():
     assert research._is_blocked_ip(ipaddress.ip_address("fec0::1")) is True
 
