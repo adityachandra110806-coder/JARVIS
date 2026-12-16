@@ -523,3 +523,44 @@ def test_no_forbidden_module_references_in_source():
             assert all(alias.name in allowed for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             assert node.level == 0 and node.module in allowed
+
+# JV-SEC-301 (COUNCIL-fix1215-w3 item 1): coverage for ObjectionLog. Its
+# _verify_all already compares objection_head with the committed rows before
+# reconciliation and append; these tests pin that property. The write path is
+# unchanged. Genuine pre-COMMIT crash recovery stays covered by
+# test_fsync_precedes_commit_and_failed_commit_orphans_recover above.
+
+def _delete_objection_row(log, seq):
+    with closing(sqlite3.connect(log.db_path)) as conn:
+        conn.execute("DELETE FROM objections WHERE seq = ?", (seq,))
+        conn.commit()
+
+
+def _objection_seqs(log):
+    with closing(sqlite3.connect(log.db_path)) as conn:
+        return conn.execute("SELECT seq FROM objections ORDER BY seq").fetchall()
+
+
+def test_objection_tail_delete_then_append_is_refused(log):
+    for index in range(3):
+        record(log, index)
+    _delete_objection_row(log, 3)
+
+    result = log.raise_objection(objection(9))
+
+    assert result.sequence is None and result.error == "ValueError"
+    assert _objection_seqs(log) == [(1,), (2,)]
+    assert len(log._read_checkpoints()) == 3
+    assert log.verify_chain()["intact"] is False
+
+
+def test_objection_only_committed_row_delete_then_append_is_refused(log):
+    record(log, 0)
+    _delete_objection_row(log, 1)
+
+    result = log.raise_objection(objection(9))
+
+    assert result.sequence is None and result.error == "ValueError"
+    assert _objection_seqs(log) == []
+    assert len(log._read_checkpoints()) == 1
+    assert log.verify_chain()["intact"] is False
