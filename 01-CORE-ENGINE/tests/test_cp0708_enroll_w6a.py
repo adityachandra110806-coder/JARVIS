@@ -366,6 +366,62 @@ def test_mnt703_clean_fixture_has_no_finding(tmp_path):
         assert want in E.UNIT_DIRS          # the existing locations stay
 
 
+# --------------------------------------------------------------------------- item 15: JV-ARCH-2352
+
+REVIEWED_DROPIN = "/etc/systemd/system/jarvis-platform.service.d/10-cp0708-interlock.conf"
+
+
+@pytest.mark.parametrize("paths,why", [
+    ([REVIEWED_DROPIN, "/etc/systemd/system/jarvis-platform.service.d/20-x.conf"], "20-x.conf"),
+    (["/run/systemd/system/jarvis-platform.service.d/10-cp0708-interlock.conf"], "/run/systemd/system"),
+    (["/etc/systemd/system/service.d/10-cp0708-interlock.conf"], "/etc/systemd/system/service.d"),
+], ids=["foreign-dropin", "same-name-foreign-path", "same-name-top-level-service.d"])
+def test_arch2352_verify_refuses_a_foreign_platform_dropin(host, paths, why):
+    host.enrolled()
+    host.mp.setattr(host.E, "_platform_dropin_paths", lambda: list(paths))
+    code, out, _ = host.verify()
+    assert code == 1 and out.startswith("REFUSED: ") and "drop-in" in out and why in out, out
+
+
+def test_arch2352_verify_fails_closed_when_the_dropin_inventory_is_unavailable(host):
+    host.enrolled()
+
+    def unavailable():
+        raise OSError("systemctl show failed")
+
+    host.mp.setattr(host.E, "_platform_dropin_paths", unavailable)
+    code, out, _ = host.verify()
+    assert code == 1 and "DropInPaths" in out and "unavailable" in out, out
+
+
+@pytest.mark.parametrize("paths", [[REVIEWED_DROPIN], []], ids=["reviewed-alone", "none"])
+def test_arch2352_reviewed_dropin_alone_passes_the_dropin_check(host, paths):
+    host.enrolled()
+    host.mp.setattr(host.E, "_platform_dropin_paths", lambda: list(paths))
+    code, out, _ = host.verify()
+    assert code == 0 and out.strip().splitlines()[-1] == "VERIFIED", out
+
+
+def test_arch2352_dropin_paths_come_from_the_effective_manager_property(monkeypatch):
+    E = load_enroll()
+    calls = []
+
+    def systemctl(args):
+        calls.append(args)
+        return 0, f"DropInPaths={REVIEWED_DROPIN} /etc/systemd/system/jarvis-platform.service.d/20-x.conf\n"
+
+    monkeypatch.setattr(E, "_systemctl", systemctl)
+    assert E._platform_dropin_paths() == [REVIEWED_DROPIN,
+                                          "/etc/systemd/system/jarvis-platform.service.d/20-x.conf"]
+    assert calls == [["show", "--property=DropInPaths", "--", "jarvis-platform.service"]]
+    monkeypatch.setattr(E, "_systemctl", lambda args: (1, ""))
+    with pytest.raises(OSError):
+        E._platform_dropin_paths()
+    monkeypatch.setattr(E, "_systemctl", lambda args: (0, "Something=else\n"))
+    with pytest.raises(OSError):
+        E._platform_dropin_paths()
+
+
 # --------------------------------------------------------------------------- item 24: JV-SEC-308
 
 

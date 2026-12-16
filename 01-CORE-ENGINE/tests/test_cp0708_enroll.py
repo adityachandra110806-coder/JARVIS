@@ -198,6 +198,8 @@ class Host:
         monkeypatch.setattr(E, "_check_state_dir", lambda accounts: None)
         monkeypatch.setattr(E, "_env_file", lambda: self.env)
         monkeypatch.setattr(E, "_writer_inventory", lambda *a, **k: list(self.findings))
+        # JV-ARCH-2352: the effective DropInPaths of jarvis-platform.service (no systemd here)
+        monkeypatch.setattr(E, "_platform_dropin_paths", lambda: [], raising=False)
         monkeypatch.setattr(E, "_as_daemon", self._as_daemon)
         monkeypatch.setattr(E, "_interruption_point", self._interruption_point)
 
