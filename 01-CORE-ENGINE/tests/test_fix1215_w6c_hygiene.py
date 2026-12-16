@@ -282,3 +282,19 @@ def test_sqlite_experiment_reports_untested_claims_and_keeps_artifacts_in_a_temp
         assert "PASS" not in by_claim[claim], f"{claim} is not exercised and must not print PASS"
     assert "PASS" in by_claim["C1"]
     assert "EXERCISED: C1, C1b. NOT TESTED: C2, C3, C4." in out
+
+
+# === THEME newline (COUNCIL-fix1215-w10 item 10: four files lacked a final newline at 7d35606)
+FINAL_NEWLINE_FILES = (
+    "tests/_halt_scan.py",
+    "tests/_hermetic_git.py",
+    "tests/platform/deploy/test_wsl_deploy_w8_w9.py",
+    "tests/platform/tier3ops/test_ops_p5.py",
+)
+
+
+@pytest.mark.parametrize("rel", FINAL_NEWLINE_FILES)
+def test_file_ends_with_a_final_newline(rel):
+    raw = (ENGINE / rel).read_bytes()
+    assert raw[-1:] == b"\n", f"{rel}: final byte is 0x{raw[-1]:02X}, not 0x0A"
+    assert raw[-2:] not in (b"\n\n", b"\r\r"), f"{rel}: more than one final newline"
