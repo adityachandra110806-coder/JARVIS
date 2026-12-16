@@ -94,9 +94,17 @@ def run_once(rt, ledger, mission_id, approver, step):
     return runner, runner.run_step(dict(step), 0), dispatcher
 
 
-def test_gov1800_r1_path_stores_the_consumed_apr_id(rt, ledger, mission_id, broker,
-                                                     tmp_path, monkeypatch):
+def test_gov1800_r1_path_stores_the_consumed_apr_id(rt, ledger, mission_id, broker, tmp_path):
     world, store = broker
+    # Own MonkeyPatch, undone before the env fixture's safety_patch context
+    # exits. The function-scoped monkeypatch is torn down after that context,
+    # so patching core.safety_binding through it would put the fixture's
+    # disposable pin_directory back into the module for every later test.
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _r1_path_case(world, store, ledger, mission_id, tmp_path, monkeypatch)
+
+
+def _r1_path_case(world, store, ledger, mission_id, tmp_path, monkeypatch):
     w = Writer(tmp_path / "r1", monkeypatch)
     try:
         # The writer's enrollment replaces the safety binding: point a fresh
