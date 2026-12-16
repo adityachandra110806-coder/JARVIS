@@ -67,14 +67,22 @@ class MissionBudgetHook:
     def cancelled_of(self, engine: Any) -> Callable[[], bool]:
         """() -> True when the mission whose task is current on the calling thread was cancelled
         on `engine` (JV-PERF-608: the meter reads it before a retry attempt). No current task or
-        no known mission = False."""
+        no known mission = False.
+
+        fix1215 checkpoint-1 (fd leak): the check holds the engine's cancel SET, never the engine.
+        The guard's watchdog thread keeps guard -> hook -> meter -> this closure alive until the
+        daemon stops; holding the engine here kept every wired engine (and its open MissionStore
+        SQLite connection) alive for the life of the process. MissionEngine creates `_cancel`
+        once in __init__ and only mutates it, so the captured set sees every later cancel."""
+        cancel_set = getattr(engine, "_cancel", ())
+
         def cancelled() -> bool:
             tid = self.current_task()
             if not tid:
                 return False
             with self._lock:
                 mid = self._mission_of.get(tid)
-            return mid is not None and mid in getattr(engine, "_cancel", ())
+            return mid is not None and mid in cancel_set
         return cancelled
 
     @staticmethod
