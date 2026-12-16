@@ -18,6 +18,7 @@ import subprocess
 import pytest
 from tests._hermetic_git import hermetic_git_env
 from tests._halt_scan import halt_removal_lines
+from tests import _dry_run_guard as guard
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 pytestmark = pytest.mark.skipif(not (ROOT / "deploy" / "nightshift").is_dir(),
@@ -74,10 +75,34 @@ needs_bash = pytest.mark.skipif(_bash() is None, reason="no real bash on this ho
 needs_ps = pytest.mark.skipif(_powershell() is None, reason="no powershell/pwsh on this host")
 
 
-def _sh(script, *args, cwd=None):
+# JV-SEC-1207: --dry-run is no longer the only barrier. A root run is skipped unless opted in, and
+# the script's shell sees inert stubs for every mutating command (tests/_dry_run_guard.py).
+_STUBS = {}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _mutating_command_stubs(tmp_path_factory):
+    _STUBS.update(guard.write_stubs(tmp_path_factory.mktemp("sec1207-stubs")))
+    yield
+    _STUBS.clear()
+
+
+def _sh_raw(script, *args, cwd=None):
+    """(rc, output, commands the stubs intercepted). Skips a root run that was not opted in."""
+    refusal = guard.root_run_refusal()
+    if refusal:
+        pytest.skip(refusal)
+    guard.reset_log(_STUBS)
     res = subprocess.run([_bash(), pathlib.Path(script).as_posix(), *args], capture_output=True, text=True,
-                         timeout=120, cwd=str(cwd or ROOT), stdin=subprocess.DEVNULL)
-    return res.returncode, res.stderr + res.stdout      # stdout last: its final line is checked
+                         timeout=120, cwd=str(cwd or ROOT), stdin=subprocess.DEVNULL,
+                         env=guard.stub_environment(_STUBS))
+    return res.returncode, res.stderr + res.stdout, guard.stub_calls(_STUBS)   # stdout last: its final line is checked
+
+
+def _sh(script, *args, cwd=None):
+    rc, out, calls = _sh_raw(script, *args, cwd=cwd)
+    assert calls == [], f"{pathlib.Path(script).name} reached mutating command(s): {calls}"
+    return rc, out
 
 
 def _ps(*args):
@@ -824,3 +849,104 @@ def test_e_t6_provision_creates_r1_accounts_and_layout_without_enrolling():
                       "jarvis-state-writer"):
         assert forbidden not in code, forbidden
     assert halt_removal_lines(text) == []
+
+# ------------------------------------------------------------------ JV-SEC-1207 (COUNCIL-fix1215-w6c item 10)
+def test_sec1207_root_runs_are_skipped_unless_opted_in(monkeypatch):
+    assert "JV-SEC-1207" in guard.root_run_refusal(euid=0, environ={})
+    assert guard.root_run_refusal(euid=0, environ={guard.OPT_IN: "0"}) is not None
+    assert guard.root_run_refusal(euid=0, environ={guard.OPT_IN: "1"}) is None
+    assert guard.root_run_refusal(euid=1000, environ={}) is None
+    # _sh itself skips before it starts anything.
+    monkeypatch.setattr(guard, "effective_uid", lambda: 0)
+    monkeypatch.delenv(guard.OPT_IN, raising=False)
+    started = []
+
+    def refuse(*a, **k):
+        started.append(a)
+        raise AssertionError("a script was started in a root run that was not opted in")
+
+    monkeypatch.setattr(subprocess, "run", refuse)
+    with pytest.raises(pytest.skip.Exception) as exc:
+        _sh(PROVISION, "--dry-run")
+    assert "JV-SEC-1207" in str(exc.value) and guard.OPT_IN in str(exc.value)
+    assert started == []
+
+
+def test_sec1207_stub_set_covers_bare_names_absolute_paths_and_programs(tmp_path):
+    stubs = guard.write_stubs(tmp_path / "stubs")
+    functions = pathlib.Path(stubs["BASH_ENV"]).read_text(encoding="utf-8")
+    for name in ("sudo", "runuser", "rm", "mv", "install", "useradd", "systemctl", "apt-get", "docker",
+                 "/usr/bin/rm", "/bin/rm", "/usr/sbin/useradd", "/usr/bin/install", "/usr/bin/systemctl",
+                 "/usr/libexec/docker/dockerd-rootless.sh"):
+        assert f"function {name} {{" in functions, name
+    for name in guard.MUTATING_COMMANDS:
+        assert (pathlib.Path(stubs["stub_bin"]) / name).is_file(), name
+    assert 'function python3 { case " $* " in *" -m venv "*|*" -m pip "*|*" -m ensurepip "*)' in functions
+    # Every command word the scripts hand to run / ns_run is stubbed, is one of the scripts' own
+    # functions, or is listed here with the reason it is covered.
+    covered_otherwise = {
+        "env": "runs the program that follows it from PATH, where the stub programs come first",
+        "find": "its -exec children (chown, chmod) come from PATH, where the stub programs come first",
+        '"$VENV/bin/python"': "the fixed venv interpreter path is a filtered interpreter",
+    }
+    assert "/srv/jarvis/venv/bin/python" in guard.FILTERED_INTERPRETERS
+    assert "VENV=/srv/jarvis/venv\n" in _lf_text(PROVISION)
+    everything = "\n".join(_lf_text(s) for s in ALL_SH)
+    words = set(re.findall(r"^\s*(?:run|ns_run)\s+(?:sudo\s+)?(\S+)", everything, flags=re.M))
+    assert {"install", "systemctl", "useradd", "apt-get"} & words, "the inventory must see the scripts"
+    for word in sorted(words):
+        own_function = re.search(rf"^\s*{re.escape(word)}\s*\(\)", everything, flags=re.M)
+        assert (word in guard.MUTATING_COMMANDS or word in guard.FILTERED_INTERPRETERS
+                or word in covered_otherwise or own_function), \
+            f"`{word}` is run by a host script but is neither stubbed nor accounted for"
+    env = guard.stub_environment(stubs, {"PATH": "/x"})
+    assert env["PATH"].split(os.pathsep) == [stubs["stub_bin"], "/x"]
+    assert "BASH_ENV" not in os.environ or os.environ["BASH_ENV"] != stubs["BASH_ENV"], "copies, never mutates"
+
+
+@needs_bash
+def test_sec1207_opted_in_root_run_reaches_only_stubs_on_disposable_paths(tmp_path, monkeypatch):
+    monkeypatch.setattr(guard, "effective_uid", lambda: 0)
+    monkeypatch.setenv(guard.OPT_IN, "1")
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_bytes(b"still here\n")
+    attempts = [
+        'rm -rf "$V"',
+        'command rm -rf "$V"',
+        'sudo rm -rf "$V"',
+        '/usr/bin/rm -rf "$V"',
+        '/bin/rm -rf "$V"',
+        'runuser -u jarvis -- rm -rf "$V"',
+        'mv "$V" "$V.moved"',
+        'chmod 000 "$V"',
+        'install -d -m 0755 "$V/new-dir"',
+        '/usr/sbin/useradd sec1207-probe',
+        'systemctl start sec1207-probe.service',
+        'apt-get install -y sec1207-probe',
+        "bash -c 'rm -rf \"$1\"' _ \"$V\"",
+    ]
+    script = tmp_path / "disposable.sh"
+    body = ["#!/usr/bin/env bash", f'V="{victim.as_posix()}"']
+    body += [f"{line}; echo \"rc=$?\"" for line in attempts]
+    # A program that starts another program by name (find -exec) gets the stub program from PATH.
+    body += ['find "$V" -name keep.txt -exec rm -f {} +; echo "find-rc=$?"', "echo finished"]
+    script.write_bytes(("\n".join(body) + "\n").encode("utf-8"))
+    rc, out, calls = _sh_raw(script)
+    assert rc == 0 and out.rstrip().endswith("finished"), out
+    assert out.count(f"rc={guard.STUB_RC}") == len(attempts), out
+    assert len(calls) == len(attempts) + 1, calls
+    assert "find-rc=0" not in out and any(c.startswith("rm -f ") and c.endswith("keep.txt") for c in calls), calls
+    assert (victim / "keep.txt").read_bytes() == b"still here\n", "the disposable target is untouched"
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("victim")) == ["victim"]
+    assert sorted(p.name for p in victim.iterdir()) == ["keep.txt"]
+    for want in ("sudo rm -rf", "/usr/bin/rm -rf", "/bin/rm -rf", "runuser -u jarvis -- rm -rf",
+                 "/usr/sbin/useradd sec1207-probe", "systemctl start", "apt-get install", "install -d", "chmod 000"):
+        assert any(c.startswith(want) for c in calls), (want, calls)
+    # The checked runner turns any intercepted command into a failure.
+    with pytest.raises(AssertionError, match="reached mutating command"):
+        _sh(script)
+    # The real dry runs, opted in as root, reach no mutating command at all.
+    for real, extra in ((PROVISION, ()), (DOCKER, ()), (BUILD, ()), (ACCEPT, ()), (NIGHTLY, ())):
+        rc, out, calls = _sh_raw(real, "--dry-run", *extra)
+        assert calls == [], (real.name, calls)

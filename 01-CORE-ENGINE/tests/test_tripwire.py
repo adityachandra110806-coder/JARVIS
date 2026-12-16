@@ -8,10 +8,14 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from tests import _dry_run_guard as guard
 
 ENGINE = Path(__file__).resolve().parents[1]
 SCRIPT = ENGINE / "deploy" / "state" / "jarvis-state-tripwire"
@@ -30,6 +34,65 @@ def _load():
 
 
 tw = _load()
+
+
+# JV-SEC-1207 (COUNCIL-fix1215-w6c item 10): --dry-run and the path options are no longer the only
+# barrier. A root run is skipped unless opted in; the script's `os` and `subprocess` are replaced
+# by guards that refuse a write outside the test's own directory and refuse to start a program.
+class MutationOutsideTestDirectory(AssertionError):
+    pass
+
+
+class _GuardedOs:
+    _WRITE = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+    def __init__(self, base):
+        self._base = os.path.realpath(str(base))
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    def _require_inside(self, path, what):
+        real = os.path.realpath(os.fspath(path))
+        try:
+            inside = os.path.commonpath([self._base, real]) == self._base
+        except ValueError:
+            inside = False
+        if not inside:
+            raise MutationOutsideTestDirectory(f"{what} outside the test directory: {path}")
+
+    def open(self, path, flags, *args, **kwargs):
+        if flags & self._WRITE:
+            self._require_inside(path, "write")
+        return os.open(path, flags, *args, **kwargs)
+
+    def replace(self, src, dst, *args, **kwargs):
+        self._require_inside(src, "replace")
+        self._require_inside(dst, "replace")
+        return os.replace(src, dst, *args, **kwargs)
+
+
+class _GuardedSubprocess:
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+
+    def run(self, cmd, *args, **kwargs):
+        raise MutationOutsideTestDirectory(f"the tripwire tried to start a program: {cmd!r}")
+
+    Popen = run
+
+
+def _skip_root_unless_opted_in():
+    refusal = guard.root_run_refusal()
+    if refusal:
+        pytest.skip(refusal)
+
+
+@pytest.fixture(autouse=True)
+def _sec1207_guard(tmp_path, monkeypatch):
+    _skip_root_unless_opted_in()
+    monkeypatch.setattr(tw, "os", _GuardedOs(tmp_path))
+    monkeypatch.setattr(tw, "subprocess", _GuardedSubprocess())
 
 P = 'apparmor="DENIED" profile="jarvis-state" pid=99 comm="python3"'
 SECURITY = {
@@ -208,3 +271,38 @@ def test_l2_unreadable_apparmor_flag_alerts_not_not_applicable(env, capsys):
     out = capsys.readouterr().out
     assert "NOT APPLICABLE" not in out and "apparmor state unreadable" in out
     assert env["halt"].exists()
+
+# --- JV-SEC-1207 ---------------------------------------------------------------------------------
+def test_sec1207_root_run_is_skipped_unless_opted_in(env, monkeypatch, capsys):
+    monkeypatch.setattr(guard, "effective_uid", lambda: 0)
+    monkeypatch.delenv(guard.OPT_IN, raising=False)
+    with pytest.raises(pytest.skip.Exception) as exc:
+        _skip_root_unless_opted_in()
+    assert "JV-SEC-1207" in str(exc.value)
+    # Opted in: the dry run goes ahead, against the guards and the test's own paths only.
+    monkeypatch.setenv(guard.OPT_IN, "1")
+    _skip_root_unless_opted_in()
+    assert _run(env, _journal(env, [SECURITY["exec"]]), "--dry-run") == 1
+    assert f"would create {env['halt']}" in capsys.readouterr().out
+    assert not env["halt"].exists() and not env["cursor"].exists()
+
+
+def test_sec1207_guard_refuses_a_write_outside_the_test_directory(env, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("sec1207-outside")
+    env["halt"] = outside / "HALT"
+    with pytest.raises(MutationOutsideTestDirectory):
+        _run(env, _journal(env, [SECURITY["exec"]]))
+    assert list(outside.iterdir()) == []
+    env["halt"] = env["tmp"] / "etc-jarvis" / "HALT"
+    env["cursor"] = outside / "cursor"
+    with pytest.raises(MutationOutsideTestDirectory):
+        _run(env, _journal(env, [ALLOWED[0]]))
+    assert list(outside.iterdir()) == []
+
+
+def test_sec1207_guard_refuses_to_start_the_journal_program(env):
+    # Without --journal-input the script would run journalctl. The guard stops it first.
+    with pytest.raises(MutationOutsideTestDirectory, match="tried to start a program"):
+        tw.main(["--halt-file", str(env["halt"]), "--cursor", str(env["cursor"]),
+                 "--apparmor-enabled-file", str(env["aa"])])
+    assert not env["halt"].exists() and not env["cursor"].exists()
