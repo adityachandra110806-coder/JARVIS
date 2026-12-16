@@ -666,12 +666,16 @@ def validate_step(step: Any, index: int) -> None:
         and (registry_tier := known_risk_tier(step["action"])) is not None
         and step["risk_tier"] != registry_tier
     ):
-        decision = "F-C2-3" if step["action"] == "run_python" else "F-C9-6"
+        if step["action"] in ("delete_file", "move_file"):
+            source = "Council ruling COUNCIL-fix1215-w6a item 38 (JV-GOV-1059)"
+        else:
+            decision = "F-C2-3" if step["action"] == "run_python" else "F-C9-6"
+            source = f"capabilities/local_dispatcher.py DECISION_RECORD ({decision})"
         raise MalformedStep(
             f"{where}: action {step['action']!r} self-declared risk_tier="
             f"{step['risk_tier']} conflicts with independently-recorded risk_tier="
             f"{registry_tier} in the tool registry, established by "
-            f"capabilities/local_dispatcher.py DECISION_RECORD ({decision}). "
+            f"{source}. "
             f"A step's own claim must not contradict the recorded action tier "
             f"that the safety gates rely on."
         )

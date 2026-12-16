@@ -15,9 +15,12 @@ DECIDED = {
     "schedule_task": 3,
     "unschedule_task": 1,
     "check_task_exists": 1,
+    # COUNCIL-fix1215-w6a-RULING item 38 (JV-GOV-1059).
+    "delete_file": 3,
+    "move_file": 3,
 }
 UNDECIDED = (
-    "write_file", "read_file", "list_dir", "delete_file", "move_file",
+    "write_file", "read_file", "list_dir",
     "memory_write", "memory_read", "generate_document", "web_fetch",
     "describe_image", "analyze_video",
 )
@@ -94,3 +97,10 @@ def test_no_action_vocabulary_in_source():
     }
     # Whole words: the required DECISION_RECORD provenance is not RECORD.
     assert not forbidden.intersection(re.findall(r"\b\w+\b", source))
+
+
+@pytest.mark.xfail(strict=True, reason="JV-GOV-1059: delete_file and move_file now carry a "
+                   "recorded tier 3 (COUNCIL-fix1215-w6a item 38)")
+@pytest.mark.parametrize("action", ["delete_file", "move_file"])
+def test_legacy_delete_and_move_tiers_were_undeclared(action):
+    assert registry.TOOL_REGISTRY[action].risk_tier is None

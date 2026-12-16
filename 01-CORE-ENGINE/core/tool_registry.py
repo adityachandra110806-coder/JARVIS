@@ -9,7 +9,9 @@ the actual enforcement points.
 
 No new risk-tier content is invented here. Every numeric tier below comes
 from the already-merged DECISION_RECORD in capabilities/local_dispatcher.py:
-F-C2-3 for run_python and F-C9-6 for the three scheduling actions. All other
+F-C2-3 for run_python and F-C9-6 for the three scheduling actions -- except
+delete_file and move_file, recorded at tier 3 by Council ruling
+COUNCIL-fix1215-w6a item 38 (JV-GOV-1059; a widening only). All other
 entries explicitly leave the tier undeclared. Unknown actions and undeclared
 tiers both yield None; neither is a lookup error or an implied Tier 0.
 """
@@ -30,8 +32,10 @@ TOOL_REGISTRY: Mapping[str, ToolEntry] = MappingProxyType({
     "write_file": ToolEntry(risk_tier=None),
     "read_file": ToolEntry(risk_tier=None),
     "list_dir": ToolEntry(risk_tier=None),
-    "delete_file": ToolEntry(risk_tier=None),
-    "move_file": ToolEntry(risk_tier=None),
+    # COUNCIL-fix1215-w6a-RULING item 38 (JV-GOV-1059).
+    "delete_file": ToolEntry(risk_tier=3),
+    # COUNCIL-fix1215-w6a-RULING item 38 (JV-GOV-1059).
+    "move_file": ToolEntry(risk_tier=3),
     "memory_write": ToolEntry(risk_tier=None),
     "memory_read": ToolEntry(risk_tier=None),
     "generate_document": ToolEntry(risk_tier=None),

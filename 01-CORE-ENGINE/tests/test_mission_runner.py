@@ -2411,7 +2411,7 @@ def test_validate_step_rejects_registry_conflict(action, tier, decision, declare
 
 @pytest.mark.parametrize("action", [
     "made_up_b2_action", "write_file", "read_file", "list_dir",
-    "delete_file", "move_file", "memory_write", "memory_read",
+    "memory_write", "memory_read",
     "generate_document", "web_fetch", "describe_image", "analyze_video",
 ])
 @pytest.mark.parametrize("tier", [0, 1, 3, 99])
@@ -2419,6 +2419,15 @@ def test_validate_step_registry_has_no_authority_over_undeclared_actions(action,
     from core.mission_runner import validate_step
 
     validate_step({"action": action, "risk_tier": tier}, 0)
+
+
+@pytest.mark.xfail(strict=True, reason="JV-GOV-1059: delete_file/move_file now have a recorded "
+                   "tier 3, so a self-declared lower tier is a registry conflict")
+@pytest.mark.parametrize("action", ["delete_file", "move_file"])
+def test_legacy_validate_step_accepted_any_tier_for_delete_and_move(action):
+    from core.mission_runner import validate_step
+
+    validate_step({"action": action, "risk_tier": 1}, 0)
 
 
 @pytest.mark.parametrize("step", [
