@@ -7,21 +7,46 @@ run on. Two test-side barriers are added here; neither changes a script:
 * **Root runs are skipped unless explicitly opted in.** As root a regression could really
   provision, so the tests skip when the effective uid is 0, unless the person running them sets
   ``JARVIS_TEST_ALLOW_ROOT_DRY_RUN=1``. The variable is read by tests only.
-* **Every mutating command is stubbed.** The script's shell gets inert replacements for the
-  commands that change a host: as shell functions (bash looks a function up before it runs a
-  program, also for a name with slashes, so ``/usr/sbin/useradd`` is covered) and as programs
-  at the front of ``PATH`` (so ``command rm``, ``env rm`` and ``find -exec rm`` are covered). A stub records its
-  arguments in a log and returns 97. It runs nothing.
+* **The listed mutating commands are stubbed, with known gaps.** The script's shell gets inert
+  replacements for the commands that change a host: as shell functions (bash looks a function
+  up before it runs a program, also for a name with slashes, so ``/usr/sbin/useradd`` called as
+  a plain command is covered) and as programs at the front of ``PATH`` (so ``command rm``,
+  ``env rm`` and ``find -exec rm`` are covered). A stub records its arguments in a log and
+  returns 97. It runs nothing. NOT intercepted: ``command /abs``, ``exec /abs`` and ``env /abs``
+  (they skip the functions and PATH and reach the real binary), non-bash children (``sh -c``
+  ignores BASH_ENV), shell redirections (``> /etc/...`` is not a command), and mutators not in
+  the list (``sed -i``, ``python3 -c``, ``git``). ``absolute_path_bypasses()`` lets the
+  inventory test refuse the first three forms in the host scripts.
 
 This is a test seam. It proves nothing about a script path the tests do not reach.
 """
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import List, Mapping, Optional
 
 OPT_IN = "JARVIS_TEST_ALLOW_ROOT_DRY_RUN"
+
+# `command /abs`, `exec /abs`, `env /abs` (options and VAR=value words allowed in between, quotes
+# allowed on the path): these reach the real binary past every stub. `command -v/-V` only looks up.
+_BYPASS = re.compile(r"(?:^|[\s;&|(`])(command|exec|env)((?:\s+(?:-[A-Za-z-]+|[A-Za-z_][A-Za-z0-9_]*=\S*))*)"
+                     r"\s+[\"']?/")
+
+
+def absolute_path_bypasses(text: str) -> List[str]:
+    """The non-comment lines of a shell script that use a stub-bypassing absolute-path form."""
+    hits = []
+    for ln in text.splitlines():
+        if ln.lstrip().startswith("#"):
+            continue
+        for m in _BYPASS.finditer(ln):
+            if m.group(1) == "command" and re.search(r"(?:^|\s)-[A-Za-z]*[vV]", m.group(2)):
+                continue
+            hits.append(ln.strip())
+            break
+    return hits
 STUB_RC = 97
 LOG_VAR = "JARVIS_TEST_STUB_LOG"
 

@@ -872,6 +872,21 @@ def test_sec1207_root_runs_are_skipped_unless_opted_in(monkeypatch):
     assert started == []
 
 
+@pytest.mark.parametrize("line", [
+    "command /usr/bin/rm -rf /srv/x", "  exec /usr/sbin/useradd jarvis", "env /usr/bin/install -d /etc/x",
+    "env FOO=1 /bin/rm x", "env -i /usr/bin/systemctl start x", "command -p /bin/mv a b",
+    "run command /usr/bin/chown root x", "x=1; exec '/usr/bin/rm' y", "sudo env /usr/bin/rm z"])
+def test_sec1207_scanner_refuses_absolute_path_stub_bypasses(line):
+    assert guard.absolute_path_bypasses(line + "\n") == [line.strip()]
+
+
+@pytest.mark.parametrize("line", [
+    "command -v /usr/bin/rm", "command -V systemctl", "command rm x", "env rm x", "exec \"$@\"",
+    "# exec /usr/bin/rm is not allowed", "env FOO=1 rm x", "printf 'environment /x'"])
+def test_sec1207_scanner_accepts_stubbed_forms_lookups_and_comments(line):
+    assert guard.absolute_path_bypasses(line + "\n") == []
+
+
 def test_sec1207_stub_set_covers_bare_names_absolute_paths_and_programs(tmp_path):
     stubs = guard.write_stubs(tmp_path / "stubs")
     functions = pathlib.Path(stubs["BASH_ENV"]).read_text(encoding="utf-8")
@@ -899,6 +914,10 @@ def test_sec1207_stub_set_covers_bare_names_absolute_paths_and_programs(tmp_path
         assert (word in guard.MUTATING_COMMANDS or word in guard.FILTERED_INTERPRETERS
                 or word in covered_otherwise or own_function), \
             f"`{word}` is run by a host script but is neither stubbed nor accounted for"
+    # REVIEW-w3f3r3-w4f1-w6cr3 C.3: `command /abs`, `exec /abs` and `env /abs` reach the real
+    # binary past every stub, so no host script may use those forms.
+    for s in ALL_SH:
+        assert guard.absolute_path_bypasses(_lf_text(s)) == [], s.name
     env = guard.stub_environment(stubs, {"PATH": "/x"})
     assert env["PATH"].split(os.pathsep) == [stubs["stub_bin"], "/x"]
     assert "BASH_ENV" not in os.environ or os.environ["BASH_ENV"] != stubs["BASH_ENV"], "copies, never mutates"
