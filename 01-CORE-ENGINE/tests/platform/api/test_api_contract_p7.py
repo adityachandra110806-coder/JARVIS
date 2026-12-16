@@ -187,13 +187,28 @@ def test_mission_gates_are_recorded_not_guessed(env):
     env.eng.run(mid)
     steps = call(env, "GET", f"/api/missions/{mid}")[1]["steps"]
     assert len(steps) == 2
-    assert all(v["result"] == "pass" for v in steps[0]["gates"].values())
+    # step 0 (no write_paths): every gate but scope passed; scope is checked separately below
+    assert all(v["result"] == "pass" for k, v in steps[0]["gates"].items() if k != "scope")
     g = steps[1]["gates"]
     assert g["scope"]["result"] == "deny" and "scope_violation" in g["scope"]["reason"]
     assert g["killswitch"]["result"] == "pass" and g["autonomy"]["result"] == "pass"
     assert g["recovery"]["result"] == "not_reached" and g["audit"]["result"] == "not_reached"
     # the store holds it (not recomputed by the API)
     assert env.eng.store.step_gates(mid)[1]["scope"]["result"] == "deny"
+
+
+_GOV1200_ALL_PASS = (
+    "JV-GOV-1200 / JV-GOV-104 (COUNCIL-fix1215-w3 item 4): pins the old defect that a step "
+    "with no write_paths records scope 'pass' although ScopeGuard checked no path; it is now "
+    "'not_evaluated'")
+
+
+@pytest.mark.xfail(strict=True, reason=_GOV1200_ALL_PASS)
+def test_mission_gates_step_without_write_paths_all_pass(env):
+    mid = env.eng.create("g")
+    env.eng.run(mid)
+    steps = call(env, "GET", f"/api/missions/{mid}")[1]["steps"]
+    assert all(v["result"] == "pass" for v in steps[0]["gates"].values())
 
 
 def test_sse_gate_event_matches_contract(env):
@@ -251,6 +266,10 @@ def test_runner_reasons_in_kernel_source_still_match_table():
 def test_unrecognised_refusal_is_flagged_not_silent():
     g = G.gates_for("denied", "something new")
     assert g["audit"]["result"] == "deny" and "inferred" in g["audit"]["reason"]
+
+
+@pytest.mark.xfail(strict=True, reason=_GOV1200_ALL_PASS)
+def test_dispatched_gates_all_pass_without_a_step():
     assert all(v["result"] == "pass" for v in G.gates_for("dispatched", "ok").values())
 
 

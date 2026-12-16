@@ -48,21 +48,39 @@ def classify(status: str, reason: str) -> Optional[Dict[str, Any]]:
     return {"gate": "audit", "pos": 6, "attributed": False}
 
 
-def gates_for(status: str, reason: str) -> Dict[str, Dict[str, str]]:
+# JV-GOV-104 (COUNCIL-fix1215-w3 item 4): ScopeGuard checks only the paths a step declares in
+# `write_paths`. A step that declares none (absent or empty) passed the scope gate's position
+# without any path being checked, so the record says `not_evaluated`, never `pass`. A step the
+# caller does not have (step=None) is treated the same way: nothing shows a path was checked.
+NOT_EVALUATED_SCOPE = {"result": "not_evaluated", "reason": "step declared no write_paths"}
+
+
+def _declares_write_paths(step: Any) -> bool:
+    wp = step.get("write_paths") if isinstance(step, dict) else getattr(step, "write_paths", None)
+    return bool(wp)
+
+
+def gates_for(status: str, reason: str, step: Any = None) -> Dict[str, Dict[str, str]]:
+    """Per-gate results for one outcome of `step` (the step actually run). Scope denial and
+    `not_reached` are unchanged; a scope `pass` becomes `not_evaluated` when the step declared
+    no write_paths."""
     hit = classify(status, reason)
-    if hit is None:
-        return {g: {"result": "pass", "reason": ""} for g in GATES}
     out: Dict[str, Dict[str, str]] = {}
-    for g in GATES:
-        if g == hit["gate"]:
-            why = reason or status
-            if not hit["attributed"]:
-                why = f"(gate inferred: unrecognised refusal) {why}"
-            out[g] = {"result": "deny", "reason": why}
-        elif _POS[g] < hit["pos"]:
-            out[g] = {"result": "pass", "reason": ""}
-        else:
-            out[g] = {"result": "not_reached", "reason": ""}
+    if hit is None:
+        out = {g: {"result": "pass", "reason": ""} for g in GATES}
+    else:
+        for g in GATES:
+            if g == hit["gate"]:
+                why = reason or status
+                if not hit["attributed"]:
+                    why = f"(gate inferred: unrecognised refusal) {why}"
+                out[g] = {"result": "deny", "reason": why}
+            elif _POS[g] < hit["pos"]:
+                out[g] = {"result": "pass", "reason": ""}
+            else:
+                out[g] = {"result": "not_reached", "reason": ""}
+    if out["scope"]["result"] == "pass" and not _declares_write_paths(step):
+        out["scope"] = dict(NOT_EVALUATED_SCOPE)
     return out
 
 

@@ -523,7 +523,14 @@ class _Handler(BaseHTTPRequestHandler):
         for n, (i, sid, st, rs) in enumerate(e.store.steps(mid)):
             g = recorded[n] if n < len(recorded) else None
             if g is None:   # row written before per-gate recording existed
-                g = gates_for(st, rs or "")
+                # JV-GOV-104: the actual step, known only for an unrevised plan whose step at this
+                # index has this step id; otherwise None (scope then reads not_evaluated).
+                plan_steps = (r.plan or {}).get("steps") if isinstance(r.plan, dict) else None
+                step = (plan_steps[i] if not r.retries and isinstance(plan_steps, list)
+                        and isinstance(i, int) and 0 <= i < len(plan_steps)
+                        and isinstance(plan_steps[i], dict)
+                        and plan_steps[i].get("step_id") == sid else None)
+                g = gates_for(st, rs or "", step)
             steps.append({"index": i, "step_id": sid, "status": st, "reason": rs or "", "gates": g})
         return {"id": mid, "goal": r.goal, "state": r.state.value, "reason": r.reason, "steps": steps}
     def _audit_get(self, limit: int) -> None:
