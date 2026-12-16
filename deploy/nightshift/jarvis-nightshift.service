@@ -27,7 +27,10 @@ ProtectHome=true
 ReadOnlyPaths=/etc/jarvis
 # The log and reports, plus the paths the jarvis-run commands write (the daemon unit's set without the
 # Night Shift clone root). F-093 R1: no protected state (/srv/jarvis/safety, /srv/jarvis/state) is writable here.
-ReadWritePaths=/var/lib/jarvis-nightshift /srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /var/lib/jarvis-interlock
+# JV-GOV-952 (COUNCIL-fix1215-w6a item 47): no interlock path. The commands this unit runs (submit,
+# list, cancel, report, report --verify) never write /var/lib/jarvis-interlock*; only the daemon's
+# own clean-exit path writes the interlock-v2 marker, under jarvis-platform.service.
+ReadWritePaths=/var/lib/jarvis-nightshift /srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
