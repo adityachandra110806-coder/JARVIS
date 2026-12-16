@@ -169,7 +169,7 @@ class _Http:
     def __init__(self):
         self.posts = []
 
-    def post(self, url, headers=None, json=None, timeout=0):
+    def post(self, url, headers=None, json=None, timeout=0, **kw):
         self.posts.append((url, json))
         return _Resp()
 
@@ -200,7 +200,7 @@ BYPASSES = [
 @pytest.mark.parametrize("call", BYPASSES)
 def test_smarthome_control_cannot_reach_tier3_targets(call):
     h = _Http()
-    smarthome.configure(smarthome.HomeAssistant("http://ha", "tok", h))
+    smarthome.configure(smarthome.HomeAssistant("https://ha", "tok", h))
     try:
         by = {t["action"]: t["run"] for t in smarthome.TOOLS}
         r = by["smarthome.control"](dict(call))
@@ -216,12 +216,12 @@ def test_smarthome_control_cannot_reach_tier3_targets(call):
 
 def test_smarthome_tier2_still_works_and_bad_shapes_refused():
     h = _Http()
-    smarthome.configure(smarthome.HomeAssistant("http://ha", "tok", h))
+    smarthome.configure(smarthome.HomeAssistant("https://ha", "tok", h))
     try:
         by = {t["action"]: t["run"] for t in smarthome.TOOLS}
         assert by["smarthome.control"]({"domain": "light", "service": "turn_on", "entity_id": "light.k",
                                         "data": {"brightness": 100}})["ok"]
-        assert h.posts[-1] == ("http://ha/api/services/light/turn_on",
+        assert h.posts[-1] == ("https://ha/api/services/light/turn_on",
                                {"brightness": 100, "entity_id": "light.k"})
         assert by["smarthome.control"]({"domain": "switch", "service": "toggle",
                                         "entity_id": ["switch.a", "switch.b"]})["ok"]
