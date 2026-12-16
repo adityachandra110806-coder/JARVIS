@@ -82,7 +82,20 @@ TERMINAL_STATES = frozenset({DENIED, EXPIRED, INVALIDATED, SPENT})
 
 # Ids the broker mints itself: secrets.token_hex(16) (128 bits).
 CHALLENGE_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
-DECISION_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")  # inside the runner's [A-Za-z0-9_-]{1,64}
+# fix1215 C2 (JV-GOV-1800): decision ids are canonical `apr_` approval ids
+# (core.identity EntityType.APPROVAL, minted by security/approval_decide.py);
+# inside the runner's [A-Za-z0-9_-]{1,64}. The id is an audit reference, not
+# a capability: CONSUME is keyed by the 128-bit challenge id plus the body
+# digest and the proposing peer.
+DECISION_ID_RE = re.compile(r"\Aapr_[0-9ABCDEFGHJKMNPQRSTVWXYZ]{10}\Z")
+# core.identity's Crockford alphabet and length, restated here because the
+# approval modules import only the standard library.
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def new_decision_id() -> str:
+    """A fresh canonical `apr_` id (same form as core.identity.new_id)."""
+    return "apr_" + "".join(secrets.choice(_CROCKFORD) for _ in range(10))
 # Same class as core.mission_runner._BROKER_PRINCIPAL_RE (Decision 16).
 PRINCIPAL_RE = re.compile(r"\A[A-Za-z0-9_.@-]{1,64}\Z")
 # The runner reserves this exact name as its identity-unavailable marker
@@ -579,8 +592,14 @@ class ApprovalStore:
 
     # ----------------------------------------------------------- CONSUME
 
-    def consume(self, challenge_id: Any, body_digest: Any, gate: Any) -> dict:
+    def consume(self, challenge_id: Any, body_digest: Any, gate: Any, *,
+                peer_uid: Any) -> dict:
         """Spend an approved challenge for the exact recomputed body digest.
+
+        fix1215 C2 (F-102 peer-credential binding): `peer_uid` is the
+        kernel-reported SO_PEERCRED UID of the spender and is required. Only
+        the peer that proposed the challenge can spend it; any other peer
+        gets "unknown challenge" and the stored state is left untouched.
 
         One BEGIN IMMEDIATE transaction. OK (decision_id, principal) only if:
         approved, current epoch, current boot id, now < decision expiry,
@@ -596,22 +615,27 @@ class ApprovalStore:
             return _err("malformed digest")
         if type(gate) is not str or gate not in GATES:
             return _err("malformed gate")
+        if not _exact_int(peer_uid, 0, MAX_UID):
+            return _err("malformed peer uid")
         try:
             conn = connect(self._db_path)
             try:
                 with immediate(conn):
-                    return self._consume_locked(conn, challenge_id, body_digest, gate)
+                    return self._consume_locked(conn, challenge_id, body_digest, gate,
+                                                peer_uid)
             finally:
                 conn.close()
         except Exception:  # noqa: BLE001 - no committed spend -> no consent
             return _denied("broker store error")
 
     def _consume_locked(self, conn: sqlite3.Connection, challenge_id: str,
-                        body_digest: str, gate: str) -> dict:
+                        body_digest: str, gate: str, peer_uid: int) -> dict:
         row = conn.execute(
             "SELECT * FROM challenges WHERE challenge_id = ?", (challenge_id,)
         ).fetchone()
-        if row is None:
+        if row is None or row["peer_uid"] != peer_uid:
+            # Another peer's challenge is indistinguishable from an unknown one
+            # and is never touched (no spend, no invalidation).
             return _denied("unknown challenge")
         state = row["state"]
         if state == SPENT:
@@ -680,3 +704,89 @@ class ApprovalStore:
         if row is None:
             return _denied("unknown challenge")
         return _ok(state=row["state"])
+
+# ------------------------------------------------- kernel approver adapter
+
+def route_challenge_body(*, mission_id: Any, index: Any, step_id: Any, gate: Any,
+                         effective_risk_tier: Any, approval_content_sha256: Any,
+                         step: Any, reasons: Any, route_digest: Any,
+                         dispatch: Any) -> ChallengeBody:
+    """The canonical G4 body for one route step (fix1215 C2, F-102 port).
+
+    The proposer and StoreApprover both build the body here, so a
+    challenge approved for one step, reason list, gate context, route and
+    dispatch configuration has exactly one digest. Raises ProtocolError
+    for anything that cannot be represented (fail closed)."""
+    if not isinstance(step, Mapping):
+        raise ProtocolError("step must be an object")
+    if isinstance(reasons, (str, bytes)) or not isinstance(reasons, (list, tuple)):
+        raise ProtocolError("reasons must be a list")
+    from security.approval_protocol import _thaw, canonical_json
+    plain_step = parse_strict(canonical_json(_thaw(step)))
+    return ChallengeBody(
+        v=1, kind="route-approval", gate=gate, mission_id=mission_id, index=index,
+        step_id=step_id, step=plain_step, route_digest=route_digest,
+        approval_content_sha256=approval_content_sha256,
+        effective_risk_tier=effective_risk_tier, reasons=tuple(reasons),
+        dispatch=_thaw(dispatch) if isinstance(dispatch, Mapping) else dispatch,
+    )
+
+
+class StoreApprover:
+    """Gate-4 approver backed by the kernel ApprovalStore, the sole approval
+    authority (COUNCIL-fix1215-w1 item 12). AWAITING-INDEPENDENT-REVIEW and
+    not wired into production (owner Decision 82): nothing constructs it
+    outside tests.
+
+    Review B F4: `accepts_context` is a plain class attribute and `context`
+    is a required keyword-only argument, so the runner's ApprovalContext can
+    never be silently skipped. Returns (True, decision_id, principal) only
+    for an OK spend of the exact body; every other path returns
+    (False, reason, None): a missing or unusable context, a store fault, an
+    unknown, foreign, spent, expired or mismatched challenge, or HALT.
+    """
+
+    accepts_context = True
+
+    def __init__(self, store: Any, challenge_id: str, *, peer_uid: int,
+                 route_digest: str, dispatch: Mapping[str, Any]) -> None:
+        self._store = store
+        self._challenge_id = challenge_id
+        self._peer_uid = peer_uid
+        self._route_digest = route_digest
+        self._dispatch = dispatch
+
+    def __call__(self, step: Any, reasons: Any, *, context: Any):
+        if context is None:
+            return (False, "approval context missing", None)
+        try:
+            body = route_challenge_body(
+                mission_id=context.mission_id, index=context.index,
+                step_id=context.step_id, gate=context.gate,
+                effective_risk_tier=context.effective_risk_tier,
+                approval_content_sha256=context.approval_content_sha256,
+                step=step, reasons=reasons, route_digest=self._route_digest,
+                dispatch=self._dispatch,
+            )
+            digest = body.digest()
+        except Exception:  # noqa: BLE001 - an unbuildable body is never guessed
+            return (False, "approval context could not be bound", None)
+        try:
+            reply = self._store.consume(self._challenge_id, digest, body.gate,
+                                        peer_uid=self._peer_uid)
+        except Exception:  # noqa: BLE001 - an unavailable broker is a refusal
+            return (False, "approval broker unavailable", None)
+        if not isinstance(reply, Mapping):
+            return (False, "approval broker reply unusable", None)
+        status = reply.get("status")
+        if status == "OK":
+            decision_id, principal = reply.get("decision_id"), reply.get("principal")
+            if (type(decision_id) is str and DECISION_ID_RE.match(decision_id)
+                    and type(principal) is str and PRINCIPAL_RE.match(principal)
+                    and principal not in RESERVED_PRINCIPALS):
+                return (True, decision_id, principal)
+            return (False, "approval broker reply unusable", None)
+        reason = reply.get("reason")
+        if status in ("DENIED", "ERR") and type(reason) is str:
+            return (False, f"approval broker: {reason}", None)
+        return (False, "approval broker reply unusable", None)

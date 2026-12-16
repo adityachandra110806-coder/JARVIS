@@ -189,7 +189,7 @@ def test_propose_decide_consume_spends_once(world, db):
     assert outcome.decision == "approved" and outcome.principal == "aditya"
     assert store.status(cid) == {"status": "OK", "state": "approved"}
 
-    result = store.consume(cid, BODY.digest(), "G4")
+    result = store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)
     assert result == {"status": "OK", "decision_id": outcome.decision_id, "principal": "aditya"}
     assert state_of(db, cid) == "spent"
 
@@ -209,18 +209,18 @@ def test_consume_denied_at_decision_ttl_equality(world, db):
     store = world.store(db)
     cid, _ = approved(store, world)
     world.clock.t = T0 + ap.DECISION_TTL_S  # now == expires
-    assert store.consume(cid, BODY.digest(), "G4") == {"status": "DENIED",
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                          "reason": "decision expired"}
     assert state_of(db, cid) == "expired"
     world.clock.t = T0  # a clock that goes back cannot revive it
-    assert store.consume(cid, BODY.digest(), "G4")["status"] == "DENIED"
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)["status"] == "DENIED"
 
 
 def test_consume_allowed_just_before_decision_ttl(world, db):
     store = world.store(db)
     cid, _ = approved(store, world)
     world.clock.t = T0 + ap.DECISION_TTL_S - 0.001
-    assert store.consume(cid, BODY.digest(), "G4")["status"] == "OK"
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)["status"] == "OK"
 
 
 def test_decision_ttl_runs_from_decision_time(world, db):
@@ -232,7 +232,7 @@ def test_decision_ttl_runs_from_decision_time(world, db):
     assert row["decided_boottime"] == T0 + 500
     assert row["decision_expires_boottime"] == T0 + 500 + ap.DECISION_TTL_S
     world.clock.t = T0 + 500 + ap.DECISION_TTL_S
-    assert store.consume(cid, BODY.digest(), "G4")["reason"] == "decision expired"
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)["reason"] == "decision expired"
 
 
 def test_decide_refused_at_pending_ttl_equality(world, db):
@@ -257,11 +257,11 @@ def test_boot_id_change_denies_and_expires(world, db):
     store = world.store(db)
     cid, _ = approved(store, world)
     world.boot = "boot-b"
-    assert store.consume(cid, BODY.digest(), "G4") == {"status": "DENIED",
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                          "reason": "boot id changed"}
     assert state_of(db, cid) == "expired"
     world.boot = "boot-a"
-    assert store.consume(cid, BODY.digest(), "G4")["status"] == "DENIED"
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)["status"] == "DENIED"
 
 
 def test_epoch_change_on_restart_expires_pending_and_approved(world, db):
@@ -272,7 +272,7 @@ def test_epoch_change_on_restart_expires_pending_and_approved(world, db):
     assert restarted.epoch == "epoch-2"
     assert state_of(db, cid_approved) == "expired"
     assert state_of(db, cid_pending) == "expired"
-    assert restarted.consume(cid_approved, BODY.digest(), "G4")["status"] == "DENIED"
+    assert restarted.consume(cid_approved, BODY.digest(), "G4", peer_uid=PROPOSER_UID)["status"] == "DENIED"
     with pytest.raises(DecideRefused):
         run_decide(db, cid_pending, world)
 
@@ -282,7 +282,7 @@ def test_superseded_broker_instance_cannot_spend(world, db):
     new = world.store(db, epoch="epoch-2")
     cid, _ = approved(new, world)
     # the old instance still runs with epoch-1: it must not spend an epoch-2 decision
-    assert old.consume(cid, BODY.digest(), "G4") == {"status": "DENIED",
+    assert old.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                        "reason": "broker epoch changed"}
     assert old.propose(PROPOSER_UID, BODY.canonical_bytes())["status"] == "ERR"
 
@@ -296,7 +296,7 @@ def test_db_snapshot_restored_after_start_does_not_revive(world, tmp_path):
     restarted = world.store(db, epoch="epoch-2")
     shutil.copyfile(snapshot, db)  # restored AFTER the restart's epoch sweep
     assert state_of(db, cid) == "approved"
-    assert restarted.consume(cid, BODY.digest(), "G4") == {"status": "DENIED",
+    assert restarted.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                              "reason": "broker epoch changed"}
 
 
@@ -306,11 +306,11 @@ def test_revoked_generation_denies_and_invalidates(world, db):
     store = world.store(db)
     cid, _ = approved(store, world)
     world.enrolled = [{"uid": OPERATOR_UID, "principal": "aditya", "generation": 2}]
-    assert store.consume(cid, BODY.digest(), "G4") == {
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {
         "status": "DENIED", "reason": "enrollment generation revoked"}
     assert state_of(db, cid) == "invalidated"
     world.enrolled = [{"uid": OPERATOR_UID, "principal": "aditya", "generation": 1}]
-    assert store.consume(cid, BODY.digest(), "G4")["status"] == "DENIED"
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)["status"] == "DENIED"
 
 
 @pytest.mark.parametrize("enrolled", [
@@ -322,7 +322,7 @@ def test_removed_or_remapped_principal_denies(world, db, enrolled):
     store = world.store(db)
     cid, _ = approved(store, world)
     world.enrolled = enrolled
-    assert store.consume(cid, BODY.digest(), "G4")["reason"] == "enrollment generation revoked"
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)["reason"] == "enrollment generation revoked"
     assert state_of(db, cid) == "invalidated"
 
 
@@ -331,7 +331,7 @@ def test_enrollment_unavailable_at_consume_denies_without_state_change(world, db
     store = world.store(db)
     cid, _ = approved(store, world)
     world.enrollment_error = fault
-    assert store.consume(cid, BODY.digest(), "G4") == {"status": "DENIED",
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                          "reason": "enrollment unavailable"}
     assert state_of(db, cid) == "approved"
 
@@ -340,7 +340,7 @@ def test_enrollment_loader_returning_wrong_type_denies(world, db):
     store = world.store(db)
     cid, _ = approved(store, world)
     store._enrollment_loader = lambda: {"aditya": 1}
-    assert store.consume(cid, BODY.digest(), "G4")["reason"] == "enrollment unavailable"
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)["reason"] == "enrollment unavailable"
 
 
 # ------------------------------------------------------------------ caps
@@ -391,8 +391,8 @@ def test_expired_pending_frees_the_cap(world, db):
 def test_replay_is_already_spent(world, db):
     store = world.store(db)
     cid, _ = approved(store, world)
-    assert store.consume(cid, BODY.digest(), "G4")["status"] == "OK"
-    assert store.consume(cid, BODY.digest(), "G4") == {"status": "DENIED",
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)["status"] == "OK"
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                          "reason": "already spent"}
     assert state_of(db, cid) == "spent"
 
@@ -409,7 +409,7 @@ def test_concurrent_consume_exactly_one_wins(world, db):
 
         def worker():
             barrier.wait()
-            reply = store.consume(cid, BODY.digest(), "G4")
+            reply = store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)
             with lock:
                 results.append(reply)
 
@@ -442,7 +442,7 @@ def test_consume_is_one_begin_immediate_with_a_guarded_spend(world, db, monkeypa
         return conn
 
     monkeypatch.setattr(ab, "connect", traced_connect)
-    assert store.consume(cid, BODY.digest(), "G4")["status"] == "OK"
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)["status"] == "OK"
     normalized = [" ".join(s.split()) for s in statements]
     begins = [s for s in normalized if s.upper().startswith("BEGIN")]
     assert begins == ["BEGIN IMMEDIATE"]
@@ -460,11 +460,11 @@ def test_digest_mismatch_invalidates(world, db):
     cid, _ = approved(store, world)
     other = make_body(step={"action": "run_python", "args": {"code": "print(2)"},
                             "side_effect_free": False})
-    assert store.consume(cid, other.digest(), "G4") == {"status": "DENIED",
+    assert store.consume(cid, other.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                           "reason": "digest mismatch"}
     assert state_of(db, cid) == "invalidated"
     # burned: even the right digest can never spend it now
-    assert store.consume(cid, BODY.digest(), "G4") == {"status": "DENIED",
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                          "reason": "challenge invalidated"}
 
 
@@ -480,7 +480,7 @@ def test_digest_mismatch_invalidates(world, db):
 def test_any_body_change_is_a_mismatch(world, db, field, value):
     store = world.store(db)
     cid, _ = approved(store, world)
-    assert store.consume(cid, make_body(**{field: value}).digest(), "G4")["reason"] == \
+    assert store.consume(cid, make_body(**{field: value}).digest(), "G4", peer_uid=PROPOSER_UID)["reason"] == \
         "digest mismatch"
     assert state_of(db, cid) == "invalidated"
 
@@ -488,7 +488,7 @@ def test_any_body_change_is_a_mismatch(world, db, field, value):
 def test_g4_challenge_consumed_as_g5_with_the_g4_digest_invalidates(world, db):
     store = world.store(db)
     cid, _ = approved(store, world)
-    assert store.consume(cid, BODY.digest(), "G5") == {"status": "DENIED",
+    assert store.consume(cid, BODY.digest(), "G5", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                          "reason": "digest mismatch"}
     assert state_of(db, cid) == "invalidated"
 
@@ -496,7 +496,7 @@ def test_g4_challenge_consumed_as_g5_with_the_g4_digest_invalidates(world, db):
 def test_g4_challenge_consumed_as_g5_with_a_g5_body_invalidates(world, db):
     store = world.store(db)
     cid, _ = approved(store, world)
-    assert store.consume(cid, make_body(gate="G5").digest(), "G5")["reason"] == "digest mismatch"
+    assert store.consume(cid, make_body(gate="G5").digest(), "G5", peer_uid=PROPOSER_UID)["reason"] == "digest mismatch"
     assert state_of(db, cid) == "invalidated"
 
 
@@ -513,7 +513,7 @@ def test_halt_present_denies_without_spending(world, db):
     store = world.store(db)
     cid, _ = approved(store, world)
     world.halted = True
-    assert store.consume(cid, BODY.digest(), "G4") == {"status": "DENIED", "reason": "halted"}
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED", "reason": "halted"}
     assert state_of(db, cid) == "approved"  # no state promoted
 
 
@@ -525,7 +525,7 @@ def test_halt_unreadable_denies(world, db, value):
     store = world.store(db)
     cid, _ = approved(store, world)
     world.halted = value
-    assert store.consume(cid, BODY.digest(), "G4") == {"status": "DENIED",
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                          "reason": "halt state unreadable"}
     assert state_of(db, cid) == "approved"
 
@@ -543,10 +543,15 @@ def test_halt_file_reader_has_killswitch_semantics(tmp_path):
     assert ab.halt_state(None) == "unreadable"
 
 
-def test_killswitch_halt_reader_reads_through_killswitch(tmp_path):
+def test_killswitch_halt_reader_reads_through_killswitch(tmp_path, monkeypatch):
     from core.safety import KillSwitch
-    halt = tmp_path / "HALT"
-    ks = KillSwitch(db_path=str(tmp_path / "jarvis_safety.db"), halt_file=str(halt))
+    from tests._cp0708_service_worker import enroll_runtime
+    (tmp_path / "data").mkdir()
+    (tmp_path / "halt").mkdir()
+    db, halt = tmp_path / "data" / "jarvis_safety.db", tmp_path / "halt" / "HALT"
+    # HEAD KillSwitch reports HALT until its safety DB is enrolled (F-093 B6).
+    enroll_runtime(db, halt, monkeypatch)
+    ks = KillSwitch(db_path=str(db), halt_file=str(halt))
     reader = ab.killswitch_halt_reader(ks)
     assert ab.halt_state(reader) == "absent"
     halt.write_text("")
@@ -576,14 +581,14 @@ def test_killswitch_halt_reader_denies_on_odd_status():
 
 def test_unknown_pending_and_denied_challenges_are_denied(world, db):
     store = world.store(db)
-    assert store.consume("0" * 32, BODY.digest(), "G4") == {"status": "DENIED",
+    assert store.consume("0" * 32, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                               "reason": "unknown challenge"}
     cid = proposed(store)["challenge_id"]
-    assert store.consume(cid, BODY.digest(), "G4") == {"status": "DENIED",
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                          "reason": "challenge not approved"}
     assert state_of(db, cid) == "pending"
     run_decide(db, cid, world, line="DENY\n")
-    assert store.consume(cid, BODY.digest(), "G4") == {"status": "DENIED",
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                          "reason": "challenge denied"}
 
 
@@ -597,7 +602,7 @@ def test_malformed_consume_is_err_with_no_state_change(world, db, cid, digest, g
     store = world.store(db)
     real, _ = approved(store, world)
     before = rows(db)
-    assert store.consume(cid, digest, gate)["status"] == "ERR"
+    assert store.consume(cid, digest, gate, peer_uid=PROPOSER_UID)["status"] == "ERR"
     assert rows(db) == before
     assert state_of(db, real) == "approved"
 
@@ -638,7 +643,7 @@ def test_clock_faults_fail_closed(world, db, bad):
         return bad
 
     store._clock = clock
-    assert store.consume(cid, BODY.digest(), "G4") == {
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {
         "status": "DENIED", "reason": "broker clock or boot id unavailable"}
     assert state_of(db, cid) == "approved"
     assert store.propose(PROPOSER_UID, BODY.canonical_bytes()) == {
@@ -654,7 +659,7 @@ def test_boot_id_faults_fail_closed(world, db, bad):
         world.boot_error = bad
     else:
         world.boot = bad
-    assert store.consume(cid, BODY.digest(), "G4")["reason"] == \
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)["reason"] == \
         "broker clock or boot id unavailable"
     assert state_of(db, cid) == "approved"
     assert store.propose(PROPOSER_UID, BODY.canonical_bytes())["status"] == "ERR"
@@ -665,7 +670,7 @@ def test_corrupt_store_denies(world, db):
     cid, _ = approved(store, world)
     with open(db, "wb") as handle:
         handle.write(b"this is not a sqlite database" * 100)
-    assert store.consume(cid, BODY.digest(), "G4") == {"status": "DENIED",
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                          "reason": "broker store error"}
     assert store.propose(PROPOSER_UID, BODY.canonical_bytes())["status"] == "ERR"
     assert store.status(cid)["status"] == "ERR"
@@ -675,7 +680,7 @@ def test_missing_store_denies(world, db):
     store = world.store(db)
     cid, _ = approved(store, world)
     os.remove(db)
-    assert store.consume(cid, BODY.digest(), "G4")["reason"] == "broker store error"
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)["reason"] == "broker store error"
     assert not os.path.exists(db)  # consume never re-creates the store
 
 
@@ -699,7 +704,7 @@ def test_tampered_row_fails_integrity_and_invalidates(world, db, column, value):
         conn.commit()
     finally:
         conn.close()
-    reply = store.consume(cid, BODY.digest(), "G4")
+    reply = store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)
     assert reply == {"status": "DENIED", "reason": "stored challenge failed integrity check"}
     assert state_of(db, cid) == "invalidated"
 
@@ -883,7 +888,7 @@ def test_decide_principal_only_from_enrollment(world, db):
     outcome = run_decide(db, cid, world, env=env, line=f"APPROVE {digest[:8]}\n")
     assert outcome.principal == "aditya"
     assert rows(db)[0]["principal"] == "aditya" and log_rows(db)[0]["principal"] == "aditya"
-    assert store.consume(cid, BODY.digest(), "G4")["principal"] == "aditya"
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)["principal"] == "aditya"
 
 
 def test_decide_unenrolled_uid_with_an_enrolled_name_elsewhere_is_refused(world, db):
@@ -965,7 +970,7 @@ def test_decide_wrong_confirmation_denies(world, db, make_line):
     assert row["state"] == "denied" and row["decision_expires_boottime"] is None
     assert row["principal"] == "aditya"
     assert [r["decision"] for r in log_rows(db)] == ["denied"]
-    assert store.consume(cid, BODY.digest(), "G4") == {"status": "DENIED",
+    assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID) == {"status": "DENIED",
                                                          "reason": "challenge denied"}
 
 
@@ -1007,9 +1012,9 @@ def test_decide_refuses_a_challenge_that_is_not_pending(world, db, prepare):
     if prepare in ("approved", "spent", "invalidated"):
         run_decide(db, cid, world)
         if prepare == "spent":
-            assert store.consume(cid, BODY.digest(), "G4")["status"] == "OK"
+            assert store.consume(cid, BODY.digest(), "G4", peer_uid=PROPOSER_UID)["status"] == "OK"
         if prepare == "invalidated":
-            store.consume(cid, "c" * 64, "G4")
+            store.consume(cid, "c" * 64, "G4", peer_uid=PROPOSER_UID)
     elif prepare == "denied":
         run_decide(db, cid, world, line="no\n")
     else:
@@ -1183,8 +1188,8 @@ def test_decide_renders_the_stored_challenge_with_every_field(world, db):
     run_decide(db, cid, world, out=out, line="no")
     text = "".join(out)
     row = rows(db)[0]
-    for needle in (cid, "gate: G4", "mission_id: mission-1", "index: 2",
-                   "step_id: STEP0000000000000001", "effective_risk_tier: 3",
+    for needle in (cid, "gate: G4", 'mission_id: "mission-1"', "index: 2",
+                   'step_id: "STEP0000000000000001"', "effective_risk_tier: 3",
                    "1. tier 3 requires human approval",
                    "2. content sha256 prefix bbbbbbbbbbbbbbbb",
                    "executable: /usr/bin/codex", "model: null",

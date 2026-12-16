@@ -36,7 +36,6 @@ import hmac
 import json
 import os
 import re
-import secrets
 import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional
@@ -59,6 +58,7 @@ from security.approval_broker import (
     current_epoch,
     immediate,
     load_enrollment_file,
+    new_decision_id,
     read_boot_id,
     row_integrity_ok,
 )
@@ -67,6 +67,12 @@ from security.approval_protocol import DECISION_TTL_S, ChallengeBody
 APPROVE_PREFIX_HEX = 8
 SUDO_UID_RE = re.compile(r"\A[0-9]{1,10}\Z")  # ASCII digits only
 MAX_TTY_CHARS = 256
+# JV-SEC-1050 (COUNCIL-fix1215-w1 item 8, applied to the item 12 renderer): the
+# same explicit step_id rule as core.mission_runner._STEP_ID_PATTERN. A stored
+# challenge whose step_id breaks it, or whose display has other than exactly
+# one gate line, is a malformed display and is refused before any decision.
+DISPLAY_STEP_ID_RE = re.compile(r"\A[A-Za-z0-9._:-]{1,64}\Z")
+MALFORMED_DISPLAY = "malformed approval display: not available for approval"
 
 EXIT_APPROVED = 0
 EXIT_REFUSED = 1
@@ -143,6 +149,12 @@ def escape_display(text: str) -> str:
     return json.dumps(text, ensure_ascii=True)[1:-1].replace("\x7f", "\\u007f")
 
 
+def display_id(value: str) -> str:
+    """An id as a JSON string literal (ASCII only, DEL escaped), so the
+    display shows where it starts and ends and a reader can json.loads it."""
+    return json.dumps(value, ensure_ascii=True).replace("\x7f", "\\u007f")
+
+
 def _escaped_json(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=True, sort_keys=True, indent=2).replace("\x7f", "\\u007f")
 
@@ -161,9 +173,9 @@ def render_challenge(challenge_id: str, row: Mapping[str, Any]) -> str:
         "JARVIS Tier-3 approval challenge (stored by the broker)",
         f"challenge_id: {escape_display(challenge_id)}",
         f"gate: {escape_display(data['gate'])}",
-        f"mission_id: {escape_display(data['mission_id'])}",
+        f"mission_id: {display_id(data['mission_id'])}",
         f"index: {data['index']}",
-        f"step_id: {escape_display(data['step_id'])}",
+        f"step_id: {display_id(data['step_id'])}",
         f"effective_risk_tier: {data['effective_risk_tier']}",
         f"reasons ({len(data['reasons'])}, in order):",
     ]
@@ -181,7 +193,11 @@ def render_challenge(challenge_id: str, row: Mapping[str, Any]) -> str:
         f"pending until CLOCK_BOOTTIME {row['expires_boottime']!r}",
         f"digest: {escape_display(row['full_sha256'])}",
     ]
+    if DISPLAY_STEP_ID_RE.match(data["step_id"]) is None:
+        raise DecideRefused(MALFORMED_DISPLAY)
     text = "\n".join(lines)
+    if sum(1 for line in text.split("\n") if line.startswith("gate:")) != 1:
+        raise DecideRefused(MALFORMED_DISPLAY)
     if any(not (ch == "\n" or 0x20 <= ord(ch) < 0x7F) for ch in text):
         raise DecideRefused("challenge could not be rendered safely")
     return text
@@ -287,7 +303,7 @@ def decide(
                 again = _enrollee_for(enrollment_loader, sudo_uid)
                 if again != enrollee:
                     raise DecideRefused("enrollment changed while the challenge was displayed")
-                decision_id = secrets.token_hex(16)
+                decision_id = new_decision_id()  # JV-GOV-1800: apr_ id
                 decision_expires: Optional[float] = (
                     now2 + DECISION_TTL_S if decision == APPROVED else None
                 )
