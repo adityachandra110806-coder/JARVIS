@@ -48,7 +48,9 @@ EXEC: Dict[Tuple[str, str], int] = {
 }
 ADMIN: Dict[Tuple[str, str], int] = {
     ("git", "push"): 3, ("pip", "install"): 3, ("python", "-m"): 3, ("systemctl", "status"): 3,
-    ("systemctl", "restart"): 3,
+    # JV-GOV-206 (COUNCIL-fix1215-w3 item 11): ("systemctl", "restart") removed. A restart through
+    # the terminal bypassed the kernel's RecoveryAuthorizer and BlastRadius; it is refused at
+    # every tier ("not in allowlist"), with nothing run.
 }
 _BAD = set(";&|`$<>\n\r")
 _ENV_KEEP = ("PATH", "PATHEXT", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "WINDIR",

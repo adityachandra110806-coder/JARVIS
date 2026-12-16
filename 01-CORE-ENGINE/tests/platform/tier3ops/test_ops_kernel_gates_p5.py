@@ -118,16 +118,34 @@ def test_SIMULATED_no_approver_refuses_every_ops_tier3_tool(world):
 
 def test_SIMULATED_scripted_approver_lets_ops_tier3_tools_run(world):
     op = SimulatedOperator(True)
-    for action, args in cases(world):
+    # JV-GOV-206 (COUNCIL-fix1215-w3 item 11): infra.heal is structurally refused even when
+    # approved; its old "approved heal restarts" expectation is the strict xfail below.
+    allowed = [(a, args) for a, args in cases(world) if a != "infra.heal"]
+    for action, args in allowed:
         out = world.run(op, action, args)
         assert out.status.value == "dispatched", (action, out)
         assert out.result["ok"] is True, (action, out.result)
-    assert len(op.asked) == 3
+    assert len(op.asked) == 2
     for _action, shown_args, reasons in op.asked:
         assert shown_args and any("tier 3 requires explicit human approval" in r for r in reasons)
     assert len(world.sent) == 1                                   # fake sender, no real email
-    assert world.restarts == [["systemctl", "restart", "sim-web"]]   # fake runner, no systemctl
+    assert world.restarts == []
     assert world.refl.active_strategies() == ["a"]
+
+
+def test_SIMULATED_approved_heal_is_refused_and_restarts_nothing(world):
+    out = world.run(SimulatedOperator(True), "infra.heal", {"service": "sim-web"})
+    assert out.result["ok"] is False and "service mutation is disabled" in out.result["error"]
+    assert world.restarts == []
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "JV-GOV-1250 / JV-GOV-206 (COUNCIL-fix1215-w3 item 11): pins the prohibited mutation -- an "
+    "approved infra.heal restarted the service, bypassing RecoveryAuthorizer and BlastRadius"))
+def test_SIMULATED_approved_heal_restarts_legacy_pin(world):
+    out = world.run(SimulatedOperator(True), "infra.heal", {"service": "sim-web"})
+    assert out.status.value == "dispatched" and out.result["ok"] is True
+    assert world.restarts == [["systemctl", "restart", "sim-web"]]
 
 
 def test_SIMULATED_understated_tier_is_not_dispatched_unattended(world):
