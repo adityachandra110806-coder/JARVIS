@@ -297,3 +297,121 @@ def test_provisioner_does_not_enroll_b6_and_does_not_start_the_unit():
         assert forbidden not in code, forbidden
     assert "Stage 5b" in prov and "Decision 20" in prov and "enrollment command exists" in prov
     assert "the unit is not enabled and not started by this script" in prov
+
+
+# ------------------------------------------------------------------ 4. w13 item 3: retired-xfail gaps
+# COUNCIL-fix1215-w13 item 3: still-required assertions of the eight retired whole-test xfails in
+# test_wsl_deploy_w8_w9.py, asserted here against the supported provisioner. Text evidence only.
+def _between(text, start, end):
+    i = text.index(start)
+    return text[i:text.index(end, i)]
+
+
+def test_provisioner_walks_root_ancestors_and_checks_acl_on_every_governed_path():
+    """Carried from test_bootstrap_read_only_checks_fail_loudly: / /etc /var /var/lib must be
+    root-owned and not group/other-writable before the layout is made; the ACL walk names every
+    governed path including HALT; the script runs under set -euo pipefail."""
+    prov = _lf_text(PROVISION)
+    assert "set -euo pipefail" in [ln.strip() for ln in prov.splitlines()]
+    walk = _between(prov, "ancestors_ok() {", "\n}\n")
+    assert "for d in / /etc /var /var/lib; do" in walk
+    assert "[ \"$u\" = 0 ] && ! (( 8#$m & 8#022 ))" in walk
+    chk = prov.index('check "/, /etc, /var, /var/lib are root-owned and not group/other-writable" ancestors_ok')
+    assert chk < prov.index("run install -d -o root -g root -m 0755 /etc/jarvis /srv /srv/jarvis")
+    acl = _between(prov, "no_acl() {", "\nPY\n")
+    head = acl.splitlines()[1].split()
+    for path in ("/", "/etc", "/etc/jarvis", "/etc/jarvis/HALT", "/srv", "/srv/jarvis", "/srv/jarvis/safety",
+                 "/srv/jarvis/state", "/var", "/var/lib", "/var/lib/jarvis-interlock"):
+        assert path in head, path
+    assert "os.O_NOFOLLOW" in acl
+    end = _between(prov, "modes_ok() {", "\n}\n")
+    assert "for d in / /etc /etc/jarvis /srv /srv/jarvis; do" in end and "= 'root:root 755' ]" in end
+    assert 'check "no POSIX ACL on any governed directory or on HALT" no_acl' in prov
+
+
+def test_provisioner_checks_no_sudo_grant_and_systemd_pid1_by_name():
+    """Carried from test_bootstrap_sudo_review_gate_is_enforced and
+    test_bootstrap_installs_wsl_conf_for_a_plain_admin_user (the non-interactive parts)."""
+    prov = _lf_text(PROVISION)
+    for fn, account in (("no_sudo_grant", "jarvis"), ("no_state_sudo_grant", "jarvis-state")):
+        body = _between(prov, fn + "() {", "\n}\n")
+        assert f"sudo -l -U {account} 2>&1" in body and "grep -q 'is not allowed to run sudo'" in body
+        assert re.search(rf'^check "no sudo grant applies to {re.escape(account)} [^\n]*" {fn}$', prov, re.M), fn
+    assert "pid1_systemd()   { [ \"$(ps -p 1 -o comm= | tr -d ' ')\" = systemd ]; }" in prov
+    assert re.search(r'^check "PID 1 is systemd [^\n]*" pid1_systemd$', prov, re.M)
+
+
+def test_provisioner_refuses_cr_or_bom_in_every_file_it_installs():
+    """Carried from test_bootstrap_installs_files_from_the_reviewed_commit_and_refuses_cr: the
+    requirements files, the unit of record, the env template and the platform env example all
+    pass refuse_cr_bom before step 0, so the refusal also fires in a dry run."""
+    prov = _lf_text(PROVISION)
+    body = _between(prov, "refuse_cr_bom() {", "\n}\n")
+    assert "tr -d -c '\\r'" in body and "contains CR" in body and "= efbbbf ]" in body and "BOM" in body
+    assert 'refuse_cr_bom "$file"' in _between(prov, "check_pinned() {", "\n}\n")
+    assert 'refuse_cr_bom "$UNIT_SRC"' in _between(prov, "check_unit_text() {", "\n}\n")
+    lines = [ln.strip() for ln in prov.splitlines()]
+    assert 'refuse_cr_bom "$ENV_TEMPLATE"' in lines
+    assert '[ ! -f "$PLATFORM_ENV_EXAMPLE" ] || refuse_cr_bom "$PLATFORM_ENV_EXAMPLE"' in lines
+    first_change = prov.index("# ---------------------------------------------------------------- 0. start checks")
+    assert prov.index('refuse_cr_bom "$ENV_TEMPLATE"') < first_change
+    assert prov.index("check_unit_text\n", prov.index("reviewed commit: $COMMIT")) < first_change
+
+
+@needs_bash
+@pytest.mark.parametrize("raw, said", [(b"pytest==9.2.0\r\n", "contains CR"),
+                                       (b"\xef\xbb\xbfpytest==9.2.0\n", "starts with a BOM")])
+def test_provisioner_dry_run_refuses_a_cr_or_bom_requirements_file(tmp_path, raw, said):
+    req = tmp_path / "req.txt"
+    req.write_bytes(raw)
+    res = subprocess.run([_bash(), PROVISION.as_posix(), "--dry-run", "--requirements", req.as_posix(),
+                          "--source-commit", "c" * 40], capture_output=True, text=True, timeout=120,
+                         cwd=str(ROOT), stdin=subprocess.DEVNULL)
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert said in res.stderr and "STOP:" in res.stderr
+
+
+def test_provisioner_installs_the_app_root_owned_with_a_jarvis_workspace_and_a_receipt():
+    """Carried from test_bootstrap_copies_app_root_owned_with_jarvis_workspace (runbook Stage 3,
+    first install)."""
+    prov = _lf_text(PROVISION)
+    app = _between(prov, "install_app() {", "\n}\n")
+    order = [app.index(s) for s in (
+        "tar -C \"$SRC/01-CORE-ENGINE\" --exclude=./workspace",
+        "tar -x -C \"$stage/app\" --no-same-owner",
+        '[ ! -e "$stage/app/workspace" ] || die "the copied tree contained workspace/"',
+        'find "$stage/app" -exec chown -h root:root {} +',
+        'find "$stage/app" -type d -exec chmod 0755 {} +',
+        'find "$stage/app" -type f -exec chmod u=rwX,go=rX {} +',
+        'install -d -o jarvis -g jarvis -m 0750 "$stage/app/workspace"',
+        'mv -T -- "$stage/app" "$APP"',
+        'printf \'%s\\n\' "$COMMIT" > "$pending"',
+        'chown root:root "$pending"; chmod 0644 "$pending"',
+        'mv -T -- "$pending" /srv/jarvis/app.source-commit')]
+    assert order == sorted(order)
+    assert "APP=/srv/jarvis/app" in prov.splitlines()
+    assert '[ "$DRY_RUN" -eq 1 ] || [ ! -L "$APP" ] || die "$APP is a symlink"' in prov
+    assert 'die "$APP exists with receipt \'${have:-none}\', not $COMMIT.' in prov
+    ok = _between(prov, "app_ok() {", "\n}\n")
+    for frag in ("= 'root:root 755' ] && ! runuser -u jarvis -- test -w \"$APP\"",
+                 "= 'jarvis:jarvis 750' ] && runuser -u jarvis -- test -w \"$APP/workspace\"",
+                 '-path "$APP/workspace" -prune -o \\( ! -user root -o -perm /022 \\) -print -quit'):
+        assert frag in ok, frag
+    assert re.search(r'^check "\$APP is root:root 755 [^\n]*" app_ok$', prov, re.M)
+    # the source commit is a full 40-hex sha, and a real run without one refuses
+    assert "grep -Eq '^[0-9a-f]{40}$'" in prov and "the receipt needs the reviewed commit" in prov
+
+
+def test_provisioner_normalizes_the_venv_to_root_and_checks_jarvis_cannot_write_it():
+    """Carried from test_bootstrap_venv_follows_runbook_stage_4 (the still-required parts)."""
+    prov = _lf_text(PROVISION)
+    lines = [ln.strip() for ln in prov.splitlines()]
+    norm = ['run chown -hR root:root "$VENV"', 'run find "$VENV" -type d -exec chmod 0755 {} +',
+            'run find "$VENV" -type f -exec chmod u=rwX,go=rX {} +']
+    for ln in norm:
+        assert ln in lines, ln
+    assert "VENV=/srv/jarvis/venv" in lines
+    assert prov.index(HASHED_PROVISION_LINE) < prov.index(norm[0])
+    assert "venv_ok() { ! runuser -u jarvis -- test -w \"$VENV\" && runuser -u jarvis -- \"$VENV/bin/python\" -I -c" in prov
+    assert prov.index(norm[-1]) < prov.index('check "jarvis can run the venv python but cannot write the venv" venv_ok')
+    assert 'install -o root -g root -m 0644 "$t" /srv/jarvis/venv.freeze.txt' in prov
