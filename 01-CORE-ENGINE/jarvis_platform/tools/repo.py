@@ -396,6 +396,16 @@ def _require_binding(tool: str) -> Tuple[StepwiseBinding, str]:
     why = _inflight().blocked(b.task_key)
     if why:
         raise ToolError(f"{tool} refused: {why}")
+    # W4-I (COUNCIL-fix1215-w11 item 3): the JV-SEC-204 worktree tracker is consulted too; either
+    # tracker reporting a container, or an unusable answer, refuses
+    try:
+        from jarvis_platform.sandbox import routing as _routing
+        occupied = _routing.container_occupied(root) is not False
+    except Exception:   # noqa: BLE001 - an unknown answer is a refusal
+        occupied = True
+    if occupied:
+        raise ToolError(f"{tool} refused: a sandbox container holds the task worktree "
+                        "(or its occupancy is unknown)")
     b.kill_switch.assert_running(tool)
     return b, root
 

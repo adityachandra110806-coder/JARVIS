@@ -45,6 +45,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 from security import path_containment as pc
 
 from . import SANDBOX_LABEL, SandboxError, get_runner, reset_runner_cache
+from . import inflight as _inflight
 from .docker import CONTAINER_WORKDIR, ENGINE_ERROR_RC, _TASK_RE
 
 _lock = threading.Lock()
@@ -150,6 +151,19 @@ def _container_admission(ws: str) -> Iterator[None]:
     finally:
         with _occ_lock:
             _dec(_containers, key)
+
+
+def container_occupied(path: Optional[str]) -> bool:
+    """JV-ARCH-601 W4-I: True when the JV-SEC-204 tracker counts a writable container on a task
+    worktree that contains `path` or lies inside it, or when `path` is unusable (fail closed).
+    Read-only: admits nothing and asks no engine."""
+    if not isinstance(path, str) or not path.strip():
+        return True
+    real = pc.resolve(path)
+    with _occ_lock:
+        held = [k for k, n in _containers.items() if n > 0]
+    return any(pc.same_path(real, k) or pc.is_within(real, k) or pc.is_within(k, real)
+               for k in held)
 
 
 def _engine_occupancy(task_id: str) -> None:
@@ -275,8 +289,12 @@ def route(sandbox_argv: Optional[List[str]], *, cwd: Optional[str], timeout: flo
         # JV-SEC-204: counted on the worktree for the container's whole life; refused
         # (WorktreeBusy is a SandboxError) while a host terminal operation holds it
         with _container_admission(ws):
-            r = runner.run(argv, workdir=ws, timeout_s=timeout, network=False, env=env,
-                           task_id=task_id, **extra)
+            # JV-ARCH-601 W4-I (COUNCIL-fix1215-w11 item 3): the run is also counted per task in
+            # sandbox.inflight; a timeout or exception leaves the task's container state unknown
+            with _inflight.track(task_id) as tracked:
+                r = runner.run(argv, workdir=ws, timeout_s=timeout, network=False, env=env,
+                               task_id=task_id, **extra)
+                tracked.done(r)
     except (SandboxError, ValueError, TypeError) as exc:
         return _refused(str(exc), task_id)
     if r.sandboxed is not True or r.label != SANDBOX_LABEL:

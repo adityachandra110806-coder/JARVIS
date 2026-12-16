@@ -39,6 +39,11 @@ from jarvis_platform.permissions.sandboxed_test_run import (
 
 from ._common import ToolError, contained
 
+try:    # W4-I: the per-task in-flight count (stdlib only); unavailable -> runs are refused
+    from jarvis_platform.sandbox import inflight as _inflight
+except Exception:   # noqa: BLE001
+    _inflight = None
+
 SANDBOX_MODULE = "jarvis_platform.sandbox"
 DEFAULT_TIMEOUT = 600.0
 MAX_TIMEOUT = 3600.0
@@ -226,11 +231,18 @@ def run_sandboxed_test(params: dict) -> dict:
             raise ToolError("sandbox_test_run refused: this sandbox runner does not support cwd; "
                             "run from the task worktree root")
         extra_kw["cwd"] = cwd
+    if _inflight is None:
+        raise ToolError("sandbox_test_run refused: the in-flight sandbox tracker is unavailable; "
+                        "nothing was run")
     try:
         # network is the literal False: no parameter, setting or step field can change it.
         # workdir (the mount) is always the bound task worktree; task_id is always the bound id.
-        res = runner.run(argv, workdir=workdir, timeout_s=timeout, network=False, env=None,
-                         task_id=binding.task_id, **extra_kw)
+        # JV-ARCH-601 W4-I (COUNCIL-fix1215-w11 item 3): counted per task in sandbox.inflight;
+        # a timeout or exception leaves the task's container state unknown (repo tools refuse)
+        with _inflight.track(binding.task_id) as tracked:
+            res = runner.run(argv, workdir=workdir, timeout_s=timeout, network=False, env=None,
+                             task_id=binding.task_id, **extra_kw)
+            tracked.done(res)
     except Exception as exc:
         names = {c.__name__ for c in type(exc).__mro__}
         if names & _NOTHING_RAN:

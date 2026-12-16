@@ -501,7 +501,9 @@ class MissionEngine:
             if budget_stop is not None:
                 _evidence.take_capture()   # nothing was dispatched: drop the empty capture
                 raise budget_stop   # BudgetExceeded / BudgetGuardError: handled by budget.run()
-            gates = _gates.gates_for(outcome.status.value, outcome.reason, step)   # JV-GOV-104
+            # JV-GOV-104; W4-I: the error lets a tool-level scope denial be recorded as such
+            gates = _gates.gates_for(outcome.status.value, outcome.reason, step,
+                                     getattr(outcome, "error", None))
             # WP-07: the step row carries the kernel correlation id, exit code, output tails and
             # parsed test counts, for success AND failure (a failed step's raw result was noted by
             # CheckedDispatcher before it raised; outcome.result is None then).
