@@ -686,8 +686,8 @@ Before running: record HP authorization; fill the custody sheet (ceremony log te
 confirm continuous custody and that no JARVIS unit, timer, cron, at job or linger session for jarvis or jarvis-state can
 start (the command also checks this and refuses).
 
-The command runs only as `sudo /usr/bin/python3 -I /srv/jarvis/app/deploy/cp0708/jarvis-safety-enroll ...`: it refuses
-from any other path or without `-I`, and refuses a non-root caller before reading its arguments. It also refuses while
+The command runs only as `sudo /usr/bin/python3 -IS /srv/jarvis/app/deploy/cp0708/jarvis-safety-enroll ...`: it refuses
+from any other path or without `-I` and `-S` (JV-SEC-700), and refuses a non-root caller before reading its arguments. It also refuses while
 any cp0708 interlock file, record or `10-cp0708-interlock.conf` drop-in is installed (C8(d)): the layout-v2 restart
 interlock is installed only after enrollment, in Stage 9i. `/etc/jarvis/jarvis.env` must be exactly as Stage 5 says
 (`root:root 0644`, exact `JARVIS_DATA` and `JARVIS_STATE` lines).
@@ -698,7 +698,7 @@ pending):** Complete enrollment before installing the interlock. Under verified 
 **Step 0: verify the command's bytes (root).**
     sha256sum /srv/jarvis/app/deploy/cp0708/jarvis-safety-enroll /srv/jarvis/app/deploy/cp0708/jarvis-safety-maintenance
 Both must equal the reviewed values in the review record `<REVIEW-ID>` (the helper is
-`c44a39ce63e60aa58ab564cbc1e1a49a7d50154730909457e2b9eadf1f784552`). STOP on any difference. Take the
+`7248bd713caa986b6922845f937eff70e1a312382e61a78e2ec08b16691fa9b1`). STOP on any difference. Take the
 `jarvis-safety-enroll` value from that review record only, never from a builder's result file (the reviewed candidate
 is the only one this stage may run).
 
@@ -712,7 +712,7 @@ is the only one this stage may run).
 
 **Evidence streaming (all of Steps 2-4).** Run each command **from the off-host controller** over SSH so that its
 output is written only there, never to a file on this host:
-    ssh <admin>@<host> 'sudo /usr/bin/python3 -I /srv/jarvis/app/deploy/cp0708/jarvis-safety-enroll <subcommand> ...' > <subcommand>.out 2> <subcommand>.err
+    ssh <admin>@<host> 'sudo /usr/bin/python3 -IS /srv/jarvis/app/deploy/cp0708/jarvis-safety-enroll <subcommand> ...' > <subcommand>.out 2> <subcommand>.err
 (On a Windows controller wrap it in `cmd /c "..."` so the bytes are not re-encoded.) Do not use `tee` or any on-host
 redirect.
 
@@ -1765,7 +1765,7 @@ LEGMARK=/var/lib/jarvis-clean-exit    # legacy marker directory: must be absent
 RWP_WANT='/srv/jarvis-repos /srv/jarvis/app/workspace /srv/jarvis/backups /srv/jarvis/data /var/lib/jarvis-interlock-v2'  # LC_ALL=C order
 ENV_WANT=JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit
 # Reviewed LF SHA-256 values (interlock review record <REVIEW-ID>; the helper pin is Stage 5b's).
-SHA_MAINT=c44a39ce63e60aa58ab564cbc1e1a49a7d50154730909457e2b9eadf1f784552
+SHA_MAINT=7248bd713caa986b6922845f937eff70e1a312382e61a78e2ec08b16691fa9b1
 SHA_RBC=REPLACE_WITH_REVIEWED_SHA256
 SHA_DC=REPLACE_WITH_REVIEWED_SHA256
 SHA_ALERT=REPLACE_WITH_REVIEWED_SHA256

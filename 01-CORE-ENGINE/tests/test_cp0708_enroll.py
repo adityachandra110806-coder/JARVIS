@@ -34,7 +34,7 @@ MAINTENANCE = CP0708 / "jarvis-safety-maintenance"
 DEATH_CHECK = CP0708 / "jarvis-death-check"
 WORKER = ENGINE / "tests" / "_cp0708_service_worker.py"
 
-HELPER_LF_SHA256 = "c44a39ce63e60aa58ab564cbc1e1a49a7d50154730909457e2b9eadf1f784552"
+HELPER_LF_SHA256 = "7248bd713caa986b6922845f937eff70e1a312382e61a78e2ec08b16691fa9b1"
 # jarvis-death-check LF bytes: interlock v2 (COUNCIL-b6r1-interlock-v2-r1, WP-I). The enrollment,
 # maintenance and kernel pins below are unchanged by WP-I. Council COUNCIL-b6r1-interlock-v2-r6:
 # the shared-parent layout (the maintenance and kernel pins stay unchanged).

@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I
+#!/usr/bin/python3 -IS
 """Draft CP-07/08 offline safety-state operations."""
 
 import hashlib
@@ -38,6 +38,11 @@ def _load_installed_core():
         setattr(package, name, module)
         exec(code, module.__dict__)
 
+
+if __name__ == "__main__" and (sys.flags.isolated != 1 or sys.flags.no_site != 1):
+    # JV-SEC-700 (COUNCIL-fix1215-w6a item 7): run directly, this file requires -I and -S. Loaded
+    # as "_cp0708_installed", the loading process's own flags apply (enrollment requires -IS).
+    raise SystemExit("must run as /usr/bin/python3 -IS")
 
 if __name__ in ("__main__", "_cp0708_installed"):
     _load_installed_core()

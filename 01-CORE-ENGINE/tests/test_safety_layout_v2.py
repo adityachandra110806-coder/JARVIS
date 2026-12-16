@@ -29,7 +29,7 @@ from tests._cp0708_service_worker import INSTALLATION_ID, TestDirectory, setup_e
 
 ENGINE = Path(__file__).resolve().parents[1]
 HELPER = ENGINE / "deploy/cp0708/jarvis-safety-maintenance"
-HELPER_SHA256 = "c44a39ce63e60aa58ab564cbc1e1a49a7d50154730909457e2b9eadf1f784552"
+HELPER_SHA256 = "7248bd713caa986b6922845f937eff70e1a312382e61a78e2ec08b16691fa9b1"
 READER = 1001
 
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason="Linux-only: real identity/kernel behaviour")
