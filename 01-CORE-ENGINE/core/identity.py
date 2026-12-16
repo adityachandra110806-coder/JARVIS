@@ -104,16 +104,20 @@ def is_legacy(value: str) -> bool:
 
 
 def validate(value: str, mode: IdMode = IdMode.LEGACY, field: str = "id") -> str:
-    if mode in (IdMode.STRICT, IdMode.SEALED):
+    # JV-GOV-1004: every supported mode is an explicit branch; an unknown
+    # mode raises instead of falling through to the permissive LEGACY path.
+    if mode == IdMode.STRICT or mode == IdMode.SEALED:
         if not is_canonical(value):
             raise InvalidId(
                 f"{field}={value!r} is not a canonical ID "
                 f"(expected <prefix>_ + {ID_LENGTH} Crockford base32 chars)"
             )
         return value
-    if is_canonical(value) or is_legacy(value):
-        return value
-    raise InvalidId(f"{field}={value!r} matches neither canonical nor legacy ID format")
+    if mode == IdMode.LEGACY:
+        if is_canonical(value) or is_legacy(value):
+            return value
+        raise InvalidId(f"{field}={value!r} matches neither canonical nor legacy ID format")
+    raise ValueError(f"unknown ID validation mode {mode!r}")
 
 
 def entity_of(value: str) -> Optional[EntityType]:
