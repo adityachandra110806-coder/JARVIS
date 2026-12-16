@@ -52,6 +52,7 @@ import re
 import secrets
 import sqlite3
 from enum import Enum
+from pathlib import Path
 from typing import Dict, Iterable, Optional, Tuple
 
 # Crockford base32, as intended: digits plus letters minus I, L, O, U.
@@ -132,6 +133,9 @@ def entity_of(value: str) -> Optional[EntityType]:
 
 # ---------------------------------------------------------------- migration
 
+# JV-MNT-1005: a plain SQL identifier (table or column name) for audit_ids().
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+
 def audit_ids(db_path: str, columns: Iterable[Tuple[str, str]]) -> Dict[str, Dict[str, int]]:
     """READ-ONLY. Count canonical / legacy / invalid IDs before changing anything.
 
@@ -141,28 +145,41 @@ def audit_ids(db_path: str, columns: Iterable[Tuple[str, str]]) -> Dict[str, Dic
     legacy count is non-zero — which it will be — tightening the validator
     without a plan for those rows makes existing history unloadable.
     """
+    # JV-MNT-1005: identifiers are validated (all of them, before the
+    # database is opened) and quoted; the database is opened read-only by URI
+    # (a missing path is never created); the connection is closed on every
+    # path; a non-string stored ID counts as invalid instead of crashing.
+    columns = [tuple(p) if isinstance(p, (list, tuple)) else p for p in columns]
+    for pair in columns:
+        if (not isinstance(pair, tuple) or len(pair) != 2
+                or not all(isinstance(n, str) and _IDENTIFIER.fullmatch(n) for n in pair)):
+            raise ValueError(f"audit_ids: invalid table/column identifier {pair!r}")
     if not os.path.exists(db_path):
         return {}
     report: Dict[str, Dict[str, int]] = {}
-    conn = sqlite3.connect(db_path)
-    for table, column in columns:
-        counts = {"canonical": 0, "legacy": 0, "invalid": 0, "null": 0}
-        try:
-            rows = conn.execute(f"SELECT {column} FROM {table}").fetchall()
-        except sqlite3.Error as exc:
-            report[f"{table}.{column}"] = {"error": str(exc)}  # type: ignore[dict-item]
-            continue
-        for (val,) in rows:
-            if val is None:
-                counts["null"] += 1
-            elif is_canonical(val):
-                counts["canonical"] += 1
-            elif is_legacy(val):
-                counts["legacy"] += 1
-            else:
-                counts["invalid"] += 1
-        report[f"{table}.{column}"] = counts
-    conn.close()
+    conn = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        for table, column in columns:
+            counts = {"canonical": 0, "legacy": 0, "invalid": 0, "null": 0}
+            try:
+                rows = conn.execute(f'SELECT "{column}" FROM "{table}"').fetchall()
+            except sqlite3.Error as exc:
+                report[f"{table}.{column}"] = {"error": str(exc)}  # type: ignore[dict-item]
+                continue
+            for (val,) in rows:
+                if val is None:
+                    counts["null"] += 1
+                elif not isinstance(val, str):
+                    counts["invalid"] += 1
+                elif is_canonical(val):
+                    counts["canonical"] += 1
+                elif is_legacy(val):
+                    counts["legacy"] += 1
+                else:
+                    counts["invalid"] += 1
+            report[f"{table}.{column}"] = counts
+    finally:
+        conn.close()
     return report
 
 
