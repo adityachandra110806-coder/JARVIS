@@ -4,7 +4,9 @@ The audit-hook policy is defence-in-depth, NOT a security boundary (owner Decisi
 these tests pin the cheap hardening the Council ruled FIX. Real children run through the
 production path (containment.python_argv + containment.run) under the production environment
 (conftest.contained_env). Unit tests drive make_hook() directly (never installed here)."""
+import contextlib
 import os
+import pathlib
 import subprocess
 import sys
 
@@ -51,12 +53,54 @@ def venv_site_packages(venv_dir):
     return os.path.join(str(venv_dir), "lib", VER, "site-packages")
 
 
+POSIX_TEMP_ROOTS = ("/tmp", "/var/tmp", "/dev/shm")     # fixed bytecode-exclusion roots of the hook
+
+
+def _under(path, root):
+    path, root = os.path.realpath(path), os.path.realpath(root)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+@contextlib.contextmanager
+def _private_non_temp_base(pytest_dir):
+    """A private directory for a POSITIVE site-directory fixture (COUNCIL-fix1215-w12 item 2,
+    option (a)). The hook never accepts bytecode from a temp root: the TEMP/TMP/TMPDIR values
+    and, on POSIX, the fixed /tmp, /var/tmp and /dev/shm. pytest's own tmp_path lies under /tmp
+    on Linux, so a site directory there is refused BY DESIGN (the two Ubuntu failures at
+    2107191). On POSIX this yields a fresh 0700 directory under the account's home directory,
+    taken from the password database (not $HOME), and removes it afterwards. On Windows there is
+    no fixed temp root and `pytest_dir` is used unchanged."""
+    if WIN:
+        yield pathlib.Path(str(pytest_dir))
+        return
+    import pwd
+    import shutil
+    import tempfile
+    home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    bad = [r for r in POSIX_TEMP_ROOTS if _under(home, r)]
+    if bad or not os.path.isdir(home):
+        pytest.skip(f"no non-temp private base on this host: home {home!r} is under {bad}")
+    try:
+        made = tempfile.mkdtemp(prefix=".jarvis-w2-site-", dir=home)
+    except OSError as exc:
+        pytest.skip(f"cannot create a private directory under {home!r}: {exc}")
+    try:
+        yield pathlib.Path(os.path.realpath(made))
+    finally:
+        shutil.rmtree(made, ignore_errors=True)
+
+
 @pytest.fixture(scope="module")
 def marker_venv(tmp_path_factory):
     """A temporary venv (no network, --without-pip) whose site-packages holds a BENIGN start-up
     marker: a .pth line that only creates an empty file. A plain `python -I` start runs it (the
-    control below proves the marker works on this host)."""
-    base = tmp_path_factory.mktemp("w2-venv")
+    control below proves the marker works on this host). On POSIX it is built under a private
+    non-temp base (see _private_non_temp_base)."""
+    with _private_non_temp_base(tmp_path_factory.mktemp("w2-venv")) as base:
+        yield _make_marker_venv(base)
+
+
+def _make_marker_venv(base):
     d = base / "venv"
     try:
         p = subprocess.run([sys.executable, "-I", "-m", "venv", "--without-pip", str(d)],
@@ -119,21 +163,100 @@ def test_trusted_site_dirs_are_fixed_names_from_the_invoked_interpreter(tmp_path
     assert site not in boot._trusted_site_dirs()
 
 
+RO = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+PYC_REFUSED = "bytecode cache outside the Python installation refused by JARVIS containment"
+
+
+def _site_pyc(site):
+    return os.path.join(str(site), "pkg", "__pycache__", "m.cpython-312.pyc")
+
+
+def _pyc_refused(h, err, site):
+    n = len(err.lines)
+    with pytest.raises(PermissionError) as ei:
+        h("open", (_site_pyc(site), "rb", RO))
+    assert PYC_REFUSED in str(ei.value), str(ei.value)
+    assert len(err.lines) == n + 1, err.lines
+    assert err.lines[-1].startswith(
+        boot.MARK + " bytecode cache outside the Python installation: "), err.lines
+
+
 def test_site_dirs_are_read_roots_and_bytecode_roots_of_the_hook(tmp_path, monkeypatch):
-    site = tmp_path / "sp"
-    priv = tmp_path / "priv"
-    other = tmp_path / "elsewhere"
-    for d in (site, priv, other):
-        d.mkdir()
-    for k in ("TEMP", "TMP", "TMPDIR"):      # a contained child's temp is its private run dir
-        monkeypatch.setenv(k, str(priv))
-    ro = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-    h, _ = boot.make_hook({"read": [], "write": [str(priv)]}, _Err(), site_dirs=[str(site)])
-    assert h("open", (str(site / "pkg" / "__pycache__" / "m.cpython-312.pyc"), "rb", ro)) is None
-    with pytest.raises(PermissionError):
-        h("open", (str(other / "m.pyc"), "rb", ro))
-    with pytest.raises(PermissionError):
-        h("open", (str(site / "evil.pth"), "w", os.O_WRONLY | os.O_CREAT))
+    """Positive case: the site directory lies outside every temp root (on POSIX under a private
+    non-temp base; pytest's tmp_path is under /tmp there)."""
+    with _private_non_temp_base(tmp_path) as base:
+        site = base / "sp"
+        priv = tmp_path / "priv"
+        other = tmp_path / "elsewhere"
+        for d in (site, priv, other):
+            d.mkdir()
+        for k in ("TEMP", "TMP", "TMPDIR"):  # a contained child's temp is its private run dir
+            monkeypatch.setenv(k, str(priv))
+        h, _ = boot.make_hook({"read": [], "write": [str(priv)]}, _Err(), site_dirs=[str(site)])
+        assert h("open", (_site_pyc(site), "rb", RO)) is None
+        with pytest.raises(PermissionError):
+            h("open", (str(other / "m.pyc"), "rb", RO))
+        with pytest.raises(PermissionError):
+            h("open", (str(site / "evil.pth"), "w", os.O_WRONLY | os.O_CREAT))
+
+
+def test_bytecode_in_a_site_dir_under_the_temp_directory_is_refused(tmp_path, monkeypatch):
+    """Active refusal, every platform (COUNCIL-fix1215-w12 item 2): the SAME trusted site
+    directory is accepted while the temp variables point elsewhere and refused once they name a
+    directory above it. The exclusion wins over the site-directory trust (nat_bad precedence);
+    the source file next to the refused bytecode stays readable, so the import system compiles
+    from source."""
+    with _private_non_temp_base(tmp_path) as base:
+        site = base / "tmp-like" / "sp"
+        priv = tmp_path / "priv"
+        os.makedirs(site / "pkg")
+        priv.mkdir()
+        src = str(site / "pkg" / "m.py")
+        for k in ("TEMP", "TMP", "TMPDIR"):
+            monkeypatch.setenv(k, str(priv))
+        err = _Err()
+        h, _ = boot.make_hook({"read": [], "write": [str(priv)]}, err, site_dirs=[str(site)])
+        assert h("open", (_site_pyc(site), "rb", RO)) is None          # control: trusted
+        assert err.lines == []
+        for k in ("TEMP", "TMP", "TMPDIR"):
+            for kk in ("TEMP", "TMP", "TMPDIR"):
+                monkeypatch.setenv(kk, str(priv))
+            monkeypatch.setenv(k, str(base / "tmp-like"))              # each variable alone
+            err = _Err()
+            h, _ = boot.make_hook({"read": [], "write": [str(priv)]}, err, site_dirs=[str(site)])
+            _pyc_refused(h, err, site)
+            assert h("open", (src, "rb", RO)) is None, k               # source import still works
+            assert len(err.lines) == 1, err.lines
+
+
+@pytest.mark.skipif(WIN, reason="/tmp, /var/tmp and /dev/shm are fixed exclusion roots on POSIX only")
+def test_posix_bytecode_in_a_site_dir_under_slash_tmp_is_refused_whatever_the_environment(
+        tmp_path, monkeypatch):
+    """/tmp itself, independent of the environment and of the configured roots: the site
+    directory is made directly under the literal /tmp (not through pytest's basetemp or
+    TMPDIR), the temp variables are unset or point at a non-temp directory, and the hook is
+    built with no read root and no write root at all."""
+    import shutil
+    import tempfile
+    made = tempfile.mkdtemp(prefix="jarvis-w2-tmpsite-", dir="/tmp")
+    try:
+        assert _under(made, "/tmp") and os.path.realpath(made).startswith("/tmp/"), made
+        site = pathlib.Path(os.path.realpath(made)) / "sp"
+        os.makedirs(site / "pkg")
+        with _private_non_temp_base(tmp_path) as base:
+            for env in ({}, {"TEMP": str(base), "TMP": str(base), "TMPDIR": str(base)}):
+                for k in ("TEMP", "TMP", "TMPDIR"):
+                    monkeypatch.delenv(k, raising=False)
+                for k, v in env.items():
+                    monkeypatch.setenv(k, v)
+                assert not any(_under(str(site), v) for v in env.values())
+                err = _Err()
+                h, _ = boot.make_hook({"read": [], "write": []}, err, site_dirs=[str(site)])
+                _pyc_refused(h, err, site)
+                assert h("open", (str(site / "pkg" / "m.py"), "rb", RO)) is None
+                assert len(err.lines) == 1, err.lines
+    finally:
+        shutil.rmtree(made, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- item 4: JV-SEC-752 (OpenSSL env)
