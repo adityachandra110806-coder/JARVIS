@@ -235,6 +235,10 @@ WHAT THIS DOES NOT DO (honest limits; this is defence-in-depth, not a boundary):
     contained child, and a .pyc anywhere under /usr is accepted for unmarshalling like the
     standard library's own. On Windows the prefix is the interpreter's own folder. Narrowing is
     DEFERRED (COUNCIL-fix1215-w2 item 8) until a supported trusted Linux host use is defined.
+    COUNCIL-fix1215-w6a item 2: a Linux runtime prefix of /usr makes /usr AND ALL ITS
+    DESCENDANTS, /usr/local included, readable under the current policy. Narrowing the roots is
+    DEFERRED until Linux tests establish both the narrower boundary and compatibility with the
+    approved workloads.
   * THE HOOK IS GONE DURING INTERPRETER FINALISATION (JV-SEC-758). "Hooks cannot be removed from
     Python code" holds only while the interpreter runs: at finalisation CPython itself clears
     the audit hooks (the cpython._PySys_ClearAuditHooks event; an error raised there is

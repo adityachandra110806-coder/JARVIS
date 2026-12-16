@@ -46,6 +46,10 @@ for tests and the simulator. Two layers, both best-effort:
    that is /usr, so everything under /usr (and /usr/local) is readable and a .pyc anywhere
    under /usr is trusted like the standard library's own. Narrowing is deferred
    (COUNCIL-fix1215-w2 item 8).
+   COUNCIL-fix1215-w6a item 2: a Linux runtime prefix of /usr makes /usr AND ALL ITS
+   DESCENDANTS, /usr/local included, readable under the current policy. Narrowing the roots is
+   DEFERRED until Linux tests establish both the narrower boundary and compatibility with the
+   approved workloads.
 
 Every result carries "containment": LABEL, and "containment_denials" with
 "containment_denials_source": DENIALS_SOURCE. The denial lines are parsed from the CHILD'S
