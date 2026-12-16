@@ -604,9 +604,13 @@ class RemoteAuditLog:
         return self._record(args)
 
     def record_approval(self, correlation_id: str, decision: str, reason: str,
-                        actor: str = "operator") -> str:
+                        actor: str = "operator", *, approval_binding: Optional[str] = None,
+                        approval_id: Optional[str] = None) -> str:
+        # JV-GOV-1800 (fix1215 C2): the structured binding and consumed id
+        # travel as their own checked fields, never inside `reason`.
         args = {"phase": "APPROVAL", "correlation_id": correlation_id, "decision": decision,
-                "reason": reason, "actor": actor}
+                "reason": reason, "actor": actor, "approval_binding": approval_binding,
+                "approval_id": approval_id}
         self._text_field("AUDIT_RECORD", args, "reason")
         return self._record(args)
 

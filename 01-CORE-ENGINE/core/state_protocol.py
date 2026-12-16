@@ -136,6 +136,7 @@ class ProtocolError(StateWriterError):
 _HEX32 = re.compile(r"[0-9a-f]{32}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _CODE_ID = re.compile(r"[0-9A-Za-z_:.\-]+")
+_APPROVAL_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 AUTONOMY_LEVEL_NAMES = ("OBSERVE", "PROPOSE", "APPROVE_TO_ACT", "ACT_AND_REPORT")
 AUDIT_PHASES = ("INTENT", "AUTHORIZATION", "APPROVAL", "OUTCOME")
 
@@ -259,6 +260,12 @@ FIELD_CHECKS = MappingProxyType({
     "sha256": lambda v: _str(v, "sha256", 256, pattern=_HEX64),
     "result_fingerprint": lambda v: _str(v, "result_fingerprint", 256, pattern=_HEX32),
     "report_sha256": lambda v: _str(v, "report_sha256", 256, pattern=_HEX64),
+    # JV-GOV-1800 (fix1215 C2): structured APPROVAL payload. approval_id uses the
+    # runner's decision-id class (core.mission_runner._DECISION_ID_RE).
+    "approval_binding": lambda v: _str(v, "approval_binding", 256, pattern=_HEX64,
+                                       nullable=True),
+    "approval_id": lambda v: _str(v, "approval_id", 64, pattern=_APPROVAL_ID,
+                                  nullable=True),
 })
 
 
@@ -361,7 +368,8 @@ VERBS = MappingProxyType({
 AUDIT_RECORD_PHASES = MappingProxyType({
     "INTENT": ("phase", "correlation_id", "actor", "tool", "payload"),
     "AUTHORIZATION": ("phase", "correlation_id", "decision", "reason", "risk_tier", "actor"),
-    "APPROVAL": ("phase", "correlation_id", "decision", "reason", "actor"),
+    "APPROVAL": ("phase", "correlation_id", "decision", "reason", "actor", "approval_binding",
+                 "approval_id"),
     "OUTCOME": ("phase", "correlation_id", "result", "error", "actor"),
 })
 WRITE_VERBS = frozenset({

@@ -754,7 +754,9 @@ class StateWriter:
             row = self.audit.record_authorization(cid, args["decision"], args["reason"],
                                                   risk_tier=args["risk_tier"], actor=actor)
         elif phase == "APPROVAL":
-            row = self.audit.record_approval(cid, args["decision"], args["reason"], actor=actor)
+            row = self.audit.record_approval(cid, args["decision"], args["reason"], actor=actor,
+                                             approval_binding=args["approval_binding"],
+                                             approval_id=args["approval_id"])
         else:
             row = self.audit.record_outcome(cid, result=args["result"], error=args["error"],
                                             actor=actor)

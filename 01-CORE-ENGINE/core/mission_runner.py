@@ -2048,11 +2048,16 @@ class MissionRunner:
                 f"approval-broker-principal={approving_principal}"
             )
         reason = f"{'; '.join(reasons)}; {provenance}{(' | ' + note) if note else ''}"
+        # JV-GOV-1800 (fix1215 C2): the structured payload carries the binding
+        # and, only for an approving context (broker) answer, the exact
+        # decision id the approver consumed; every refusal records null.
         self.rt.audit.record_approval(
             correlation_id,
             decision="approve" if approved else "deny",
             reason=reason,
             actor=approving_principal,
+            approval_binding=approval_binding,
+            approval_id=note if (accepts_context and approved) else None,
         )
         return approved, reason, approving_principal, approval_binding
 

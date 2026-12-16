@@ -475,11 +475,23 @@ class AuditLog:
         )
 
     def record_approval(
-        self, correlation_id: str, decision: str, reason: str, actor: str = "operator"
+        self, correlation_id: str, decision: str, reason: str, actor: str = "operator",
+        *, approval_binding: Optional[str] = None, approval_id: Optional[str] = None,
     ) -> str:
+        """JV-GOV-1800 (fix1215 C2): when the runner supplies them, the row's
+        payload is the structured {"approval_binding", "approval_id"} object
+        (approval_id: the broker decision id the runner consumed, or null on
+        any refusal). Without either, the payload stays "{}" as before."""
+        if approval_binding is None and approval_id is None:
+            payload_json = "{}"
+        else:
+            payload_json = json.dumps(
+                {"approval_binding": approval_binding, "approval_id": approval_id},
+                sort_keys=True,
+            )
         return self._append(
             correlation_id=correlation_id, phase=Phase.APPROVAL.value, actor=actor,
-            payload_json="{}", decision=decision, reason=reason,
+            payload_json=payload_json, decision=decision, reason=reason,
         )
 
     def record_outcome(

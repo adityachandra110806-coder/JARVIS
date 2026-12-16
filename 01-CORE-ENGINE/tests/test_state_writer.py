@@ -224,7 +224,8 @@ def test_b_t6_audit_record_all_phases_prefixed_and_chain_intact(env):
                  {"phase": "AUTHORIZATION", "correlation_id": "c1", "decision": "allow",
                   "reason": "ok", "risk_tier": 1, "actor": "trust_engine"},
                  {"phase": "APPROVAL", "correlation_id": "c1", "decision": "approve",
-                  "reason": "ok", "actor": "operator"},
+                  "reason": "ok", "actor": "operator", "approval_binding": None,
+                  "approval_id": None},
                  {"phase": "OUTCOME", "correlation_id": "c1", "result": {"r": 1}, "error": None,
                   "actor": "executor"}):
         ok, result, error = call(env, "AUDIT_RECORD", args)
@@ -1124,7 +1125,8 @@ CAP_CASES = [
     ("AUDIT_RECORD", {"phase": "AUTHORIZATION", "correlation_id": "c", "decision": "d",
                       "reason": "r", "risk_tier": 0, "actor": "a"}, "decision", "d" * 64),
     ("AUDIT_RECORD", {"phase": "APPROVAL", "correlation_id": "c", "decision": "d",
-                      "reason": "r", "actor": "a"}, "reason", "r" * 16384),
+                      "reason": "r", "actor": "a", "approval_binding": None,
+                      "approval_id": None}, "reason", "r" * 16384),
     ("AUDIT_RECORD", {"phase": "OUTCOME", "correlation_id": "c", "result": None,
                       "error": "e", "actor": "a"}, "error", "e" * 16384),
     ("AUDIT_RECORD", {"phase": "OUTCOME", "correlation_id": "c", "result": None,
