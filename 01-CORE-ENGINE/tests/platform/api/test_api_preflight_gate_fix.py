@@ -269,12 +269,16 @@ def test_old_single_socket_wiring_is_reported_not_silently_empty(tmp_path):
     assert S.make_approval_hooks(None, None) == (None, None)
 
 
-def test_api_reports_broker_unavailable_instead_of_empty_list(tmp_path):
+def test_api_reports_broker_unavailable_instead_of_empty_list(tmp_path, b6_binding):
     from core.audit_log import AuditLog
     from core.autonomy import AutonomyDial
     from core.safety import KillSwitch
+    # JV-REL-1201: without the emulated binding this KillSwitch set the process latch for every
+    # later test in the process.
+    (tmp_path / "halt").mkdir()
+    b6_binding(tmp_path / "s.db", tmp_path / "halt" / "HALT")   # TEST-ONLY emulated B6 binding
     req_tr, op_tr, cid = _broker(tmp_path)
-    rt = SimpleNamespace(kill_switch=KillSwitch(str(tmp_path / "s.db"), str(tmp_path / "HALT")),
+    rt = SimpleNamespace(kill_switch=KillSwitch(str(tmp_path / "s.db"), str(tmp_path / "halt" / "HALT")),
                          autonomy=AutonomyDial(str(tmp_path / "a.db")), audit=AuditLog(str(tmp_path / "au.db")))
     bad_list, _ = S.make_approval_hooks(req_tr, req_tr)
     good_list, status = S.make_approval_hooks(req_tr, op_tr)

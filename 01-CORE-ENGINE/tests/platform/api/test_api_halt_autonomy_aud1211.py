@@ -13,7 +13,10 @@ the kernel KillSwitch: one unprovisioned (the host case from the audit) and one 
 emulated B6 binding from tests/platform/_b6_test_binding.py.
 """
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -216,8 +219,22 @@ def test_halt_still_needs_the_token(serve):
     assert exc.value.code == 401 and api.rt.kill_switch.calls == []
 
 
-def test_real_kill_switch_unprovisioned_host_halt_is_200_not_500(serve, tmp_path):
-    """The audit's R3.9 case with the kernel KillSwitch and NO binding (nothing emulated)."""
+REL1201_CHILD = "JARVIS_TEST_REL1201_SUBPROCESS"
+
+
+def test_real_kill_switch_unprovisioned_host_halt_is_200_not_500(serve, tmp_path, request):
+    """The audit's R3.9 case with the kernel KillSwitch and NO binding (nothing emulated).
+
+    JV-REL-1201: an unbound KillSwitch sets core.safety's set-once process latch, which would
+    halt every later test in this process. The body therefore runs in a fresh pytest process."""
+    if os.environ.get(REL1201_CHILD) != "1":
+        env = dict(os.environ, **{REL1201_CHILD: "1"})
+        p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                            "--basetemp", str(tmp_path / "child"), request.node.nodeid],
+                           cwd=str(request.config.rootpath), env=env, capture_output=True,
+                           text=True, timeout=600, stdin=subprocess.DEVNULL)
+        assert p.returncode == 0 and "1 passed" in p.stdout, p.stdout[-3000:] + p.stderr[-2000:]
+        return
     (tmp_path / "halt").mkdir()
     ks = KillSwitch(str(tmp_path / "s.db"), str(tmp_path / "halt" / "HALT"))
     audit = AuditLog(str(tmp_path / "au.db"))
