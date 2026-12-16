@@ -248,7 +248,8 @@ def env(tmp_path, monkeypatch, b6_binding):
 
 
 def cli_queue_path(env):
-    return os.path.join(str(env.data), "platform_queue.db")
+    from jarvis_platform.daemon.queue import queue_db_path
+    return queue_db_path(str(env.data))
 
 
 def test_a_valid_cli_submission_runs(env, capsys):
@@ -299,3 +300,125 @@ def test_a_valid_api_submission_runs(tmp_path, b6_binding, monkeypatch):
     d, eng = daemon_for(q, rt.audit)
     res = d.tick()
     assert res["ran"][0]["outcome"] == "DONE" and eng.goals == ["api goal"]
+
+
+# ------------------------------------------------------------------ migration + queue directory
+OLD_SCHEMA = """
+    CREATE TABLE queue (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, goal TEXT NOT NULL, priority INTEGER NOT NULL,
+      state TEXT NOT NULL, mission_id TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+      strategy TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL,
+      started_at REAL, finished_at REAL, repo TEXT NOT NULL DEFAULT '',
+      budget_json TEXT NOT NULL DEFAULT '', actor TEXT NOT NULL DEFAULT '');
+    INSERT INTO queue (goal,priority,state,created_at,repo,actor) VALUES ('pending one',5,'QUEUED',1.0,'/r','cli:a');
+    INSERT INTO queue (goal,priority,state,created_at,mission_id) VALUES ('finished',5,'DONE',2.0,'mis_9');
+    INSERT INTO queue (goal,priority,state,created_at,reason) VALUES ('crashed',5,'INTERRUPTED',3.0,'halted');
+    INSERT INTO queue (goal,priority,state,created_at) VALUES ('pending two',9,'QUEUED',4.0);
+"""
+
+
+def old_queue_db(path):
+    c = sqlite3.connect(path)
+    c.executescript(OLD_SCHEMA)
+    c.commit()
+    c.close()
+
+
+def test_migration_keeps_every_record_and_fails_pending_rows_without_provenance(tmp_path):
+    from jarvis_platform.daemon.queue import (PROVENANCE_MIGRATION_REASON, legacy_queue_db_path,
+                                              prepare_queue_db, queue_db_path)
+    data = str(tmp_path)
+    old_queue_db(legacy_queue_db_path(data))
+    path = prepare_queue_db(data)
+    assert path == queue_db_path(data) and os.path.isfile(path)
+    assert not os.path.exists(legacy_queue_db_path(data))            # moved, not copied
+    q = MissionQueue(path)
+    got = {i.goal: i for i in q.list()}
+    assert set(got) == {"pending one", "finished", "crashed", "pending two"}
+    for g in ("pending one", "pending two"):
+        assert got[g].state is QState.FAILED and got[g].reason == PROVENANCE_MIGRATION_REASON
+        assert got[g].submit_corr == ""
+    assert got["pending one"].repo == "/r" and got["pending one"].actor == "cli:a"
+    assert (got["finished"].state, got["finished"].mission_id) == (QState.DONE, "mis_9")
+    assert (got["crashed"].state, got["crashed"].reason) == (QState.INTERRUPTED, "halted")
+    q.close()
+    q2 = MissionQueue(prepare_queue_db(data))                         # second open: no change
+    assert [(i.goal, i.state) for i in q2.list()] == [(i.goal, i.state) for i in MissionQueue(path).list()]
+    # nothing runs; an operator requeue of a provenance-less row is refused at claim
+    audit = ProvenanceAudit()
+    d, eng = daemon_for(q2, audit)
+    assert d.tick()["ran"] == [] and eng.goals == []
+    crashed = got["crashed"].id
+    assert q2.requeue(crashed, operator=True)
+    res = d.tick()
+    assert eng.goals == [] and "provenance missing" in res["ran"][0]["reason"]
+    # a fresh audited submission runs
+    tid = seed(q2, "pending one", audit=audit, repo="/r", actor="cli:a")
+    assert d.tick()["ran"][0]["queue_id"] == tid and eng.goals == ["pending one"]
+
+
+def test_two_different_queue_files_are_not_merged(tmp_path):
+    from jarvis_platform.daemon.queue import (QueueLocationError, legacy_queue_db_path,
+                                              prepare_queue_db, queue_db_path)
+    data = str(tmp_path)
+    old_queue_db(legacy_queue_db_path(data))
+    os.makedirs(os.path.dirname(queue_db_path(data)))
+    MissionQueue(queue_db_path(data)).close()
+    with pytest.raises(QueueLocationError, match="not merged"):
+        prepare_queue_db(data)
+    assert os.path.isfile(legacy_queue_db_path(data)) and os.path.isfile(queue_db_path(data))
+
+
+def test_cli_and_build_daemon_share_the_dedicated_queue(env, capsys):
+    from jarvis_platform.daemon.queue import legacy_queue_db_path
+    capsys.readouterr()
+    assert M.main(["submit", "shared", "--repo", env.repo]) == 0
+    tid = int(capsys.readouterr().out.strip())
+    assert not os.path.exists(legacy_queue_db_path(str(env.data)))
+    d = M.build_daemon()
+    try:
+        assert os.path.realpath(d.queue._c.execute("PRAGMA database_list").fetchone()[2]) == \
+            os.path.realpath(cli_queue_path(env))
+        assert d.queue.get(tid).goal == "shared"
+    finally:
+        d.queue.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX-only: owner-only 0700 queue directory")
+def test_posix_queue_directory_is_owner_only(tmp_path):
+    import stat
+    from jarvis_platform.daemon.queue import QUEUE_DIR, prepare_queue_db
+    data = str(tmp_path)
+    old = os.umask(0o022)
+    try:
+        prepare_queue_db(data)
+        d = os.path.join(data, QUEUE_DIR)
+        assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
+        os.chmod(d, 0o755)                                            # loosened later: tightened again
+        prepare_queue_db(data)
+        assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
+    finally:
+        os.umask(old)
+
+
+def test_queue_directory_that_is_a_file_is_refused(tmp_path):
+    from jarvis_platform.daemon.queue import QUEUE_DIR, QueueLocationError, prepare_queue_db
+    (tmp_path / QUEUE_DIR).write_text("not a directory")
+    with pytest.raises(QueueLocationError):
+        prepare_queue_db(str(tmp_path))
+
+def test_opening_an_old_queue_db_fails_its_pending_rows_and_keeps_them(tmp_path):
+    p = str(tmp_path / "old.db")
+    old_queue_db(p)
+    q = MissionQueue(p)
+    states = {i.goal: (i.state, i.reason) for i in q.list()}
+    assert states["pending one"][0] is QState.FAILED and "JV-SEC-107" in states["pending one"][1]
+    assert states["pending two"][0] is QState.FAILED
+    assert states["finished"] == (QState.DONE, "") and states["crashed"] == (QState.INTERRUPTED, "halted")
+
+
+def test_cli_submit_writes_the_dedicated_queue_directory(env, capsys):
+    capsys.readouterr()
+    assert M.main(["submit", "where does it go", "--repo", env.repo]) == 0
+    assert os.path.isfile(os.path.join(str(env.data), "queue", "platform_queue.db"))
+    assert not os.path.exists(os.path.join(str(env.data), "platform_queue.db"))

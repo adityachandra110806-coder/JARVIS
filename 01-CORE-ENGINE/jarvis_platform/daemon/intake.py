@@ -22,12 +22,13 @@ import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
-from .queue import MissionQueue, QState, QueueItem, stored_submission, submit_binding
+from .queue import (MissionQueue, QState, QueueItem, prepare_queue_db, stored_submission,
+                    submit_binding)
 
 MAX_GOAL = 8000
 MAX_REPO_PATH = 4096
 API_ACTOR = "api"
-QUEUE_DB = "platform_queue.db"       # same file build_daemon() opens in the data dir
+QUEUE_DB = "platform_queue.db"       # file name; it lives in <data>/queue/ (queue.queue_db_path)
 LIST_LIMIT = 1000                    # most rows `list` prints
 
 # CLI exit codes (same values as jarvis_platform.__main__).
@@ -468,7 +469,8 @@ def main(argv: List[str]) -> int:
         print(f"config error: data directory not found: {data} (set JARVIS_DATA)")
         return EXIT_CONFIG
     try:
-        queue = MissionQueue(os.path.join(data, QUEUE_DB))
+        # JV-SEC-107: the same dedicated (0700 on POSIX) directory build_daemon() uses
+        queue = MissionQueue(prepare_queue_db(data))
     except Exception as exc:
         print(f"failed: cannot open the task queue in {data}: {type(exc).__name__}: {exc}")
         return EXIT_FAILED

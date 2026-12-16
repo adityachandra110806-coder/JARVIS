@@ -332,6 +332,14 @@ def upsert_mission_evidence(conn: sqlite3.Connection, mission_id: str, *, task_i
 
 
 # ------------------------------------------------------------------ reading
+def _queue_db(data: str) -> str:
+    """JV-SEC-107: <data>/queue/platform_queue.db; the pre-JV-SEC-107 <data>/platform_queue.db only
+    while it has not been moved yet (reading only; the daemon/CLI move it on their next open)."""
+    dedicated = os.path.join(data, "queue", QUEUE_DB)
+    legacy = os.path.join(data, QUEUE_DB)
+    return legacy if not os.path.exists(dedicated) and os.path.isfile(legacy) else dedicated
+
+
 def default_paths(data_dir: Optional[str] = None, env: Optional[dict] = None) -> Dict[str, str]:
     """Where the platform keeps its records (same defaults as build_daemon / core.bootstrap:
     JARVIS_DATA, else <JARVIS_HOME or /srv/jarvis>/data; never ./data). With an explicit
@@ -341,7 +349,7 @@ def default_paths(data_dir: Optional[str] = None, env: Optional[dict] = None) ->
     data = data_dir or e.get("JARVIS_DATA") or os.path.join(e.get("JARVIS_HOME") or "/srv/jarvis", "data")
     audit = e.get("JARVIS_AUDIT_DB") if data_dir is None else None
     return {"data": data, "missions_db": os.path.join(data, MISSIONS_DB),
-            "queue_db": os.path.join(data, QUEUE_DB),
+            "queue_db": _queue_db(data),
             "audit_db": audit or os.path.join(data, "jarvis_audit.db"),
             "objections_dir": os.path.join(data, "objections")}
 

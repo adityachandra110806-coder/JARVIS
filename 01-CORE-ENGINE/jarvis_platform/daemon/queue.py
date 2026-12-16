@@ -64,6 +64,93 @@ _COLS = ("id,goal,priority,state,mission_id,reason,strategy,created_at,started_a
 _ADDED_COLS = (("repo", "TEXT NOT NULL DEFAULT ''"), ("budget_json", "TEXT NOT NULL DEFAULT ''"),
                ("actor", "TEXT NOT NULL DEFAULT ''"), ("submit_corr", "TEXT NOT NULL DEFAULT ''"))
 
+# JV-SEC-107 migration: a row still QUEUED when the provenance column is added has no audited
+# submit authorization the daemon can check. It is kept (goal, repo, budget, actor unchanged) but
+# not run: it is marked FAILED with this reason, and the work needs a fresh audited submission.
+PROVENANCE_MIGRATION_REASON = (
+    "JV-SEC-107: queued before submit provenance was recorded; not run. Submit it again "
+    "(python -m jarvis_platform submit or POST /api/tasks) for a fresh audited submission.")
+
+# JV-SEC-107: the queue DB has its own directory (owner-only 0700 on POSIX) inside the data dir.
+QUEUE_DIR = "queue"
+QUEUE_DB = "platform_queue.db"
+_SQLITE_COMPANIONS = ("-journal", "-wal", "-shm")
+
+
+class QueueLocationError(RuntimeError):
+    """The dedicated queue directory or the legacy-DB move is not in a safe, known state."""
+
+
+def queue_db_path(data: str) -> str:
+    """<data>/queue/platform_queue.db: the one queue DB the daemon, the CLI and the API use."""
+    return os.path.join(data, QUEUE_DIR, QUEUE_DB)
+
+
+def legacy_queue_db_path(data: str) -> str:
+    """<data>/platform_queue.db: where the queue DB lived before JV-SEC-107."""
+    return os.path.join(data, QUEUE_DB)
+
+
+def _secure_queue_dir(d: str) -> None:
+    """Create the dedicated queue directory; on POSIX make it 0700 and verify that it is a real
+    directory owned by this user with no group/other bits. Raises QueueLocationError."""
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        st = os.lstat(d)
+        if not stat.S_ISDIR(st.st_mode):
+            raise QueueLocationError(f"queue directory is not a directory: {d}")
+        if os.name == "posix":
+            if st.st_uid != os.geteuid():
+                raise QueueLocationError(f"queue directory is not owned by this user: {d}")
+            if stat.S_IMODE(st.st_mode) != 0o700:
+                os.chmod(d, 0o700)
+                st = os.lstat(d)
+            if stat.S_IMODE(st.st_mode) & 0o077:
+                raise QueueLocationError(f"queue directory is not owner-only (0700): {d}")
+    except QueueLocationError:
+        raise
+    except OSError as exc:
+        raise QueueLocationError(f"queue directory could not be prepared ({type(exc).__name__}): {d}")
+
+
+def _move_legacy_queue_db(data: str, path: str) -> None:
+    """Move a pre-JV-SEC-107 <data>/platform_queue.db into the dedicated directory, keeping every
+    row. Link-then-unlink, so two processes upgrading at once cannot lose or overwrite it. When
+    both files exist and are different files nothing is moved and QueueLocationError is raised:
+    an operator decides which one holds the records."""
+    legacy = legacy_queue_db_path(data)
+    if not os.path.lexists(legacy):
+        return
+    if os.path.islink(legacy) or not os.path.isfile(legacy):
+        raise QueueLocationError(f"legacy queue DB is not a regular file: {legacy}")
+    try:
+        if not os.path.exists(path):
+            try:
+                os.link(legacy, path)
+            except FileExistsError:
+                pass
+        if not (os.path.exists(path) and os.path.samefile(legacy, path)):
+            raise QueueLocationError(
+                f"both {legacy} and {path} exist: not merged; an operator must keep one")
+        for suffix in _SQLITE_COMPANIONS:
+            if os.path.isfile(legacy + suffix) and not os.path.lexists(path + suffix):
+                os.replace(legacy + suffix, path + suffix)
+        os.unlink(legacy)
+    except QueueLocationError:
+        raise
+    except OSError as exc:
+        raise QueueLocationError(f"legacy queue DB could not be moved ({type(exc).__name__})")
+
+
+def prepare_queue_db(data: str) -> str:
+    """The queue DB path for `data`, after creating the dedicated directory (0700 on POSIX) and
+    moving a legacy queue DB into it. Raises QueueLocationError; the caller opens nothing then."""
+    path = queue_db_path(data)
+    _secure_queue_dir(os.path.dirname(path))
+    _move_legacy_queue_db(data, path)
+    return path
+
+
 def stored_submission(goal: Any, priority: Any = 5, strategy: Any = "", repo: Any = "",
                       budget: Any = None, actor: Any = "") -> Dict[str, Any]:
     """The submission fields exactly as a queue row stores them (validated). enqueue() writes
@@ -123,6 +210,9 @@ class MissionQueue:
             for name, ddl in _ADDED_COLS:
                 if name in self._columns():
                     continue
+                if name == "submit_corr":
+                    self._add_provenance_column(ddl)
+                    continue
                 try:
                     self._c.execute(f"ALTER TABLE queue ADD COLUMN {name} {ddl}")
                     self._c.commit()
@@ -134,6 +224,25 @@ class MissionQueue:
             self._c.execute("CREATE UNIQUE INDEX IF NOT EXISTS q_submit_corr ON queue(submit_corr) "
                             "WHERE submit_corr != ''")
             self._c.commit()
+
+    def _add_provenance_column(self, ddl: str) -> None:
+        """JV-SEC-107 migration, one transaction (BEGIN IMMEDIATE, so a second process waits and
+        then finds the column): add submit_corr and mark every row still QUEUED as FAILED with
+        PROVENANCE_MIGRATION_REASON. Every record is kept; nothing is deleted or re-run, and the
+        work needs a fresh audited submission. Rows in other states are untouched (an operator
+        requeue of one is refused at claim: it has no provenance)."""
+        self._c.execute("BEGIN IMMEDIATE")
+        try:
+            if "submit_corr" not in self._columns():
+                self._c.execute(f"ALTER TABLE queue ADD COLUMN submit_corr {ddl}")
+                self._c.execute(
+                    "UPDATE queue SET state=?, reason=?, finished_at=? WHERE state=? AND submit_corr=''",
+                    (QState.FAILED.value, PROVENANCE_MIGRATION_REASON, self.clock(),
+                     QState.QUEUED.value))
+            self._c.commit()
+        except BaseException:
+            self._c.rollback()
+            raise
 
     def close(self) -> None:
         with self._lock:

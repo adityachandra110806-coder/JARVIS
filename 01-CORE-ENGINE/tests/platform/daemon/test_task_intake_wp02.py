@@ -101,8 +101,7 @@ def test_old_queue_db_is_migrated_and_keeps_its_rows(tmp_path):
     c.close()
     q = MissionQueue(p)
     old = q.get(1)
-    assert (old.goal, old.state, old.repo, old.budget_json, old.actor, old.budget) == (
-        "old row", QState.QUEUED, "", "", "", {})
+    assert (old.goal, old.repo, old.budget_json, old.actor, old.budget) == ("old row", "", "", "", {})
     new = q.enqueue("new row", repo="/r", budget={"max_steps": 3}, actor="cli:x")
     q.close()
     q2 = MissionQueue(p)                      # second open: the migration is a no-op
@@ -111,6 +110,25 @@ def test_old_queue_db_is_migrated_and_keeps_its_rows(tmp_path):
     assert q2.get(1).goal == "old row" and intake.task_context(q2.get(1)) is None
     assert intake.task_context(got) == {"id": str(new), "repo": "/r", "budget": {"max_steps": 3},
                                         "created_at": got.created_at}   # budget-row owner (review N3)
+
+
+@pytest.mark.xfail(strict=True, reason="JV-SEC-107: the migration marks a pending row without submit "
+                                       "provenance FAILED (a fresh audited submission is required); "
+                                       "it no longer stays QUEUED")
+def test_old_queue_db_pending_row_stays_queued(tmp_path):
+    p = str(tmp_path / "q.db")
+    c = sqlite3.connect(p)
+    c.executescript("""
+        CREATE TABLE queue (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, goal TEXT NOT NULL, priority INTEGER NOT NULL,
+          state TEXT NOT NULL, mission_id TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+          strategy TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL,
+          started_at REAL, finished_at REAL);
+        INSERT INTO queue (goal,priority,state,created_at) VALUES ('old row',5,'QUEUED',1.0);
+    """)
+    c.commit()
+    c.close()
+    assert MissionQueue(p).get(1).state is QState.QUEUED
 
 
 def test_plain_enqueue_still_works_and_bad_types_are_refused():

@@ -166,7 +166,8 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     disp = CheckedDispatcher(raw)
     bus = InMemoryBus()
     memory = SQLiteMemory(os.path.join(data, "platform_memory.db"))
-    queue = MissionQueue(os.path.join(data, "platform_queue.db"))
+    from jarvis_platform.daemon.queue import prepare_queue_db   # JV-SEC-107: own 0700 dir
+    queue = MissionQueue(prepare_queue_db(data))
     reflection = ReflectionEngine(os.path.join(data, "platform_reflection.db"))
     world_feed, presence = build_world_and_presence(data, bus)
     objections = build_objection_hook(data)
