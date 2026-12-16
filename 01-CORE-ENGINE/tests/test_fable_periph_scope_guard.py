@@ -264,6 +264,9 @@ def test_scan_command_clean_command_has_no_findings(repo):
 
 
 def test_enforcement_report_says_enforced_only_when_nothing_is_writable(repo, monkeypatch):
+    # F-006 port (COUNCIL-fix1215-w1 item 13): this test isolates writability. The files belong to
+    # the test user, so ownership is taken out here; it is covered in test_f006_port_enforcement_ancestors.py.
+    monkeypatch.setattr("security.path_containment.current_euid", lambda: None)
     for rel in FORBIDDEN_RELATIVE:
         _touch(repo, rel)
     monkeypatch.setattr(sg.os, "access", lambda path, mode: False)
@@ -274,6 +277,9 @@ def test_enforcement_report_says_enforced_only_when_nothing_is_writable(repo, mo
 
 
 def test_enforcement_report_one_writable_parent_downgrades_to_advisory(repo, monkeypatch):
+    # F-006 port (COUNCIL-fix1215-w1 item 13): this test isolates writability. The files belong to
+    # the test user, so ownership is taken out here; it is covered in test_f006_port_enforcement_ancestors.py.
+    monkeypatch.setattr("security.path_containment.current_euid", lambda: None)
     for rel in FORBIDDEN_RELATIVE:
         _touch(repo, rel)
     writable_parent = _real(os.path.join(str(repo), "core"))

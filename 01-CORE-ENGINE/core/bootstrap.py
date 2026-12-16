@@ -30,6 +30,7 @@ from security.protected_state_registry import (
     resolve_runtime_protected_paths,
     safety_protected_paths,
 )
+from security import path_containment
 from security.scope_guard import ScopeGuard
 from security.exec_verify import DisabledExecutable, ExecutableBinding, ExecutableRefusal
 
@@ -565,7 +566,8 @@ class Runtime:
         status = (SafetyStatus(True, [HaltSource.FAIL_CLOSED], store_blocker)
                   if store_blocker else self.kill_switch.status())
         binding = self.kill_switch.binding_report()
-        ks = self.kill_switch.enforcement_report()
+        ks = disclose_safety_db_source(self.kill_switch.enforcement_report(),
+                                       getattr(self.kill_switch, "db_path", None))
         sg = self.scope_guard.enforcement_report()
         chain = self.audit.verify_chain() if self.audit is not None else {"reason": "store unopened"}
         level = self.autonomy.current() if self.autonomy is not None else None
@@ -685,6 +687,36 @@ class Runtime:
             "scope_guard": sg,
             "safety_binding": binding,
         }
+
+
+SAFETY_DB_SOURCE_NOTE = (
+    "SAFETY-DB HALT SOURCE: writable or replaceable by this process, or could "
+    "not be verified; it is advisory (ENFORCED applies to the halt file only)"
+)
+
+
+def disclose_safety_db_source(report, db_path) -> dict:
+    """The kill-switch enforcement report plus the safety-DB disclosure
+    (F-006 port, COUNCIL-fix1215-w1 item 13).
+
+    Added here, at bootstrap's reporting boundary, for whichever switch class
+    is in use (KillSwitch or SafetyReader). ``core/safety.py`` is left
+    byte-identical: its hash is the D-T19 re-review trigger of the enrollment
+    command (tests/test_cp0708_enroll.py), and the root-run maintenance helper
+    loads that file.
+
+    Disclosure only. ``os_enforced`` keeps its HALT-file meaning under the B6
+    binding and is copied unchanged, so no preflight blocker is added or
+    removed. ``safety_db_source_enforced`` is True only if the safety DB, its
+    directory and every directory above it are protected from this process;
+    an ENFORCED verdict is qualified when that is not so."""
+    out = dict(report)
+    protected = path_containment.write_protected_from_this_process(db_path)
+    out["safety_db_source_enforced"] = protected
+    verdict = out.get("verdict")
+    if out.get("os_enforced") is True and not protected and isinstance(verdict, str):
+        out["verdict"] = f"{verdict} | {SAFETY_DB_SOURCE_NOTE}"
+    return out
 
 
 def main(argv=None) -> int:

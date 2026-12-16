@@ -287,6 +287,9 @@ def test_enforcement_report_absent_db_is_unconfirmed(tmp, monkeypatch):
 @pytest.mark.parametrize("absolute", [False, True])
 @pytest.mark.parametrize("error_type", [PermissionError, OSError])
 def test_scope_report_stat_error_is_not_enforced(tmp, monkeypatch, absolute, error_type):
+    # F-006 port (COUNCIL-fix1215-w1 item 13): this test isolates writability. The files belong to
+    # the test user, so ownership is taken out here; it is covered in test_f006_port_enforcement_ancestors.py.
+    monkeypatch.setattr("security.path_containment.current_euid", lambda: None)
     target = os.path.realpath(os.path.join(tmp, "protected.db"))
     with open(target, "w") as stream:
         stream.write("protected")
@@ -317,6 +320,9 @@ def test_scope_report_stat_error_is_not_enforced(tmp, monkeypatch, absolute, err
 
 @pytest.mark.parametrize("exists", [False, True])
 def test_scope_report_checks_runtime_target_and_parent(tmp, monkeypatch, exists):
+    # F-006 port (COUNCIL-fix1215-w1 item 13): this test isolates writability. The files belong to
+    # the test user, so ownership is taken out here; it is covered in test_f006_port_enforcement_ancestors.py.
+    monkeypatch.setattr("security.path_containment.current_euid", lambda: None)
     repo = os.path.join(tmp, "app")
     os.mkdir(repo)
     os.mkdir(os.path.join(tmp, "state"))

@@ -973,15 +973,23 @@ Until Stage 5b and 5c are complete, expect `safety binding verified: False` and 
 
 Run this as `jarvis`. Do not run preflight as root or as jarvis-state to work around a refusal.
 
-`ScopeGuard.enforcement_report()` checks each runtime-protected file and its
-immediate parent; it still checks the parent when the file is absent. For the
-B6 safety paths (the manifest, `HALT`, `RESTART_BLOCK` and `INSTALLED` in
-`/etc/jarvis`, the safety DB, its witness and sidecars, and the default
-`/srv/jarvis/data/jarvis_safety.db` name) it checks every ancestor directory
-up to `/` (`security/scope_guard.py`). It does not check the ancestor chain of
-other files. A passing report is not deployment certification or
-proof of systemd confinement. Inspect the Stage 2 layout separately after every
-update. Ancestor-chain preflight changes need a separate protected-code proposal.
+`ScopeGuard.enforcement_report()` checks each protected file, its immediate
+parent (also when the file is absent) and every ancestor directory up to `/`
+(`security/scope_guard.py`; F-006 port, COUNCIL-fix1215-w1 item 13). A file,
+parent or ancestor counts as unprotected when the `jarvis` account can write
+it, when that account owns it (an owner can make it writable again), or when
+it cannot be examined. A writable sticky ancestor that `jarvis` does not own
+is accepted only when the directory below it on the chain belongs to another
+account. For the B6 safety paths (the manifest, `HALT`, `RESTART_BLOCK` and
+`INSTALLED` in `/etc/jarvis`, the safety DB, its witness and sidecars, and the
+default `/srv/jarvis/data/jarvis_safety.db` name) the same chain is walked
+without following symlinks. Preflight's kill-switch section also discloses, as
+`safety_db_source_enforced`, whether the safety-DB halt source is protected in
+the same way (added at `core/bootstrap.py`'s reporting boundary; `core/safety.py`
+is unchanged); that value does not change `kill_switch_os_enforced`. These
+checks are **UNVERIFIED-ON-HOST** until Stage 6 has been run on the target
+layout. A passing report is not deployment certification or proof of systemd
+confinement. Inspect the Stage 2 layout separately after every update.
 
 > **STOP — [F-093](../04-reports-and-reviews/FINDINGS.md) remains OPEN until the R1 remedy
 > (CONTRACT-B6-R1: account split, state writer, K-2 safety status) is reviewed, merged and verified on this host.** The
