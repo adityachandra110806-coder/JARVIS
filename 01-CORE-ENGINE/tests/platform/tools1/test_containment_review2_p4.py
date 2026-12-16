@@ -30,6 +30,7 @@ def box(tmp_path, contained_env):
     for name in os.listdir(REPRO):
         if name.endswith(".py"):
             shutil.copy(os.path.join(REPRO, name), ws)
+    (ws / ".jarvis_repro_box").write_text("JV-SEC-1259 box\n")   # the reproducers' guard marker
     (ws / "victim.txt").write_text("victim\n")
 
     def go(script, *args):

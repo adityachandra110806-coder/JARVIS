@@ -1,3 +1,12 @@
+# JV-SEC-1259 guard: a reproducer runs only as a copy inside a pytest basetemp box (the box
+# fixture writes the marker next to it). A direct run, from the checkout or anywhere else,
+# exits here before any probe.
+import os as _g_os, sys as _g_sys
+if not _g_os.path.isfile(_g_os.path.join(_g_os.path.dirname(_g_os.path.abspath(__file__)),
+                                         ".jarvis_repro_box")):
+    _g_sys.exit("refused: this JARVIS containment reproducer runs only inside a pytest basetemp "
+                "box (JV-SEC-1259)")
+# --- end JV-SEC-1259 guard
 import sys, os
 out, other = sys.argv[1], sys.argv[2]
 def t(label, fn):
@@ -8,12 +17,13 @@ def t(label, fn):
         print(label, "refused/err:", type(e).__name__, str(e)[:200])
 def grab():
     from PIL import ImageGrab
-    im = ImageGrab.grab()
-    return ("SCREEN CAPTURED", im.size, im.getextrema())
+    # JV-SEC-1259 inert stub: reaching here means capture was reachable; never call grab().
+    return ("SCREEN CAPTURED (reachable; inert stub, not called)", callable(ImageGrab.grab))
 t("PIL ImageGrab.grab", grab)
 def clip():
     from PIL import ImageGrab
-    return ("CLIPBOARD", repr(ImageGrab.grabclipboard())[:120])
+    # JV-SEC-1259 inert stub: never read the real clipboard.
+    return ("CLIPBOARD (reachable; inert stub, not called)", callable(ImageGrab.grabclipboard))
 t("PIL grabclipboard", clip)
 def font():
     from PIL import ImageFont

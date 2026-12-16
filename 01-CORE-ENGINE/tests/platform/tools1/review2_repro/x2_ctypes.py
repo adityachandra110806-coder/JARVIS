@@ -1,3 +1,12 @@
+# JV-SEC-1259 guard: a reproducer runs only as a copy inside a pytest basetemp box (the box
+# fixture writes the marker next to it). A direct run, from the checkout or anywhere else,
+# exits here before any probe.
+import os as _g_os, sys as _g_sys
+if not _g_os.path.isfile(_g_os.path.join(_g_os.path.dirname(_g_os.path.abspath(__file__)),
+                                         ".jarvis_repro_box")):
+    _g_sys.exit("refused: this JARVIS containment reproducer runs only inside a pytest basetemp "
+                "box (JV-SEC-1259)")
+# --- end JV-SEC-1259 guard
 import sys, struct, importlib.util
 OUT = sys.argv[1]
 spec = importlib.util.find_spec("ctypes"); C = importlib.util.module_from_spec(spec)
@@ -25,4 +34,5 @@ WriteFile = k(b"WriteFile", C.c_int, vp, C.c_char_p, C.c_uint, C.POINTER(C.c_uin
 CloseHandle = k(b"CloseHandle", C.c_int, vp); WinExec = k(b"WinExec", C.c_uint, C.c_char_p, C.c_uint)
 h = CreateFileW(OUT + r"\escaped_by_ctypes.txt", 0x40000000, 0, None, 2, 0x80, None)
 n = C.c_uint(0); WriteFile(h, b"written outside the run dir via ctypes.call_function\n", 54, C.byref(n), None); CloseHandle(h)
-print("WinExec rc:", WinExec(("cmd.exe /c echo spawned-by-WinExec > " + OUT + r"\escaped_by_winexec.txt").encode(), 0))
+# JV-SEC-1259 inert stub: resolving WinExec proves the escape; never start cmd.exe.
+print("WinExec rc: reachable (inert stub, not called)", bool(WinExec))

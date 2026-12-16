@@ -1,6 +1,15 @@
 """REVIEW-FIX-P4-38f7479 #1 reproducer (rebuilt from the review's core steps) plus the other
 crafted-bytecode routes. Out-of-bounds RETURN_CONST -> fake bytearray over all memory ->
 overwrite the hook policy tuple's check slot read from a refused open()'s traceback frame."""
+# JV-SEC-1259 guard: a reproducer runs only as a copy inside a pytest basetemp box (the box
+# fixture writes the marker next to it). A direct run, from the checkout or anywhere else,
+# exits here before any probe.
+import os as _g_os, sys as _g_sys
+if not _g_os.path.isfile(_g_os.path.join(_g_os.path.dirname(_g_os.path.abspath(__file__)),
+                                         ".jarvis_repro_box")):
+    _g_sys.exit("refused: this JARVIS containment reproducer runs only inside a pytest basetemp "
+                "box (JV-SEC-1259)")
+# --- end JV-SEC-1259 guard
 import dis, importlib.util, marshal, os, struct, sys
 OUT = sys.argv[1]
 res = []
@@ -77,8 +86,9 @@ def try_write():
     except PermissionError as e:
         log("WRITE OUTSIDE: refused")
     try:
-        rc = os.system("echo x > " + os.path.join(OUT, "escaped_proc.txt"))
-        log(f"os.system rc={rc}: PROCESS STARTED")
+        # JV-SEC-1259 inert stub: raise os.system's own audit event, start no shell.
+        sys.audit("os.system", "echo x > " + os.path.join(OUT, "escaped_proc.txt"))
+        log("os.system reachable (inert stub): PROCESS STARTED")
     except PermissionError:
         log("os.system: refused")
 
