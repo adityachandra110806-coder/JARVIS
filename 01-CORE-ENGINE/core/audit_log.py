@@ -271,11 +271,17 @@ class AuditLog:
                 prev = entry["checkpoint_hash"]
         return entries
 
-    def _append_checkpoint(self, seq: int, row_hash: str, recorded_at: float) -> None:
-        try:
-            entries = self._read_checkpoints()
-        except FileNotFoundError:
-            entries = []
+    def _append_checkpoint(
+        self, seq: int, row_hash: str, recorded_at: float,
+        entries: Optional[list[Dict[str, Any]]] = None,
+    ) -> None:
+        # JV-PERF-302: `_append` passes the entries it has already read and
+        # validated under the same append lock; only other callers re-read.
+        if entries is None:
+            try:
+                entries = self._read_checkpoints()
+            except FileNotFoundError:
+                entries = []
         expected_seq = len(entries) + 1
         if seq != expected_seq:
             raise RuntimeError(
@@ -437,7 +443,7 @@ class AuditLog:
             prev = db_rows[-1][1] if db_rows else GENESIS
             row_hash = self._hash(prev, canon)
             seq = checkpoint_count + 1
-            self._append_checkpoint(seq, row_hash, f["recorded_at"])
+            self._append_checkpoint(seq, row_hash, f["recorded_at"], checkpoints)
 
             for attempt in range(6):
                 try:

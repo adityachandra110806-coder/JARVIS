@@ -1010,8 +1010,8 @@ def test_checkpoint_first_crash_recovers_on_next_legitimate_write(tmp, monkeypat
     class SimulatedCrash(BaseException):
         pass
 
-    def crash_after_checkpoint(seq, row_hash, recorded_at):
-        append_checkpoint(seq, row_hash, recorded_at)
+    def crash_after_checkpoint(*args):
+        append_checkpoint(*args)
         raise SimulatedCrash
 
     monkeypatch.setattr(log, "_append_checkpoint", crash_after_checkpoint)
@@ -1187,6 +1187,28 @@ def test_audit_genuine_pre_commit_crash_after_committed_rows_recovers(tmp, monke
     verification = log.verify_chain()
     assert verification["intact"] is True
     assert verification["rows"] == 3
+
+
+def test_audit_normal_append_reads_checkpoint_once(tmp, monkeypatch):
+    """JV-PERF-302 (COUNCIL-fix1215-w3 item 2): the entries read and validated
+    under the append lock are reused for the checkpoint write."""
+    log = AuditLog(os.path.join(tmp, "one-read.db"))
+    for i in range(3):
+        log.record_intent(f"warm_{i}", "agent", "tool", {"i": i})
+    read_checkpoints = log._read_checkpoints
+    calls = []
+
+    def counting_read():
+        calls.append(1)
+        return read_checkpoints()
+
+    monkeypatch.setattr(log, "_read_checkpoints", counting_read)
+    log.record_intent("measured", "agent", "tool", {})
+
+    assert len(calls) == 1
+    monkeypatch.setattr(log, "_read_checkpoints", read_checkpoints)
+    assert log.verify_chain()["intact"] is True
+    assert [entry["seq"] for entry in log._read_checkpoints()] == [1, 2, 3, 4]
 
 
 def test_checkpoint_internal_hash_corruption_is_detected(tmp):
