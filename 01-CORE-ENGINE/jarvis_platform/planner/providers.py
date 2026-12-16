@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import threading
 import urllib.request
 from typing import Any, Dict, Iterable, Optional
@@ -23,6 +25,77 @@ class ProviderTransient(ProviderUnavailable):
     the metered boundary (budget.usage.MeteredProvider), which re-checks cancellation, HALT and
     budget before every attempt. Everything else (authentication, validation, a missing SDK or
     key, an unusable plan) stays a single attempt."""
+
+
+class ProviderTruncated(ProviderError):
+    """The provider stopped because it ran out of output tokens (JV-ARCH-601 A, Council
+    fix1215-w4 item 2). The text is cut off and is never parsed as a plan, even when the cut
+    happens to leave valid JSON. Not transient: asking again with the same limit is not retried."""
+
+
+class ProviderConfigError(ProviderError):
+    """A planner limit (output tokens, timeout) is not a number inside its fixed range. Raised
+    when the provider is built, so a bad setting refuses startup instead of being used."""
+
+
+# --- JV-ARCH-601 A: trusted planner limits. Environment only (root sets the daemon's
+# environment); never a plan, task or model value. A value outside the range is REFUSED, not
+# adjusted: no out-of-range number is ever used, and a typo cannot silently change the limit.
+MAX_TOKENS_ENV, TIMEOUT_ENV = "JARVIS_PLANNER_MAX_TOKENS", "JARVIS_PLANNER_TIMEOUT_S"
+MAX_TOKENS_DEFAULT, MAX_TOKENS_MIN, MAX_TOKENS_MAX = 4096, 1024, 16384
+TIMEOUT_DEFAULT_S, TIMEOUT_MAX_S = 120.0, 300.0
+TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "length"})   # Claude stop_reason / Ollama done_reason
+_INT_TEXT = re.compile(r"[0-9]{1,9}")
+_NUMBER_TEXT = re.compile(r"[0-9]{1,9}(\.[0-9]{1,6})?")
+
+
+def checked_max_tokens(value: Any, source: str = "max_tokens") -> int:
+    """`value` as an output-token limit: an integer in MAX_TOKENS_MIN..MAX_TOKENS_MAX, else
+    ProviderConfigError. Text is accepted only as plain decimal digits."""
+    if isinstance(value, str) and _INT_TEXT.fullmatch(value.strip()):
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not MAX_TOKENS_MIN <= value <= MAX_TOKENS_MAX:
+        raise ProviderConfigError(f"config error: {source} must be a whole number from "
+                                  f"{MAX_TOKENS_MIN} to {MAX_TOKENS_MAX}, got {str(value)[:40]!r}")
+    return value
+
+
+def checked_timeout_s(value: Any, source: str = "timeout") -> float:
+    """`value` as a call timeout in seconds: above 0 and at most TIMEOUT_MAX_S, else
+    ProviderConfigError. Text is accepted only as a plain decimal number."""
+    if isinstance(value, str) and _NUMBER_TEXT.fullmatch(value.strip()):
+        value = float(value.strip())
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) or not 0 < value <= TIMEOUT_MAX_S:
+        raise ProviderConfigError(f"config error: {source} must be a number of seconds above 0 "
+                                  f"and at most {TIMEOUT_MAX_S:g}, got {str(value)[:40]!r}")
+    return float(value)
+
+
+def planner_max_tokens(env: Optional[Dict[str, str]] = None) -> int:
+    raw = (os.environ if env is None else env).get(MAX_TOKENS_ENV)
+    if raw is None or not str(raw).strip():
+        return MAX_TOKENS_DEFAULT
+    return checked_max_tokens(str(raw), MAX_TOKENS_ENV)
+
+
+def planner_timeout_s(env: Optional[Dict[str, str]] = None) -> float:
+    raw = (os.environ if env is None else env).get(TIMEOUT_ENV)
+    if raw is None or not str(raw).strip():
+        return TIMEOUT_DEFAULT_S
+    return checked_timeout_s(str(raw), TIMEOUT_ENV)
+
+
+def planner_limits_error(env: Optional[Dict[str, str]] = None) -> Optional[str]:
+    """The config-error message for a bad planner limit in the environment, else None (for a
+    startup check that wants to refuse before building anything)."""
+    try:
+        planner_max_tokens(env)
+        planner_timeout_s(env)
+    except ProviderConfigError as exc:
+        return str(exc)
+    return None
 
 
 # SDK exception type names that mean "transient" (the anthropic SDK is imported lazily, so the
@@ -242,6 +315,26 @@ class _ThreadLocalUsage:
     def last_usage(self, value: Optional[Dict[str, int]]) -> None:
         self._usage_slot().value = value
 
+    # JV-ARCH-601 A: why this thread's last complete() stopped, as the provider reported it
+    # (Claude `stop_reason`, Ollama `done_reason`); None = not reported, or no call yet.
+    @property
+    def last_stop_reason(self) -> Optional[str]:
+        return getattr(self._usage_slot(), "stop_reason", None)
+
+    @last_stop_reason.setter
+    def last_stop_reason(self, value: Optional[str]) -> None:
+        self._usage_slot().stop_reason = value if isinstance(value, str) else None
+
+    def refuse_truncated(self) -> None:
+        """Raise ProviderTruncated when this thread's last complete() was cut off by the output
+        limit. Called right after complete() and BEFORE any parsing by every caller that turns
+        the text into a plan. complete() itself never raises for it (raw contract), and has
+        already set `last_usage`, so the metered boundary still records the tokens."""
+        reason = self.last_stop_reason
+        if reason in TRUNCATED_STOP_REASONS:
+            raise ProviderTruncated(f"provider output truncated (stop_reason={reason}, "
+                                    f"max_tokens={getattr(self, 'max_tokens', None)})")
+
 
 class FakeProvider(PlannerProvider):
     """Deterministic: one step per allowed tool (first N), in sorted order."""
@@ -264,10 +357,16 @@ class FakeProvider(PlannerProvider):
 class ClaudeProvider(_ThreadLocalUsage, PlannerProvider):
     name = "claude"
 
-    def __init__(self, model: Optional[str] = None, client: Any = None, max_tokens: int = 2048):
+    def __init__(self, model: Optional[str] = None, client: Any = None,
+                 max_tokens: Optional[int] = None, timeout: Optional[float] = None):
         self.model = model or os.environ.get("JARVIS_CLAUDE_MODEL", "claude-sonnet-5-5")
         self._client = client
-        self.max_tokens = max_tokens
+        self._built_client = None   # the client _get_client() itself constructed (R2-N3)
+        # JV-ARCH-601 A: trusted limits (environment, else the defaults); a bad value refuses
+        # the build. An explicit argument (trusted code) is held to the same ranges.
+        self.max_tokens = planner_max_tokens() if max_tokens is None \
+            else checked_max_tokens(max_tokens)
+        self.timeout = planner_timeout_s() if timeout is None else checked_timeout_s(timeout)
         self.last_usage = None   # token counts of this thread's last call (WP-06, JV-BUG-403)
 
     def _get_client(self):
@@ -287,44 +386,84 @@ class ClaudeProvider(_ThreadLocalUsage, PlannerProvider):
                 raise ProviderUnavailable("no Anthropic API key available")
             # JV-PERF-608: no implicit SDK retries. Every attempt is made, budget-checked and
             # metered by MeteredProvider, never hidden inside the SDK.
-            self._client = anthropic.Anthropic(api_key=key, max_retries=0)
+            self._client = self._built_client = anthropic.Anthropic(api_key=key, max_retries=0)
         return self._client
 
-    def complete(self, system: str, user: str) -> str:
-        """Raw text completion (used by the build RoleLLM adapter)."""
+    def descriptor(self) -> str:
+        """`claude:<base URL>`: where this provider's calls go, for the per-repository
+        provider-destination approval (DESIGN-ARCH-601-r2 6.2; review note R2-N3). The URL is
+        read from the client this provider itself CONSTRUCTED and uses, so it is the SDK's own
+        resolution and cannot drift from a second reading of the environment. A client that was
+        injected (constructor argument, or swapped in later) is refused: nothing vouches for
+        where it sends. Only tests may lift that, through the module seam below."""
         client = self._get_client()
+        if client is not self._built_client and not _ALLOW_INJECTED_CLIENT_DESCRIPTOR:
+            raise ProviderError("claude client was injected: its destination cannot be "
+                                "vouched for; descriptor refused")
+        base = getattr(client, "base_url", None)
+        text = str(base).strip().rstrip("/") if base is not None else ""
+        if not text.lower().startswith(("https://", "http://")) or len(text) > 2048:
+            raise ProviderError("claude client reports no usable base URL; descriptor refused")
+        return "claude:" + text
+
+    def complete(self, system: str, user: str) -> str:
+        """Raw text completion (used by the build RoleLLM adapter). Returns the text of every
+        response, truncated or not; `last_usage` and `last_stop_reason` describe the call."""
+        client = self._get_client()
+        self.last_stop_reason = None
         try:
             resp = client.messages.create(
                 model=self.model, max_tokens=self.max_tokens, system=system,
-                messages=[{"role": "user", "content": user}])
+                messages=[{"role": "user", "content": user}], timeout=self.timeout)
         except Exception as exc:  # never include request headers/keys
             raise _call_failed("claude", exc) from None
         self.last_usage = usage_counts(getattr(resp, "usage", None))
+        self.last_stop_reason = getattr(resp, "stop_reason", None)
         return "".join(getattr(b, "text", "") for b in resp.content)
 
     def plan(self, goal, context=None):
         system = build_system_prompt(allowed_tools(context), (context or {}).get("lessons_block", ""),
                                      tool_catalog_of(context))
-        return parse_plan_json(self.complete(system, f"GOAL: {goal}" + _revision_note(context)))
+        text = self.complete(system, f"GOAL: {goal}" + _revision_note(context))
+        self.refuse_truncated()     # JV-ARCH-601 A: before parsing
+        return parse_plan_json(text)
+
+
+# Test seam (replaced in tests only; never read from the environment): lets a test double that
+# was injected as the client answer ClaudeProvider.descriptor().
+_ALLOW_INJECTED_CLIENT_DESCRIPTOR = False
 
 
 class OllamaProvider(_ThreadLocalUsage, PlannerProvider):
     name = "ollama"
 
-    def __init__(self, model: Optional[str] = None, url: Optional[str] = None, timeout: float = 120.0):
+    def __init__(self, model: Optional[str] = None, url: Optional[str] = None,
+                 timeout: Optional[float] = None, max_tokens: Optional[int] = None):
         self.model = model or os.environ.get("JARVIS_OLLAMA_MODEL", "llama3.1")
         self.url = (url or os.environ.get("JARVIS_OLLAMA_URL") or "http://127.0.0.1:11434").rstrip("/")
-        self.timeout = timeout
+        # JV-ARCH-601 A: the same trusted limits as ClaudeProvider (one setting, both providers)
+        self.timeout = planner_timeout_s() if timeout is None else checked_timeout_s(timeout)
+        self.max_tokens = planner_max_tokens() if max_tokens is None \
+            else checked_max_tokens(max_tokens)
         self.last_usage = None   # token counts of this thread's last call (WP-06, JV-BUG-403)
+
+    def descriptor(self) -> str:
+        """`ollama:<URL>`: the URL this provider actually calls (DESIGN-ARCH-601-r2 6.2)."""
+        return "ollama:" + self.url
 
     def plan(self, goal, context=None):
         system = build_system_prompt(allowed_tools(context), (context or {}).get("lessons_block", ""),
                                      tool_catalog_of(context))
-        return parse_plan_json(self.complete(system, f"GOAL: {goal}" + _revision_note(context)))
+        text = self.complete(system, f"GOAL: {goal}" + _revision_note(context))
+        self.refuse_truncated()     # JV-ARCH-601 A: before parsing
+        return parse_plan_json(text)
 
     def complete(self, system: str, user: str) -> str:
-        """Raw text completion (used by the build RoleLLM adapter)."""
+        """Raw text completion (used by the build RoleLLM adapter). Returns the text of every
+        response, truncated or not; `last_usage` and `last_stop_reason` describe the call."""
+        self.last_stop_reason = None
         body = json.dumps({"model": self.model, "stream": False, "format": "json",
+                           "options": {"num_predict": self.max_tokens},
                            "messages": [{"role": "system", "content": system},
                                         {"role": "user", "content": user}]}).encode()
         req = urllib.request.Request(self.url + "/api/chat", data=body,
@@ -337,4 +476,5 @@ class OllamaProvider(_ThreadLocalUsage, PlannerProvider):
         # Ollama reports prompt_eval_count / eval_count when it has them (absent -> no usage row).
         self.last_usage = usage_counts(data if isinstance(data, dict) else None,
                                        ("prompt_eval_count",), ("eval_count",))
+        self.last_stop_reason = data.get("done_reason") if isinstance(data, dict) else None
         return (data.get("message") or {}).get("content", "")

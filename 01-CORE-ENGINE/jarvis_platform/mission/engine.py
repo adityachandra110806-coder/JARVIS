@@ -199,7 +199,10 @@ BRANCH_KEYS = PlanBudget().branch_keys
 # revision failure with this stated reason.
 EMPTY_TAIL_NOTE = ("the revision returned no remaining steps; reported as a revision failure, "
                    "the mission is not DONE")
-_BOUNDED_ERRORS = ("PlanRefused", "PlanRejected")   # validator text, bounded, shown in the reason
+# Errors whose own (bounded) text is shown in the mission reason: the plan validators', and
+# JV-ARCH-601 A's "provider output truncated (stop_reason=..., max_tokens=...)" (fixed format,
+# no model text), for the first plan and for a revision alike.
+_BOUNDED_ERRORS = ("PlanRefused", "PlanRejected", "ProviderTruncated")
 
 
 def _bounded_error(exc: BaseException) -> str:
