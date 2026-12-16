@@ -165,6 +165,11 @@ if [ "$ENGINE" = docker ]; then
   }
   ns_run install_engine_unit
   ns_run systemctl daemon-reload
+  # SEC-202 U-1 (Council fix1215-w12 item 3, owner Decision 95): the engine unit's ReadWritePaths
+  # entry for the task worktrees is mandatory (no '-' prefix), so a missing directory fails the
+  # start. Create it first, owned by the account both the engine and jarvis-platform.service run
+  # as (jarvis:jarvis), 0750 like /srv/jarvis/data. UNVERIFIED-ON-HOST.
+  ns_run install -d -o jarvis -g jarvis -m 0750 /srv/jarvis/data/task_worktrees
   ns_run systemctl enable --now jarvis-rootless-docker.service
   socket_up() {
     local i
