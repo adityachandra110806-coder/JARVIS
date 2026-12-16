@@ -38,18 +38,80 @@ _ORIGIN_OK = re.compile(r"^(tauri://localhost|https?://tauri\.localhost|"
                         r"https?://(localhost|127\.0\.0\.1)(:\d+)?)$")
 
 
+class TokenFileInsecure(RuntimeError):
+    """JV-SEC-512: the API token file's owner-only ACL could not be set or verified (Windows).
+    The API is not served with it."""
+
+
+def _acl_cmd(argv: List[str]) -> Any:
+    """Runs icacls / whoami (Windows). Module-level so a test can make it fail."""
+    import subprocess
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=30, shell=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise TokenFileInsecure(f"{argv[0]} could not run: {type(exc).__name__}") from None
+
+
+def _win_user() -> tuple:
+    """(account name, SID) of the current user, from `whoami /user`."""
+    p = _acl_cmd(["whoami", "/user", "/fo", "csv", "/nh"])
+    parts = [x.strip().strip('"') for x in (p.stdout or "").strip().split('","')]
+    if p.returncode != 0 or len(parts) != 2 or not parts[1].startswith("S-1-"):
+        raise TokenFileInsecure("the current Windows user cannot be determined")
+    return parts[0], parts[1]
+
+
+def _win_acl_entries(path: str) -> List[str]:
+    """The ACEs `icacls <path>` lists, e.g. ["DESKTOP\\dell:(F)"]."""
+    p = _acl_cmd(["icacls", path])
+    if p.returncode != 0:
+        raise TokenFileInsecure("the token file's ACL cannot be read")
+    out = []
+    for i, line in enumerate((p.stdout or "").splitlines()):
+        line = line[len(path):] if i == 0 and line.startswith(path) else line
+        line = line.strip()
+        if not line or line.lower().startswith("successfully processed"):
+            continue
+        out.append(line)
+    return out
+
+
+def _win_secure_token_file(path: str) -> None:
+    """JV-SEC-512 (Windows): owner-only ACL (inheritance removed, full control for the current
+    user only), then verified. Raises TokenFileInsecure when either step fails."""
+    name, sid = _win_user()
+    p = _acl_cmd(["icacls", path, "/inheritance:r", "/grant:r", f"*{sid}:(F)"])
+    if p.returncode != 0:
+        raise TokenFileInsecure("the token file's owner-only ACL could not be set")
+    aces = _win_acl_entries(path)
+    if len(aces) != 1 or aces[0].lower() != f"{name.lower()}:(f)":
+        raise TokenFileInsecure("the token file's ACL is not owner-only after securing it")
+
+
 def load_or_create_token(data_dir: str) -> str:
+    """The API bearer token from <data_dir>/api_token, created when absent. On Windows (where
+    0600 means nothing) the file gets a verified owner-only ACL BEFORE the token is written, and
+    an existing file is re-secured and verified before its token is reused (JV-SEC-512);
+    TokenFileInsecure when that fails: the API is not served."""
     path = os.path.join(data_dir, "api_token")
     try:
         with open(path, encoding="utf-8") as f:
             tok = f.read().strip()
         if len(tok) >= 32:
+            if os.name == "nt":
+                _win_secure_token_file(path)
             return tok
     except OSError:
         pass
     os.makedirs(data_dir, exist_ok=True)
     tok = secrets.token_urlsafe(32)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    if os.name == "nt":
+        try:
+            _win_secure_token_file(path)     # still empty: nothing is exposed if this fails
+        except BaseException:
+            os.close(fd)
+            raise
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(tok)
     try:

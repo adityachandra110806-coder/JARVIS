@@ -294,3 +294,52 @@ def test_sec1055_a_healthy_sse_stream_outlives_the_handler_timeout(small_api):
         while b"mission.done" not in got and time.time() < end:
             got += r.read1(4096)
     assert b"event: mission.done" in got
+
+
+# ---------------------------------------------------------------- JV-SEC-512 (item 27)
+import os
+import subprocess as _sp
+
+windows_only = pytest.mark.skipif(os.name != "nt", reason="Windows ACL behaviour (POSIX keeps 0600)")
+
+
+def _aces(path):
+    return api_server._win_acl_entries(path)
+
+
+@windows_only
+def test_sec512_new_token_file_is_owner_only(tmp_path):
+    tok = api_server.load_or_create_token(str(tmp_path))
+    path = str(tmp_path / "api_token")
+    name, _sid = api_server._win_user()
+    assert len(tok) >= 32
+    assert [a.lower() for a in _aces(path)] == [f"{name.lower()}:(f)"]
+
+
+@windows_only
+def test_sec512_existing_file_with_an_inherited_broad_acl_is_secured_before_reuse(tmp_path):
+    path = tmp_path / "api_token"
+    path.write_text("x" * 40, encoding="utf-8")
+    assert len(_aces(str(path))) > 1                       # inherited from the directory
+    assert api_server.load_or_create_token(str(tmp_path)) == "x" * 40
+    name, _sid = api_server._win_user()
+    assert [a.lower() for a in _aces(str(path))] == [f"{name.lower()}:(f)"]
+
+
+@windows_only
+@pytest.mark.parametrize("existing", [False, True])
+def test_sec512_acl_failure_refuses_service(tmp_path, monkeypatch, existing):
+    real = api_server._acl_cmd
+
+    def failing(argv):
+        if argv[0] == "icacls" and "/grant:r" in argv:
+            return _sp.CompletedProcess(argv, 5, "", "Access is denied.")
+        return real(argv)
+
+    monkeypatch.setattr(api_server, "_acl_cmd", failing)
+    if existing:
+        (tmp_path / "api_token").write_text("y" * 40, encoding="utf-8")
+    with pytest.raises(api_server.TokenFileInsecure):
+        api_server.load_or_create_token(str(tmp_path))
+    if not existing:                                       # no token was ever written
+        assert (tmp_path / "api_token").read_text(encoding="utf-8") == ""
