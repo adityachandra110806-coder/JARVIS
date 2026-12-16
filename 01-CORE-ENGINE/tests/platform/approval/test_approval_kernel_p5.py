@@ -99,6 +99,7 @@ def ask_once(world, step=STEP):
     return seen[0]
 
 
+@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
 def test_broker_approver_through_the_kernel_contacts_broker_and_approves(rt, tmp_path):
     w, b = World(rt), broker(tmp_path)
     asked_step, asked_reasons = ask_once(w)
@@ -114,6 +115,7 @@ def test_broker_approver_through_the_kernel_contacts_broker_and_approves(rt, tmp
     assert w2.run(ap, STEP).status.value == "denied" and w2.ran == []
 
 
+@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
 def test_no_operator_decision_means_denied_but_broker_was_asked(rt, tmp_path):
     w, b = World(rt), broker(tmp_path)
     asked_step, asked_reasons = ask_once(w)
@@ -124,6 +126,7 @@ def test_no_operator_decision_means_denied_but_broker_was_asked(rt, tmp_path):
     assert w.ran == [] and b.calls[-1] == "CONSUME" and b.store.status(cid) == "pending"
 
 
+@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
 def test_step_changed_after_approval_is_denied_and_invalidated(rt, tmp_path):
     w, b = World(rt), broker(tmp_path)
     asked_step, asked_reasons = ask_once(w)
@@ -146,6 +149,7 @@ def test_wrong_binding_is_denied(rt, tmp_path):
     assert w.run(ap, STEP).status.value == "denied" and w.ran == []
 
 
+@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
 def test_no_binding_or_transport_fault_denies_through_kernel(rt, tmp_path):
     w, b = World(rt), broker(tmp_path)
     cid = "chal_" + "0" * 32
@@ -226,10 +230,23 @@ def test_server_admits_only_listed_peers_and_binds_challenges(tmp_path):
     assert b.server.handle({"verb": "PROPOSE", "body": make_body()}, 4242)["ok"] is False
     assert b.server.handle(req, True)["ok"] is False
     # an admitted peer that did not propose it cannot spend or read it
-    assert b.server.handle(req, 2000) == {"ok": True, "approved": False,
-                                          "reason": "unknown challenge"}
+    assert b.server.handle(req, 2000)["approved"] is False
     assert b.server.handle({"verb": "STATUS", "challenge_id": cid}, 2000)["ok"] is False
     assert b.server.handle({"verb": "STATUS", "challenge_id": cid}, UID)["state"] == "approved"
+
+
+@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
+def test_server_consume_spends_only_for_the_proposer(tmp_path):
+    """Split from test_server_admits_only_listed_peers_and_binds_challenges
+    (fix1215 C2): the two assertions that need platform CONSUME to approve."""
+    b = broker(tmp_path, allowed=(UID, 2000))
+    cid, _ = propose(b.transport, make_body(), UID)
+    approve(b.store, cid)
+    from jarvis_platform.approval.protocol import ChallengeBody
+    req = {"verb": "CONSUME", "challenge_id": cid, "gate": "G4",
+           "body_digest": ChallengeBody.from_dict(make_body()).digest()}
+    assert b.server.handle(req, 2000) == {"ok": True, "approved": False,
+                                          "reason": "unknown challenge"}
     assert b.server.handle(req, UID)["approved"] is True
 
 

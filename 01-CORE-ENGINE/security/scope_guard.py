@@ -116,6 +116,16 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
     "security/approval_decide.py",  # added (F-102 S3): operator decision helper;
                                     # the only writer of approve/deny decisions;
                                     # principal from SUDO_UID -> enrollment only
+    # added (fix1215 C2, COUNCIL-fix1215-w1 item 12): the platform approval
+    # package (socket broker, client adapter, display) is trust-path code; it
+    # is not an approval authority, and a writable copy could make it one.
+    "jarvis_platform/approval/__init__.py",
+    "jarvis_platform/approval/client.py",
+    "jarvis_platform/approval/decide.py",
+    "jarvis_platform/approval/errors.py",
+    "jarvis_platform/approval/protocol.py",
+    "jarvis_platform/approval/server.py",
+    "jarvis_platform/approval/store.py",
 )
 
 FORBIDDEN_PATTERNS = (

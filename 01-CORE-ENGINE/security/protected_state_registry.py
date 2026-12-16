@@ -170,6 +170,27 @@ SOURCE_ARTIFACTS: Sequence[SourceArtifact] = (
                     "F-102 S3: operator decision helper; the only writer of "
                     "approve/deny decisions; the principal comes from SUDO_UID "
                     "via enrollment, never from input"),
+    SourceArtifact("jarvis_platform/approval/__init__.py", Classification.PROTECTED,
+                    "fix1215 C2 (w1 item 12): platform approval package; trust-path "
+                    "code, not an approval authority (kernel store is canonical)"),
+    SourceArtifact("jarvis_platform/approval/client.py", Classification.PROTECTED,
+                    "fix1215 C2 (w1 item 12): platform approval package; trust-path "
+                    "code, not an approval authority (kernel store is canonical)"),
+    SourceArtifact("jarvis_platform/approval/decide.py", Classification.PROTECTED,
+                    "fix1215 C2 (w1 item 12): platform approval package; trust-path "
+                    "code, not an approval authority (kernel store is canonical)"),
+    SourceArtifact("jarvis_platform/approval/errors.py", Classification.PROTECTED,
+                    "fix1215 C2 (w1 item 12): platform approval package; trust-path "
+                    "code, not an approval authority (kernel store is canonical)"),
+    SourceArtifact("jarvis_platform/approval/protocol.py", Classification.PROTECTED,
+                    "fix1215 C2 (w1 item 12): platform approval package; trust-path "
+                    "code, not an approval authority (kernel store is canonical)"),
+    SourceArtifact("jarvis_platform/approval/server.py", Classification.PROTECTED,
+                    "fix1215 C2 (w1 item 12): platform approval package; trust-path "
+                    "code, not an approval authority (kernel store is canonical)"),
+    SourceArtifact("jarvis_platform/approval/store.py", Classification.PROTECTED,
+                    "fix1215 C2 (w1 item 12): platform approval package; trust-path "
+                    "code, not an approval authority (kernel store is canonical)"),
 )
 
 # tools/registry.py is deliberately NOT in SOURCE_ARTIFACTS: it is the stale

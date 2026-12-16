@@ -21,6 +21,12 @@ REQUEST_VERBS = frozenset({"PROPOSE", "STATUS", "CONSUME"})
 OPERATOR_VERBS = frozenset({"SHOW", "LIST"})
 IO_TIMEOUT_S = 10.0
 DEFAULT_SOCKET_MODE = 0o600  # owner only; a deployment may add group access explicitly
+# COUNCIL-fix1215-w1 item 12 (F-102): the kernel store security/approval_broker.py
+# is the SOLE approval authority. This platform DecisionStore is not one: CONSUME
+# here never approves and never touches the store. Serving the kernel store over
+# this socket is a separate, not-yet-built step (fix1215 C2 RESULT.md).
+NOT_AN_AUTHORITY = ("platform approval store is not an approval authority; the kernel "
+                    "security/approval_broker.py store is the sole approval authority")
 
 
 def platform_supported() -> bool:
@@ -86,14 +92,7 @@ class BrokerServer:
                 return {"ok": True,
                         "state": self.store.status(req.challenge_id, peer_uid=uid)}
             if req.verb == "CONSUME":
-                ok, info, principal = self.store.consume(
-                    req.challenge_id, req.body_digest, req.gate, peer_uid=uid,
-                    generation_live=self.enrollment.generation_live,
-                    halt_present=self.halt_present)
-                if ok:
-                    return {"ok": True, "approved": True, "decision_id": info,
-                            "principal": principal}
-                return {"ok": True, "approved": False, "reason": info}
+                return {"ok": True, "approved": False, "reason": NOT_AN_AUTHORITY}
             if req.verb == "LIST":
                 return {"ok": True, "pending": self.store.list_pending()}
             if req.verb == "SHOW":

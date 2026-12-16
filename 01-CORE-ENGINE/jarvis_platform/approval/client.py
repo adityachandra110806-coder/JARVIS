@@ -125,7 +125,9 @@ class BrokerApprover:
         self._supported = platform_supported() if supported is None else supported
         self._binding = binding
 
-    def __call__(self, step: Any = None, reasons: Any = None, *, context: Any = None):
+    def __call__(self, step: Any = None, reasons: Any = None, *, context: Any):
+        # Review B F4 (COUNCIL-fix1215-w1 item 12): `context` is required and
+        # keyword-only, so the kernel's ApprovalContext is never skipped.
         if not self._supported or self._transport is None:
             return (False, UNAVAILABLE_REASON, None)
         if not is_challenge_id(self.challenge_id):

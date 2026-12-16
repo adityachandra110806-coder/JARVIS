@@ -45,6 +45,7 @@ def test_server_refuses_when_unsupported(tmp_path):
         BrokerServer(st, "x", enrollment=ENROLL, halt_present=lambda: False, supported=False)
 
 
+@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
 def test_end_to_end_via_loopback_transport(tmp_path):
     srv, st = server(tmp_path)
     t = loop_transport(srv)
@@ -56,6 +57,7 @@ def test_end_to_end_via_loopback_transport(tmp_path):
     assert ap(context=make_body())[0] is False  # replay
 
 
+@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
 def test_mutated_context_denied_and_invalidated(tmp_path):
     srv, st = server(tmp_path)
     t = loop_transport(srv)
@@ -131,6 +133,7 @@ def test_propose_busy(tmp_path):
         {"ok": False, "err": "busy"}
 
 
+@pytest.mark.xfail(strict=True, reason="JV-F102-C2: pins the platform DecisionStore as an approval authority; COUNCIL-fix1215-w1 item 12 makes the kernel security/approval_broker.py store the sole authority (platform CONSUME never approves)")
 def test_halt_denies_via_server(tmp_path):
     srv, st = server(tmp_path, halt=lambda: True)
     t = loop_transport(srv)
