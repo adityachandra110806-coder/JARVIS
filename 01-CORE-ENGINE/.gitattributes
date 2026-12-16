@@ -1,0 +1,3 @@
+# LF for every shell script in the engine tree: audit.sh and the campaign scripts run under bash
+# on Linux, which rejects CR ("$'\r': command not found"). JV-MNT-1009 follow-up (fix1215 w6c tail).
+*.sh text eol=lf
