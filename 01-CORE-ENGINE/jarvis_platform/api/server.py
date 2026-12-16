@@ -30,6 +30,8 @@ from urllib.parse import parse_qs, urlparse
 DEFAULT_HOST, DEFAULT_PORT = "127.0.0.1", 8765
 TOKEN_HEADER = "X-Jarvis-Token"
 MAX_BODY = 64 * 1024
+HANDLER_TIMEOUT_S = 15.0        # JV-SEC-1055: socket timeout of one connection
+MAX_HANDLERS = 32               # JV-SEC-1055: connections served at once (SSE streams included)
 MIN_TOKEN_LEN = 32
 SSE_PATTERNS = ("mission.*", "gate.*", "notice.*", "schedule.due", "initiative.notice")
 _ORIGIN_OK = re.compile(r"^(tauri://localhost|https?://tauri\.localhost|"
@@ -195,9 +197,48 @@ class ApiServer(ThreadingHTTPServer):
     # (and their tokens); only use it where it means "reuse TIME_WAIT" (POSIX).
     allow_reuse_address = os.name != "nt"
 
+    # JV-SEC-1055: at most `max_handlers` connections are served at once. The slot is taken BEFORE
+    # a handler thread is created; above the cap the connection gets a 503 and is closed without a
+    # thread. The slot is released on every exit path of the handler thread.
+    max_handlers = MAX_HANDLERS
+
     def __init__(self, addr, ctx: ApiContext):
         self.ctx = ctx
+        self._slots = threading.BoundedSemaphore(self.max_handlers)
         super().__init__(addr, _Handler)
+
+    def process_request(self, request, client_address) -> None:
+        if not self._slots.acquire(blocking=False):
+            self._refuse_busy(request)
+            return
+        try:
+            super().process_request(request, client_address)   # starts the handler thread
+        except BaseException:
+            self._slots.release()
+            self.shutdown_request(request)
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+    def _refuse_busy(self, request) -> None:
+        body = b'{"error": "server busy: too many open connections"}'
+        try:
+            request.settimeout(1.0)
+            try:
+                request.recv(MAX_BODY)        # take what the client sent, so the close is clean
+            except OSError:
+                pass
+            request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+                            b"Cache-Control: no-store\r\nConnection: close\r\nRetry-After: 1\r\n"
+                            b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+        except OSError:
+            pass
+        finally:
+            self.shutdown_request(request)
 
     def shutdown(self) -> None:
         self.ctx.stop.set()
@@ -211,6 +252,9 @@ def make_server(ctx: ApiContext, host: str = DEFAULT_HOST, port: int = DEFAULT_P
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server: ApiServer
+    # JV-SEC-1055: socket timeout per blocking read / write; a client that stalls (headers or body
+    # never completed, idle keep-alive) is dropped. SSE streams only write, and ping every 15 s.
+    timeout = HANDLER_TIMEOUT_S
 
     def log_message(self, *a: Any) -> None:
         pass

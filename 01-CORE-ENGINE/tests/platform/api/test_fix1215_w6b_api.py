@@ -193,3 +193,104 @@ def test_mnt1058_readable_observe_is_still_observe(state_api):
     from core.autonomy import AutonomyLevel
     code, body = call(state_api(_Dial(AutonomyLevel.OBSERVE)), "GET", "/api/state")
     assert code == 200 and body["autonomy"] == "OBSERVE"
+
+
+# ---------------------------------------------------------------- JV-SEC-1055 (item 37)
+import socket
+import time
+
+from jarvis_platform.api import server as api_server
+
+
+def test_sec1055_defaults_are_15_seconds_and_a_bounded_cap():
+    assert api_server._Handler.timeout == 15.0 == api_server.HANDLER_TIMEOUT_S
+    assert isinstance(api_server.ApiServer.max_handlers, int) and api_server.ApiServer.max_handlers > 0
+
+
+@pytest.fixture
+def small_api(tmp_path, monkeypatch):
+    monkeypatch.setattr(api_server._Handler, "timeout", 1.0, raising=False)
+    monkeypatch.setattr(api_server.ApiServer, "max_handlers", 2, raising=False)
+    made = []
+
+    def start(bus=None):
+        rt = SimpleNamespace(kill_switch=_Kill(), autonomy=_Dial(None), audit=RecordingAudit())
+        srv, base = serve(tmp_path, rt, bus=bus)
+        made.append(srv)
+        return srv, base
+
+    yield start
+    for srv in made:
+        srv.shutdown()
+        srv.server_close()
+
+
+def _stall(srv):
+    s = socket.create_connection(srv.server_address, timeout=10)
+    s.sendall(b"GET /api/state HTTP/1.1\r\nHost: x\r\n")      # headers never finished
+    return s
+
+
+def _wait_free(srv, n, deadline=10.0):
+    end = time.time() + deadline
+    while time.time() < end:
+        if srv._slots._value == n:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_sec1055_a_stalled_request_is_closed_by_the_timeout(small_api):
+    srv, _ = small_api()
+    s = _stall(srv)
+    t0 = time.time()
+    data = s.recv(4096)                    # the server closes (or answers 408) after ~1 s
+    s.close()
+    assert time.time() - t0 < 8 and (data == b"" or b"408" in data or b"400" in data)
+    assert _wait_free(srv, 2)              # the slot came back
+
+
+def test_sec1055_overload_gets_503_and_slots_are_reused(small_api):
+    srv, base = small_api()
+    held = [_stall(srv), _stall(srv)]
+    time.sleep(0.3)
+    code, body = call(base, "GET", "/api/state")
+    assert code == 503 and "busy" in body["error"]
+    for s in held:
+        s.close()
+    assert _wait_free(srv, 2)
+    for _ in range(4):                     # more requests than slots, one after another
+        assert call(base, "GET", "/api/state")[0] == 200
+    assert _wait_free(srv, 2)
+
+
+class _Bus:
+    def __init__(self):
+        self.t0 = time.time()
+        self.sent = False
+
+    def subscribe(self, group, pat):
+        pass
+
+    def poll(self, group, n):
+        if not self.sent and time.time() - self.t0 > 2.5:      # after > 2 handler timeouts
+            self.sent = True
+            env = SimpleNamespace(id="e1", type="mission.done", source="t", ts=1.0,
+                                  correlation_id="c", payload={"ok": True})
+            return [SimpleNamespace(envelope=env)]
+        return []
+
+    def ack(self, d):
+        pass
+
+
+def test_sec1055_a_healthy_sse_stream_outlives_the_handler_timeout(small_api):
+    srv, base = small_api(bus=_Bus())
+    req = urllib.request.Request(base + "/api/events", headers={"X-Jarvis-Token": TOK})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        assert r.status == 200
+        got = b""
+        end = time.time() + 8
+        while b"mission.done" not in got and time.time() < end:
+            got += r.read1(4096)
+    assert b"event: mission.done" in got
