@@ -309,6 +309,8 @@ def isolation_diff(ws: Any) -> Dict[str, Any]:
         for key in ("branch", "base_commit", "path", "original_repo"):
             if isinstance(res.get(key), str):
                 base[key] = res[key]
+        if isinstance(res.get("fingerprint"), dict):   # JV-ARCH-615: before/after digests
+            base["fingerprint"] = res["fingerprint"]
         if res.get("error") or not res.get("patch_path"):
             why = res.get("error") or "the end-of-task record holds no patch"
             return {**base, "captured": False, "reason": _redact.redact(str(why))[:300]}

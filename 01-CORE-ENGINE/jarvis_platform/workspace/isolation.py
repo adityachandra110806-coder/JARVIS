@@ -650,6 +650,36 @@ def original_fingerprint(repo_path: str) -> dict:
     return fp
 
 
+FP_UNAVAILABLE, FP_INCOMPLETE, FP_COMPLETE = "unavailable", "incomplete", "complete"
+
+
+def fingerprint_evidence(repo_path: str) -> Dict[str, Any]:
+    """JV-ARCH-615: a stable digest of `original_fingerprint` for the task evidence. Never raises
+    except ScopeHalted (a HALT during the capture stops it). status: "complete" (every file
+    content-hashed), "incomplete" (bounded: some files compared by size + mtime only) or
+    "unavailable" (the capture failed; digest None)."""
+    try:
+        fp = original_fingerprint(repo_path)
+    except ScopeHalted:
+        raise
+    except Exception as exc:   # noqa: BLE001 - recorded, never fatal for the task
+        return {"status": FP_UNAVAILABLE, "digest": None,
+                "detail": f"fingerprint not captured: {type(exc).__name__}"[:200]}
+    return {"status": FP_INCOMPLETE if fp.get("not_fully_hashed") else FP_COMPLETE,
+            "digest": fp["digest"]}
+
+
+def compare_fingerprints(before: Optional[dict], after: Optional[dict]) -> Dict[str, Any]:
+    """{"before", "after", "match": True | False | None, "verified": bool}. `match` is None when
+    either digest is missing; `verified` only when both captures are complete and match."""
+    b = before if isinstance(before, dict) else {"status": FP_UNAVAILABLE, "digest": None,
+                                                 "detail": "no before-task fingerprint"}
+    a = after if isinstance(after, dict) else {"status": FP_UNAVAILABLE, "digest": None,
+                                               "detail": "no after-task fingerprint"}
+    match = (b.get("digest") == a.get("digest")) if (b.get("digest") and a.get("digest")) else None
+    return {"before": b, "after": a, "match": match,
+            "verified": match is True and b.get("status") == a.get("status") == FP_COMPLETE}
+
 # ------------------------------------------------------------------ active task scope
 _ACTIVE: contextvars.ContextVar = contextvars.ContextVar("jarvis_task_workspace", default=None)
 _RESULTS: Dict[str, dict] = {}
@@ -791,7 +821,8 @@ _KEPT_NOTE = ("system halted: task directory kept for operator cleanup after HAL
               "(git -C <original_repo> worktree remove --force <path>; git worktree prune)")
 
 
-def _close_scope(ws: TaskWorkspace, halted: Optional[Callable[[], Any]] = None) -> None:
+def _close_scope(ws: TaskWorkspace, halted: Optional[Callable[[], Any]] = None,
+                 before: Optional[dict] = None) -> None:
     """End of task: capture the diff, record it, remove the directory. Never raises (the mission's
     outcome is already decided); if the diff cannot be captured the directory is KEPT.
 
@@ -842,6 +873,16 @@ def _close_scope(ws: TaskWorkspace, halted: Optional[Callable[[], Any]] = None) 
                                        release_skipped="release interrupted: " + _KEPT_NOTE)
                         else:
                             res["release_error"] = f"{type(exc).__name__}: {exc}"[:300]
+        # JV-ARCH-615: the user repository's after-task fingerprint, through the same guarded git
+        # path (HALT is checked first and at every git launch); "before" came from task_scope
+        if stopped():
+            after = {"status": FP_UNAVAILABLE, "digest": None, "detail": SCOPE_HALTED_REASON}
+        else:
+            try:
+                after = fingerprint_evidence(ws.original_repo)
+            except ScopeHalted:
+                after = {"status": FP_UNAVAILABLE, "digest": None, "detail": SCOPE_HALTED_REASON}
+        res["fingerprint"] = compare_fingerprints(before, after)
     finally:
         if token is not None:
             _CLEANUP.reset(token)
@@ -878,6 +919,7 @@ def task_scope(context: Any, mission_id: str = "",
     if not isinstance(repo, str) or "\x00" in repo:
         raise IsolationError("repo path must be a non-empty string")
     _check_repo_approved(pc.resolve(repo))
+    before = fingerprint_evidence(repo)     # JV-ARCH-615: before anything is created
     ws = None
     for n in range(1, _MAX_ATTEMPTS + 1):
         tid = base_id if n == 1 else f"{base_id}-r{n}"
@@ -892,7 +934,7 @@ def task_scope(context: Any, mission_id: str = "",
         yield ws
     finally:
         _ACTIVE.reset(token)
-        _close_scope(ws, halted)
+        _close_scope(ws, halted, before=before)
 
 
 def _branch_exists(repo_path: str, branch: str) -> bool:

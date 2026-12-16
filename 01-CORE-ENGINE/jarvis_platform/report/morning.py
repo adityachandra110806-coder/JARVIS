@@ -584,11 +584,39 @@ def _s_investigated(rec, L):
         L.append("> - (the plan carries no step descriptions)")
 
 
+def _fp_side(x: Any) -> str:
+    if not isinstance(x, dict) or not x.get("digest"):
+        why = x.get("detail") if isinstance(x, dict) else None
+        return f"UNAVAILABLE ({code(why or 'not recorded', 200)})"
+    st = x.get("status")
+    return code(x["digest"], 80) + ("" if st == "complete" else " (INCOMPLETE: some files compared "
+                                                                "by size and time only)")
+
+
+def _fingerprint_line(d: Dict[str, Any], L) -> None:
+    """JV-ARCH-615: the user repository's before / after fingerprint digests."""
+    fp = d.get("fingerprint")
+    if not isinstance(fp, dict):
+        L.append(v("user repository fingerprint: NOT RECORDED for this task"))
+        return
+    pair = f"before {_fp_side(fp.get('before'))}, after {_fp_side(fp.get('after'))}"
+    if fp.get("match") is True and fp.get("verified") is True:
+        L.append(v(f"user repository untouched: fingerprints MATCH ({pair})"))
+    elif fp.get("match") is True:
+        L.append(v(f"user repository fingerprints match but the capture was INCOMPLETE ({pair})"))
+    elif fp.get("match") is False:
+        L.append(v(f"user repository fingerprint MISMATCH: the repository changed during the task "
+                   f"({pair})"))
+    else:
+        L.append(v(f"user repository fingerprint NOT VERIFIED: a capture is unavailable ({pair})"))
+
+
 def _s_changes(rec, L):
     d = rec["ev"]["diff"]
     if not isinstance(d, dict):
         L.append(v("no diff was recorded for this task (the mission ran without a task workspace)"))
         return
+    _fingerprint_line(d, L)
     if d.get("captured") is not True:
         L.append(v(f"the diff was NOT captured: {code(d.get('reason'), 300)}"))
         return

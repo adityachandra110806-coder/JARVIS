@@ -142,3 +142,93 @@ def test_sec1060_plain_directory_without_links_is_still_copied(env, monkeypatch)
     approve(monkeypatch, src)
     ws = iso.prepare_task_worktree(str(src), "t1060p", str(env / "wt"))
     assert (open(os.path.join(ws.path, "real.txt")).read()) == "x"
+
+
+# ---------------------------------------------------------------- JV-ARCH-615 (item 34)
+def _scope_record(env, monkeypatch, tid, during=None, halted=None):
+    repo = make_repo(env / ("repo-" + tid))
+    approve(monkeypatch, repo)
+    with iso.task_scope({"task": {"repo": str(repo), "id": tid}}, halted=halted) as ws:
+        if during:
+            during(repo)
+    return iso.last_result(tid), ws
+
+
+def test_arch615_matching_pair_is_recorded_and_reaches_the_evidence(env, monkeypatch):
+    from jarvis_platform.evidence import store
+    rec, ws = _scope_record(env, monkeypatch, "t615m")
+    fp = rec["fingerprint"]
+    assert fp["match"] is True and fp["verified"] is True
+    assert fp["before"]["digest"] == fp["after"]["digest"] and len(fp["before"]["digest"]) == 64
+    assert store.isolation_diff(ws)["fingerprint"] == fp
+
+
+def test_arch615_a_change_to_the_user_repo_is_a_mismatch(env, monkeypatch):
+    rec, _ = _scope_record(env, monkeypatch, "t615x",
+                           during=lambda repo: (repo / "a.txt").write_text("changed\n"))
+    fp = rec["fingerprint"]
+    assert fp["match"] is False and fp["verified"] is False
+
+
+def test_arch615_an_unavailable_capture_is_marked(env, monkeypatch):
+    real, calls = iso.original_fingerprint, []
+
+    def second_fails(path):
+        calls.append(path)
+        if len(calls) > 1:
+            raise OSError("disk gone")
+        return real(path)
+
+    monkeypatch.setattr(iso, "original_fingerprint", second_fails)
+    rec, _ = _scope_record(env, monkeypatch, "t615u")
+    fp = rec["fingerprint"]
+    assert fp["after"]["status"] == "unavailable" and fp["after"]["digest"] is None
+    assert fp["match"] is None and fp["verified"] is False
+
+
+def test_arch615_an_incomplete_capture_is_not_verified(env, monkeypatch):
+    real = iso.original_fingerprint
+
+    def bounded(path):
+        fp = dict(real(path))
+        fp["not_fully_hashed"] = True
+        return fp
+
+    monkeypatch.setattr(iso, "original_fingerprint", bounded)
+    rec, _ = _scope_record(env, monkeypatch, "t615i")
+    fp = rec["fingerprint"]
+    assert fp["match"] is True and fp["verified"] is False
+    assert fp["before"]["status"] == fp["after"]["status"] == "incomplete"
+
+
+def test_arch615_halt_during_cleanup_skips_the_after_capture(env, monkeypatch):
+    rec, _ = _scope_record(env, monkeypatch, "t615h", halted=lambda: True)
+    fp = rec["fingerprint"]
+    assert fp["after"]["status"] == "unavailable"
+    assert fp["after"]["detail"] == iso.SCOPE_HALTED_REASON and fp["match"] is None
+
+
+@pytest.mark.parametrize("fp,want", [
+    ({"before": {"status": "complete", "digest": "a" * 64},
+      "after": {"status": "complete", "digest": "a" * 64}, "match": True, "verified": True},
+     "user repository untouched: fingerprints MATCH"),
+    ({"before": {"status": "complete", "digest": "a" * 64},
+      "after": {"status": "complete", "digest": "b" * 64}, "match": False, "verified": False},
+     "user repository fingerprint MISMATCH"),
+    ({"before": {"status": "incomplete", "digest": "a" * 64},
+      "after": {"status": "incomplete", "digest": "a" * 64}, "match": True, "verified": False},
+     "capture was INCOMPLETE"),
+    ({"before": {"status": "complete", "digest": "a" * 64},
+      "after": {"status": "unavailable", "digest": None, "detail": "x"}, "match": None,
+      "verified": False},
+     "fingerprint NOT VERIFIED"),
+    (None, "fingerprint: NOT RECORDED"),
+])
+def test_arch615_morning_report_shows_the_fingerprint_line(fp, want):
+    from jarvis_platform.report import morning
+    diff = {"captured": False, "reason": "x"}
+    if fp is not None:
+        diff["fingerprint"] = fp
+    lines = []
+    morning._s_changes({"ev": {"diff": diff}}, lines)
+    assert any(want in ln and morning.is_verified_line(ln) for ln in lines), lines
