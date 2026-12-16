@@ -33,8 +33,9 @@ from core.mission_runner import MissionRunner, StepStatus, ledger_path
 from core.safety import KillSwitch
 from core.safety_reader import SafetyReader
 from security.protected_state_registry import (
-    RUNTIME_ARTIFACTS, SOURCE_ARTIFACTS, Classification, audit_checkpoint_paths,
-    resolve_runtime_protected_paths, source_protected_relative_paths,
+    OBJECTION_STORE, OBJECTIONS_SUBDIR, RUNTIME_ARTIFACTS, RUNTIME_STORE, SOURCE_ARTIFACTS,
+    Classification, audit_checkpoint_paths, resolve_runtime_protected_paths,
+    source_protected_relative_paths,
 )
 from security.scope_guard import FORBIDDEN_RELATIVE, ScopeGuard
 from tests._cp0708_service_worker import setup_enrollment, setup_reader
@@ -198,13 +199,25 @@ def test_c_t2_c_t3_registry_and_safety_paths_under_state(r1, monkeypatch):
     monkeypatch.setattr(bootstrap, "ScopeGuard", capture)
     rt = Runtime()
     state, data = str(r1.state), str(r1.data)
-    resolved = resolve_runtime_protected_paths(state)
-    ids = [a.artifact_id for a in RUNTIME_ARTIFACTS
-           if a.classification is Classification.PROTECTED and a.resolve is not None]
-    assert len(resolved) == len(ids)
-    assert all(os.path.dirname(p) == state for p in resolved)
+    objections = os.path.join(data, OBJECTIONS_SUBDIR)
+    protected = [a for a in RUNTIME_ARTIFACTS
+                 if a.classification is Classification.PROTECTED and a.resolve is not None]
+    assert {a.store for a in protected} == {RUNTIME_STORE, OBJECTION_STORE}
+    runtime_store = [a.resolve(state) for a in protected if a.store == RUNTIME_STORE]
+    objection_store = [a.resolve(data) for a in protected if a.store == OBJECTION_STORE]
+    resolved = resolve_runtime_protected_paths(data, state_dir=state)
+    assert sorted(resolved) == sorted(runtime_store + objection_store)
+    assert len(resolved) == len(protected)
+    assert all(os.path.dirname(p) == state for p in runtime_store)
+    # F-002 Track 2B (w1 item 14): the objection store stays where the
+    # canonical opener puts it, JARVIS_DATA/objections, in R1 mode too.
+    assert len(objection_store) == 10
+    assert all(os.path.dirname(p) == objections for p in objection_store)
     forbidden = captured["forbidden_absolute"]
-    assert not any(p.startswith(data + os.sep) for p in forbidden)
+    assert set(objection_store) <= set(forbidden)
+    assert not any(os.path.join(state, OBJECTIONS_SUBDIR) in p for p in forbidden)
+    assert not any(p.startswith(data + os.sep) for p in forbidden
+                   if not p.startswith(objections + os.sep))
     legacy_names = sorted(os.path.basename(p) for p in (
         os.path.join(data, "jarvis_audit.db"), os.path.join(data, "jarvis_autonomy.db"),
         *audit_checkpoint_paths(os.path.join(data, "jarvis_audit.db")),
@@ -215,6 +228,24 @@ def test_c_t2_c_t3_registry_and_safety_paths_under_state(r1, monkeypatch):
         assert os.path.join(state, "jarvis_safety.db" + suffix) in safety_paths
         assert os.path.join(data, "jarvis_safety.db" + suffix) not in safety_paths
     assert rt.scope_guard is not None
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "fix1215 C2 (COUNCIL-fix1215-w1-RULING item 14, F-002 Track 2B): the objection "
+    "store is PROTECTED and lives in JARVIS_DATA/objections in R1 mode too, so R1 "
+    "ScopeGuard now forbids paths under JARVIS_DATA; old pin retired"))
+def test_c_t2_old_pin_nothing_forbidden_under_data(r1, monkeypatch):
+    captured = {}
+    real = bootstrap.ScopeGuard
+
+    def capture(**kw):
+        captured.update(kw)
+        return real(**kw)
+
+    monkeypatch.setattr(bootstrap, "ScopeGuard", capture)
+    Runtime()
+    data = str(r1.data)
+    assert not any(p.startswith(data + os.sep) for p in captured["forbidden_absolute"])
 
 
 # --------------------------------------------------------------- C-T4/C-T5

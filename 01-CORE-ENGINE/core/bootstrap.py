@@ -480,7 +480,9 @@ class Runtime:
             audit_db,
             autonomy_db,
             *audit_checkpoint_paths(audit_db),
-            *resolve_runtime_protected_paths(state),
+            # Runtime-store artifacts under JARVIS_STATE; the objection store
+            # stays under JARVIS_DATA/objections (F-002 Track 2B).
+            *resolve_runtime_protected_paths(data, state_dir=state),
         )
         self.scope_guard = ScopeGuard(
             repo_root=self.app,

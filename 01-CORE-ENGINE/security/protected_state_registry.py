@@ -69,6 +69,15 @@ class RuntimeArtifact:
     # resolve(data_dir) -> absolute path. None for UNRESOLVED entries with
     # no production binding to resolve a path from.
     resolve: Optional[Callable[[str], str]] = None
+    # RUNTIME_STORE resolves under JARVIS_DATA, or under JARVIS_STATE in R1
+    # mode. OBJECTION_STORE always resolves under JARVIS_DATA: the canonical
+    # opener (core.objection_entrypoint.objections_dir_from_env) binds
+    # ObjectionLog to JARVIS_DATA/objections in R1 mode too.
+    store: str = "runtime"
+
+
+RUNTIME_STORE = "runtime"
+OBJECTION_STORE = "objection"
 
 
 def _under_data(filename: str) -> Callable[[str], str]:
@@ -262,52 +271,52 @@ RUNTIME_ARTIFACTS: Sequence[RuntimeArtifact] = (
     RuntimeArtifact(
         "objection_log_checkpoint", Classification.PROTECTED,
         "F-002: ObjectionLog's independent checkpoint witness",
-        resolve=_under_objections("objections.checkpoint"),
+        resolve=_under_objections("objections.checkpoint"), store=OBJECTION_STORE,
     ),
     RuntimeArtifact(
         "objection_log_checkpoint_lock", Classification.PROTECTED,
         "F-002: ObjectionLog's checkpoint kernel-lock file",
-        resolve=_under_objections("objections.checkpoint.lock"),
+        resolve=_under_objections("objections.checkpoint.lock"), store=OBJECTION_STORE,
     ),
     RuntimeArtifact(
         "objection_log_db", Classification.PROTECTED,
         "F-002: ObjectionLog's hash-chained history database",
-        resolve=_under_objections("objections.sqlite3"),
+        resolve=_under_objections("objections.sqlite3"), store=OBJECTION_STORE,
     ),
     RuntimeArtifact(
         "objection_log_db_wal", Classification.PROTECTED,
         "F-002: SQLite WAL sidecar of the history database",
-        resolve=_under_objections("objections.sqlite3-wal"),
+        resolve=_under_objections("objections.sqlite3-wal"), store=OBJECTION_STORE,
     ),
     RuntimeArtifact(
         "objection_log_db_shm", Classification.PROTECTED,
         "F-002: SQLite shared-memory sidecar of the history database",
-        resolve=_under_objections("objections.sqlite3-shm"),
+        resolve=_under_objections("objections.sqlite3-shm"), store=OBJECTION_STORE,
     ),
     RuntimeArtifact(
         "objection_state_db", Classification.PROTECTED,
         "F-002: ObjectionLog's current-pointer CAS database",
-        resolve=_under_objections("objection_state.sqlite3"),
+        resolve=_under_objections("objection_state.sqlite3"), store=OBJECTION_STORE,
     ),
     RuntimeArtifact(
         "objection_state_db_wal", Classification.PROTECTED,
         "F-002: SQLite WAL sidecar of the current-pointer database",
-        resolve=_under_objections("objection_state.sqlite3-wal"),
+        resolve=_under_objections("objection_state.sqlite3-wal"), store=OBJECTION_STORE,
     ),
     RuntimeArtifact(
         "objection_state_db_shm", Classification.PROTECTED,
         "F-002: SQLite shared-memory sidecar of the current-pointer database",
-        resolve=_under_objections("objection_state.sqlite3-shm"),
+        resolve=_under_objections("objection_state.sqlite3-shm"), store=OBJECTION_STORE,
     ),
     RuntimeArtifact(
         "objection_pending", Classification.PROTECTED,
         "F-002: F-015 / F-111 durable pending objection record",
-        resolve=_under_objections("objections.pending"),
+        resolve=_under_objections("objections.pending"), store=OBJECTION_STORE,
     ),
     RuntimeArtifact(
         "objection_pending_tmp", Classification.PROTECTED,
         "F-002: F-015 / F-111 staging file for the pending record",
-        resolve=_under_objections("objections.pending.tmp"),
+        resolve=_under_objections("objections.pending.tmp"), store=OBJECTION_STORE,
     ),
     RuntimeArtifact(
         "decision_ledger", Classification.UNRESOLVED,
@@ -363,16 +372,21 @@ def safety_protected_paths(bound: Optional[safety_binding.SafetyBinding]) -> Lis
     return [str(path) for path in paths]
 
 
-def resolve_runtime_protected_paths(data_dir: str) -> List[str]:
+def resolve_runtime_protected_paths(data_dir: str,
+                                    state_dir: Optional[str] = None) -> List[str]:
     """Absolute paths for every PROTECTED runtime artifact resolvable from data_dir.
 
-    F-093 R1 (CONTRACT-B6-R1): in R1 mode the caller passes JARVIS_STATE as
-    ``data_dir``, so every runtime artifact resolves under the state
-    directory; the resolver itself is unchanged."""
+    F-093 R1 (CONTRACT-B6-R1): in R1 mode the caller also passes JARVIS_STATE
+    as ``state_dir``, so every RUNTIME_STORE artifact resolves under the state
+    directory. OBJECTION_STORE artifacts (F-002 Track 2B) always resolve under
+    ``data_dir``, where the canonical opener puts ObjectionLog in either mode."""
     paths = []
     for artifact in RUNTIME_ARTIFACTS:
         if artifact.classification is Classification.PROTECTED and artifact.resolve is not None:
-            paths.append(artifact.resolve(data_dir))
+            root = data_dir
+            if state_dir is not None and artifact.store == RUNTIME_STORE:
+                root = state_dir
+            paths.append(artifact.resolve(root))
     return paths
 
 
