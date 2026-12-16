@@ -29,6 +29,18 @@ def _line(text, *needles):
     return hits[0]
 
 
+def _recorded(text, *needles):
+    hits = [ln for ln in text.splitlines()
+            if ln.startswith(f"- {M.RECORDED} ") and all(n in ln for n in needles)]
+    assert hits, f"no RECORDED line with {needles}"
+    return hits[0]
+
+
+_SEC1251 = ("JV-SEC-1251 / JV-SEC-405 (COUNCIL-fix1215-w3 item 7): pins the old defect that test "
+            "counts, failing ids and the verdict parsed from output the code under test controls were "
+            "printed VERIFIED; they are now RECORDED and self-reported")
+
+
 # ---- AC7 acceptance
 def test_ac7_report_matches_the_records_and_verifies(seeded, env):
     text = render("T-1")
@@ -44,10 +56,11 @@ def test_ac7_report_matches_the_records_and_verifies(seeded, env):
     _line(text, "step 0 `s0`", "[DISPATCHED]", "command `git status`", "exit code `0`")
     _line(text, "step 1 `s1`", "[FAILED]", "command `python -m pytest -q`", "exit code `1`")
     _line(text, "step 1 `s1`", "recorded error: `ToolFailed")
-    # test counts and failing test ids
-    _line(text, "test run: 1 passed, 1 failed, 0 errors, 0 skipped")
-    _line(text, "failing test: `tests/test_calc.py::test_add`")
-    _line(text, "last recorded test run", "TESTS FAILED")
+    # test counts and failing test ids (RECORDED since JV-SEC-405; the VERIFIED pins are the
+    # strict xfail test_ac7_test_counts_are_verified below)
+    _recorded(text, "test run: 1 passed, 1 failed, 0 errors, 0 skipped")
+    _recorded(text, "failing test: `tests/test_calc.py::test_add`")
+    _recorded(text, "last recorded test run", "TESTS FAILED")
     # diff stat + patch path
     _line(text, "diff stat summary: `1 file changed, 1 insertion(+), 1 deletion(-)`")
     _line(text, "changed: `src/calc.py | 2 +-`")
@@ -185,11 +198,29 @@ def test_done_mission_and_passing_tests(make_engine):
     assert eng.run(mid).state is MissionState.DONE
     text = render(mid)
     assert text.splitlines()[0].endswith("FINAL MISSION STATE: DONE") and "FAILED.**" not in text
-    _line(text, "test run: 2 passed, 0 failed")
-    _line(text, "last recorded test run", "tests passed")
+    _recorded(text, "test run: 2 passed, 0 failed")
+    _recorded(text, "last recorded test run", "tests passed")
     _line(text, "nothing unresolved was found")
     _line(text, "no decision is required")
     assert verify(mid) == []
+
+
+@pytest.mark.xfail(strict=True, reason=_SEC1251)
+def test_done_mission_passing_test_counts_are_verified(make_engine):
+    eng = make_engine([step("a", "t_pytest_ok", ["pytest", "-q"])])
+    mid = eng.create("check the tests")
+    eng.run(mid)
+    text = render(mid)
+    _line(text, "test run: 2 passed, 0 failed")
+    _line(text, "last recorded test run", "tests passed")
+
+
+@pytest.mark.xfail(strict=True, reason=_SEC1251)
+def test_ac7_test_counts_are_verified(seeded, env):
+    text = render("T-1")
+    _line(text, "test run: 1 passed, 1 failed, 0 errors, 0 skipped")
+    _line(text, "failing test: `tests/test_calc.py::test_add`")
+    _line(text, "last recorded test run", "TESTS FAILED")
 
 
 def test_budget_exceeded_is_stated_plainly(env):

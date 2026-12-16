@@ -9,7 +9,9 @@ id, and `verify_chain()`), the objection log and the budget usage records.
     block and is never tagged VERIFIED.
   * A value that no record holds is tagged **NOT RECORDED**: it is never guessed.
   * A value from a store that processes running as jarvis can alter (the objection log,
-    JV-GOV-803) is tagged **RECORDED**: it is what the record says, not independently verified.
+    JV-GOV-803), or that the code under test wrote itself (test counts, failing test ids and the
+    test verdict, JV-SEC-405), is tagged **RECORDED**: it is what the record says, not
+    independently verified.
   * The first line states the audit chain status and the final mission state. FAILED and
     BUDGET_EXCEEDED are stated plainly.
 
@@ -784,6 +786,9 @@ def _test_steps(rec) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
     return [(s, _evd(s)["tests"]) for s in rec["ev"]["steps"] if isinstance(_evd(s).get("tests"), dict)]
 
 
+_SELF_REPORTED = "self-reported by the test run (not verified)"
+
+
 def _s_tests(rec, L):
     runs = _test_steps(rec)
     if not runs:
@@ -793,20 +798,24 @@ def _s_tests(rec, L):
         if t.get("parsed") is not True:
             L.append(v(f"{_label(s)}: a test command ran but its summary could not be parsed; {_exit_text(s)}"))
             continue
-        L.append(v(f"{_label(s)} test run: {int(t.get('passed', 0))} passed, {int(t.get('failed', 0))} failed, "
-                   f"{int(t.get('errors', 0))} errors, {int(t.get('skipped', 0))} skipped; {_exit_text(s)}; "
-                   f"pytest summary as printed by the test run {code(t.get('summary_line'), 300)}"))
+        # JV-SEC-405: counts, failing ids and the verdict come from output the code under test
+        # controls (a conftest.py can print "5 passed" and force exit 0): RECORDED, self-reported.
+        L.append(recorded(f"{_label(s)} test run: {int(t.get('passed', 0))} passed, {int(t.get('failed', 0))} "
+                          f"failed, {int(t.get('errors', 0))} errors, {int(t.get('skipped', 0))} skipped; "
+                          f"{_exit_text(s)}; pytest summary as printed by the test run "
+                          f"{code(t.get('summary_line'), 300)}; {_SELF_REPORTED}"))
         for tid in (t.get("failed_ids") or []):
-            L.append(v(f"{_label(s)} failing test: {code(tid, 300)}"))
+            L.append(recorded(f"{_label(s)} failing test: {code(tid, 300)}; {_SELF_REPORTED}"))
         total = t.get("failed_ids_total")
         if isinstance(total, int) and total > len(t.get("failed_ids") or []):
-            L.append(v(f"{_label(s)}: {total - len(t['failed_ids'])} more failing test id(s) were not stored"))
+            L.append(recorded(f"{_label(s)}: {total - len(t['failed_ids'])} more failing test id(s) were not "
+                              f"stored; {_SELF_REPORTED}"))
     s, t = runs[-1]
     if t.get("parsed") is True:
         bad = int(t.get("failed", 0)) + int(t.get("errors", 0))
         rc = s.get("returncode")
         # REVIEW-features N3: a missing exit code is NOT RECORDED, never "tests passed"
-        L.append(v(f"last recorded test run ({_label(s)}): " + (
+        L.append(recorded(f"last recorded test run ({_label(s)}), {_SELF_REPORTED}: " + (
             f"TESTS FAILED ({bad} failed or errored)" if bad or rc not in (0, None)
             else "test result NOT RECORDED (no exit code was recorded; not counted as passed)"
             if rc is None else "tests passed")))
@@ -944,8 +953,8 @@ def _s_unresolved(rec, L, checks):
     if runs and runs[-1][1].get("parsed") is True:
         t = runs[-1][1]
         if int(t.get("failed", 0)) + int(t.get("errors", 0)):
-            L.append(v(f"the last recorded test run has {int(t.get('failed', 0))} failing and "
-                       f"{int(t.get('errors', 0))} errored test(s)"))
+            L.append(recorded(f"the last recorded test run has {int(t.get('failed', 0))} failing and "
+                              f"{int(t.get('errors', 0))} errored test(s); {_SELF_REPORTED}"))
     plan = m.get("plan") if isinstance(m.get("plan"), dict) else {}
     ran = {str(s.get("step_id")) for s in ev["steps"]}
     for i, st in enumerate(plan.get("steps") or []):
