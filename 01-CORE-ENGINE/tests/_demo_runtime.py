@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 import sys
 
-from capabilities.demo_harness import refuse_in_r1
+from capabilities.demo_harness import issue_throwaway_marker, refuse_in_r1
 from core.bootstrap import Runtime
 
 
@@ -95,7 +95,9 @@ def build_throwaway_runtime(root: str) -> Runtime:
     ))
     runtime = Runtime.__new__(Runtime)
     initialize(runtime)
-    return runtime
+    # JV-GOV-509: the factory issues the throwaway marker the harnesses require before they
+    # raise autonomy.
+    return issue_throwaway_marker(runtime, str(root))
 
 
 def main(argv=None) -> int:

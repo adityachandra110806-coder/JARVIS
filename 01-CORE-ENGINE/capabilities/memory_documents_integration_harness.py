@@ -30,7 +30,9 @@ import shutil
 import tempfile
 from typing import Any, Dict, List
 
-from capabilities.demo_harness import DEMO_RUNTIME_NOT_INJECTED, refuse_in_r1
+from capabilities.demo_harness import (
+    DEMO_RUNTIME_NOT_INJECTED, refuse_in_r1, require_throwaway_runtime,
+)
 from capabilities.local_dispatcher import LocalDispatcher
 from core.autonomy import AutonomyLevel
 from core.idempotency import IdempotencyLedger, IntentState
@@ -84,6 +86,7 @@ def run_development_integration_harness(root: str, runtime_factory=None) -> Dict
         raise RuntimeError(DEMO_RUNTIME_NOT_INJECTED)
     rt = runtime_factory(root)
     refuse_in_r1("integration harness", rt)
+    require_throwaway_runtime(rt, "integration harness")  # JV-GOV-509
     preflight = rt.preflight()
     if rt.autonomy is None or rt.audit is None:
         # Startup left the runtime stores unopened (Runtime.__init__ found a

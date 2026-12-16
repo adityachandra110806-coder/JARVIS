@@ -32,6 +32,7 @@ import os
 import shutil
 import sys
 import tempfile
+import weakref
 from typing import Any, Callable, Dict, List, Optional
 
 from core.autonomy import AutonomyLevel
@@ -72,6 +73,61 @@ def refuse_in_r1(label: str, rt: Any = None) -> None:
                            or getattr(rt, "state", None)):
         raise HarnessRefusedInR1(f"{HARNESS_LEGACY_ONLY}: {label} refused: the runtime is in R1 "
                                  "mode")
+
+
+THROWAWAY_RUNTIME_REQUIRED = "THROWAWAY_RUNTIME_REQUIRED"
+
+
+class HarnessRefusedOrdinaryRuntime(RuntimeError):
+    """JV-GOV-509 (COUNCIL-fix1215-w6b item 26): the harnesses raise autonomy as a stand-in
+    operator, which is allowed only on a disposable runtime issued by the throwaway-runtime
+    factory (tests/_demo_runtime.py). Any other runtime is refused before autonomy changes."""
+
+    code = THROWAWAY_RUNTIME_REQUIRED
+
+
+# Runtimes the throwaway factory marked as disposable. Weak, so a marker dies with its runtime
+# and can never be carried over to another object.
+_THROWAWAY_RUNTIMES: "weakref.WeakSet[Runtime]" = weakref.WeakSet()
+
+
+def _within(path: Any, root: str) -> bool:
+    try:
+        real = os.path.realpath(os.fspath(path))
+        return os.path.commonpath([real, root]) == root
+    except (TypeError, ValueError):
+        return False
+
+
+def issue_throwaway_marker(rt: Runtime, root: str) -> Runtime:
+    """Mark ``rt`` as a disposable runtime. Called only by the throwaway-runtime factory, right
+    after it builds ``rt`` under its own fresh ``root``. Refuses in R1 mode, for anything that is
+    not a real ``Runtime``, and when any of the runtime's home/app/workspace/data directories
+    lies outside ``root``."""
+    refuse_in_r1("throwaway marker", rt)
+    if type(rt) is not Runtime:
+        raise HarnessRefusedOrdinaryRuntime(
+            f"{THROWAWAY_RUNTIME_REQUIRED}: only a core.bootstrap.Runtime can be marked")
+    real_root = os.path.realpath(os.fspath(root))
+    for attr in ("home", "app", "workspace", "data"):
+        if not _within(getattr(rt, attr, None), real_root):
+            raise HarnessRefusedOrdinaryRuntime(
+                f"{THROWAWAY_RUNTIME_REQUIRED}: runtime {attr} is outside the throwaway root")
+    _THROWAWAY_RUNTIMES.add(rt)
+    return rt
+
+
+def require_throwaway_runtime(rt: Any, label: str) -> None:
+    """Refuse unless ``rt`` carries the factory-issued throwaway marker (JV-GOV-509). Called
+    before any autonomy change."""
+    try:
+        marked = rt in _THROWAWAY_RUNTIMES
+    except TypeError:          # unhashable or not weak-referenceable: never marked
+        marked = False
+    if not marked:
+        raise HarnessRefusedOrdinaryRuntime(
+            f"{THROWAWAY_RUNTIME_REQUIRED}: {label} refused: the runtime was not issued by the "
+            "throwaway-runtime factory; the harness raises autonomy only on a disposable runtime")
 
 
 # JV-ARCH-2261 (COUNCIL-fix1215-w3 item 9): the emulated enrollment and private safety-code
@@ -133,6 +189,7 @@ def run_project(
     rt: Runtime, steps: List[Dict[str, Any]], approver=None
 ) -> "MissionReport":  # noqa: F821
     refuse_in_r1("demo harness", rt)
+    require_throwaway_runtime(rt, "demo harness")       # JV-GOV-509
     if rt.autonomy is None or rt.audit is None:
         # Startup left the runtime stores unopened (Runtime.__init__ found a
         # store blocker). Refuse before changing autonomy or dispatching. An
