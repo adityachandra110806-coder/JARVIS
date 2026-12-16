@@ -1626,6 +1626,15 @@ def _final_inventory(ctx):
     """Step 14 (read-only): exact store set, hashes, HALT/flags unchanged, B0."""
     B, H, current = ctx.B, ctx.H, ctx.current
     db, witness = current.db.name, current.witness.name
+    # JV-REL-701 (COUNCIL-fix1215-w6a item 12): the start-of-run environment-file and legacy
+    # artifact checks are repeated here; a late failure is STOP (the store is already written).
+    try:
+        _check_env(_env_file())
+        _check_legacy_absent()
+    except Outcome as exc:
+        raise Stop(f"late check at the final inventory: {exc}") from None
+    except Exception as exc:  # noqa: BLE001
+        raise Stop(f"late check at the final inventory failed: {_why(exc)}") from None
     try:
         if B.load_binding() != current:
             raise Stop("fixed manifest changed during enrollment")

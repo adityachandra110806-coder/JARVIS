@@ -232,6 +232,47 @@ def test_gov700_legacy_repeated_character_custody_was_accepted(host):
     assert code == 0, out
 
 
+# --------------------------------------------------------------------------- item 12: JV-REL-701
+
+
+def _late(host, monkeypatch, change):
+    real = host.E._verify_children
+
+    def verify_then_change(ctx):
+        real(ctx)
+        change()
+
+    monkeypatch.setattr(host.E, "_verify_children", verify_then_change)
+
+
+@pytest.mark.parametrize("where", ["data", "state"])
+def test_rel701_legacy_artifact_appearing_during_the_run_is_stop(host, monkeypatch, where):
+    prep = host.prepared()
+    directory = host.data if where == "data" else host.state
+    _late(host, monkeypatch, lambda: (directory / "jarvis_safety.db-wal").write_bytes(b""))
+    code, out, _ = host.commit(prep)
+    assert code == 4 and out.startswith("STOP: ") and "default-name safety artifact present" in out, out
+
+
+def test_rel701_env_file_that_becomes_invalid_is_stop(host, monkeypatch):
+    prep = host.prepared()
+    host.env = b"JARVIS_DATA=/srv/jarvis/data\n"
+
+    def corrupt():
+        host.env = b"JARVIS_DATA=/tmp/elsewhere\n"
+
+    _late(host, monkeypatch, corrupt)
+    code, out, _ = host.commit(prep)
+    assert code == 4 and out.startswith("STOP: ") and "JARVIS_DATA/JARVIS_STATE must be absent" in out, out
+
+
+def test_rel701_unchanged_installation_still_enrolls(host):
+    host.env = b"JARVIS_DATA=/srv/jarvis/data\nJARVIS_STATE=/srv/jarvis/state\n"
+    prep = host.prepared()
+    code, out, _ = host.commit(prep)
+    assert code == 0 and out.strip().splitlines()[-1].startswith("ENROLLED "), out
+
+
 # --------------------------------------------------------------------------- item 24: JV-SEC-308
 
 
