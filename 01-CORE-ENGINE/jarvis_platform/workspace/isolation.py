@@ -416,6 +416,13 @@ def prepare_task_worktree(repo_path: str, task_id: str, root: str) -> TaskWorksp
                     raise IsolationError("task directory contains an absolute link or reparse "
                                          f"point: {os.path.relpath(p, repo)!r} refused (copy mode "
                                          "accepts only relative links)")
+                if os.path.islink(p) and _relative_link_leaves_copy(repo, p, os.readlink(p)):
+                    # JV-SEC-1060 (REVIEW-w3f1-w6br3 F-1): a relative link whose target climbs
+                    # above the directory top (surplus `..`, clamped at the filesystem root) can
+                    # resolve back into the ORIGINAL directory from the copy: refused
+                    raise IsolationError("task directory contains a relative link that climbs "
+                                         f"above it: {os.path.relpath(p, repo)!r} refused (copy "
+                                         "mode accepts only links that stay inside it)")
             for n in names:
                 files += 1
                 try:
@@ -548,6 +555,24 @@ def _absolute_link(path: str) -> bool:
         return True
     return (target.startswith(("/", "\\")) or bool(_DRIVE_RE.match(target))
             or os.path.isabs(target))
+
+
+def _relative_link_climbs(link_rel: str, target: str) -> bool:
+    """JV-SEC-1060 (F-1), pure and lexical: True when `target`, taken from the directory of the
+    link at `link_rel` (relative to the directory top) and normalised, leaves that top."""
+    joined = os.path.normpath(os.path.join(os.path.dirname(link_rel), target))
+    return (os.path.isabs(joined) or joined == os.pardir
+            or joined.startswith(os.pardir + os.sep))
+
+
+def _relative_link_leaves_copy(repo: str, link: str, target: str) -> bool:
+    """JV-SEC-1060 (F-1), copy mode: True when the relative `target` of `link` climbs above `repo`
+    lexically, or when its lexical normalisation and its real resolution disagree (a `..` taken
+    after a linked directory climbs further in reality than on paper). Either: refused."""
+    if _relative_link_climbs(os.path.relpath(link, repo), target):
+        return True
+    lexical = os.path.normpath(os.path.join(os.path.dirname(link), target))
+    return not pc.same_path(pc.resolve(lexical), pc.resolve(link))
 
 
 def _hash_tree(top: str, bound: _Bound) -> Dict[str, str]:

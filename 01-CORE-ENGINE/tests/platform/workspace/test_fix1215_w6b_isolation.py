@@ -232,3 +232,84 @@ def test_arch615_morning_report_shows_the_fingerprint_line(fp, want):
     lines = []
     morning._s_changes({"ev": {"diff": diff}}, lines)
     assert any(want in ln and morning.is_verified_line(ln) for ln in lines), lines
+
+
+# ------------------------------------------- JV-SEC-1060 F-1 (REVIEW-w3f1-w6br3, relative climbs)
+@pytest.mark.parametrize("link_rel,target,climbs", [
+    ("x", "../plain/real.txt", True),
+    ("x", "../../../../../../../../home/u/repo/secret", True),
+    ("x", "..", True),
+    ("x", "a/../../b", True),
+    ("sub/x", "../../plain/f", True),
+    ("sub/x", "../real.txt", False),
+    ("a/b/x", "../../f", False),
+    ("x", "real.txt", False),
+    ("x", ".", False),
+    ("x", "..foo", False),
+])
+def test_sec1060_relative_target_climbing_above_the_top_is_detected(link_rel, target, climbs):
+    # pure and lexical: runs on every host (this Windows host cannot create symlinks)
+    assert iso._relative_link_climbs(os.path.normpath(link_rel), target) is climbs
+
+
+def test_sec1060_relative_link_climbing_back_into_the_repo_is_refused_mocked(env, monkeypatch):
+    # the link is simulated (no symlink privilege here): a plain file plays a link whose
+    # relative target climbs above the top and comes back in; from the original location it
+    # resolves inside, so the outside check and the absolute check both pass
+    src = env / "plain"
+    src.mkdir()
+    (src / "real.txt").write_text("x")
+    (src / "lnk").write_text("")
+    lnk = str(src / "lnk")
+    real_islink, real_readlink = os.path.islink, os.readlink
+    monkeypatch.setattr(iso.os.path, "islink",
+                        lambda p: os.fspath(p) == lnk or real_islink(p))
+    monkeypatch.setattr(iso.os, "readlink",
+                        lambda p, *a, **k: "../plain/real.txt" if os.fspath(p) == lnk
+                        else real_readlink(p, *a, **k))
+    monkeypatch.setattr(iso, "_absolute_link", lambda p: False)
+    approve(monkeypatch, src)
+    with pytest.raises(iso.IsolationError, match="climbs above it"):
+        iso.prepare_task_worktree(str(src), "t1060m", str(env / "wt"))
+    assert not (env / "wt" / "t1060m").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks (runs on the Ubuntu clone)")
+def test_sec1060_relative_symlink_climbing_back_into_the_repo_is_refused(env, monkeypatch):
+    src = env / "plain"
+    src.mkdir()
+    (src / "real.txt").write_text("x")
+    os.symlink("../plain/real.txt", str(src / "climb"))
+    approve(monkeypatch, src)
+    with pytest.raises(iso.IsolationError, match="climbs above it"):
+        iso.prepare_task_worktree(str(src), "t1060c", str(env / "wt"))
+    assert not (env / "wt" / "t1060c").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks (runs on the Ubuntu clone)")
+def test_sec1060_dotdot_after_a_linked_directory_is_refused(env, monkeypatch):
+    # a/s -> "." makes a/s/s/../.. climb two levels in reality but one on paper: lexically the
+    # target stays inside, really it lands on the original real.txt
+    src = env / "plain"
+    (src / "a").mkdir(parents=True)
+    (src / "real.txt").write_text("x")
+    os.symlink(".", str(src / "a" / "s"))
+    os.symlink("a/s/s/../../plain/real.txt", str(src / "trick"))
+    approve(monkeypatch, src)
+    with pytest.raises(iso.IsolationError, match="climbs above it"):
+        iso.prepare_task_worktree(str(src), "t1060d", str(env / "wt"))
+    assert not (env / "wt" / "t1060d").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks (runs on the Ubuntu clone)")
+def test_sec1060_relative_symlinks_that_stay_inside_are_still_copied(env, monkeypatch):
+    src = env / "plain"
+    (src / "sub").mkdir(parents=True)
+    (src / "real.txt").write_text("x")
+    os.symlink("../real.txt", str(src / "sub" / "up"))
+    os.symlink("sub/up", str(src / "chain"))
+    approve(monkeypatch, src)
+    ws = iso.prepare_task_worktree(str(src), "t1060s", str(env / "wt"))
+    for rel in ("sub/up", "chain"):
+        assert os.path.realpath(os.path.join(ws.path, rel)) == \
+            os.path.realpath(os.path.join(ws.path, "real.txt"))
