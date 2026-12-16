@@ -20,6 +20,28 @@ Wall clock: time.monotonic() measures elapsed time inside one process; the accum
 the last wall time are persisted at every check and watchdog tick. After a daemon restart the new
 process continues from the persisted elapsed time and adds the downtime gap measured on the wall clock
 (never a negative gap), so a restart cannot reset or shorten the budget.
+
+Daily ceiling (JV-GOV-402; Council fix1215 W3 item 19, W0 item 5(c); owner Decision 71): on top of
+the per-task limits, every "model_call" check is admitted against ONE ceiling for the whole store
+per UTC day: USD 20.00 unless the root-set JARVIS_BUDGET_MAX_DAILY_COST_USD gives another finite
+positive number (an unset or unusable value means 20.00, never "no limit"). Admission is atomic
+(one BEGIN IMMEDIATE transaction, so it also holds between processes sharing the store) and
+durable: the day's recorded cost of ALL tasks plus the outstanding reservations of calls already
+admitted plus this call's reservation must fit under the ceiling. record_usage() reconciles: it
+replaces one reservation of that task by the real usage row. Honest limits: the reservation is a
+fixed estimate (DAILY_CALL_RESERVE_USD), not the call's real cost, so the day can end above the
+ceiling by at most the cost of the calls in flight at the cap; a reservation whose call never
+recorded usage is dropped after DAILY_RESERVE_TTL_S; cost is the same price-table estimate as the
+per-task cost, not billing data.
+
+Calls without a task (Council fix1215 W10 item 3(iv), option (a)): a paid model call made outside
+any budgeted task has no row for check() to read, so the metered boundary (budget/usage.py) admits
+it with admit_daily(): the same atomic, durable admission and reservation against the same
+ceiling, with no per-task limit and nothing latched. Its usage row reconciles the reservation as
+for a task. release_own_daily() gives back only the calling thread's reservation: it is what the
+metered boundary uses for an attempt that completed with no usable usage, so a concurrent call's
+reservation is never released by it. Honest limit: a call without a task whose provider has no
+configured price is recorded with cost NULL (not invented), so it adds nothing to the day's total.
 """
 from __future__ import annotations
 
@@ -36,7 +58,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 DB_FILE = "platform_budget.db"
 KINDS = ("step", "retry", "model_call")   # the contract's kinds
 FINAL = "final"   # extra, non-counting: the mission loop's last check before it may report DONE
-LIMITS = ("wall_clock", "steps", "retries", "tokens", "cost")
+DAILY = "daily_cost"   # the cross-task UTC-day ceiling (JV-GOV-402)
+LIMITS = ("wall_clock", "steps", "retries", "tokens", "cost", DAILY)
 RUNNING, FINISHED, EXCEEDED = "RUNNING", "FINISHED", "BUDGET_EXCEEDED"
 UNREGISTERED = "unregistered"   # check() on a task that was never start()ed: refused (fail closed)
 _EPS = 1e-9
@@ -83,6 +106,31 @@ _DEFAULTS = {"minutes": 45.0, "retries": 2, "steps": 50, "tokens": 100_000, "cos
 _MAXIMA = {"minutes": 480.0, "retries": 10, "steps": 200, "tokens": 2_000_000, "cost_usd": 20.00}
 _ENV = {"minutes": "MINUTES", "retries": "RETRIES", "steps": "STEPS", "tokens": "TOKENS",
         "cost_usd": "COST_USD"}
+
+
+# JV-GOV-402: one ceiling per UTC day across every task in the store (owner Decision 71).
+DAILY_COST_CAP_USD = 20.00
+DAILY_COST_CAP_ENV = "JARVIS_BUDGET_MAX_DAILY_COST_USD"
+DAILY_CALL_RESERVE_USD = 0.50     # headroom held for one admitted call until its usage is recorded
+DAILY_RESERVE_TTL_S = 1800.0      # a reservation never reconciled (failed call) stops counting
+_DAY_S = 86400.0
+
+
+def daily_cost_cap(env: Optional[Mapping[str, str]] = None) -> float:
+    """The UTC-day ceiling in USD: JARVIS_BUDGET_MAX_DAILY_COST_USD when it is a finite number
+    > 0, else the fixed default 20.00. Never unlimited."""
+    e = os.environ if env is None else env
+    raw = e.get(DAILY_COST_CAP_ENV)
+    if raw is not None and str(raw).strip():
+        v = _num(raw, integer=False, allow_zero=False)
+        if v is not None:
+            return float(v)
+    return DAILY_COST_CAP_USD
+
+
+def utc_day_start(wall: float) -> float:
+    """Epoch seconds of 00:00:00 UTC of the day containing `wall`."""
+    return math.floor(float(wall) / _DAY_S) * _DAY_S
 
 
 def _num(value: Any, *, integer: bool, allow_zero: bool) -> Optional[float]:
@@ -264,8 +312,10 @@ class BudgetGuard:
     """Durable per-task budget. Thread-safe. `monotonic` / `wall` are injectable for tests."""
 
     def __init__(self, path: Optional[str] = None, *, monotonic: Callable[[], float] = time.monotonic,
-                 wall: Callable[[], float] = time.time) -> None:
+                 wall: Callable[[], float] = time.time,
+                 env: Optional[Mapping[str, str]] = None) -> None:
         self.path = path or default_db_path()
+        self.daily_cap_usd = daily_cost_cap(env)   # read once, from the root-set environment
         self._mono, self._wall = monotonic, wall
         self._lock = threading.RLock()
         self._anchor: Dict[str, tuple] = {}     # task_id -> (monotonic at anchor, elapsed at anchor)
@@ -285,6 +335,10 @@ class BudgetGuard:
           provider TEXT NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL,
           output_tokens INTEGER NOT NULL, cost_usd REAL);
         CREATE INDEX IF NOT EXISTS budget_usage_task ON budget_usage(task_id);
+        CREATE INDEX IF NOT EXISTS budget_usage_at ON budget_usage(at);
+        CREATE TABLE IF NOT EXISTS budget_daily_reservations (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, at REAL NOT NULL,
+          amount_usd REAL NOT NULL, holder TEXT NOT NULL DEFAULT '');
         """)
         if "mission_id" not in [r[1] for r in self._c.execute("PRAGMA table_info(budget_tasks)")]:
             self._c.execute("ALTER TABLE budget_tasks ADD COLUMN mission_id TEXT NOT NULL DEFAULT ''")
@@ -334,6 +388,104 @@ class BudgetGuard:
             "WHERE task_id=? AND state<>?", (EXCEEDED, limit, self._wall(), task_id, EXCEEDED))
         self._c.commit()
         return cur.rowcount > 0
+
+    # ---- daily ceiling (JV-GOV-402)
+    def _daily_totals(self, now: float) -> tuple:
+        """(recorded cost of every task since 00:00 UTC, outstanding reservations) at `now`."""
+        day = utc_day_start(now)
+        spent = self._c.execute(
+            "SELECT COALESCE(SUM(cost_usd),0.0) FROM budget_usage WHERE at>=? AND at<?",
+            (day, day + _DAY_S)).fetchone()[0]
+        reserved = self._c.execute(
+            "SELECT COALESCE(SUM(amount_usd),0.0) FROM budget_daily_reservations "
+            "WHERE at>=? AND at>?", (day, now - DAILY_RESERVE_TTL_S)).fetchone()[0]
+        return float(spent), float(reserved)
+
+    def _admit_daily(self, task_id: str) -> str:
+        """Atomically admit one model call against the UTC-day ceiling and hold its reservation.
+        Returns '' when admitted, else the refusal detail. Caller holds self._lock."""
+        self._c.commit()                       # end the implicit transaction of this check
+        self._c.execute("BEGIN IMMEDIATE")     # one writer at a time, across processes too
+        try:
+            now = self._wall()
+            holder = self._holder()
+            # one thread makes one call at a time: a reservation this thread still holds for this
+            # task belongs to a call that ended without recording usage (failed, or no usage data)
+            self._c.execute("DELETE FROM budget_daily_reservations WHERE task_id=? AND holder=?",
+                            (str(task_id), holder))
+            spent, reserved = self._daily_totals(now)
+            if spent + reserved + DAILY_CALL_RESERVE_USD > self.daily_cap_usd + _EPS:
+                self._c.execute("DELETE FROM budget_daily_reservations WHERE at<=?",
+                                (now - DAILY_RESERVE_TTL_S,))
+                self._c.commit()
+                return (f"${spent:.4f} spent + ${reserved:.4f} reserved today (UTC), all tasks; "
+                        f"daily ceiling ${self.daily_cap_usd:.2f}")
+            self._c.execute(
+                "INSERT INTO budget_daily_reservations (task_id,at,amount_usd,holder) "
+                "VALUES (?,?,?,?)", (str(task_id), now, DAILY_CALL_RESERVE_USD, holder))
+            self._c.commit()
+            return ""
+        except BaseException:
+            self._c.rollback()
+            raise
+
+    @staticmethod
+    def _holder() -> str:
+        return f"{os.getpid()}:{threading.get_ident()}"
+
+    def _release_one(self, task_id: str) -> None:
+        """Drop one reservation of the task: this thread's own if it holds one, else the oldest."""
+        cur = self._c.execute("DELETE FROM budget_daily_reservations WHERE task_id=? AND holder=?",
+                              (str(task_id), self._holder()))
+        if cur.rowcount == 0:
+            self._c.execute(
+                "DELETE FROM budget_daily_reservations WHERE seq=(SELECT MIN(seq) FROM "
+                "budget_daily_reservations WHERE task_id=?)", (str(task_id),))
+
+    def release_daily(self, task_id: str) -> None:
+        """A model call admitted by check() ended WITHOUT a usage row (it failed before the
+        provider was reached): give its reservation back. Idempotent."""
+        with self._lock:
+            self._release_one(task_id)
+            self._c.commit()
+
+    def release_own_daily(self, task_id: str) -> bool:
+        """JV-GOV-402 (W10 item 3(iv)): the attempt this thread made for `task_id` completed with
+        no usable usage (it failed, or the provider reported none): give back ITS reservation.
+        Strict: only a reservation held by the calling thread is dropped, never another thread's
+        or process's (unlike release_daily(), there is no fall-back to the oldest one). True when
+        a reservation was released; idempotent."""
+        with self._lock:
+            cur = self._c.execute(
+                "DELETE FROM budget_daily_reservations WHERE task_id=? AND holder=?",
+                (str(task_id), self._holder()))
+            self._c.commit()
+            return cur.rowcount > 0
+
+    def admit_daily(self, account: str) -> None:
+        """JV-GOV-402 (W10 item 3(iv)): UTC-day admission for a paid model call that has NO
+        budgeted task. `account` is the usage label the call will be recorded under
+        ("unattributed"). Same atomic, durable admission and reservation as a "model_call"
+        check(); raises BudgetExceeded(limit "daily_cost") and then the call must not be made.
+        Nothing is latched (there is no task row). An id that HAS a budget row is refused: a
+        budgeted task must go through check(), which also applies its own limits."""
+        if not isinstance(account, str) or not account:
+            raise ValueError("account required")
+        with self._lock:
+            if self._row(account) is not None:
+                raise ValueError(f"{account!r} is a budgeted task: use check(), not admit_daily()")
+            detail = self._admit_daily(account)
+        if detail:
+            raise BudgetExceeded(DAILY, account, detail)
+
+    def daily_usage(self) -> dict:
+        """Read-only view of today's (UTC) spend against the ceiling, for reports."""
+        with self._lock:
+            now = self._wall()
+            spent, reserved = self._daily_totals(now)
+        return {"utc_day_start": utc_day_start(now), "cap_usd": self.daily_cap_usd,
+                "spent_usd": round(spent, 6), "reserved_usd": round(reserved, 6),
+                "cost_basis": "configured price table (estimate, not billing data)"}
 
     # ---- contract
     def start(self, task_id: str, budget: Budget, owner: Optional[str] = None) -> None:
@@ -388,6 +540,8 @@ class BudgetGuard:
             if row is not None and row["state"] == RUNNING:
                 self._elapsed(row)
                 self._c.execute("UPDATE budget_tasks SET state=? WHERE task_id=?", (FINISHED, task_id))
+            # JV-GOV-402: a finished run has no model call in flight; drop what it still holds
+            self._c.execute("DELETE FROM budget_daily_reservations WHERE task_id=?", (str(task_id),))
             self._c.commit()
             self._anchor.pop(task_id, None)
 
@@ -400,7 +554,8 @@ class BudgetGuard:
     def check(self, task_id: str, kind: str) -> None:
         """Called before every step dispatch ("step"), every re-plan ("retry") and every model call
         ("model_call"). Raises BudgetExceeded(limit=...). Every kind checks wall clock, tokens and
-        cost; "step" / "retry" also count one step / retry against their limit. Once a task is
+        cost; "step" / "retry" also count one step / retry against their limit; "model_call" is
+        also admitted against the UTC-day ceiling of all tasks (limit "daily_cost", JV-GOV-402). Once a task is
         BUDGET_EXCEEDED every later check raises the same limit. "final" (an extra kind) counts
         nothing: the mission loop calls it before it may report DONE."""
         if kind not in KINDS and kind != FINAL:
@@ -434,6 +589,10 @@ class BudgetGuard:
                 else:
                     self._c.execute("UPDATE budget_tasks SET retries=retries+1 WHERE task_id=?",
                                     (task_id,))
+            elif kind == "model_call":
+                # JV-GOV-402: within the task's own limits; now the UTC-day ceiling of all tasks
+                detail = self._admit_daily(task_id)
+                limit = DAILY if detail else ""
             self._c.commit()
             if limit:
                 fired = self._latch(task_id, limit)
@@ -458,6 +617,9 @@ class BudgetGuard:
                 "INSERT INTO budget_usage (task_id,at,provider,model,input_tokens,output_tokens,cost_usd)"
                 " VALUES (?,?,?,?,?,?,?)",
                 (str(task_id), self._wall(), str(provider), str(model), tin, tout, cost_usd))
+            # JV-GOV-402 reconciliation: the real usage row replaces one reservation of this task
+            # (same transaction, so the day's total never counts the call twice or not at all)
+            self._release_one(task_id)
             self._c.commit()
 
     def usage(self, task_id: str) -> dict:

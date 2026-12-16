@@ -68,6 +68,11 @@ def test_dev_pytest_pin_matches_ci_workflow():
     assert pins == {_dev_pytest_pin()}
 
 
+@pytest.mark.xfail(strict=True, reason="JV-SEC-1712: Stage 4 no longer names pytest==X on an "
+                   "unhashed `pip install` line; it installs the hash-locked "
+                   "deploy/wsl/requirements-jarvis-kernel.txt. The pin comparison now lives in "
+                   "tests/test_runbook_supply_chain_lint_sec1700.py::"
+                   "test_dev_pytest_pin_matches_the_hash_locked_file_stage4_installs")
 def test_dev_pytest_pin_matches_runbook_stage_4():
     _need(RUNBOOK)
     pins = _install_pins(RUNBOOK)

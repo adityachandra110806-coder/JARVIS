@@ -21,6 +21,7 @@ the hermetic tests; never run against a real Redis server.
 """
 from __future__ import annotations
 
+import threading
 from typing import Any, List, Optional
 
 from .base import Bus, DeadLetter, Delivery, topic_matches, DEFAULT_MAX_ATTEMPTS
@@ -51,6 +52,9 @@ class RedisStreamsBus(Bus):
         self.block_ms = block_ms
         self.claim_idle_ms = claim_idle_ms
         self._patterns: dict = {}
+        # JV-REL-504: subscribe / unsubscribe / publish / poll change or use the group set under
+        # one lock, so a publish or poll racing a disconnect cannot recreate a destroyed group.
+        self._lock = threading.RLock()
 
     @property
     def _dead_key(self) -> str:
@@ -60,7 +64,28 @@ class RedisStreamsBus(Bus):
         return f"{self.prefix}:{event_type}"
 
     def subscribe(self, group: str, pattern: str) -> None:
-        self._patterns.setdefault(group, []).append(pattern)
+        with self._lock:
+            self._patterns.setdefault(group, []).append(pattern)
+
+    def unsubscribe(self, group: str) -> None:
+        """Forget the group and XGROUP DESTROY it on every stream it matched. Idempotent. Every
+        stream is attempted; the first error (if any) is raised after the group is forgotten."""
+        with self._lock:
+            if group not in self._patterns:
+                return
+            first: Optional[BaseException] = None
+            try:
+                streams = self._streams_for(group)
+            except Exception as exc:
+                streams, first = [], exc
+            del self._patterns[group]          # from here publish/poll never recreate it
+            for s in streams:
+                try:
+                    self._r.xgroup_destroy(s, group)
+                except Exception as exc:
+                    first = first or exc
+            if first is not None:
+                raise first
 
     def _ensure_group(self, stream: str, group: str) -> None:
         try:
@@ -77,11 +102,12 @@ class RedisStreamsBus(Bus):
                                           "attempts": envelope.attempt, "group": ""})
             return
         stream = self._stream(envelope.type)
-        # make sure every subscribed group exists before the message lands
-        for group, pats in self._patterns.items():
-            if any(topic_matches(p, envelope.type) for p in pats):
-                self._ensure_group(stream, group)
-        self._r.xadd(stream, {"envelope": envelope.to_json()})
+        with self._lock:
+            # make sure every subscribed group exists before the message lands
+            for group, pats in list(self._patterns.items()):
+                if any(topic_matches(p, envelope.type) for p in pats):
+                    self._ensure_group(stream, group)
+            self._r.xadd(stream, {"envelope": envelope.to_json()})
 
     def _streams_for(self, group: str) -> List[str]:
         found = set()
@@ -143,15 +169,33 @@ class RedisStreamsBus(Bus):
                            f"stale pending: not acked within {self.claim_idle_ms} ms")
 
     def poll(self, group: str, count: int = 10) -> List[Delivery]:
-        streams = self._streams_for(group)
-        if not streams:
-            return []
-        for s in streams:
-            self._ensure_group(s, group)
-            if self.claim_idle_ms is not None:
-                self._reclaim(s, group, count)
-        res = self._r.xreadgroup(group, self.consumer, {s: ">" for s in streams},
-                                 count=count, block=self.block_ms or None)
+        with self._lock:
+            if group not in self._patterns:    # never subscribed, or unsubscribed: no group is created
+                return []
+            streams = self._streams_for(group)
+            if not streams:
+                return []
+            for s in streams:
+                self._ensure_group(s, group)
+                if self.claim_idle_ms is not None:
+                    self._reclaim(s, group, count)
+            if not self.block_ms:
+                res = self._r.xreadgroup(group, self.consumer, {s: ">" for s in streams},
+                                         count=count, block=None)
+        if self.block_ms:
+            # a blocking read is not held under the lock (it would stall publish); if the group
+            # was unsubscribed meanwhile the read fails or is void, and nothing is delivered
+            try:
+                res = self._r.xreadgroup(group, self.consumer, {s: ">" for s in streams},
+                                         count=count, block=self.block_ms)
+            except Exception:
+                with self._lock:
+                    if group not in self._patterns:
+                        return []
+                raise
+            with self._lock:
+                if group not in self._patterns:
+                    return []
         out: List[Delivery] = []
         for stream, entries in res or []:
             stream = _s(stream)
@@ -164,11 +208,17 @@ class RedisStreamsBus(Bus):
 
     def ack(self, delivery: Delivery) -> None:
         stream, mid = delivery.token.split("|", 1)
-        self._r.xack(stream, delivery.group, mid)
+        with self._lock:
+            if delivery.group not in self._patterns:
+                return                          # group unsubscribed: its PEL went with it
+            self._r.xack(stream, delivery.group, mid)
 
     def nack(self, delivery: Delivery, reason: str) -> None:
         stream, mid = delivery.token.split("|", 1)
-        self._fail(stream, delivery.group, mid, delivery.envelope, reason)
+        with self._lock:
+            if delivery.group not in self._patterns:
+                return                          # no retry is queued for a departed group
+            self._fail(stream, delivery.group, mid, delivery.envelope, reason)
 
     def dead_letters(self) -> List[DeadLetter]:
         out = []

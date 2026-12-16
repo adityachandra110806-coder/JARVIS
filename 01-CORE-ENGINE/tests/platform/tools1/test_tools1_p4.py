@@ -47,7 +47,8 @@ def test_dispatch_returns_result():
     assert d({"action": "code_write", "risk_tier": 1, "args": {"source": "x=1"}})["ok"]
 
 
-def test_research_fakes():
+def test_research_fakes(monkeypatch):
+    monkeypatch.setenv("JARVIS_RESEARCH_HOSTS", "a,b")   # JV-SEC-501: hosts must be allowlisted
     research.configure(fetcher=lambda u: {"url": u, "title": "T", "text": "body"},
                        summarizer=lambda q, s: f"{q}:{len(s)}")
     try:
@@ -57,14 +58,15 @@ def test_research_fakes():
         research.configure()
 
 
-def test_research_partial_failure():
+def test_research_partial_failure(monkeypatch):
+    monkeypatch.setenv("JARVIS_RESEARCH_HOSTS", "bad,good")   # JV-SEC-501
     def f(u):
-        if u == "bad":
+        if u == "http://bad":
             raise RuntimeError("x")
         return {"url": u, "title": "", "text": "t"}
     research.configure(fetcher=f)
     try:
-        r = research.run({"question": "q", "urls": ["bad", "good"]})
+        r = research.run({"question": "q", "urls": ["http://bad", "http://good"]})
         assert r["ok"] and len(r["errors"]) == 1
     finally:
         research.configure()

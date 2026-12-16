@@ -2,6 +2,12 @@
 
 A disagreement is recorded (objection hook) but never overrides the operator: the
 request still proceeds through the mission engine and its gates.
+
+JV-ARCH-503 (Council fix1215 W3 item 24, option (a); W10 item 3(ii)): the executive is
+ANSWER-ONLY by default. A message classified as a mission creates no mission and runs no tool:
+the reply says to submit it as a task (task intake). Chat missions exist only for trusted test
+wiring that constructs the agent with `chat_missions=True`. No environment variable, request
+field or production wiring sets it.
 """
 from __future__ import annotations
 
@@ -58,6 +64,12 @@ class Reply:
     mission_id: Optional[str] = None
     mission_state: Optional[str] = None
     objection_recorded: bool = False
+    mission_refused: bool = False               # JV-ARCH-503: a mission request, not started
+
+
+# JV-ARCH-503: what an answer-only executive says to a mission request (after the persona name).
+CHAT_MISSION_REFUSED = ("I do not start work from chat. Submit this as a task (task intake: "
+                        "POST /api/tasks) and it will run there. Nothing was started.")
 
 
 class ExecutiveAgent:
@@ -66,8 +78,11 @@ class ExecutiveAgent:
                  answerer: Optional[Callable[[str, Dict[str, Any], List[str]], str]] = None,
                  persona: Optional[Dict[str, Any]] = None,
                  objections: Optional[ObjectionHook] = None,
-                 on_status: Optional[Callable[[str], None]] = None) -> None:
+                 on_status: Optional[Callable[[str], None]] = None,
+                 chat_missions: bool = False) -> None:
         self.engine, self.memory = engine, memory
+        # JV-ARCH-503: only the literal True from trusted (test) wiring turns chat missions on
+        self.chat_missions = chat_missions is True
         self.classifier = classifier
         self.answerer = answerer
         self.persona = persona or load_persona()
@@ -122,6 +137,13 @@ class ExecutiveAgent:
                 self._remember(MemoryType.WORKING, f"turn-{turn:06d}-r", f"assistant: {text}", WORKING_TTL)
                 self._set("idle")
                 return Reply(text, "answer")
+            if self.chat_missions is not True:
+                # JV-ARCH-503: answer-only. No mission, no planner call, no tool call.
+                self._set("answering")
+                text = f"{self.persona['name']}: {CHAT_MISSION_REFUSED}"
+                self._remember(MemoryType.WORKING, f"turn-{turn:06d}-r", f"assistant: {text}", WORKING_TTL)
+                self._set("idle")
+                return Reply(text, "answer", mission_refused=True)
             reply = self._run_mission(d, message, turn)
             self._set("idle")
             return reply

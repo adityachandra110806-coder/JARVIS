@@ -16,8 +16,10 @@ def make_exec(plan_steps=None, runner=None, classifier=None, hook=None, status=N
     eng = MissionEngine(rt=FakeRt(), planner=FakePlanner([{"steps": plan_steps or [step()]}]),
                         runner_factory=lambda m: runner, objections=hook)
     mem = SQLiteMemory()
+    # JV-ARCH-503: these tests exercise the mission path, so they use the trusted test override
     ex = ExecutiveAgent(engine=eng, memory=mem, classifier=classifier,
-                        answerer=lambda m, p, h: f"{p['name']} says hi", on_status=status)
+                        answerer=lambda m, p, h: f"{p['name']} says hi", on_status=status,
+                        chat_missions=True)
     return ex, runner, mem
 
 

@@ -380,13 +380,22 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(503, {"error": "executive unavailable"})
             blocked = self._missions_blocked()
             if blocked:
-                # Chat can create and run a mission, so it is refused unless the daemon passed the
-                # strict preflight and is not halted (no mission, no planner call).
+                # The route stays closed as a whole unless the daemon passed the strict preflight
+                # and is not halted (no mission, no planner call). Kept after JV-ARCH-503: test
+                # wiring with chat missions on can still create and run a mission here.
                 return self._send(503, {"error": "missions unavailable: " + blocked})
+            # JV-ARCH-503 (Council fix1215 W3 item 24 (a)): production chat is answer-only. The
+            # executive built by build_api_context() never creates a mission; a mission request
+            # gets a reply that points to task intake, and `mission_refused: true`. Nothing in
+            # the request (body, query, headers) and no environment variable can turn chat
+            # missions on: only trusted test wiring that builds its own ExecutiveAgent can.
             r = c.executive.handle(msg)
             out = {"reply": r.text}
             if getattr(r, "mission_id", None):
                 out["mission_id"] = r.mission_id
+            if getattr(r, "mission_refused", False) is True:
+                out["mission_refused"] = True
+                out["submit_task"] = "POST /api/tasks"
             return self._send(200, out)
         if path == "/api/autonomy":
             return self._autonomy_post()
@@ -782,17 +791,17 @@ class _Handler(BaseHTTPRequestHandler):
         if bus is None:
             return self._send(503, {"error": "bus unavailable"})
         group = f"api-sse-{uuid.uuid4().hex[:12]}"
-        for pat in SSE_PATTERNS:
-            bus.subscribe(group, pat)
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self._cors()
-        self.end_headers()
         self.close_connection = True
-        last_beat = time.time()
         try:
+            for pat in SSE_PATTERNS:
+                bus.subscribe(group, pat)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self._cors()
+            self.end_headers()
+            last_beat = time.time()
             self.wfile.write(b": connected\n\n")
             self.wfile.flush()
             while not self.ctx.stop.is_set():
@@ -815,6 +824,12 @@ class _Handler(BaseHTTPRequestHandler):
                     time.sleep(0.1)
         except (BrokenPipeError, ConnectionError, OSError):
             pass
+        finally:
+            # JV-REL-504: the per-connection group dies with the connection (idempotent)
+            try:
+                bus.unsubscribe(group)
+            except Exception:
+                pass
 
     # --------------------------------------------------------------- static
     def _static(self, path: str) -> None:
@@ -851,9 +866,13 @@ def _int(q: Dict[str, List[str]], key: str, default: int, lo: int, hi: int) -> i
 
 
 def build_api_context(d: Any, extra_origins: tuple = ()) -> ApiContext:
-    """ApiContext over a built daemon's own objects (same bus, state, queue, engine)."""
+    """ApiContext over a built daemon's own objects (same bus, state, queue, engine).
+
+    JV-ARCH-503: the executive is built answer-only (chat_missions=False, stated here on purpose).
+    Every production API path gets its context from this function, so /api/chat never creates a
+    mission in production; mission requests go to task intake (/api/tasks)."""
     from jarvis_platform.executive import ExecutiveAgent
-    ex = ExecutiveAgent(engine=d.engine, memory=d.memory)
+    ex = ExecutiveAgent(engine=d.engine, memory=d.memory, chat_missions=False)
     lst, fwd = default_approval_hooks()
     halt_seen = {"v": False}
 
