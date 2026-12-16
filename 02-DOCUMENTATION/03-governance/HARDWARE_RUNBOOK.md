@@ -698,7 +698,7 @@ pending):** Complete enrollment before installing the interlock. Under verified 
 **Step 0: verify the command's bytes (root).**
     sha256sum /srv/jarvis/app/deploy/cp0708/jarvis-safety-enroll /srv/jarvis/app/deploy/cp0708/jarvis-safety-maintenance
 Both must equal the reviewed values in the review record `<REVIEW-ID>` (the helper is
-`7248bd713caa986b6922845f937eff70e1a312382e61a78e2ec08b16691fa9b1`). STOP on any difference. Take the
+`0c57e246c1a06b8367e95d3a6e2ea99aeae6654f9c12547d8a06b3fb8a8d224d`). STOP on any difference. Take the
 `jarvis-safety-enroll` value from that review record only, never from a builder's result file (the reviewed candidate
 is the only one this stage may run).
 
@@ -1765,7 +1765,7 @@ LEGMARK=/var/lib/jarvis-clean-exit    # legacy marker directory: must be absent
 RWP_WANT='/srv/jarvis-repos /srv/jarvis/app/workspace /srv/jarvis/backups /srv/jarvis/data /var/lib/jarvis-interlock-v2'  # LC_ALL=C order
 ENV_WANT=JARVIS_CLEAN_EXIT_DIR=/var/lib/jarvis-interlock-v2/clean-exit
 # Reviewed LF SHA-256 values (interlock review record <REVIEW-ID>; the helper pin is Stage 5b's).
-SHA_MAINT=7248bd713caa986b6922845f937eff70e1a312382e61a78e2ec08b16691fa9b1
+SHA_MAINT=0c57e246c1a06b8367e95d3a6e2ea99aeae6654f9c12547d8a06b3fb8a8d224d
 SHA_RBC=REPLACE_WITH_REVIEWED_SHA256
 SHA_DC=REPLACE_WITH_REVIEWED_SHA256
 SHA_ALERT=REPLACE_WITH_REVIEWED_SHA256

@@ -50,7 +50,7 @@ from pathlib import Path
 # LF git-blob SHA-256 of deploy/cp0708/jarvis-safety-maintenance (CONTRACT-B6-R1 header and
 # 4.1). Re-pinned by fix1215 W6a (COUNCIL-fix1215-w6a items 7 and 10): the helper bytes
 # changed; the new value needs the independent re-pin review before any VM run.
-HELPER_SHA256 = "7248bd713caa986b6922845f937eff70e1a312382e61a78e2ec08b16691fa9b1"
+HELPER_SHA256 = "0c57e246c1a06b8367e95d3a6e2ea99aeae6654f9c12547d8a06b3fb8a8d224d"
 SCRIPT_NAME = "jarvis-safety-enroll"
 HELPER_NAME = "jarvis-safety-maintenance"
 APP = Path("/srv/jarvis/app")
@@ -278,12 +278,21 @@ def _exec_helper(raw, path):
     return namespace
 
 
+# JV-MNT-701 (COUNCIL-fix1215-w6a item 10): digests captured when the bytes were read.
+_LOADED_SOURCES = {}
+
+
 def _load_helper():
     _check_load_paths()
+    # This script's own bytes: an OBSERVATION of the installed file at startup (the interpreter
+    # compiled its own copy when it started; this is the file as read now, through the same
+    # no-follow, custody-checked read as the helper).
+    _LOADED_SOURCES[SCRIPT_NAME] = _sha256(_read_helper(Path(os.path.abspath(__file__))))
     path = _cp0708() / HELPER_NAME
     raw = _read_helper(path)
     if _sha256(raw) != HELPER_SHA256:
         raise Refused(f"helper bytes differ from the reviewed SHA-256: {path}")
+    _LOADED_SOURCES[HELPER_NAME] = _sha256(raw)
     return _exec_helper(raw, path)
 
 
@@ -1645,18 +1654,36 @@ def _final_inventory(ctx):
                        **{name: entry[-1] for name, entry in inventory.items()}}}
 
 
-def _source_hashes():
+def _source_hashes(ctx):
+    """JV-MNT-701: (digests, basis). The helper and kernel digests are those of the bytes the
+    trusted loaders read and compiled; the enrollment digest is a startup observation of the
+    installed file. A digest that was not captured at load is re-read by path and says so."""
     cp0708 = _cp0708()
-    hashes = {}
-    for label, path in (("jarvis-safety-enroll", Path(os.path.abspath(__file__))),
-                        ("jarvis-safety-maintenance", cp0708 / HELPER_NAME),
+    kernel = ctx.H.get("LOADED_SOURCE_SHA256") if isinstance(ctx.H, dict) else None
+    kernel = kernel if isinstance(kernel, dict) else {}
+    hashes, basis = {}, {}
+    for label, path in ((SCRIPT_NAME, Path(os.path.abspath(__file__))),
+                        (HELPER_NAME, cp0708 / HELPER_NAME),
                         ("core/safety.py", APP / "core" / "safety.py"),
                         ("core/safety_binding.py", APP / "core" / "safety_binding.py")):
+        if label == SCRIPT_NAME and label in _LOADED_SOURCES:
+            hashes[label] = _LOADED_SOURCES[label]
+            basis[label] = "observation of the installed file at startup (read before loading)"
+            continue
+        if label == HELPER_NAME and label in _LOADED_SOURCES:
+            hashes[label] = _LOADED_SOURCES[label]
+            basis[label] = "loaded bytes (hashed against HELPER_SHA256 and executed)"
+            continue
+        if label in kernel:
+            hashes[label] = kernel[label]
+            basis[label] = "loaded bytes compiled by the helper's trusted loader"
+            continue
         try:
             hashes[label] = _sha256(path.read_bytes())
         except OSError as exc:
             hashes[label] = f"unreadable: {type(exc).__name__}"
-    return hashes
+        basis[label] = "re-read by path at evidence time (not captured when loaded)"
+    return hashes, basis
 
 
 def _evidence(ctx, kind, final):
@@ -1693,9 +1720,9 @@ def _evidence(ctx, kind, final):
         "children": ctx.evidence["children"],
         "python": sys.version,
         "sqlite_version": sqlite3.sqlite_version,
-        "sources_sha256": _source_hashes(),
         "utc": _utc_now(),
     })
+    record["sources_sha256"], record["sources_sha256_basis"] = _source_hashes(ctx)
     return _json_line(record)
 
 

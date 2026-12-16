@@ -129,6 +129,71 @@ def test_mnt700_usage_error_still_emits_a_partial_record(host):
     assert _partial(err)["exit_code"] == 2
 
 
+# --------------------------------------------------------------------------- item 10: JV-MNT-701
+
+
+def _sha(raw):
+    import hashlib
+    return hashlib.sha256(raw).hexdigest()
+
+
+def test_mnt701_evidence_keeps_the_digest_of_the_loaded_helper_after_replacement(host, tmp_path,
+                                                                                monkeypatch):
+    E = host.E
+    fake_cp0708 = tmp_path / "app" / "deploy" / "cp0708"
+    fake_cp0708.mkdir(parents=True)
+    helper = fake_cp0708 / "jarvis-safety-maintenance"
+    script = fake_cp0708 / "jarvis-safety-enroll"
+    loaded = MAINTENANCE.read_bytes().replace(b"\r\n", b"\n")
+    helper.write_bytes(loaded)
+    script.write_bytes(b"# the installed enrollment file as observed\n")
+    for name in ("_check_load_paths", "_require_protected"):
+        monkeypatch.setattr(E, name, lambda *a, **k: None)
+    monkeypatch.setattr(E, "_cp0708", lambda: fake_cp0708)
+    monkeypatch.setattr(E, "__file__", str(script))
+    monkeypatch.setattr(E, "_exec_helper", lambda data, path: host.H)
+    monkeypatch.setattr(E, "_load_helper", host.original["_load_helper"])
+    prep = host.prepared()
+    real_final = E._final_inventory
+
+    def replace_then_final(ctx):
+        # replace both loader inputs AFTER this run read and compiled them
+        helper.write_bytes(loaded + b"# replaced after load\n")
+        script.write_bytes(b"# replaced after load\n")
+        return real_final(ctx)
+
+    monkeypatch.setattr(E, "_final_inventory", replace_then_final)
+    code, out, err = host.commit(prep)
+    assert code == 0, out + err
+    evidence = json.loads(out.strip().splitlines()[-2])
+    assert evidence["sources_sha256"]["jarvis-safety-maintenance"] == _sha(loaded)
+    assert evidence["sources_sha256"]["jarvis-safety-enroll"] == _sha(b"# the installed enrollment file as observed\n")
+    basis = evidence["sources_sha256_basis"]
+    assert basis["jarvis-safety-maintenance"].startswith("loaded bytes")
+    assert basis["jarvis-safety-enroll"].startswith("observation of the installed file")
+
+
+def test_mnt701_kernel_digests_come_from_the_trusted_loader_not_the_path(host, monkeypatch):
+    prep = host.prepared()
+    loaded = {"core/safety.py": "1" * 64, "core/safety_binding.py": "2" * 64}
+    monkeypatch.setitem(host.H, "LOADED_SOURCE_SHA256", loaded)
+    code, out, err = host.commit(prep)
+    assert code == 0, out + err
+    evidence = json.loads(out.strip().splitlines()[-2])
+    for name, digest in loaded.items():
+        assert evidence["sources_sha256"][name] == digest           # not the file on disk now
+        assert evidence["sources_sha256_basis"][name].startswith("loaded bytes compiled by the helper")
+
+
+def test_mnt701_helper_loader_hashes_the_bytes_it_compiles():
+    text = MAINTENANCE.read_text(encoding="utf-8")
+    body = text[text.index("def _load_installed_core():"):text.index('if __name__ == "__main__"')]
+    assert "raw = handle.read()" in body
+    assert 'code = compile(raw, str(path), "exec")' in body
+    assert 'LOADED_SOURCE_SHA256[f"core/{name}.py"] = hashlib.sha256(raw).hexdigest()' in body
+    assert "LOADED_SOURCE_SHA256 = {}" in text.split("def _load_installed_core():")[0]
+
+
 # --------------------------------------------------------------------------- item 24: JV-SEC-308
 
 
