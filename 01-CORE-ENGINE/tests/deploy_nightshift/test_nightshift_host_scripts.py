@@ -9,6 +9,7 @@ the scripts work on a real host: all of them stay UNVERIFIED-ON-HOST.
 
 The PowerShell test needs `powershell`/`pwsh`; the shell dry-run tests need a real bash (Git Bash
 on Windows; the WSL launcher stub is never used). Each skips with a reason when it is missing."""
+import json
 import os
 import pathlib
 import re
@@ -75,14 +76,43 @@ def _sh(script, *args, cwd=None):
     return res.returncode, res.stderr + res.stdout      # stdout last: its final line is checked
 
 
-def _ps(*args):
+def _ps(tmp_path, *, location="jk", wsl_present=True, **parameters):
+    drive_root = tmp_path / "drive"
+    drive_root.mkdir()
     env = dict(os.environ)
     # Restrictive-only hook: forces the "no hypervisor" refusal, so no test can ever import a distro.
     env["JARVIS_NIGHTSHIFT_TEST_FORCE_NO_HYPERVISOR"] = "1"
-    res = subprocess.run([_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                          "-File", str(PS1), *args], capture_output=True, text=True, timeout=180,
+    env["NIGHTSHIFT_FIXTURE_ROOT"] = str(drive_root)
+    env["NIGHTSHIFT_FIXTURE_SCRIPT"] = str(PS1)
+    env["NIGHTSHIFT_FIXTURE_LOCATION"] = str(pathlib.PureWindowsPath(location))
+    env["NIGHTSHIFT_FIXTURE_PARAMETERS"] = json.dumps(parameters)
+    powershell = _powershell()
+    wrapper = tmp_path / "run-distro.ps1"
+    if wsl_present:
+        wsl_stub = "function wsl.exe { throw 'The WSL presence stub must never execute' }\n"
+    else:
+        wsl_stub = ""
+        # The interpreter is already resolved. Search only the empty fixture directory for wsl.exe.
+        env["PATH"] = str(drive_root)
+    wrapper.write_text(wsl_stub + r"""
+$ErrorActionPreference = 'Stop'
+$drive = 90..65 | ForEach-Object { [string][char]$_ } |
+    Where-Object { -not (Get-PSDrive -Name $_ -ErrorAction SilentlyContinue) } |
+    Select-Object -First 1
+New-PSDrive -Name $drive -PSProvider FileSystem -Root $env:NIGHTSHIFT_FIXTURE_ROOT | Out-Null
+$parameters = @{ Location = "${drive}:\$env:NIGHTSHIFT_FIXTURE_LOCATION" }
+foreach ($parameter in (ConvertFrom-Json $env:NIGHTSHIFT_FIXTURE_PARAMETERS).PSObject.Properties) {
+    $parameters[$parameter.Name] = $parameter.Value
+}
+& $env:NIGHTSHIFT_FIXTURE_SCRIPT @parameters
+exit $LASTEXITCODE
+""", encoding="ascii")
+    res = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                          "-File", str(wrapper)], capture_output=True, text=True, timeout=180,
                          env=env, stdin=subprocess.DEVNULL)
-    return res.returncode, res.stdout + res.stderr
+    out = res.stdout + res.stderr
+    assert not any(drive_root.iterdir()), f"target or staging artifacts in {drive_root}\n{out}"
+    return res.returncode, out
 
 
 # ------------------------------------------------------------------ static rules (no interpreter needed)
@@ -199,12 +229,9 @@ def test_powershell_script_static_rules():
 # ------------------------------------------------------------------ PowerShell dry run / refusals
 @needs_ps
 def test_ps_dry_run_prints_every_step_and_changes_nothing(tmp_path):
-    loc = tmp_path / "jk"
-    if not re.fullmatch(r"[A-Za-z]:\\[A-Za-z0-9._\-\\]*", str(loc)):
-        pytest.skip("temp path has characters the script refuses (it wants a plain drive path)")
     tar = tmp_path / "rootfs.tar"
     tar.write_bytes(b"not a real rootfs")
-    rc, out = _ps("-RootfsTar", str(tar), "-Location", str(loc), "-DryRun")
+    rc, out = _ps(tmp_path, RootfsTar=str(tar), DryRun=True)
     assert rc == 0, out
     assert "REFUSES here (exit 2)" in out and "no hypervisor is running" in out
     for want in ("--import jarvis-kernel", "--version 2", "useradd --create-home", "systemd=true",
@@ -215,31 +242,41 @@ def test_ps_dry_run_prints_every_step_and_changes_nothing(tmp_path):
     steps = [int(n) for n in re.findall(r"^DRY-RUN step (\d+):", out, flags=re.M)]
     assert steps == list(range(1, len(steps) + 1)) and len(steps) >= 8
     assert "Invoke-WebRequest" not in out
-    assert not loc.exists() and not (tmp_path / "jk-staging").exists()
 
 
 @needs_ps
 def test_ps_real_run_refuses_without_virtualization(tmp_path):
-    loc = tmp_path / "jk"
-    rc, out = _ps("-RootfsTar", str(tmp_path / "missing.tar"), "-Location", str(loc))
+    rc, out = _ps(tmp_path, RootfsTar=str(tmp_path / "missing.tar"))
     assert rc == 2, out
-    assert "REFUSED: no hypervisor is running" in out and "Nothing was changed" in out
-    assert "STEP 1" not in out and not loc.exists() and not (tmp_path / "jk-staging").exists()
+    assert "ok: wsl.exe found" in out, out
+    assert "REFUSED: no hypervisor is running" in out and "Nothing was changed" in out, out
+    assert "STEP 1" not in out, out
 
 
 @needs_ps
-@pytest.mark.parametrize("args, phrase", [
-    (["-Distro", "Ubuntu-24.04", "-RootfsTar", "x.tar"], "the distro name must be exactly 'jarvis-kernel'"),
-    (["-RootfsTar", "x.tar", "-AdminUser", "root"], "admin user 'root'"),
-    (["-AllowDownload"], "-AllowDownload needs -RootfsSha256"),
-    ([], "Nothing is downloaded unless you pass -AllowDownload"),
-    (["-RootfsTar", "x.tar", "-Location", "D:\\jarvis-vm\\x"], "the Gate B VMs are never touched"),
-    (["-RootfsTar", "x.tar", "-Location", "D:\\my folder\\x"], "not a plain drive path"),
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX command discovery without wsl.exe")
+def test_ps_real_run_refuses_without_wsl(tmp_path):
+    rc, out = _ps(tmp_path, wsl_present=False)
+    assert rc == 2, out
+    assert "REFUSED: wsl.exe was not found: WSL is not installed on this Windows." in out, out
+    assert "Nothing was changed" in out and "STEP 1" not in out, out
+
+
+@needs_ps
+@pytest.mark.parametrize("parameters, phrase", [
+    ({"Distro": "Ubuntu-24.04", "RootfsTar": "x.tar"}, "the distro name must be exactly 'jarvis-kernel'"),
+    ({"RootfsTar": "x.tar", "AdminUser": "root"}, "admin user 'root'"),
+    ({"AllowDownload": True}, "-AllowDownload needs -RootfsSha256"),
+    ({}, "Nothing is downloaded unless you pass -AllowDownload"),
+    ({"RootfsTar": "x.tar", "location": "jarvis-vm/x"}, "the Gate B VMs are never touched"),
+    ({"RootfsTar": "x.tar", "location": "my folder/x"}, "not a plain drive path"),
 ], ids=["distro-name", "admin-root", "download-needs-hash", "no-rootfs", "vm-folder", "path-with-space"])
-def test_ps_dry_run_reports_input_refusals(args, phrase):
-    rc, out = _ps(*args, "-DryRun")
+def test_ps_dry_run_reports_input_refusals(tmp_path, parameters, phrase):
+    rc, out = _ps(tmp_path, DryRun=True, **parameters)
     assert rc == 0, out
-    assert phrase in out and "a real run would be REFUSED" in out, out
+    assert phrase in out, out
+    assert "DRY-RUN RESULT: a real run would be REFUSED (exit 2)" in out, out
+    assert "DRY-RUN: nothing was changed." in out, out
 
 
 # ------------------------------------------------------------------ shell dry runs
