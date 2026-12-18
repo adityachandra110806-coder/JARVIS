@@ -3,7 +3,11 @@ for paths that had none (F-011 file-content tracking, one-hop indirect
 propagation, yaml import verification, main() exit contract, sink matching
 boundaries), plus xfail(strict=True) pins for taint paths that SHOULD be
 reported and are not (was FINDING-CANDIDATE A3-FC-3, now linked in the
-register to F-011 and F-070; the BOM case is F-110).
+register to F-011 and F-070; the BOM case is F-110). The 'test_'-substring
+case was a strict xfail until F-127's fix and the BOM case until F-110's fix;
+both are now ordinary regression tests. The remaining pins were closed on
+fix/interpreter-trace-blind-spots (2026-12-06) and are now ordinary
+regression tests, each with benign counterparts that must stay unreported.
 
 PROPOSAL tests: new file only; no product code changed. Same fixture style as
 tests/test_steps_2_5.py (real files in a temp dir, scanned by the real tool).
@@ -276,7 +280,8 @@ def test_taint_through_get_and_subscript_and_attribute(tmp_path):
     findings, _ = scan_file(p)
     assert [f.line for f in findings] == [4, 5, 6]
     assert findings[0].tainted_by == "step.get('cmd')"
-    assert findings[1].tainted_by == "args['0']"
+    # Label fix 2026-12-08: an integer key renders as args[0] (was args['0']).
+    assert findings[1].tainted_by == "args[0]"
     assert findings[2].tainted_by == "parameter 'step'"
 
 
@@ -350,99 +355,127 @@ def test_main_json_is_machine_readable(tmp_path, capsys):
     ]
 
 
-# ------------------------------------- A3-FC-3: missed taint paths (xfail)
-
-_FC3 = "A3-FC-3 tracer false negative (register: linked to F-011/F-070): "
+# ----------------- A3-FC-3: formerly missed taint paths (were strict xfails;
+# closed on fix/interpreter-trace-blind-spots, now ordinary regressions)
 
 _MISSED = [
     pytest.param("""
         import subprocess as sp
         def run(command):
             sp.run(command, shell=True)
-    """, id="module-alias",
-        marks=pytest.mark.xfail(strict=True, reason=_FC3 + "import alias not resolved")),
+    """, id="module-alias"),
     pytest.param("""
         from os import system
         def run(command):
             system(command)
-    """, id="from-import-system",
-        marks=pytest.mark.xfail(strict=True, reason=_FC3 + "from-import of os.system not matched")),
+    """, id="from-import-system"),
     pytest.param("""
         from subprocess import run
         def go(command):
             run(command, shell=True)
-    """, id="from-import-run-shell-true",
-        marks=pytest.mark.xfail(strict=True, reason=_FC3 + "even shell=True is missed when run is from-imported")),
+    """, id="from-import-run-shell-true"),
     pytest.param("""
         import os
         def go(payload):
             c = "ls "
             c += payload["x"]
             os.system(c)
-    """, id="augmented-assignment",
-        marks=pytest.mark.xfail(strict=True, reason=_FC3 + "AugAssign does not propagate taint")),
+    """, id="augmented-assignment"),
     pytest.param("""
         import os
         def go(payload):
             for c in payload["cmds"]:
                 os.system(c)
-    """, id="for-loop-target",
-        marks=pytest.mark.xfail(strict=True, reason=_FC3 + "for-loop target not tainted")),
+    """, id="for-loop-target"),
     pytest.param("""
         import os
         def go(payload):
             [os.system(c) for c in payload["cmds"]]
-    """, id="comprehension-target",
-        marks=pytest.mark.xfail(strict=True, reason=_FC3 + "comprehension target not tainted")),
+    """, id="comprehension-target"),
     pytest.param("""
         import os
         def go(payload):
             if (c := payload["x"]):
                 os.system(c)
-    """, id="walrus",
-        marks=pytest.mark.xfail(strict=True, reason=_FC3 + "NamedExpr does not propagate taint")),
+    """, id="walrus"),
     pytest.param("""
         import os
         def go(**kwargs):
             os.system(kwargs.pop("cmd"))
-    """, id="kwargs-pop",
-        marks=pytest.mark.xfail(strict=True, reason=_FC3 + "only .get()/[] on containers are sources")),
+    """, id="kwargs-pop"),
     pytest.param("""
         import subprocess
         def go(command):
             subprocess.getoutput(command)
-    """, id="subprocess-getoutput",
-        marks=pytest.mark.xfail(strict=True, reason=_FC3 + "shell-executing getoutput absent from SINKS")),
+    """, id="subprocess-getoutput"),
     pytest.param("""
         import os
         def go(command):
             os.execvp(command, [command])
-    """, id="os-execvp",
-        marks=pytest.mark.xfail(strict=True, reason=_FC3 + "os.exec*p / spawn* variants absent from SINKS")),
+    """, id="os-execvp"),
     pytest.param("""
         import asyncio
         async def go(command):
             await asyncio.create_subprocess_shell(command)
-    """, id="asyncio-shell",
-        marks=pytest.mark.xfail(strict=True, reason=_FC3 + "asyncio subprocess APIs absent from SINKS")),
+    """, id="asyncio-shell"),
     pytest.param("""
         import yaml
         def go(body):
             yaml.unsafe_load(body)
-    """, id="yaml-unsafe-load",
-        marks=pytest.mark.xfail(strict=True, reason=_FC3 + "yaml.unsafe_load absent from SINKS")),
+    """, id="yaml-unsafe-load"),
     pytest.param("""
         import subprocess
         def go(x):
             subprocess.run("ls " + "x", shell=1)
-    """, id="shell-truthy-non-True",
-        marks=pytest.mark.xfail(strict=True, reason=_FC3 + "shell=1 not recognised (only literal True)")),
+    """, id="shell-truthy-non-True"),
     pytest.param("""
         import pathlib
         def go(payload):
             pathlib.Path(payload["path"]).open("w").write("a")
-    """, id="tainted-receiver-path-open",
-        marks=pytest.mark.xfail(strict=True, reason=_FC3 + "taint in the call receiver is ignored")),
+    """, id="tainted-receiver-path-open"),
+    # Additional positives for the same rules (added with the fix).
+    pytest.param("""
+        import os
+        def go(payload):
+            os.spawnlp(os.P_WAIT, payload["x"], payload["x"])
+    """, id="os-spawnlp"),
+    pytest.param("""
+        import subprocess
+        def go(command):
+            subprocess.getstatusoutput(command)
+    """, id="subprocess-getstatusoutput"),
+    pytest.param("""
+        import asyncio
+        async def go(command):
+            await asyncio.create_subprocess_exec(command)
+    """, id="asyncio-exec"),
+    pytest.param("""
+        import os
+        def go(**kwargs):
+            for k, v in kwargs.items():
+                os.system(v)
+    """, id="for-over-container-items"),
+    pytest.param("""
+        import os
+        def go(payload):
+            {k: os.system(v) for k, v in payload["m"].items()}
+    """, id="dict-comprehension-target"),
+    pytest.param("""
+        import os
+        def go(payload):
+            [(c := x) for x in payload["cmds"]]
+            os.system(c)
+    """, id="walrus-in-comprehension-binds-outer"),
+    pytest.param("""
+        from yaml import unsafe_load as ul
+        def go(body):
+            ul(body)
+    """, id="from-import-asname"),
+    pytest.param("""
+        import pathlib
+        def go(path):
+            pathlib.Path(path).unlink()
+    """, id="tainted-receiver-unlink"),
 ]
 
 
@@ -454,10 +487,150 @@ def test_missed_taint_path_is_reported_high_or_critical(tmp_path, code):
                for f in findings), _sinks(findings)
 
 
+# Benign code for every rule above: none of it may be reported at all. Bounds
+# the false-positive cost of the new sources, sinks and propagation forms.
+_BENIGN = [
+    pytest.param("""
+        import subprocess as sp
+        def go(unit_name):
+            sp.run(["systemctl", "status", unit_name])
+    """, id="alias-untainted-args"),
+    pytest.param("""
+        from mylib import run, system
+        def go(command):
+            run(command)
+            system(command)
+    """, id="same-names-from-unrelated-module"),
+    pytest.param("""
+        from .subprocess import run
+        def go(command):
+            run(command)
+    """, id="relative-import-not-resolved"),
+    pytest.param("""
+        import os
+        def go(payload):
+            c = "ls "
+            c += "-l"
+            os.system(c)
+    """, id="augassign-constant"),
+    pytest.param("""
+        import os
+        def go(payload):
+            for c in ("uptime", "df"):
+                os.system(c)
+    """, id="for-over-constants"),
+    pytest.param("""
+        import os
+        def go(payload):
+            [os.system(c) for c in ("uptime", "df")]
+    """, id="comprehension-over-constants"),
+    pytest.param("""
+        import os
+        def go(payload):
+            sizes = [len(c) for c in payload["cmds"]]
+            c = "uptime"
+            os.system(c)
+    """, id="comprehension-target-does-not-leak"),
+    pytest.param("""
+        import os
+        def go(payload):
+            if (c := "uptime"):
+                os.system(c)
+    """, id="walrus-constant"),
+    pytest.param("""
+        import os
+        def go(registry):
+            os.system(registry.pop("cmd"))
+    """, id="pop-on-non-container"),
+    pytest.param("""
+        import subprocess, asyncio, yaml
+        async def go(body):
+            subprocess.getoutput("uptime")
+            await asyncio.create_subprocess_exec("ls", "-l")
+            yaml.safe_load(body)
+    """, id="new-sinks-constant-or-safe"),
+    pytest.param("""
+        import subprocess
+        def go(x):
+            subprocess.run(["ls"], shell=False)
+            subprocess.run(["ls"], shell=0)
+            subprocess.run(["ls"], shell=None)
+            subprocess.run(["ls"], shell="")
+    """, id="shell-falsy-constants"),
+    pytest.param("""
+        def go(template):
+            template.compile()
+            template.execute()
+    """, id="receiver-taint-limited-to-path-methods"),
+    pytest.param("""
+        import yaml
+        def go(body):
+            return list(yaml.load_all(body, Loader=yaml.SafeLoader))
+    """, id="yaml-load-all-safe-loader"),
+]
+
+
+@pytest.mark.parametrize("code", _BENIGN)
+def test_benign_code_for_new_rules_is_not_reported(tmp_path, code):
+    p = _write(tmp_path, "b.py", code)
+    findings, _ = scan_file(p)
+    assert findings == [], _sinks(findings)
+
+
+@pytest.mark.parametrize("code", [
+    'pathlib.Path(payload["path"]).open()',
+    'pathlib.Path(payload["path"]).open("r")',
+    'pathlib.Path(payload["path"]).open("rb")',
+    'open(payload["path"], "r")',
+    'open(payload["path"], "rb")',
+])
+def test_read_mode_opens_stay_medium(tmp_path, code):
+    p = _write(tmp_path, "r.py", f"""
+        import pathlib
+        def go(payload):
+            {code}
+    """)
+    findings, _ = scan_file(p)
+    assert [f.severity for f in findings if f.sink == "open"] == [Severity.MEDIUM.value]
+
+
+def test_imported_module_open_keeps_function_form_mode_position(tmp_path):
+    # io.open(path, "r") is function form: the mode is the SECOND argument.
+    p = _write(tmp_path, "i.py", """
+        import io
+        def go(path):
+            io.open(path, "r")
+            io.open(path, "w")
+    """)
+    findings, _ = scan_file(p)
+    assert [(f.severity, f.line) for f in findings if f.sink == "open"] == [
+        (Severity.MEDIUM.value, 4), (Severity.HIGH.value, 5)]
+
+
+def test_shell_one_is_critical_with_shell_note(tmp_path):
+    p = _write(tmp_path, "s.py", """
+        from subprocess import run
+        def go(x):
+            run("uptime", shell=1)
+    """)
+    findings, _ = scan_file(p)
+    assert _sinks(findings) == [(Severity.CRITICAL.value, "subprocess.run", 4)]
+    assert findings[0].note == "subprocess with shell=True"
+
+
+def test_alias_resolution_keeps_yaml_safe_loader_exemption(tmp_path):
+    p = _write(tmp_path, "y.py", """
+        import yaml as y
+        def safe(body):
+            return y.load(body, Loader=y.SafeLoader)
+        def unsafe(body):
+            return y.load(body, Loader=y.Loader)
+    """)
+    findings, _ = scan_file(p)
+    assert _sinks(findings) == [(Severity.CRITICAL.value, "yaml.load", 6)]
+
+
 @pytest.mark.parametrize("mode", ["x", "r+", "rb+"])
-@pytest.mark.xfail(strict=True, reason=(
-    _FC3 + "write-capable modes x / r+ are downgraded to MEDIUM 'file read' "
-    "(noted as pre-existing in F-070's review, not registered on its own)"))
 def test_write_capable_open_modes_stay_high(tmp_path, mode):
     p = _write(tmp_path, "o.py", f"""
         def go(payload):
@@ -467,21 +640,225 @@ def test_write_capable_open_modes_stay_high(tmp_path, mode):
     assert [f.severity for f in findings if f.sink == "open"] == [Severity.HIGH.value]
 
 
+@pytest.mark.parametrize("code", [
+    'zipfile.ZipFile("a.zip", "a").open(payload["name"], "w")',
+    'fs.open(payload["path"], "wb")',
+    'self.storage.open(payload["path"], "w")',
+])
+def test_method_open_with_mode_second_stays_high(tmp_path, code):
+    # Review regression (wave4): ZipFile/fsspec-style .open(name, mode) puts the
+    # mode SECOND; it must stay HIGH as it was before the Path.open change.
+    p = _write(tmp_path, "m.py", f"""
+        import zipfile
+        def go(self, fs, payload):
+            {code}
+    """)
+    findings, _ = scan_file(p)
+    assert [f.severity for f in findings if f.sink == "open"] == [Severity.HIGH.value]
+
+
 @pytest.mark.parametrize("name", ["latest_release.py", "attest_signing.py", "contest_rules.py"])
-@pytest.mark.xfail(strict=True, reason=(
-    _FC3 + "scan_repo(skip_tests=True) skips any file whose NAME CONTAINS "
-    "'test_' (interpreter_trace.py:542), so production modules like "
-    "attest_signing.py are never scanned"))
+# F-127 regression (fixed by this PR, fix/f127-scanner-coverage-closure): this was
+# xfail(strict=True) while scan_repo(skip_tests=True) skipped any file whose name
+# merely contained 'test_', so production modules like attest_signing.py were never
+# scanned. It now passes and must keep passing.
 def test_production_file_with_test_substring_is_scanned(tmp_path, name):
     _write(tmp_path, f"app/{name}", "import os\ndef r(command):\n    os.system(command)\n")
-    assert [os.path.basename(f.file) for f in scan_repo(str(tmp_path))] == [name]
+    # Assert the real sink finding, not just the file name: an INFO 'unparsed'
+    # finding for the same file must not satisfy this regression.
+    assert [(os.path.basename(f.file), f.sink, f.severity)
+            for f in scan_repo(str(tmp_path))] == [(name, "os.system", Severity.CRITICAL.value)]
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "F-110 (registered, OPEN): a UTF-8 BOM makes scan_file return only INFO "
-    "'unparsed', so the sink in the file is never analysed"))
+@pytest.mark.parametrize("name", ["test_helpers.py", "helpers_test.py"])
+def test_pytest_named_files_outside_tests_dir_are_still_skipped(tmp_path, name):
+    _write(tmp_path, f"app/{name}", "import os\ndef r(command):\n    os.system(command)\n")
+    assert scan_repo(str(tmp_path)) == []
+
+
+# F-110 regression (fixed by this PR, fix/f110-bom-and-incomplete-scan-exit): this
+# was xfail(strict=True) while a UTF-8 BOM made scan_file return only INFO
+# 'unparsed', so the sink in the file was never analysed. It now passes and must
+# keep passing.
 def test_bom_prefixed_file_is_still_analysed(tmp_path):
     p = _write(tmp_path, "bom.py", "import os\ndef r(command):\n    os.system(command)\n",
                encoding="utf-8-sig")
     findings, _ = scan_file(p)
     assert any(f.sink == "os.system" for f in findings)
+
+
+# ---------------------------------------- false-positive fixes (2026-12-08)
+# Source: R-trace-high-retriage-1207-r1 "scanner false-positive patterns".
+# Only changes that cannot hide a true positive: (a) written content no longer
+# taints PURE DELETE sinks (path taint still checked); (b) label fixes.
+# Before = behaviour at 999b809.
+
+
+def test_label_renders_real_subscript_expression(tmp_path):
+    # Before: plan['0'] (head name + stringified key). After: plan.steps[0].
+    p = _write(tmp_path, "l.py", """
+        import os
+        def go(plan):
+            step = plan.steps[0]
+            os.system(step)
+            os.system(plan.steps["k"])
+    """)
+    findings, _ = scan_file(p)
+    assert [(f.line, f.tainted_by) for f in findings] == [
+        (5, "plan.steps[0]"), (6, "plan.steps['k']")]
+
+
+def test_label_renders_full_accessor_receiver(tmp_path):
+    # Before: step.get('cmd') for step.args.get("cmd"). After: the real receiver.
+    p = _write(tmp_path, "l.py", """
+        import os
+        def go(step):
+            os.system(step.args.get("cmd"))
+    """)
+    findings, _ = scan_file(p)
+    assert [f.tainted_by for f in findings] == ["step.args.get('cmd')"]
+
+
+def test_written_content_label_does_not_repeat_the_path(tmp_path):
+    # Before: '... -> path script_path -> path script_path -> this call'.
+    p = _write(tmp_path, "w.py", """
+        import subprocess
+        def handler(payload):
+            script_path = "/tmp/job.sh"
+            with open(script_path, "w") as f:
+                f.write(payload["body"])
+            subprocess.run(["bash", script_path])
+    """)
+    findings, _ = scan_file(p)
+    (hit,) = [f for f in findings if f.sink == "subprocess.run"]
+    assert hit.tainted_by == ("written content from payload['body'] via f.write at line 6"
+                              " -> path script_path -> this call")
+
+
+def test_written_content_does_not_taint_a_pure_delete_of_that_path(tmp_path):
+    # Before: os.remove/unlink/rmtree of a fixed path were HIGH merely because
+    # tainted CONTENT had been written there. Deletion depends only on the path.
+    p = _write(tmp_path, "d.py", """
+        import os, shutil
+        def handler(payload):
+            script_path = "/tmp/job.py"
+            with open(script_path, "w") as f:
+                f.write(payload["code"])
+            os.remove(script_path)
+            os.unlink(script_path)
+            shutil.rmtree(script_path)
+    """)
+    findings, _ = scan_file(p)
+    assert findings == []
+
+
+def test_delete_sinks_still_flag_tainted_paths_and_content_still_flags_execution(tmp_path):
+    # True-positive variants of the case above must stay reported.
+    p = _write(tmp_path, "d.py", """
+        import os, shutil, pathlib, subprocess, sys
+        def handler(payload):
+            script_path = "/tmp/job.py"
+            with open(script_path, "w") as f:
+                f.write(payload["code"])
+            os.remove(payload["p"])
+            os.unlink(script_path + payload["suffix"])
+            shutil.rmtree(payload["dir"])
+            pathlib.Path(payload["p"]).unlink()
+            os.chmod(script_path, 0o755)
+            shutil.move(script_path, "/etc/cron.d/job")
+            subprocess.run([sys.executable, script_path])
+    """)
+    findings, _ = scan_file(p)
+    assert sorted(_sinks(findings), key=lambda s: s[2]) == [
+        (Severity.HIGH.value, "os.remove", 7),
+        (Severity.HIGH.value, "unlink", 8),
+        (Severity.HIGH.value, "shutil.rmtree", 9),
+        (Severity.HIGH.value, "unlink", 10),
+        (Severity.HIGH.value, "os.chmod", 11),
+        (Severity.HIGH.value, "shutil.move", 12),
+        (Severity.HIGH.value, "subprocess.run", 13),
+    ]
+
+
+@pytest.mark.parametrize("delete_call, sink", [
+    ('os.remove(open(f).read())', "os.remove"),
+    ('shutil.rmtree(os.path.join("/srv", open(f).read().strip()))', "shutil.rmtree"),
+], ids=["remove-of-read-content", "rmtree-of-joined-content"])
+def test_delete_target_derived_from_written_content_is_still_flagged(tmp_path, delete_call, sink):
+    # Review R-scanfp probes: only a BARE written path skips the content check;
+    # a target computed from the written content stays HIGH (as at 999b809).
+    p = _write(tmp_path, "c.py", f"""
+        import os, shutil
+        def handler(payload):
+            f = "/tmp/x"
+            with open(f, "w") as h:
+                h.write(payload["c"])
+            {delete_call}
+    """)
+    findings, _ = scan_file(p)
+    hits = [x for x in findings if x.sink == sink]
+    assert [(x.severity, x.line) for x in hits] == [(Severity.HIGH.value, 7)]
+    assert "written content from payload['c']" in hits[0].tainted_by
+
+
+# ------------------------------- read-back of tainted written content (scan18)
+
+_RB_PREFIX = """
+    import os, shutil, subprocess, pathlib, yaml
+    from pathlib import Path
+    def handler(payload):
+        f = "/tmp/x"
+        with open(f, "w") as h:
+            h.write(payload["c"])
+"""
+
+
+@pytest.mark.parametrize("body, sink, severity", [
+    ('p = open(f).read()\n    os.remove(p)', "os.remove", Severity.HIGH),
+    ('Path(open(f).read()).unlink()', "unlink", Severity.HIGH),
+    ('a = open(f).read()\n    b = a.strip()\n    c = b\n    shutil.rmtree(c)',
+     "shutil.rmtree", Severity.HIGH),
+    ('t = Path(f).read_text()\n    pathlib.Path(t).unlink()', "unlink", Severity.HIGH),
+    ('with open(f) as r:\n        line = r.readline()\n    os.remove(line)',
+     "os.remove", Severity.HIGH),
+    ('eval(pathlib.Path(f).read_bytes())', "eval", Severity.CRITICAL),
+    ('cmd_text = open(f, "r").read()\n    subprocess.run(cmd_text, shell=True)',
+     "subprocess.run", Severity.CRITICAL),
+    ('yaml.load(Path(f).read_text())', "yaml.load", Severity.CRITICAL),
+], ids=["assign-remove", "path-unlink", "chain-rmtree", "read_text-unlink",
+        "handle-readline", "read_bytes-eval", "read-shell", "read_text-yaml"])
+def test_value_read_back_from_tainted_file_is_tainted(tmp_path, body, sink, severity):
+    p = _write(tmp_path, "rb.py", textwrap.dedent(_RB_PREFIX) + "    " + body + "\n")
+    findings, _ = scan_file(p)
+    hits = [x for x in findings if x.sink == sink]
+    assert [x.severity for x in hits] == [severity.value]
+    assert "read-back of written content from payload['c']" in hits[0].tainted_by
+
+
+@pytest.mark.parametrize("body", [
+    'p = open(f).read()\n    os.remove(p)',
+    'Path(open(f).read()).unlink()',
+    'shutil.rmtree(Path(f).read_text())',
+], ids=["assign-remove", "path-unlink", "read_text-rmtree"])
+def test_read_back_of_untainted_content_is_not_tainted(tmp_path, body):
+    p = _write(tmp_path, "rb.py", textwrap.dedent(_RB_PREFIX).replace('payload["c"]', '"constant"')
+               + "    " + body + "\n")
+    findings, _ = scan_file(p)
+    assert findings == []
+
+
+def test_read_back_of_unwritten_path_adds_no_finding(tmp_path):
+    p = _write(tmp_path, "rb.py", """
+        import os
+        from pathlib import Path
+        def handler(payload):
+            with open("/tmp/x", "w") as h:
+                h.write(payload["c"])
+            p = open("/etc/other").read()
+            os.remove(p)
+            Path(Path("/etc/other2").read_text()).unlink()
+            with open("/etc/other3") as r:
+                os.remove(r.read())
+    """)
+    findings, _ = scan_file(p)
+    assert findings == []

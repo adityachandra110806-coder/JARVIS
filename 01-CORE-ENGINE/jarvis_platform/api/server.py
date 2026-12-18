@@ -78,6 +78,9 @@ APPROVAL_DECISION_UNSUPPORTED = ("approval decisions not supported yet (F-102 pe
                                  "approved or denied; Tier-3 steps stay denied")
 
 
+AUTONOMY_UNAVAILABLE = "autonomy store unavailable"
+
+
 class BrokerUnavailable(RuntimeError):
     """The approval broker could not be asked, or it refused the verb."""
 
@@ -307,7 +310,10 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/audit":
                 return self._send(200, {"rows": self._audit(_int(q, "limit", 50, 1, 500))})
             if path == "/api/autonomy":
-                return self._send(200, {"level": c.rt.autonomy.current().name})
+                try:
+                    return self._send(200, {"level": self._dial().current().name})
+                except Exception:   # AUD-1211-010: an unavailable store is 503, not 500
+                    return self._send(503, {"error": AUTONOMY_UNAVAILABLE})
             if path == "/api/approvals":
                 return self._approvals_get()
             if path == "/api/memory":
@@ -316,9 +322,23 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._sse()
             if path == "/api/sync/changes":
                 return self._sync_get(q)
+            # --- WP-02 task intake (read)
+            if path == "/api/tasks":
+                return self._tasks_get(q)
+            m = re.fullmatch(r"/api/tasks/([A-Za-z0-9_\-]{1,80})", path)
+            if m:
+                return self._task_get(m.group(1))
+            # --- end WP-02
             return self._send(404, {"error": "not found"})
         if path == "/api/sync/changes":
             return self._sync_post()
+        # --- WP-02 task intake (write)
+        if path == "/api/tasks":
+            return self._task_submit()
+        m = re.fullmatch(r"/api/tasks/([A-Za-z0-9_\-]{1,80})/cancel", path)
+        if m:
+            return self._task_cancel(m.group(1))
+        # --- end WP-02
         if path == "/api/chat":
             b = self._body()
             msg = b.get("message") if b else None
@@ -339,18 +359,86 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/autonomy":
             return self._autonomy_post()
         if path == "/api/halt":
-            c.rt.kill_switch.trip("operator halt via local API", by="api")
-            return self._send(200, {"halted": True})
+            return self._halt_post()
         m = re.fullmatch(r"/api/approvals/([A-Za-z0-9_\-]{1,80})", path)
         if m:
             return self._approval_post(m.group(1))
         self._send(404, {"error": "not found"})
 
+    def _halt_post(self) -> None:
+        """Operator halt (AUD-1211-009). The kernel trip() latches this process FIRST and then
+        writes the durable sinks; when a sink is not confirmed it raises TripPersistenceError.
+        That is still a halt, so it is reported as one: 200 `halted: true, durable: false` plus a
+        warning (and an AuditLog row when the log is writable). This route never answers
+        `halted: false`: if the trip failed with any other error and the kill switch does not
+        CONFIRM halted (a status that cannot be read confirms nothing), the answer is a 500 that
+        says the halt FAILED."""
+        try:
+            self.ctx.rt.kill_switch.trip("operator halt via local API", by="api")
+            return self._send(200, {"halted": True, "durable": True})
+        except Exception as exc:
+            result = getattr(exc, "result", None)
+            code = getattr(result, "code", None)
+            code = code if isinstance(code, str) else type(exc).__name__
+            try:
+                from core.safety import TripPersistenceError as latched_errors
+            except ImportError:   # a kernel without the B6 trip contract
+                latched_errors = ()
+            # Strict read here (review wp00c finding 2): an unknown trip failure is reported as
+            # a halt only when status() itself CONFIRMS halted. _halted() treats an unreadable
+            # status as halted, which is right for gating but would let this route claim a
+            # halt that nothing confirms.
+            if not isinstance(exc, latched_errors) and not self._halt_confirmed():
+                return self._send(500, {"error": f"halt FAILED ({code}): the kill switch does not "
+                                                 "confirm halted. Stop JARVIS on the host (create the "
+                                                 "HALT file as the operator, or stop the service)."})
+        restart_refused = getattr(result, "restart_refusal_confirmed", False) is True
+        warning = (f"halted in this process only ({code}): "
+                   + ("one of the two durable halt records was confirmed, the other was not. "
+                      if restart_refused else
+                      "no durable halt record could be confirmed, so a restart may not stay halted. ")
+                   + "Create the HALT file on the host as the operator to make the halt durable.")
+        # Decision "allow" (the operator halt was accepted and latched), as the other api/daemon
+        # rows use allow/deny; the event name says what is missing (review wp00c NIT 6).
+        audited = self._audit_api("api.halt.not_durable", "allow", warning)
+        return self._send(200, {"halted": True, "durable": False, "code": code,
+                                "restart_refusal_confirmed": restart_refused,
+                                "warning": warning, "audited": audited})
+
+    def _audit_api(self, event: str, decision: str, detail: str) -> bool:
+        """One AUTHORIZATION row, actor "api". False when no row could be written (never raises)."""
+        audit = getattr(self.ctx.rt, "audit", None)
+        if audit is None:
+            return False
+        try:
+            from core.identity import EntityType, new_id
+            audit.record_authorization(new_id(EntityType.CORRELATION), decision,
+                                       f"{event}: {detail}"[:500], actor="api")
+            return True
+        except Exception:
+            return False
+
+    def _dial(self) -> Any:
+        """The AutonomyDial, or raise: a Runtime whose autonomy store did not open has None."""
+        dial = getattr(self.ctx.rt, "autonomy", None)
+        if dial is None:
+            raise RuntimeError(AUTONOMY_UNAVAILABLE)
+        return dial
+
     def _halted(self) -> bool:
+        """Gating read: fail closed, an unreadable status counts as halted."""
         try:
             return bool(self.ctx.rt.kill_switch.status().halted)
         except Exception:
             return True
+
+    def _halt_confirmed(self) -> bool:
+        """Reporting read for /api/halt only: True only when status() answers and says halted.
+        An unreadable status confirms nothing. Never use this to gate work (use _halted)."""
+        try:
+            return self.ctx.rt.kill_switch.status().halted is True
+        except Exception:
+            return False
 
     def _missions_blocked(self) -> Optional[str]:
         """Why chat/missions are refused right now, or None. Fail closed on any error."""
@@ -373,6 +461,8 @@ class _Handler(BaseHTTPRequestHandler):
                 "missions_blocked": self._missions_blocked(),
                 "preflight_blockers": list(snap.get("preflight_blockers") or []),
                 "objection_log": snap.get("objection_log", "unknown"),   # "ON" | "OFF (<reason>)"
+                # Phase 4 wiring: container-engine check (rootful engine = ADVISORY); null = not run
+                "sandbox_engine": snap.get("sandbox_engine"),
                 "autonomy": lvl, "current_mission": snap.get("current_mission"),
                 "queue": {"counts": (snap.get("queue") or {}).get("counts", {}),
                           "head": (snap.get("queue") or {}).get("head", [])},
@@ -434,14 +524,19 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(name, str) or name.strip().upper() not in AutonomyLevel.__members__:
             return self._send(400, {"error": "level must be one of " + ", ".join(AutonomyLevel.__members__)})
         new = AutonomyLevel[name.strip().upper()]
-        dial = self.ctx.rt.autonomy
-        if new > dial.current():
-            return self._send(403, {"error": "raising autonomy is operator-only; operator path not built"})
+        # AUD-1211-010: no dial (the store did not open) or a dial that raises is 503, not 500.
+        # Nothing is changed in that case; the kernel gates keep reading the store fail-closed.
         try:
+            dial = self._dial()
+            if new > dial.current():
+                return self._send(403, {"error": "raising autonomy is operator-only; operator path not built"})
             dial.set_level(new, by="api", operator=False)
+            level = dial.current().name
         except AutonomyViolation as exc:
             return self._send(403, {"error": str(exc)})
-        self._send(200, {"level": dial.current().name})
+        except Exception:
+            return self._send(503, {"error": AUTONOMY_UNAVAILABLE})
+        self._send(200, {"level": level})
 
     def _approvals_get(self) -> None:
         fn = self.ctx.approvals_list
@@ -474,6 +569,94 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:
             pass
         self._send(501, out)
+
+    # ---------------------------------------------------------------- tasks
+    # WP-02 task intake (AUD-1211-003). These routes only read and write rows of the durable queue
+    # (rules shared with the CLI: jarvis_platform.daemon.intake). They never run a tool or a
+    # mission: a queued task runs only when a started, not-halted daemon claims it at a tick, and
+    # its steps then go through the kernel gates. Each write records the actor ("api": the token
+    # holder; the API has no per-person identity) in the AuditLog BEFORE the queue row changes.
+    def _task_queue(self) -> Any:
+        q = self.ctx.queue
+        if q is None:
+            self._send(503, {"error": "task queue unavailable"})
+        return q
+
+    @staticmethod
+    def _task_id(raw: str) -> Optional[int]:
+        return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 12 else None
+
+    def _tasks_get(self, q: Dict[str, List[str]]) -> None:
+        from jarvis_platform.daemon import intake
+        from jarvis_platform.daemon.queue import QState
+        queue = self._task_queue()
+        if queue is None:
+            return
+        raw = (q.get("state") or [""])[0].strip().upper()
+        if raw and raw not in QState.__members__:
+            return self._send(400, {"error": "state must be one of " + ", ".join(QState.__members__)})
+        items = queue.list(QState[raw] if raw else None, limit=_int(q, "limit", 100, 1, 500))
+        return self._send(200, {"tasks": [intake.task_view(i) for i in items]})
+
+    def _task_get(self, raw: str) -> None:
+        from jarvis_platform.daemon import intake
+        queue = self._task_queue()
+        if queue is None:
+            return
+        tid = self._task_id(raw)
+        item = queue.get(tid) if tid is not None else None
+        if item is None:
+            return self._send(404, {"error": "unknown task"})
+        return self._send(200, intake.task_view(item))
+
+    def _task_submit(self) -> None:
+        from jarvis_platform.daemon import intake
+        b = self._body()
+        if b is None:
+            return self._send(400, {"error": "a JSON object is required"})
+        extra = sorted(set(b) - {"goal", "repo", "max_minutes", "max_cost", "max_steps"})
+        if extra:
+            return self._send(400, {"error": "unknown field: " + ", ".join(str(k)[:40] for k in extra[:5])})
+        queue = self._task_queue()
+        if queue is None:
+            return
+        if self._halted():     # before the repo is looked at: no directory probing while halted
+            return self._send(503, {"error": "halted: task not queued (nothing runs while halted)"})
+        try:
+            goal = intake.validate_goal(b.get("goal"))
+            repo = intake.validate_repo(b.get("repo"), require_absolute=True)
+            budget = intake.build_budget(b.get("max_minutes"), b.get("max_cost"), b.get("max_steps"))
+        except intake.IntakeError as exc:
+            return self._send(400, {"error": str(exc)})
+        # approved-repo registry + always-deny list (Decisions 39/45, REVIEW-wp02 F2): refused and
+        # audited; checked again when the task starts (isolation.prepare_task_worktree)
+        refused = intake.repo_refusal(repo)
+        if refused:
+            intake.audit_repo_refusal(getattr(self.ctx.rt, "audit", None), intake.API_ACTOR, refused)
+            return self._send(403, {"error": refused + " Task not queued."})
+        try:
+            tid = intake.submit_task(queue, getattr(self.ctx.rt, "audit", None), goal=goal, repo=repo,
+                                     budget=budget, actor=intake.API_ACTOR)
+        except intake.AuditUnavailable as exc:
+            return self._send(503, {"error": str(exc)})
+        return self._send(201, {"id": tid, "task": intake.task_view(queue.get(tid)),
+                                "missions_blocked": self._missions_blocked()})
+
+    def _task_cancel(self, raw: str) -> None:
+        from jarvis_platform.daemon import intake
+        queue = self._task_queue()
+        if queue is None:
+            return
+        tid = self._task_id(raw)
+        if tid is None:
+            return self._send(404, {"error": "unknown task"})
+        status, message = intake.cancel_task(queue, getattr(self.ctx.rt, "audit", None), tid,
+                                             intake.API_ACTOR)
+        code = {"cancelled": 200, "unknown": 404, "audit": 503}.get(status, 409)
+        if code == 200:
+            return self._send(200, {"id": tid, "cancelled": True, "state": "CANCELLED"})
+        return self._send(code, {"error": "unknown task" if status == "unknown" else message,
+                                 "cancelled": False})
 
     # ----------------------------------------------------------------- sync
     # Phone side of cross-device sync (AUDIT-P4-CAPABILITIES-2 issue 9). Two layers of auth: the
@@ -708,6 +891,20 @@ def run_from_env(argv: Optional[list] = None) -> int:
     if refusal:
         print(f"refused: {refusal}", flush=True)
         print("jarvis api: serving status and halt only; /api/chat (missions) is REFUSED", flush=True)
+    # --- WP-05 (review F-3): /api/chat runs missions in THIS process, so it needs the halt watcher
+    # too (a halt kills running children within about 1 s). owns_queue=False: it never touches
+    # queue rows (another process may be the daemon), and it keeps no leftover ledger (its
+    # children are not a dead daemon's). Fail closed: if the watcher cannot start, the daemon
+    # object audits it and the mission gate refuses /api/chat (JarvisDaemon.mission_refusal).
+    from jarvis_platform.daemon import procs as _procs
+    _procs.configure_ledger(None)
+    if not refusal:
+        try:
+            d._halt_watch(True, owns_queue=False)
+        except Exception as exc:
+            print(f"refused: {exc}", flush=True)
+            print("jarvis api: serving status and halt only; /api/chat (missions) is REFUSED", flush=True)
+    # --- end WP-05
     srv = make_server(ctx, host, port)
     print(f"jarvis api on {host}:{port} (token file: {os.path.join(d.rt.data, 'api_token')})",
           flush=True)
@@ -716,5 +913,6 @@ def run_from_env(argv: Optional[list] = None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        d._halt_watch(False)   # WP-05: stop the watcher thread; never raises
         srv.shutdown()
     return 0

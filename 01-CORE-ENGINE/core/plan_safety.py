@@ -28,6 +28,7 @@ import json
 import math
 import re
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
@@ -69,6 +70,11 @@ def validate_plan_graph(
         raise PlanRejected("empty plan")
     if len(steps) > budget.max_steps:
         raise PlanRejected(f"plan has {len(steps)} steps, budget is {budget.max_steps}")
+
+    # AUD-1211-019: a non-object step is a rejected plan, not an AttributeError.
+    for i, step in enumerate(steps):
+        if not isinstance(step, Mapping):
+            raise PlanRejected(f"step {i}: must be an object, got {type(step).__name__}")
 
     n = len(steps)
     edges: Dict[int, List[int]] = {i: [] for i in range(n)}

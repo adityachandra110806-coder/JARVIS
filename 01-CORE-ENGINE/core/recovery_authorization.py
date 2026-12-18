@@ -70,6 +70,20 @@ PERMANENT_DENY: Set[str] = {
     "jarvis", "jarvis-daemon",   # recovering itself is a loop, not a recovery
 }
 
+# Owner Decision 46 (2026-12-11): every JARVIS unit is permanently denied, not
+# only the two names listed above. A unit whose base name is `jarvis` or starts
+# with `jarvis-` (jarvis-platform, jarvis-interlock, jarvis-halt-alert@x, ...)
+# is JARVIS itself; listing names one by one missed the unit of record.
+_SELF_UNIT = "jarvis"
+
+
+def _is_self_unit(name: str) -> bool:
+    """`name` is already normalized by RecoveryAuthorizer._norm (trimmed,
+    lowercased, trailing `.service` removed). The base name ends at the first
+    `@` (template instance), `:` (qualifier) or `.` (unit-type suffix)."""
+    base = re.split(r"[@:.]", name, maxsplit=1)[0]
+    return base == _SELF_UNIT or base.startswith(_SELF_UNIT + "-")
+
 
 @dataclass(frozen=True)
 class Authorization:
@@ -161,7 +175,8 @@ class RecoveryAuthorizer:
         # list -- checking only "@" let a colon-qualified name (still
         # accepted by the malformed-name regex above) fall through to the
         # ordinary REQUIRES_APPROVAL path instead of being FORBIDDEN.
-        if re.split(r"[@:]", name, maxsplit=1)[0] in PERMANENT_DENY:
+        # Decision 46: any `jarvis` / `jarvis-*` unit is denied the same way.
+        if re.split(r"[@:]", name, maxsplit=1)[0] in PERMANENT_DENY or _is_self_unit(name):
             return Authorization(
                 RecoveryVerdict.FORBIDDEN, 3,
                 f"{name} is on the permanent deny list: auto-recovery would destroy "

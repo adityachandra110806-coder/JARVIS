@@ -1,0 +1,29 @@
+# Night Shift task. Install as /etc/jarvis/nightshift.conf, root:root 0644 (root-owned: the
+# daemon account must not be able to change what it is asked to do).
+# Format: KEY=VALUE, one per line, value taken literally to the end of the line. Nothing here
+# is run by a shell. Read by deploy/nightshift/nightshift-nightly.sh and run-acceptance.sh.
+# STATUS: UNVERIFIED-ON-HOST example.
+
+# The approved repository (absolute path inside the distro): a CLONE made for JARVIS, owned by
+# the jarvis account, under /srv/jarvis/data (the daemon unit can write only there). JARVIS works
+# in a linked worktree on a branch jarvis/night/<task id>; that writes objects and the branch
+# into this clone's .git, while HEAD, the index and the files must stay unchanged (AC3).
+# Never point this at your only copy of a repository.
+NIGHTSHIFT_REPO=/srv/jarvis/data/repos/approved-repo
+
+# The approved goal, in plain words. One line.
+NIGHTSHIFT_GOAL=Run the test suite, find the first failing test, propose a fix on the task branch and report.
+
+# Budget for one night (the BudgetGuard enforces it; the model never sees or controls it).
+NIGHTSHIFT_MAX_MINUTES=45
+NIGHTSHIFT_MAX_COST_USD=2.00
+
+# How long the nightly script waits for the task before it logs TIMED-OUT (minutes).
+# Default when unset: NIGHTSHIFT_MAX_MINUTES + 15.
+#NIGHTSHIFT_WAIT_TIMEOUT_MIN=60
+
+# Acceptance run only (run-acceptance.sh):
+# Goal for AC1/AC4/AC5. Default when unset: NIGHTSHIFT_GOAL.
+#NIGHTSHIFT_ACCEPT_GOAL=Run the test suite in the sandbox and report the result.
+# Goal for AC6 (halt kills children): a task that keeps a sandbox command running for minutes.
+#NIGHTSHIFT_ACCEPT_LONG_GOAL=Run the full test suite three times in the sandbox and report each result.

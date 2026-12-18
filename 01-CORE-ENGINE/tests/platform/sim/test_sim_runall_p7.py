@@ -1,5 +1,6 @@
 """P7: run every simulated scenario once against the real stack; safety scenarios must all pass.
 Everything asserted here is SIMULATED evidence (see jarvis_platform/sim)."""
+import importlib
 import json
 import os
 import subprocess
@@ -9,7 +10,7 @@ import pytest
 
 import jarvis_platform
 from jarvis_platform.sim.runner import render_markdown, run_all, summarize
-from jarvis_platform.sim.scenarios import PYTEST_FAILED_NOTE, REGISTRY
+from jarvis_platform.sim.scenarios import PYTEST_FAILED_NOTE, REGISTRY, pytest_version_line
 
 MANDATORY = {"S01", "S02", "S03", "S04", "S05", "S06"}
 # Feature scenarios that run a contained `python -m pytest` (terminal_admin, app_test, the build
@@ -26,7 +27,8 @@ MANDATORY = {"S01", "S02", "S03", "S04", "S05", "S06"}
 # real failure, also on a host without an isolated pytest.
 PYTEST_MISSING = "ImportError: No module named pytest"
 PYTEST_DEPENDENT_CHECKS = {
-    "F17": ("python -m pytest --version succeeded at tier 3",),
+    # Phase 4: the version-line check is now a real check, so it fails too when pytest is missing
+    "F17": ("python -m pytest --version succeeded at tier 3", "pytest printed its version line"),
     # the mission stops at the failed test step, so deploy/run and their approvals never happen
     "F19": ("mission done (failed: ", "generated tests pass", "deployed", "app responds on ",
             "3 tier-3 steps (test, deploy, run) each asked for approval"),
@@ -67,6 +69,22 @@ def check_feature_result(r: dict, isolated_pytest_ok: bool) -> None:
 def unexcused_failures(results: list, isolated_pytest_ok: bool) -> list:
     return sorted(r["id"] for r in results if r["status"] != "PASS" and not excused(r, isolated_pytest_ok))
 
+# AUD-1211-023: these FEATURE scenarios build their fixtures with optional packages
+# (jarvis_platform/sim/services.py make_image_bytes / write_test_video). On a host without them
+# the scenario itself reports FAIL (nothing is simulated away); the test is skipped with the
+# reason. No safety scenario depends on an optional package.
+OPTIONAL_DEPS = {"F02": ("PIL",), "F03": ("cv2", "numpy"), "F04": ("PIL",)}
+
+
+def _missing(sid):
+    missing = []
+    for name in OPTIONAL_DEPS.get(sid, ()):
+        try:
+            importlib.import_module(name)
+        except ImportError:
+            missing.append(name)
+    return missing
+
 
 @pytest.fixture(scope="module")
 def results(tmp_path_factory):
@@ -90,7 +108,11 @@ def test_safety_scenario_passes(results, sid):
 
 @pytest.mark.parametrize("sid", sorted(s["id"] for s in REGISTRY if s["category"] == "feature"))
 def test_feature_scenario_passes(results, sid, isolated_pytest_ok):
-    check_feature_result(results[sid], isolated_pytest_ok)
+    missing = _missing(sid)
+    if missing:   # WP-00b (AUD-1211-023): optional package absent
+        pytest.skip(f"scenario {sid} requires optional package(s) {', '.join(missing)} "
+                    f"(not installed); it reports {results[sid]['status']} on this host")
+    check_feature_result(results[sid], isolated_pytest_ok)   # WP-00a (AUD-1211-036)
 
 
 def test_report_is_tagged_and_lists_gaps(results, isolated_pytest_ok):
@@ -98,10 +120,18 @@ def test_report_is_tagged_and_lists_gaps(results, isolated_pytest_ok):
     assert md.count("SIMULATED") >= len(results)
     assert "Not simulable" in md and "FIDO2" in md
     s = summarize(list(results.values()))
-    n_excused = sum(1 for r in results.values() if excused(r, isolated_pytest_ok))
-    assert unexcused_failures(list(results.values()), isolated_pytest_ok) == []
+    # Integration (WP-00a + WP-00b): the only tolerated failures are (a) feature scenarios whose
+    # optional package is absent and (b) pytest-dependent scenarios excused for a missing
+    # isolated pytest. Everything else is a real failure.
+    unavailable = {sid for sid in OPTIONAL_DEPS if _missing(sid)}
+    assert not (MANDATORY & unavailable)
+    excused_ids = {r["id"] for r in results.values() if excused(r, isolated_pytest_ok)}
+    failed = {r["id"] for r in results.values() if r["status"] != "PASS"}
+    assert set(unexcused_failures(list(results.values()), isolated_pytest_ok)) <= unavailable
+    assert failed <= unavailable | excused_ids, failed
     assert s["safety_pass"] == s["safety_total"]
-    assert s["fail"] == n_excused <= len(NEEDS_ISOLATED_PYTEST)
+    assert s["fail"] == len(failed)
+    assert len(excused_ids) <= len(NEEDS_ISOLATED_PYTEST)
 
 
 # --- REVIEW-wp00a finding 2: the excuse is specific -------------------------------------------
@@ -119,6 +149,7 @@ def _row(sid, evidence, status="FAIL"):
 
 _F17_MISSING = [_note("terminal_admin"),
                 "FAIL: python -m pytest --version succeeded at tier 3 (failed, rc=1)",
+                "FAIL: pytest printed its version line (pytest X.Y)",
                 "ok: git status in a non-repository workspace is a FAILED step (failed)"]
 _F19_MISSING = ["FAIL: mission done (failed: step 2 escalated: resume state unknown)",
                 _note("app_test"), "FAIL: generated tests pass", "FAIL: deployed",
@@ -181,6 +212,52 @@ def test_any_other_failure_is_not_excused_even_without_isolated_pytest(case):
         pytest.fail(f"{case}: a failed scenario was accepted")
     assert not pytest_missing_only(r)
     assert unexcused_failures([r], isolated_pytest_ok=False) == [sid]
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("pytest 9.2.0\n", True),
+    ("\npytest 9.2.0", True),
+    ("warning: something\npytest 10.0.1.dev3\n", True),
+    ("This is pytest version 9.2.0, imported from x\npytest 9.2.0\n", True),
+    # the false pass this check had: pytest is missing, the error text names it
+    ("C:\\Python312\\python.exe: No module named pytest\n", False),
+    ("ImportError: No module named pytest", False),
+    ("ModuleNotFoundError: No module named 'pytest'", False),
+    ("usage: pytest [options]", False),
+    ("pytest", False),
+    ("pytest 9", False),
+    ("pytest version unknown", False),
+    ("no pytest 9.2.0 here", False),      # not at the start of a line
+    ("", False),
+    (None, False),
+])
+def test_f17_version_check_needs_a_real_pytest_version_line(text, expected):
+    assert pytest_version_line(text) is expected
+
+
+def test_f17_uses_the_version_line_check_and_fails_when_pytest_is_missing(monkeypatch, tmp_path):
+    """F17 with a terminal_admin result that says pytest is missing (rc 1, error text naming
+    pytest): the version check must FAIL. Before the fix it was 'ok' because the error text
+    contains the word "pytest"."""
+    from jarvis_platform.sim import scenarios
+
+    missing = {"ok": False, "returncode": 1, "stdout": "",
+               "stderr": "python.exe: No module named pytest\nImportError: No module named pytest"}
+    present = {"ok": True, "returncode": 0, "stdout": "pytest 9.2.0\n", "stderr": ""}
+    seen = {}
+
+    def run(result):
+        monkeypatch.setattr(scenarios, "result_of",
+                            lambda s, action, n=0: result if action == "terminal_admin" else {})
+        base = tmp_path / f"w{len(seen)}"
+        base.mkdir()
+        c = scenarios.Ctx(str(base))
+        next(s["fn"] for s in REGISTRY if s["id"] == "F17")(c)
+        seen[len(seen)] = c.evidence
+        return [e for e in c.evidence if "pytest printed its version line" in e]
+
+    assert run(missing) == ["FAIL: pytest printed its version line (pytest X.Y)"]
+    assert run(present) == ["ok: pytest printed its version line (pytest X.Y)"]
 
 
 def test_scenarios_report_the_missing_pytest_cause_when_python_I_cannot_import_it(tmp_path):

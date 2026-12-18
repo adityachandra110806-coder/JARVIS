@@ -857,6 +857,19 @@ class LocalDispatcher:
                 # this precondition exists to keep an anomalous destination
                 # from being indistinguishable from an anomaly-free one, not
                 # because the replace itself is unsafe.
+                #
+                # F-080 (Council COUNCIL-batchI-low-unclassified-r1, accepted Low
+                # residual risk): this rejection is BEST-EFFORT. It rejects an
+                # anomaly observed at this pre-check only. The check is a pathname
+                # os.stat(), not an fd-bound fstat(), so a hardlink created
+                # concurrently between this stat and the later os.replace() is not
+                # rejected, and that result can look like an ordinary success. The
+                # code writes the content to a sibling temporary file first, then
+                # os.replace() swaps the destination directory entry, so replacement
+                # through a destination hardlink does not modify the content of the
+                # other (external) link's file. Reopen F-080 if this write stops using
+                # sibling-temp replacement, or if evidence shows a confidentiality or
+                # integrity effect.
                 try:
                     # F-122: Wrap destination stat failures as write_file errors.
                     try:

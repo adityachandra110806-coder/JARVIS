@@ -24,6 +24,8 @@ DAEMON_SCOPES = frozenset({
     "reflection", "schedule", "security.scan", "self_improve", "smarthome", "smarthome.secure",
     "sync", "vision", "voice",
     "desktop.control",  # tools/computer.py, all tier 3: owner decision 9 (Aditya, 2026-12-10)
+    # tools/sandbox_test.py (sandbox_test_run): owner Decision 41 (Aditya, 2026-12-10), WP-09
+    "proc.spawn.sandbox_test",
 })
 
 
@@ -34,6 +36,25 @@ def daemon_principal() -> Principal:
 
 class ToolRefused(RuntimeError):
     pass
+
+
+def _sandbox_test_binding_error(spec: dict) -> str:
+    """WP-09 / owner Decision 41: the action `sandbox_test_run` is admitted below tier 3 ONLY
+    because its implementation is the sandbox-only tool. Returns '' when `spec` is another action,
+    or is that action bound to exactly that function at exactly the policy tier and scope;
+    otherwise the reason it must be refused."""
+    from jarvis_platform.permissions import sandboxed_test_run as policy
+    if spec.get("action") != policy.SANDBOXED_TEST_ACTION:
+        return ""
+    from jarvis_platform.tools import sandbox_test
+    if spec.get("run") is not sandbox_test.run_sandboxed_test:
+        return "sandbox_test_run must be bound to tools.sandbox_test.run_sandboxed_test"
+    tier = spec.get("tier")
+    if isinstance(tier, bool) or tier != policy.SANDBOXED_TEST_TIER:
+        return f"sandbox_test_run must be registered at tier {policy.SANDBOXED_TEST_TIER}"
+    if list(spec.get("scopes") or []) != [policy.SANDBOXED_TEST_SCOPE]:
+        return f"sandbox_test_run must require exactly the scope {policy.SANDBOXED_TEST_SCOPE!r}"
+    return ""
 
 
 def _validate(spec: Any, where: str) -> dict:
@@ -84,6 +105,9 @@ class ToolDispatcher:
             name = s["action"]
             if name in self._tools:
                 raise RegistryError(f"duplicate tool action {name!r}")
+            bad = _sandbox_test_binding_error(s)   # WP-09 hook (Decision 41)
+            if bad:
+                raise RegistryError(bad)
             # RegistryEntry refuses a tier below core/tool_registry's recorded tier
             self.registry.register(RegistryEntry(
                 name=name, kind="tool", version="1", risk_tier=s["tier"],
@@ -104,6 +128,9 @@ class ToolDispatcher:
         spec = self._tools.get(action) if isinstance(action, str) else None
         if spec is None:
             raise ToolRefused(f"unknown action {action!r}: refused")
+        bad = _sandbox_test_binding_error(spec)   # WP-09 hook (Decision 41): re-checked per call
+        if bad:
+            raise ToolRefused(f"{bad}: refused")
         declared = step.get("risk_tier")
         if isinstance(declared, int) and not isinstance(declared, bool) and declared < spec["tier"]:
             raise ToolRefused(f"{action}: step tier {declared} below tool tier {spec['tier']}")

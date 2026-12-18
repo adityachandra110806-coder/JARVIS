@@ -18,7 +18,15 @@ evidence, not proof, and `main()` says so in its output.
     python -m tools.interpreter_trace /path/to/jarvis-repo
     python -m tools.interpreter_trace /path/to/repo --json > trace.json
 
-Exit codes:  0 = no CRITICAL findings   1 = CRITICAL findings   2 = usage error
+Exit codes (for files selected by the repository walk):
+  0 = complete scan with no CRITICAL findings, or --help
+  1 = at least one CRITICAL finding, even if the scan is incomplete
+  2 = usage error (including an invalid root)
+  3 = incomplete scan with no CRITICAL findings
+A scan is incomplete if a selected file could not be read, decoded, or parsed.
+The report includes all findings and an INCOMPLETE SCAN summary for any
+incomplete scan. With --json, the summary goes to stderr and the findings
+array stays on stdout. Text mode prints both to stdout.
 
 WHAT IT MISSES (stated so a clean report is not over-read):
   * dynamic dispatch: getattr(mod, name)(...) where name is computed
@@ -41,6 +49,29 @@ WHAT IT MISSES (stated so a clean report is not over-read):
     are unsupported. Only plain/annotated assignments and with bindings update
     path/handle facts; other rebinding forms are not modeled. Visible shadowing
     of open disables recognition. Facts conservatively persist after safe overwrites.
+  * import aliases (`import subprocess as sp`, `from os import system`) are
+    resolved from absolute imports anywhere in the file, without scope or
+    rebinding analysis (over-reports a shadowed alias; relative imports and
+    re-exports through other modules are not resolved).
+  * taint propagates through assignment, augmented assignment, for/async-for
+    targets, comprehension targets (scoped) and walrus; loop-carried taint is
+    not iterated to a fixpoint, and taint is never removed by reassignment.
+    Attribute/subscript targets (`for self.x in ...`, `d[k] += ...`) taint every
+    name in the target, including the base object (over-reports, never under).
+  * shell= is CRITICAL only for a truthy CONSTANT; shell=<variable> is not
+    resolved. Receiver taint counts only for path methods (open, unlink,
+    write_text, write_bytes). Written content does not taint a pure delete
+    sink (os.remove, unlink, shutil.rmtree) whose argument IS the written path
+    (bare name or literal): deletion depends on the path only, and path taint
+    is still checked. Compound arguments (e.g. os.remove(open(f).read())) keep
+    the content check.
+  * A value read back from a file whose written content is tainted is itself
+    tainted (<handle>.read/readline/readlines on a builtin-open handle,
+    open(p).read...(), Path(p).read_text/read_bytes) and propagates like any
+    other taint. Only same-scope files with recorded tainted content count;
+    iteration over a handle, aliases such as q = Path(p), handles bound through a
+    tuple target (a, b = open(f), 1) or stored in a container, and nested
+    functions reading a file written in the enclosing function are not resolved.
   * YAML exemptions require unambiguous module-scope PyYAML imports; visible
     rebinding anywhere in the file fails closed, even in unrelated scopes.
     Custom safe subclasses, factories, and runtime mutations are not resolved.
@@ -53,6 +84,7 @@ import argparse
 import ast
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass, asdict
 from enum import Enum
@@ -119,11 +151,33 @@ SINKS: Sequence[Tuple[str, Severity, str]] = (
     ("os.execv",               Severity.CRITICAL, "process replacement"),
     ("os.execve",              Severity.CRITICAL, "process replacement"),
     ("os.spawnv",              Severity.CRITICAL, "process spawn"),
+    ("os.execl",               Severity.CRITICAL, "process replacement"),
+    ("os.execle",              Severity.CRITICAL, "process replacement"),
+    ("os.execlp",              Severity.CRITICAL, "process replacement (PATH lookup)"),
+    ("os.execlpe",             Severity.CRITICAL, "process replacement (PATH lookup)"),
+    ("os.execvp",              Severity.CRITICAL, "process replacement (PATH lookup)"),
+    ("os.execvpe",             Severity.CRITICAL, "process replacement (PATH lookup)"),
+    ("os.spawnl",              Severity.CRITICAL, "process spawn"),
+    ("os.spawnle",             Severity.CRITICAL, "process spawn"),
+    ("os.spawnlp",             Severity.CRITICAL, "process spawn (PATH lookup)"),
+    ("os.spawnlpe",            Severity.CRITICAL, "process spawn (PATH lookup)"),
+    ("os.spawnve",             Severity.CRITICAL, "process spawn"),
+    ("os.spawnvp",             Severity.CRITICAL, "process spawn (PATH lookup)"),
+    ("os.spawnvpe",            Severity.CRITICAL, "process spawn (PATH lookup)"),
+    ("os.posix_spawn",         Severity.CRITICAL, "process spawn"),
+    ("os.posix_spawnp",        Severity.CRITICAL, "process spawn (PATH lookup)"),
+    ("os.startfile",           Severity.CRITICAL, "shell-associated launch (Windows)"),
+    ("subprocess.getoutput",   Severity.CRITICAL, "shell execution (always shell=True)"),
+    ("subprocess.getstatusoutput", Severity.CRITICAL, "shell execution (always shell=True)"),
     ("subprocess.run",         Severity.HIGH,     "subprocess (CRITICAL if shell=True)"),
     ("subprocess.Popen",       Severity.HIGH,     "subprocess (CRITICAL if shell=True)"),
     ("subprocess.call",        Severity.HIGH,     "subprocess (CRITICAL if shell=True)"),
     ("subprocess.check_call",  Severity.HIGH,     "subprocess (CRITICAL if shell=True)"),
     ("subprocess.check_output", Severity.HIGH,    "subprocess (CRITICAL if shell=True)"),
+    ("asyncio.create_subprocess_shell", Severity.CRITICAL, "asyncio shell execution"),
+    ("asyncio.create_subprocess_exec",  Severity.HIGH,     "asyncio subprocess"),
+    ("subprocess_shell",       Severity.CRITICAL, "event-loop shell execution"),
+    ("subprocess_exec",        Severity.HIGH,     "event-loop subprocess"),
     ("eval",                   Severity.CRITICAL, "python evaluation"),
     ("exec",                   Severity.CRITICAL, "python execution"),
     ("compile",                Severity.CRITICAL, "python compilation"),
@@ -132,6 +186,9 @@ SINKS: Sequence[Tuple[str, Severity, str]] = (
     ("pickle.loads",           Severity.CRITICAL, "deserialization RCE"),
     ("pickle.load",            Severity.CRITICAL, "deserialization RCE"),
     ("yaml.load",              Severity.CRITICAL, "yaml.load without SafeLoader is RCE"),
+    ("yaml.load_all",          Severity.CRITICAL, "yaml.load_all without SafeLoader is RCE"),
+    ("yaml.unsafe_load",       Severity.CRITICAL, "yaml.unsafe_load is RCE"),
+    ("yaml.unsafe_load_all",   Severity.CRITICAL, "yaml.unsafe_load_all is RCE"),
     ("marshal.loads",          Severity.CRITICAL, "deserialization"),
     ("open",                   Severity.HIGH,     "arbitrary file access"),
     ("shutil.rmtree",          Severity.HIGH,     "recursive delete"),
@@ -180,6 +237,17 @@ def _dotted(node: ast.AST) -> str:
     return ""
 
 
+def _label(node: ast.AST, limit: int = 60) -> str:
+    """Source text of an expression for a finding label (reporting only)."""
+    text = ast.unparse(node)
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+# Sinks whose effect depends only on WHICH path is acted on, never on the
+# file's content, so written-content taint (F-011) is irrelevant to them.
+_PATH_ONLY_DELETE_SINKS: Set[str] = {"os.remove", "unlink", "shutil.rmtree"}
+
+
 def _match_sink(dotted: str) -> Optional[Tuple[str, Severity, str]]:
     """Match a call target against the sink table.
 
@@ -212,6 +280,54 @@ def _match_sink(dotted: str) -> Optional[Tuple[str, Severity, str]]:
         if matched:
             return (pattern, sev, note)
     return None
+
+
+# Methods on a model-controlled container that hand back its contents. Same
+# semantics as a subscript: what comes out was chosen by the model.
+CONTAINER_ACCESSORS: Set[str] = {"get", "pop", "setdefault", "values", "items"}
+
+# Path-object methods whose RECEIVER is the path being acted on, so taint in
+# the receiver (Path(payload["p"]).open("w")) matters as much as an argument.
+# Deliberately narrow: generic receiver taint on e.g. compile()/execute()
+# would report every method call on a tainted object.
+RECEIVER_TAINT_SINKS: Set[str] = {"open", "unlink", "write_text", "write_bytes"}
+
+
+def _import_aliases(tree: ast.AST) -> Dict[str, Set[str]]:
+    """Local name -> possible absolute dotted origins, from absolute imports.
+
+    `import subprocess as sp` -> {"sp": {"subprocess"}};
+    `from os import system`   -> {"system": {"os.system"}};
+    `import os.path`          -> {"os": {"os"}} (identity; marks an imported name).
+    Used only to ADD candidate spellings for sink matching (detection widens,
+    never narrows): a name bound by several imports keeps every origin, and
+    local rebinding is not modeled, so a shadowed alias can over-report.
+    Relative imports (level > 0) are project modules and are not resolved.
+    """
+    aliases: Dict[str, Set[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    aliases.setdefault(alias.asname, set()).add(alias.name)
+                else:
+                    head = alias.name.split(".")[0]
+                    aliases.setdefault(head, set()).add(head)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for alias in node.names:
+                if alias.name != "*":
+                    aliases.setdefault(alias.asname or alias.name, set()).add(
+                        f"{node.module}.{alias.name}")
+    return aliases
+
+
+def _shell_truthy(node: ast.AST) -> bool:
+    """shell=<constant> that subprocess would treat as true (True, 1, "x")."""
+    return isinstance(node, ast.Constant) and bool(node.value)
+
+
+def _write_capable_mode(mode: str) -> bool:
+    return any(ch in mode for ch in "wax+")
 
 
 def _verified_imports(tree: ast.AST) -> Dict[str, str]:
@@ -266,17 +382,20 @@ class FunctionTracer(ast.NodeVisitor):
     """Intra-function taint propagation for one function body."""
 
     def __init__(self, path: str, func: ast.AST, source_lines: List[str], qualname: str,
-                 verified_imports: Optional[Dict[str, str]] = None, builtin_open: bool = True):
+                 verified_imports: Optional[Dict[str, str]] = None, builtin_open: bool = True,
+                 import_aliases: Optional[Dict[str, Set[str]]] = None):
         self.path = path
         self.func = func
         self.lines = source_lines
         self.qualname = qualname
         self.tainted: Dict[str, str] = {}   # name -> why
         self.verified_imports = verified_imports or {}
+        self.import_aliases = import_aliases or {}
         self.builtin_open = builtin_open
         self.file_handles: Dict[str, Tuple[object, str]] = {}
         self.path_values: Dict[str, object] = {}
         self.file_content: Dict[object, str] = {}
+        self.read_handles: Dict[str, object] = {}   # handle name -> path key
         self.findings: List[Finding] = []
         self.calls_with_taint: List[Tuple[str, str, int]] = []  # (callee, why, line)
 
@@ -303,24 +422,67 @@ class FunctionTracer(ast.NodeVisitor):
             if isinstance(sub, ast.Subscript):
                 base = _dotted(sub.value).split(".")[0]
                 if base in TAINT_CONTAINERS or base in self.tainted:
-                    key = ""
-                    if isinstance(sub.slice, ast.Constant):
-                        key = str(sub.slice.value)
-                    return f"{base}[{key!r}]" if key else f"{base}[...]"
+                    # Label only: render the real expression (plan.steps[0],
+                    # not plan['0']). Detection is decided above by `base`.
+                    key = (repr(sub.slice.value) if isinstance(sub.slice, ast.Constant)
+                           else "...")
+                    return f"{_label(sub.value)}[{key}]"
             if isinstance(sub, ast.Call):
+                readback = self._readback_reason(sub)
+                if readback:
+                    return readback
                 callee = _dotted(sub.func)
-                if callee.endswith(".get"):
+                method = callee.rsplit(".", 1)[-1] if "." in callee else ""
+                if method in CONTAINER_ACCESSORS:
                     base = callee.rsplit(".", 1)[0].split(".")[0]
                     if base in TAINT_CONTAINERS or base in self.tainted:
                         key = ""
                         if sub.args and isinstance(sub.args[0], ast.Constant):
                             key = str(sub.args[0].value)
-                        return f"{base}.get({key!r})"
+                        receiver = callee.rsplit(".", 1)[0]
+                        return f"{receiver}.{method}({key!r})"
             if isinstance(sub, ast.Attribute):
                 base = _dotted(sub).split(".")[0]
                 if base in self.tainted:
                     return self.tainted[base]
         return None
+
+    def _open_path_arg(self, call: ast.Call) -> Optional[ast.AST]:
+        """The path argument of a builtin open(...) call, else None."""
+        if not (self.builtin_open and isinstance(call.func, ast.Name)
+                and call.func.id == "open"):
+            return None
+        return call.args[0] if call.args else next(
+            (kw.value for kw in call.keywords if kw.arg == "file"), None)
+
+    def _readback_reason(self, call: ast.Call) -> Optional[str]:
+        """Taint of a value read back from a file whose written content is tainted.
+
+        Covers <handle>.read()/readline()/readlines() on a builtin-open handle,
+        open(p).read...() and Path(p).read_text()/read_bytes(). Reads of files
+        with no tainted content recorded in this scope stay untainted.
+        """
+        if not isinstance(call.func, ast.Attribute):
+            return None
+        method, receiver = call.func.attr, call.func.value
+        path = None
+        if method in ("read", "readline", "readlines"):
+            if isinstance(receiver, ast.Name) and receiver.id in self.read_handles:
+                key = self.read_handles[receiver.id]
+                written = self.file_content.get(key)
+                return (f"read-back of {written} via {receiver.id}.{method}"
+                        f" at line {call.lineno}") if written else None
+            if isinstance(receiver, ast.Call):
+                path = self._open_path_arg(receiver)
+        elif method in ("read_text", "read_bytes"):
+            if (isinstance(receiver, ast.Call) and receiver.args
+                    and _dotted(receiver.func).rsplit(".", 1)[-1] in ("Path", "PurePath")):
+                path = receiver.args[0]
+        if path is None:
+            return None
+        written = self.file_content.get(self._path_key(path))
+        return (f"read-back of {written} via {_label(call)} at line {call.lineno}"
+                if written else None)
 
     def _snippet(self, lineno: int) -> str:
         idx = lineno - 1
@@ -340,10 +502,12 @@ class FunctionTracer(ast.NodeVisitor):
             for sub in ast.walk(target):
                 if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
                     self.file_handles.pop(sub.id, None)
+                    self.read_handles.pop(sub.id, None)
                     self.path_values[sub.id] = object()
             return
         key = self._path_key(value)
         self.file_handles.pop(target.id, None)
+        self.read_handles.pop(target.id, None)
         self.path_values[target.id] = key if key is not None else object()
         if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
                 and value.func.id == "open"):
@@ -353,6 +517,10 @@ class FunctionTracer(ast.NodeVisitor):
             return
         path = value.args[0] if value.args else next(
             (kw.value for kw in value.keywords if kw.arg == "file"), None)
+        # Any builtin-open handle can be read back from (read-back taint).
+        read_key = self._path_key(path) if path is not None else None
+        if read_key is not None:
+            self.read_handles[target.id] = read_key
         mode = value.args[1] if len(value.args) > 1 else next(
             (kw.value for kw in value.keywords if kw.arg == "mode"), None)
         modes = {base + suffix for base in "wax" for suffix in
@@ -373,11 +541,14 @@ class FunctionTracer(ast.NodeVisitor):
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         # Nested scopes inherit ordinary taint, but their new facts stay local.
-        saved = self.file_handles, self.path_values, self.file_content, self.tainted
+        saved = (self.file_handles, self.path_values, self.file_content, self.tainted,
+                 self.read_handles)
         self.file_handles, self.path_values, self.file_content = {}, {}, {}
+        self.read_handles = {}
         self.tainted = self.tainted.copy()
         self.generic_visit(node)
-        self.file_handles, self.path_values, self.file_content, self.tainted = saved
+        (self.file_handles, self.path_values, self.file_content, self.tainted,
+         self.read_handles) = saved
 
     visit_AsyncFunctionDef = visit_FunctionDef
     visit_Lambda = visit_FunctionDef
@@ -394,7 +565,12 @@ class FunctionTracer(ast.NodeVisitor):
         for sub in ast.walk(node):
             key = self._path_key(sub)
             if key in self.file_content:
-                return f"{self.file_content[key]} -> path {ast.unparse(sub)} -> this call"
+                written = self.file_content[key]
+                used = f" -> path {ast.unparse(sub)}"
+                # Label only: do not repeat the path when it is spelled the same.
+                if written.endswith(used):
+                    used = ""
+                return f"{written}{used} -> this call"
         return None
 
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -417,6 +593,73 @@ class FunctionTracer(ast.NodeVisitor):
         self.generic_visit(node)
         self._bind_file(node.target, node.value)
 
+    def _taint_targets(self, target: ast.AST, why: str) -> None:
+        for sub in ast.walk(target):
+            if isinstance(sub, ast.Name):
+                self.tainted[sub.id] = why
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        # c += payload["x"]: the old value of c is kept, the new part is tainted.
+        why = self._taint_reason(node.value)
+        if why:
+            self._taint_targets(node.target, why)
+        self.generic_visit(node)
+
+    def visit_For(self, node: ast.For) -> None:
+        # Tainted before the body is visited; loop-carried taint created later
+        # in the body is not fed back into earlier statements (no fixpoint).
+        why = self._taint_reason(node.iter)
+        if why:
+            self._taint_targets(node.target, f"iteration over {why}")
+        self.generic_visit(node)
+
+    visit_AsyncFor = visit_For
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        why = self._taint_reason(node.value)
+        if why:
+            self._taint_targets(node.target, why)
+        self.generic_visit(node)
+
+    def _visit_comprehension(self, node: ast.AST, results: List[ast.AST]) -> None:
+        # Comprehension targets are scoped to the comprehension; only walrus
+        # targets inside it bind in the enclosing scope (PEP 572).
+        saved = self.tainted
+        self.tainted = saved.copy()
+        for gen in node.generators:
+            self.visit(gen.iter)
+            why = self._taint_reason(gen.iter)
+            if why:
+                self._taint_targets(gen.target, f"iteration over {why}")
+            for cond in gen.ifs:
+                self.visit(cond)
+        for expr in results:
+            self.visit(expr)
+        inner = self.tainted
+        self.tainted = saved
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.NamedExpr) and isinstance(sub.target, ast.Name):
+                if sub.target.id in inner:
+                    self.tainted[sub.target.id] = inner[sub.target.id]
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_comprehension(node, [node.elt])
+
+    visit_SetComp = visit_ListComp
+    visit_GeneratorExp = visit_ListComp
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_comprehension(node, [node.key, node.value])
+
+    def _resolved_sink(self, dotted: str) -> Optional[Tuple[str, Severity, str]]:
+        """Match the call target through import aliases first, then as written."""
+        head, _, rest = dotted.partition(".")
+        for origin in sorted(self.import_aliases.get(head, ())):
+            sink = _match_sink(f"{origin}.{rest}" if rest else origin)
+            if sink:
+                return sink
+        return _match_sink(dotted)
+
     def visit_Call(self, node: ast.Call) -> None:
         if (isinstance(node.func, ast.Attribute) and node.func.attr == "write"
                 and isinstance(node.func.value, ast.Name)
@@ -428,36 +671,68 @@ class FunctionTracer(ast.NodeVisitor):
                     f"written content from {why} via {node.func.value.id}.write"
                     f" at line {node.lineno} -> path {path}")
         dotted = _dotted(node.func)
-        sink = _match_sink(dotted)
+        sink = self._resolved_sink(dotted)
 
+        # Any constant subprocess would treat as true (True, 1, "yes").
         shell_true = any(
-            kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True
-            for kw in node.keywords
+            kw.arg == "shell" and _shell_truthy(kw.value) for kw in node.keywords
         )
 
         if sink:
             pattern, sev, note = sink
             why = None
             for arg in list(node.args) + [kw.value for kw in node.keywords]:
-                why = self._taint_reason(arg) or self._file_reason(arg)
+                # Skip written-content taint ONLY when a delete sink's argument
+                # IS the written path itself (bare Name/Constant). A compound
+                # argument (os.remove(open(f).read())) can derive the target
+                # from the content, so it keeps the content check.
+                bare_written_path = (
+                    pattern in _PATH_ONLY_DELETE_SINKS
+                    and isinstance(arg, (ast.Name, ast.Constant))
+                    and self._path_key(arg) in self.file_content)
+                why = self._taint_reason(arg) or (
+                    None if bare_written_path else self._file_reason(arg))
                 if why:
                     break
+            # Path-object methods act on their receiver: Path(p).open("w").
+            # Method form = an attribute call whose receiver is not an
+            # imported name (io.open / os.open / gzip.open stay function form).
+            receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
+            method_form = receiver is not None and not (
+                isinstance(receiver, (ast.Name, ast.Attribute))
+                and _dotted(receiver).split(".")[0] in self.import_aliases
+            )
+            if not why and method_form and pattern in RECEIVER_TAINT_SINKS:
+                why = self._taint_reason(receiver)
+                if why:
+                    why = f"{why} (call receiver)"
 
-            # yaml.load with an explicit safe Loader is not a sink.
-            if pattern == "yaml.load" and any(
+            # yaml.load / load_all with an explicit safe Loader is not a sink.
+            if pattern in ("yaml.load", "yaml.load_all") and any(
                 kw.arg == "Loader" and self._safe_yaml_loader(kw.value) for kw in node.keywords
             ):
                 sink = None
             # open() in read mode is far less interesting than write mode.
+            # Write-capable = any of w / a / x / + in the mode (r+ writes too).
+            # Builtin open(file, mode); Path.open(mode) takes the mode first.
             elif pattern == "open":
-                default_mode = (len(node.args) < 2
-                                and not any(isinstance(arg, ast.Starred) for arg in node.args)
-                                and not any(kw.arg in ("mode", None) for kw in node.keywords))
-                if default_mode or (
-                    len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
-                    and "w" not in str(node.args[1].value)
-                    and "a" not in str(node.args[1].value)
-                ):
+                opaque = (any(isinstance(arg, ast.Starred) for arg in node.args)
+                          or any(kw.arg in ("mode", None) for kw in node.keywords))
+                if method_form:
+                    # Method-form .open: Path.open(mode, ...) puts the mode first,
+                    # while ZipFile/fsspec-style .open(name, mode) put it second.
+                    # HIGH when either of the first two positional arguments is a
+                    # literal write-capable mode; otherwise MEDIUM.
+                    is_read = not opaque and not any(
+                        isinstance(a, ast.Constant) and isinstance(a.value, str)
+                        and _write_capable_mode(a.value)
+                        for a in node.args[:2])
+                else:
+                    mode_arg = node.args[1] if len(node.args) >= 2 else None
+                    is_read = (len(node.args) < 2 and not opaque) or (
+                        isinstance(mode_arg, ast.Constant)
+                        and not _write_capable_mode(str(mode_arg.value)))
+                if is_read:
                     sev = Severity.MEDIUM
                     note = "file read with model-influenced path"
             # SQL built from a constant is fine; f-string or concat is not.
@@ -494,17 +769,23 @@ class FunctionTracer(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+_UNPARSED_PREFIX = "unparsed: "
+
+
 def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, int]]]]:
     try:
-        src = open(path, "r", encoding="utf-8").read()
+        with open(path, "r", encoding="utf-8-sig") as source:
+            src = source.read()
         tree = ast.parse(src, filename=path)
     except (SyntaxError, UnicodeDecodeError, OSError) as exc:
-        return ([Finding(Severity.INFO.value, path, 0, "-", "-", f"unparsed: {exc}", "-", "")], {})
+        failure = Finding(Severity.INFO.value, path, 0, "-", "-", f"{_UNPARSED_PREFIX}{exc}", "-", "")
+        return [failure], {}
 
     lines = src.splitlines()
     findings: List[Finding] = []
     taint_calls: Dict[str, List[Tuple[str, str, int]]] = {}
     verified_imports = _verified_imports(tree)
+    import_aliases = _import_aliases(tree)
     builtin_open = not any(
         (isinstance(n, ast.Name) and n.id == "open" and isinstance(n.ctx, (ast.Store, ast.Del)))
         or (isinstance(n, ast.arg) and n.arg == "open")
@@ -515,7 +796,8 @@ def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, 
 
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            tracer = FunctionTracer(path, node, lines, node.name, verified_imports, builtin_open)
+            tracer = FunctionTracer(path, node, lines, node.name, verified_imports, builtin_open,
+                                    import_aliases)
             for stmt in node.body:
                 tracer.visit(stmt)
             findings.extend(tracer.findings)
@@ -525,23 +807,68 @@ def scan_file(path: str) -> Tuple[List[Finding], Dict[str, List[Tuple[str, str, 
     return findings, taint_calls
 
 
+_SCAN_EXCLUDED_DIRS = {
+    ".git", "__pycache__", "node_modules", ".venv", "venv", "build", "dist",
+    ".worktrees", "03-WORKSPACE-AND-SCRATCH", "05-BACKUP-ARCHIVES",
+}
+_ROOT_HIDDEN_KEEP = {".claude", ".github"}
+_DATED_SCRATCH_DIR = re.compile(r"\..+_20[0-9]{6}(?:_|$)")
+# Root-level pytest scratch trees whose names are a flattened temp path, e.g.
+# "UsersDELLAppDataLocalTempjarvis_f040_after_..." (review R-f127-fix-r4).
+_FLATTENED_TEMP_DIR = re.compile(r"^Users[A-Za-z0-9]*AppDataLocalTemp[A-Za-z0-9_]*_[0-9a-f]{16,}$")
+# Runtime scratch named by the repo layout: `workspace/` at the root and
+# `01-CORE-ENGINE/workspace/` (review R-f127-fix-r5).
+_WORKSPACE_PARENTS = {"01-CORE-ENGINE"}
+
+
+def _nc(name: str) -> str:
+    """Case-normalise a path component the way the host filesystem compares it."""
+    return os.path.normcase(name)
+
+
 def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
+    root = os.fspath(root)
+    root_norm = os.path.normpath(os.path.abspath(root))
     findings: List[Finding] = []
     sink_functions: Set[str] = set()
     all_taint_calls: List[Tuple[str, str, str, int]] = []  # (file, callee, why, line)
 
     py_files: List[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
+        # F-127: prune stale descendants, while allowing a directly selected root.
+        # Compare normalized paths so a trailing separator in `root` still works.
+        dir_abs = os.path.normpath(os.path.abspath(dirpath))
+        at_root = dir_abs == root_norm
         dirnames[:] = [
             d for d in dirnames
-            if d not in {".git", "__pycache__", "node_modules", ".venv", "venv", "build", "dist"}
+            if _nc(d) not in {_nc(x) for x in _SCAN_EXCLUDED_DIRS}
+            # Root-level hidden directories are scratch/review copies, except the
+            # tracked .claude (hooks) and .github trees (review R-f127-fix-r2).
+            and not (at_root and d.startswith(".")
+                     and _nc(d) not in {_nc(x) for x in _ROOT_HIDDEN_KEEP})
+            and not (at_root and _DATED_SCRATCH_DIR.match(d))
+            and not (at_root and _FLATTENED_TEMP_DIR.match(d))
+            # `workspace/` is runtime scratch only at the repository root (the
+            # directory holding 01-CORE-ENGINE) and directly under 01-CORE-ENGINE,
+            # whatever directory the scan started from (review R-f127-fix-r6).
+            and not (_nc(d) == _nc("workspace")
+                     and (os.path.isdir(os.path.join(dirpath, "01-CORE-ENGINE"))
+                          or _nc(os.path.basename(dir_abs))
+                          in {_nc(x) for x in _WORKSPACE_PARENTS}))
+            # .claude/hooks hold active guard scripts and must stay in scope;
+            # only .claude/worktrees (agent scratch checkouts) is pruned.
+            # Case-normalised so ".CLAUDE" on Windows is treated the same (r4).
+            and not (_nc(d) == _nc("worktrees")
+                     and _nc(os.path.basename(dir_abs)) == _nc(".claude"))
         ]
+        if skip_tests and "tests" in os.path.normpath(dirpath).split(os.sep):
+            dirnames.clear()
+            continue
         for fn in filenames:
             if fn.endswith(".py"):
-                full = os.path.join(dirpath, fn)
-                if skip_tests and ("test_" in fn or os.sep + "tests" + os.sep in full):
+                if skip_tests and (fn.startswith("test_") or fn.endswith("_test.py")):
                     continue
-                py_files.append(full)
+                py_files.append(os.path.join(dirpath, fn))
 
     for path in py_files:
         f, taint_calls = scan_file(path)
@@ -574,7 +901,14 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description="Trace model-controlled data to interpreter sinks.")
+    p = argparse.ArgumentParser(
+        description="Trace model-controlled data to interpreter sinks.",
+        epilog="Exit codes: 0 complete scan with no CRITICAL findings or --help, "
+               "1 at least one CRITICAL finding even if the scan is incomplete, "
+               "2 usage error (including an invalid root), "
+               "3 incomplete scan with no CRITICAL findings. A scan is incomplete "
+               "if a selected file could not be read, decoded, or parsed.",
+    )
     p.add_argument("root", help="repository root to scan")
     p.add_argument("--json", action="store_true", help="emit JSON")
     p.add_argument("--include-tests", action="store_true")
@@ -587,6 +921,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     findings = scan_repo(a.root, skip_tests=not a.include_tests)
     critical = [f for f in findings if f.severity == Severity.CRITICAL.value]
     high = [f for f in findings if f.severity == Severity.HIGH.value]
+    unparsed_count = sum(
+        f.severity == Severity.INFO.value and f.note.startswith(_UNPARSED_PREFIX)
+        for f in findings
+    )
 
     if a.json:
         print(json.dumps([asdict(f) for f in findings], indent=2))
@@ -606,11 +944,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         if critical:
             print("\nSTOP. The ordering document is explicit: if an unconstrained")
             print("interpreter path exists, halt the rest of the remediation and fix it.")
-        else:
+        elif not unparsed_count:
             print("\nNo CRITICAL findings. This is EVIDENCE, NOT PROOF: the tracer")
             print("cannot follow dynamic dispatch, taint through self attributes, or")
             print("values resolved from config at runtime. Read the executor by hand.")
-    return 1 if critical else 0
+    if unparsed_count:
+        print(f"INCOMPLETE SCAN: could not read, decode, or parse {unparsed_count} Python file(s).",
+              file=sys.stderr if a.json else sys.stdout)
+    if critical:
+        return 1
+    return 3 if unparsed_count else 0
 
 
 if __name__ == "__main__":

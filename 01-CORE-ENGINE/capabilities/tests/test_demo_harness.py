@@ -142,6 +142,78 @@ def test_autonomous_project_composition_stops_at_the_failing_step():
 
 
 # ---------------------------------------------------------------------------
+# B6 follow-up (COUNCIL-b6-harness-scope-1205-r1, ruling b): when startup
+# leaves the runtime stores unopened, run_project() reports the preflight
+# blockers and refuses before changing autonomy or dispatching, instead of
+# crashing with AttributeError. The ordinary advisory-only go=False demo
+# configuration (stores open) must keep working.
+# ---------------------------------------------------------------------------
+
+
+def _leave_stores_unopened(rt):
+    """Put a real throwaway runtime in the state Runtime.__init__ leaves on a
+    startup store blocker: blocker recorded, private kill switch latched,
+    autonomy and audit stores not opened."""
+    rt.audit.close()
+    rt._store_blocker = "simulated startup store blocker"
+    rt.kill_switch._latch(rt._store_blocker)
+    rt.autonomy = None
+    rt.audit = None
+
+
+def test_run_project_refuses_cleanly_when_runtime_stores_unopened(monkeypatch):
+    from capabilities import demo_harness
+    from capabilities.local_dispatcher import LocalDispatcher
+
+    calls = []
+    monkeypatch.setattr(
+        LocalDispatcher, "__call__", lambda self, step, /: calls.append(step)
+    )
+    monkeypatch.setattr(
+        demo_harness, "MissionRunner",
+        lambda *a, **k: calls.append(("MissionRunner", a, k)),
+    )
+    monkeypatch.setattr(
+        demo_harness, "_demo_dispatcher", lambda rt: calls.append("dispatcher")
+    )
+    root = tempfile.mkdtemp(prefix="jarvis_tier1_unopened_test_")
+    try:
+        rt = build_throwaway_runtime(root)
+        _leave_stores_unopened(rt)
+        steps = [{
+            "action": "list_dir", "risk_tier": 1, "description": "must not run",
+            "side_effect_free": True, "args": {"path": "."},
+        }]
+        with pytest.raises(RuntimeError, match="runtime stores unopened") as info:
+            run_project(rt, steps)
+        assert "simulated startup store blocker" in str(info.value)
+        assert calls == []
+        assert rt.autonomy is None and rt.audit is None
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_run_project_keeps_advisory_go_false_behaviour_with_open_stores():
+    root = tempfile.mkdtemp(prefix="jarvis_tier1_advisory_test_")
+    try:
+        rt = build_throwaway_runtime(root)
+        preflight = rt.preflight()
+        assert preflight["go"] is False
+        assert rt.autonomy is not None and rt.audit is not None
+        report = run_project(rt, [{
+            "action": "list_dir", "risk_tier": 1, "description": "advisory demo",
+            "side_effect_free": True, "args": {"path": "."},
+        }])
+        assert report.outcomes[0].status.value == "dispatched"
+    finally:
+        try:
+            rt.audit.close()
+        except Exception:
+            pass
+        shutil.rmtree(root, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
 # F-C6-1 resolution evidence: web_fetch now goes through the real
 # MissionRunner gate sequence — real Authorization (Tier/autonomy check) and
 # real Audit (hash-chained rows) coverage, where none existed before at all
@@ -273,6 +345,9 @@ def test_schedule_task_step_produces_real_authorization_and_audit_rows():
 def test_describe_image_and_analyze_video_steps_produce_real_audit_rows():
     """C11A/C12A structural gap resolution: real Authorization/Audit
     evidence via MissionRunner, where none existed before at all."""
+    pytest.importorskip("PIL", reason="requires Pillow (optional; capabilities/requirements.txt)")
+    pytest.importorskip("cv2", reason="requires opencv-python-headless (optional; capabilities/requirements.txt)")
+    pytest.importorskip("numpy", reason="requires numpy (optional; capabilities/requirements.txt)")
     from capabilities.image_understanding import synthesize_test_image
     from capabilities.video_understanding import synthesize_test_video
 

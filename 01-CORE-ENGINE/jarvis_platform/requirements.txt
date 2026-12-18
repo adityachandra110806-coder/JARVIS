@@ -1,18 +1,25 @@
-psycopg[binary]
-redis
-minio
-prometheus_client
-keyring
-pgvector
-anthropic
-reportlab
-python-pptx
-openpyxl
+# AUD-1211-032 (Decision 39): exact pins where the package is installed on the
+# build host (versions from `python -m pip freeze`, Python 3.12.10, 2026-12-10).
+# A line marked "PIN PENDING" names a package that is NOT installed on that host,
+# so no version could be taken without a network install; it stays unpinned until
+# a host that has it records the version. Hashes (--require-hashes) and a lock
+# file for the daemon venv are also still pending.
+
+psycopg[binary]      # PIN PENDING (not installed on the build host)
+redis                # PIN PENDING (not installed on the build host)
+minio                # PIN PENDING (not installed on the build host)
+prometheus_client    # PIN PENDING (not installed on the build host)
+keyring              # PIN PENDING (not installed on the build host)
+pgvector             # PIN PENDING (not installed on the build host)
+anthropic            # PIN PENDING (not installed on the build host)
+reportlab            # PIN PENDING (not installed on the build host)
+python-pptx          # PIN PENDING (not installed on the build host)
+openpyxl             # PIN PENDING (not installed on the build host)
 
 # batch2
-playwright
-opencv-python-headless
-faster-whisper
-pyttsx3
-requests
-icalendar
+playwright==1.62.0
+opencv-python-headless==5.0.0.93
+faster-whisper       # PIN PENDING (not installed on the build host)
+pyttsx3              # PIN PENDING (not installed on the build host)
+requests             # PIN PENDING (not installed on the build host)
+icalendar            # PIN PENDING (not installed on the build host)

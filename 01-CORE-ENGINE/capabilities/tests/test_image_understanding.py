@@ -4,7 +4,9 @@ from capabilities.image_understanding import (
     ImageUnderstandingError,
     synthesize_test_image, find_regions, dominant_colors, describe_image,
 )
-from PIL import Image, ImageDraw
+# AUD-1211-023: Pillow is optional; skip (with a reason) on a host without it.
+pytest.importorskip("PIL", reason="requires Pillow (optional; capabilities/requirements.txt)")
+from PIL import Image, ImageDraw  # noqa: E402
 
 
 def test_synthesize_produces_real_decodable_png(tmp_path):

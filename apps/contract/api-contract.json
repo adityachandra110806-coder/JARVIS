@@ -65,6 +65,13 @@
           "objection_log": {"type": "string", "note": "owner decision 6: \"ON\" or \"OFF (<reason>)\" (\"unknown\" when no daemon snapshot); both apps show it"},
           "missions_blocked": {"type": ["string", "null"]},
           "preflight_blockers": {"type": "array", "items": {"type": "string"}},
+          "sandbox_engine": {
+            "type": ["object", "null"],
+            "note": "optional; container-engine check (jarvis_platform.sandbox.engine_enforcement_report). null = not run yet. advisory true = a rootful (or unverifiable) engine is reachable by the daemon user: OS enforcement is ADVISORY on this host. A report, not a control",
+            "properties": {"status": {"enum": ["NO_ENGINE", "ROOTLESS", "ADVISORY", "UNVERIFIED"]},
+                           "advisory": {"type": "boolean"}, "verdict": {"type": "string"},
+                           "os_enforcement": {"type": "string"}}
+          },
           "autonomy": {"$ref": "Level"},
           "current_mission": {
             "type": ["object", "null"],
@@ -111,12 +118,18 @@
           }}}}
       }
     },
-    "GET /api/autonomy": {"200": {"type": "object", "required": ["level"], "properties": {"level": {"$ref": "Level"}}}},
+    "GET /api/autonomy": {"200": {"type": "object", "required": ["level"], "properties": {"level": {"$ref": "Level"}}}, "503": {"$ref": "Error"}},
     "POST /api/autonomy": {
       "200": {"type": "object", "required": ["level"], "properties": {"level": {"$ref": "Level"}}},
-      "400": {"$ref": "Error"}, "403": {"$ref": "Error"}
+      "400": {"$ref": "Error"}, "403": {"$ref": "Error"}, "503": {"$ref": "Error"}
     },
-    "POST /api/halt": {"200": {"type": "object", "required": ["halted"], "properties": {"halted": {"type": "boolean"}}}},
+    "POST /api/halt": {
+      "200": {"type": "object", "required": ["halted", "durable"], "properties": {
+        "halted": {"type": "boolean", "enum": [true]}, "durable": {"type": "boolean"},
+        "code": {"type": "string"}, "restart_refusal_confirmed": {"type": "boolean"},
+        "warning": {"type": "string"}, "audited": {"type": "boolean"}}},
+      "500": {"$ref": "Error"}
+    },
     "GET /api/approvals": {
       "200": {"type": "object", "required": ["approvals", "broker"],
               "properties": {"approvals": {"type": "array", "items": {

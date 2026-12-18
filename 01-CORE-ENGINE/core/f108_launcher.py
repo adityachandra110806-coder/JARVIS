@@ -14,10 +14,15 @@ import subprocess
 import sys
 import time
 
+from core import f108_clock
 from core.audit_log import ActionStatus, AuditLog
 from core.idempotency import IdempotencyLedger, IntentState
 from core.mission_runner import step_id_for, step_payload
 from core.f108_supervision import _connect, _key_path, verify_result
+
+# TEST-ONLY F-115 fake-clock seam (an f108_clock.FakeClock). Production never
+# sets it; with it unset, launch_one reads the real boot-bound clock.
+CLOCK = None
 
 
 def _transition(connection: sqlite3.Connection, attempt_id: str,
@@ -119,15 +124,24 @@ def reconcile_terminal(connection: sqlite3.Connection, data_dir: str,
 
 def launch_one(connection: sqlite3.Connection, data_dir: str,
                attempt_id: str) -> None:
+    with f108_clock.seam(CLOCK):
+        _launch_one(connection, data_dir, attempt_id)
+
+
+def _launch_one(connection: sqlite3.Connection, data_dir: str,
+                attempt_id: str) -> None:
     if not _transition(connection, attempt_id, "requested", "launching"):
         return
     row = connection.execute(
-        "SELECT request_digest,deadline_wall FROM attempts WHERE attempt_id=?",
+        "SELECT request_digest,clock_id,boot_id,time_ns,start_tick,duration_ticks,"
+        "deadline_tick,wall_cap FROM attempts WHERE attempt_id=?",
         (attempt_id,)).fetchone()
     if row is None:
         return
-    digest, deadline_wall = row
-    if time.time() >= deadline_wall:
+    digest, deadline = row[0], tuple(row[1:])
+    # F-115: boot-bound check before the nt branch, so a Windows row (unbound
+    # boot sentinel) ends uncertain and never reaches not_dispatched or Popen.
+    if not f108_clock.open_now(deadline):
         _transition(connection, attempt_id, "launching", "uncertain")
         return
     if os.name == "nt":
@@ -148,9 +162,10 @@ def launch_one(connection: sqlite3.Connection, data_dir: str,
     # expire independently. A late child remains gated until this transaction.
     connection.execute("BEGIN IMMEDIATE")
     row = connection.execute(
-        "SELECT state,deadline_wall FROM attempts WHERE attempt_id=?",
+        "SELECT state,clock_id,boot_id,time_ns,start_tick,duration_ticks,"
+        "deadline_tick,wall_cap FROM attempts WHERE attempt_id=?",
         (attempt_id,)).fetchone()
-    if row != ("launching", deadline_wall) or time.time() >= deadline_wall:
+    if row != ("launching", *deadline) or not f108_clock.open_now(deadline):
         connection.execute("ROLLBACK")
         os.killpg(proc.pid, 9)
         _transition(connection, attempt_id, "launching", "uncertain")
@@ -159,7 +174,8 @@ def launch_one(connection: sqlite3.Connection, data_dir: str,
         "UPDATE attempts SET state='go' WHERE attempt_id=? AND state='launching'",
         (attempt_id,))
     connection.execute("COMMIT")
-    remaining = max(0.0, deadline_wall - time.time())
+    # min(civil, boot) seconds, floored at 0; a clock error gives 0 (kill path).
+    remaining = f108_clock.wait_seconds(deadline)
     try:
         proc.wait(timeout=remaining)
     except subprocess.TimeoutExpired:

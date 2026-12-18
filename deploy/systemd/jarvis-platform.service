@@ -1,5 +1,9 @@
-# JARVIS platform daemon (P3 build, NOT AUTHORIZED for deployment: F-093/F-094).
-# Do not install, enable or start until the verify stage clears the kernel remedy.
+# JARVIS platform daemon. This file is the daemon UNIT OF RECORD (Owner Decision 44,
+# 2026-12-10; second-person check pending). HARDWARE_RUNBOOK.md Stage 9 carries this text
+# byte for byte (tests/test_deploy_runbook_sync.py).
+# jarvis.service is the legacy unit name: never install both units.
+# NOT AUTHORIZED for deployment (F-093/F-094): do not install, enable or start.
+# This unit has never been run under systemd.
 [Unit]
 Description=JARVIS platform daemon (ambient autonomous assistant)
 After=network-online.target
@@ -18,25 +22,31 @@ EnvironmentFile=-/etc/jarvis/jarvis-platform.env
 WorkingDirectory=/srv/jarvis/app
 
 # OS-level redundancy to the in-code KillSwitch: refuse to start while halted.
+# The message and exit status 3 make the refusal attributable (runbook Stage 13, test 1).
 ExecStartPre=/bin/sh -c 'if test -f /etc/jarvis/HALT; then echo "JARVIS-HALT-REFUSAL: /etc/jarvis/HALT present" >&2; exit 3; fi'
 # --api: the local API (127.0.0.1 only, token in /srv/jarvis/data/api_token) runs inside the daemon
 # process so the desktop app sees the daemon's own state and events. Remove --api for a headless host.
 ExecStart=/srv/jarvis/venv/bin/python -m jarvis_platform daemon --api
 Restart=on-failure
 RestartSec=5
-# A restart cannot fix these, so do not loop: 2 = strict preflight refused, 3 = halted,
-# 64 = bad command line, 78 = configuration error (for example an unknown planner provider).
+# A restart cannot fix these, so do not loop. Owner Decision 44 names 2 (strict preflight
+# refused) and 3 (halted). 64 (bad command line) and 78 (configuration error, for example an
+# unknown planner provider) are kept on purpose: they are usage/config errors, which a restart
+# cannot fix either. A crash (exit 1) is still restarted.
+# UNVERIFIED, needs a Gate-B VM check: whether this key also stops the retry after the
+# ExecStartPre HALT refusal above (that exit 3 comes from ExecStartPre, not the main process).
 RestartPreventExitStatus=2 3 64 78
 
+# --- OS-level confinement. These do the enforcing, not the Python. ---
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-# Same writable set as the runbook's jarvis.service (Stage 9). The kernel preflight requires the
-# workspace to be writable; with only the data dir writable the daemon refuses to start.
-# /srv/jarvis/safety (B6 safety store) and /var/lib/jarvis-interlock (cp0708 record dir) as in the
-# runbook unit (owner Decisions 24 and 34/W8): without the store, ProtectSystem=strict would make
-# a trip impossible to record. Both must exist (deploy/wsl/bootstrap-in-wsl.sh creates them).
+# The kernel preflight requires the workspace to be writable; with only the data dir writable
+# the daemon refuses to start. /srv/jarvis/safety (B6 safety store) and /var/lib/jarvis-interlock
+# (cp0708 record dir) are needed too (owner Decisions 24 and 34/W8): without the store,
+# ProtectSystem=strict would make a trip impossible to record. Both must exist
+# (deploy/wsl/bootstrap-in-wsl.sh creates them on WSL).
 ReadWritePaths=/srv/jarvis/app/workspace /srv/jarvis/data /srv/jarvis/backups /srv/jarvis/safety /var/lib/jarvis-interlock
 ProtectKernelTunables=true
 ProtectKernelModules=true
@@ -48,6 +58,11 @@ PrivateDevices=true
 CapabilityBoundingSet=
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Resource limits, the same values the legacy jarvis.service had (runbook Stage 13,
+# test 14 relies on MemoryMax).
+MemoryMax=4G
+CPUQuota=200%
+TasksMax=256
 
 [Install]
 WantedBy=multi-user.target

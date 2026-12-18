@@ -110,6 +110,7 @@ from typing import List, Optional, Set
 from core.campaign_state import CampaignStateStore, ResourceRecord
 from infrastructure.guards import (
     BreakerState,
+    RecoveryAdmissionUnavailable,
     RecoveryGuard,
     RecoveryInFlight,
     RecoveryReservationStore,
@@ -317,9 +318,24 @@ class PersistentRecoveryGuard(RecoveryGuard):
 
         # Phase 1: the real admission boundary, unchanged from the base
         # class -- claim_id now doubles as the lease's owner_token.
-        if self._reservation_store is None or not self._reservation_store.claim(
-            self.service, claim_id, now, self.lease_seconds
-        ):
+        try:
+            admitted = self._reservation_store is not None and self._reservation_store.claim(
+                self.service, claim_id, now, self.lease_seconds
+            )
+        except RecoveryAdmissionUnavailable:
+            # Typed non-admission (store stayed busy). Close this claim's own
+            # row as refused, but only after confirming the lease is not held
+            # under this claim_id; if that read (or the close) fails, or the
+            # lease IS ours, the row stays "pending" for the sweep. The same
+            # typed exception always propagates. Any other (raw/unknown)
+            # error is not caught here: the row stays "pending".
+            try:
+                if _current_owner(self._reservation_store.db_path, self.service, now) != claim_id:
+                    self._terminate_own_claim(resource_key, "refused")
+            except Exception:
+                pass
+            raise
+        if not admitted:
             # Ordinary, live refusal. Only this claim's own row is ever
             # touched here -- structurally cannot affect whichever OTHER
             # claim_id actually holds the lease.

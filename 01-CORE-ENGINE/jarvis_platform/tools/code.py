@@ -40,7 +40,8 @@ def _exec(src: str, timeout: float) -> dict:
         with open(p, "w", encoding="utf-8") as f:
             f.write(src)
         return run_cmd(contained_python([p], d, containment=_containment), cwd=d, timeout=timeout,
-                       runner=_runner, env=isolated_env(d), isolate=True, containment=_containment)
+                       runner=_runner, env=isolated_env(d), isolate=True, containment=_containment,
+                       sandbox_argv=["python", "-I", p])   # WP-04: container form of the same run
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

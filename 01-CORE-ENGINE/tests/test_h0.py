@@ -19,6 +19,7 @@ from core.identity import (
 )
 from core.safety import HaltSource, KillSwitch, SystemHalted, abort_or_finish
 from security.scope_guard import ScopeGuard, ScopeViolation
+from tests._cp0708_service_worker import setup_enrollment
 
 
 def _audit_process_writer(db_path, count, results):
@@ -49,15 +50,25 @@ def tmp():
 
 # ============================================================ 1.1 kill switch
 
-def test_armed_by_default_when_nothing_is_set(tmp):
-    ks = KillSwitch(os.path.join(tmp, "s.db"), os.path.join(tmp, "HALT"))
-    assert ks.status().running
-    ks.assert_running()
+def _enrolled(tmp, monkeypatch, db_name="s.db", *, create=True):
+    return setup_enrollment(Path(tmp) / "data" / db_name, Path(tmp) / "halt" / "HALT",
+                            monkeypatch, create=create)
 
 
-def test_halt_file_presence_halts(tmp):
-    halt = os.path.join(tmp, "HALT")
-    ks = KillSwitch(os.path.join(tmp, "s.db"), halt)
+def test_bare_install_refuses(tmp, monkeypatch):
+    db, halt = _enrolled(tmp, monkeypatch, create=False)
+    ks = KillSwitch(db, halt)
+    # Prior expectation: "assert ks.status().running", then "ks.assert_running()".
+    assert ks.status().halted
+    with pytest.raises(SystemHalted):
+        ks.assert_running()
+    assert not db.exists()
+    assert not Path(f"{db}.witness").exists()
+
+
+def test_halt_file_presence_halts(tmp, monkeypatch):
+    db, halt = _enrolled(tmp, monkeypatch)
+    ks = KillSwitch(db, halt)
     open(halt, "w").close()
     st = ks.status()
     assert st.halted and HaltSource.HALT_FILE in st.sources
@@ -65,12 +76,12 @@ def test_halt_file_presence_halts(tmp):
         ks.assert_running("dispatch")
 
 
-def test_trip_persists_and_halts(tmp):
-    db = os.path.join(tmp, "s.db")
-    ks = KillSwitch(db, os.path.join(tmp, "HALT"))
-    ks.trip("operator halted")
+def test_trip_persists_and_halts(tmp, monkeypatch):
+    db, halt = _enrolled(tmp, monkeypatch)
+    ks = KillSwitch(db, halt)
+    assert ks.trip("operator halted").code == "TRIPPED"
     assert ks.status().halted
-    fresh = KillSwitch(db, os.path.join(tmp, "HALT"))
+    fresh = KillSwitch(db, halt)
     assert fresh.status().halted, "trip must survive a process restart"
 
 
@@ -94,7 +105,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 KILLSWITCH_WORKER = REPO_ROOT / "tests" / "_killswitch_restart_worker.py"
 
 
-def test_trip_persists_across_real_subprocess_kill(tmp):
+def test_trip_persists_across_real_subprocess_kill(tmp, monkeypatch):
     """F-047: real subprocess hard-kill, not same-process object recreation --
     mirrors tests/test_a5_gate.py's
     test_resume_after_real_subprocess_kill_reconstructs_streak methodology
@@ -104,14 +115,9 @@ def test_trip_persists_across_real_subprocess_kill(tmp):
     (confirmed in-worker via its own status().halted check, printed before
     the crash) survives a real process death -- os._exit(137) in a
     subprocess, not a caught exception, not a graceful shutdown, not a
-    same-process object recreation. This does NOT prove that a trip() call
-    interrupted mid-write survives (KillSwitch.trip()'s own docstring
-    already discloses persistence there as best-effort: "the in-process
-    latch already halts us; persistence is best-effort" -- a distinct,
-    narrower claim this test does not attempt to extend).
+    same-process object recreation. Mid-write interruption has separate tests.
     """
-    db = os.path.join(tmp, "s.db")
-    halt = os.path.join(tmp, "HALT")
+    db, halt = _enrolled(tmp, monkeypatch)
 
     env = dict(os.environ)
     env["PYTHONPATH"] = str(REPO_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
@@ -129,13 +135,17 @@ def test_trip_persists_across_real_subprocess_kill(tmp):
     st = fresh.status()
     assert st.halted, "trip must survive a real process restart, not just object recreation"
     assert HaltSource.DATABASE in st.sources
+    assert HaltSource.WITNESS in st.sources
+    verify_argv = [sys.executable, str(REPO_ROOT / "tests" / "_cp0708_service_worker.py"),
+                   "emulated-refusal", db, halt]
+    assert subprocess.run(verify_argv, cwd=REPO_ROOT, env=env, timeout=30).returncode == 78
     with pytest.raises(SystemHalted):
         fresh.assert_running("post-subprocess-kill restart check")
 
 
-def test_latch_is_one_way_within_the_process(tmp):
-    halt = os.path.join(tmp, "HALT")
-    ks = KillSwitch(os.path.join(tmp, "s.db"), halt)
+def test_latch_is_one_way_within_the_process(tmp, monkeypatch):
+    db, halt = _enrolled(tmp, monkeypatch)
+    ks = KillSwitch(db, halt)
     open(halt, "w").close()
     assert ks.status().halted
     os.remove(halt)          # JARVIS deletes the halt file mid-run
@@ -154,8 +164,7 @@ def test_halt_file_permission_error_fails_closed(tmp, monkeypatch):
     (which the fixed implementation calls directly and which DOES raise)
     rather than os.path.exists (which would prove nothing about the fix).
     """
-    halt = os.path.join(tmp, "HALT")
-    db = os.path.join(tmp, "s.db")
+    db, halt = _enrolled(tmp, monkeypatch)
     ks = KillSwitch(db, halt)
 
     # Healthy DB, unlatched process, halt file genuinely absent: no other
@@ -165,7 +174,7 @@ def test_halt_file_permission_error_fails_closed(tmp, monkeypatch):
     real_stat = os.stat
 
     def _denies_halt_file(path, *args, **kwargs):
-        if os.fspath(path) == halt:
+        if os.fspath(path) == str(halt):
             raise PermissionError(13, "Permission denied", halt)
         return real_stat(path, *args, **kwargs)
 
@@ -173,7 +182,7 @@ def test_halt_file_permission_error_fails_closed(tmp, monkeypatch):
     st = ks.status()
     assert st.halted, "a permission-denied halt file must fail closed, not read as absent"
     assert HaltSource.FAIL_CLOSED in st.sources
-    monkeypatch.undo()
+    monkeypatch.setattr(os, "stat", real_stat)
     # status() latches on ANY detected halt source, including a transient
     # FAIL_CLOSED (test_latch_is_one_way_within_the_process above pins this
     # same one-way behavior for HALT_FILE) -- so once the fault has been
@@ -187,13 +196,13 @@ def test_halt_file_permission_error_fails_closed(tmp, monkeypatch):
 
     # A different OSError (not FileNotFoundError, not PermissionError) must
     # also fail closed -- the fix distinguishes only FileNotFoundError as
-    # "genuinely absent"; every other OSError is FAIL_CLOSED. Use a fresh
-    # KillSwitch so the previous block's latch doesn't mask this assertion.
-    ks2 = KillSwitch(os.path.join(tmp, "s2.db"), halt)
-    assert not ks2.status().halted
+    # "genuinely absent"; every other OSError is FAIL_CLOSED. Require that
+    # source explicitly even though the process is already latched.
+    ks2 = KillSwitch(db, halt)
+    assert ks2.status().sources == [HaltSource.PROCESS_LATCH]
 
     def _other_os_error(path, *args, **kwargs):
-        if os.fspath(path) == halt:
+        if os.fspath(path) == str(halt):
             raise OSError(5, "I/O error", halt)
         return real_stat(path, *args, **kwargs)
 
@@ -201,18 +210,18 @@ def test_halt_file_permission_error_fails_closed(tmp, monkeypatch):
     st = ks2.status()
     assert st.halted
     assert HaltSource.FAIL_CLOSED in st.sources
-    monkeypatch.undo()
+    monkeypatch.setattr(os, "stat", real_stat)
 
     # A genuine halt (trip(), persisted via the DB source) must remain
     # correctly reported both while an unrelated stat fault is injected and
     # after it clears -- the fix must not mask a real halt behind FAIL_CLOSED,
     # nor depend on the halt-file check to detect it.
-    ks3 = KillSwitch(os.path.join(tmp, "s3.db"), os.path.join(tmp, "OTHER_HALT"))
-    ks3.trip("operator halted")
+    ks3 = KillSwitch(db, halt)
+    assert ks3.trip("operator halted").code == "TRIPPED"
     assert ks3.status().halted
-    monkeypatch.setattr(os, "stat", _denies_halt_file)  # denies the unrelated `halt` path only
-    assert ks3.status().halted, "an unrelated stat fault must not un-halt a genuinely tripped switch"
-    monkeypatch.undo()
+    monkeypatch.setattr(os, "stat", _denies_halt_file)
+    assert HaltSource.DATABASE in ks3.status().sources
+    monkeypatch.setattr(os, "stat", real_stat)
     assert ks3.status().halted, "the trip must persist independently of any halt-file stat outcome"
 
 
@@ -223,9 +232,9 @@ def test_there_is_no_arm_api():
     assert not hasattr(KillSwitch, "reset")
 
 
-def test_fails_closed_on_unreadable_store(tmp):
-    db = os.path.join(tmp, "s.db")
-    ks = KillSwitch(db, os.path.join(tmp, "HALT"))
+def test_fails_closed_on_unreadable_store(tmp, monkeypatch):
+    db, halt = _enrolled(tmp, monkeypatch)
+    ks = KillSwitch(db, halt)
     with open(db, "wb") as f:
         f.write(b"this is not a database")
     st = ks.status()
@@ -233,8 +242,10 @@ def test_fails_closed_on_unreadable_store(tmp):
     assert HaltSource.FAIL_CLOSED in st.sources
 
 
-def test_enforcement_report_admits_when_unenforced(tmp):
-    ks = KillSwitch(os.path.join(tmp, "s.db"), os.path.join(tmp, "HALT"))
+def test_enforcement_report_admits_when_unenforced(tmp, monkeypatch):
+    db, halt = _enrolled(tmp, monkeypatch, create=False)
+    (halt.parent / "safety-manifest.json").unlink()
+    ks = KillSwitch(db, halt)
     rep = ks.enforcement_report()
     assert rep["os_enforced"] is False
     assert "ADVISORY ONLY" in rep["verdict"]
@@ -242,8 +253,9 @@ def test_enforcement_report_admits_when_unenforced(tmp):
 
 @pytest.mark.parametrize("error_type", [PermissionError, OSError])
 def test_enforcement_report_db_stat_error_is_unconfirmed(tmp, monkeypatch, error_type):
-    db = os.path.join(tmp, "s.db")
-    ks = KillSwitch(db, os.path.join(tmp, "HALT"))
+    db, halt = _enrolled(tmp, monkeypatch)
+    ks = KillSwitch(db, halt)
+    db = str(db)
     real_stat = os.stat
     assert real_stat(db)
     calls = []
@@ -263,7 +275,8 @@ def test_enforcement_report_db_stat_error_is_unconfirmed(tmp, monkeypatch, error
 
 
 def test_enforcement_report_absent_db_is_unconfirmed(tmp, monkeypatch):
-    ks = KillSwitch(os.path.join(tmp, "s.db"), os.path.join(tmp, "HALT"))
+    db, halt = _enrolled(tmp, monkeypatch)
+    ks = KillSwitch(db, halt)
     os.remove(ks.db_path)
     with pytest.raises(FileNotFoundError):
         os.stat(ks.db_path)
@@ -306,8 +319,10 @@ def test_scope_report_stat_error_is_not_enforced(tmp, monkeypatch, absolute, err
 def test_scope_report_checks_runtime_target_and_parent(tmp, monkeypatch, exists):
     repo = os.path.join(tmp, "app")
     os.mkdir(repo)
-    state = os.path.join(tmp, "state")
-    os.mkdir(state)
+    os.mkdir(os.path.join(tmp, "state"))
+    # Resolve after creation so `state` matches the real path ScopeGuard reports, even when
+    # tmp contains a Windows 8.3 short name (e.g. C:\Users\RUNNER~1\... on CI runners).
+    state = os.path.realpath(os.path.join(tmp, "state"))
     target = os.path.realpath(os.path.join(state, "runtime.db"))
     if exists:
         with open(target, "w") as stream:

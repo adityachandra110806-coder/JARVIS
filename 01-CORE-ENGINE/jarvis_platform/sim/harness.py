@@ -48,6 +48,9 @@ def b6_binding_mode() -> str:
     return LABEL
 
 
+SIM_PREFLIGHT_WAIVER = "sim_preflight (SIM/TEST ONLY: host-OS blockers waived)"
+
+
 def sim_preflight(rt: Any, waived_out: Optional[List[str]] = None) -> Dict[str, Any]:
     """SIM/TEST ONLY: the real kernel preflight with the host-OS blockers waived (and recorded)."""
     report = dict(rt.preflight())
@@ -188,7 +191,12 @@ class Sim:
         # and waives only the host-OS blockers (HOST_OS_BLOCKER_PREFIXES); every other blocker (halted,
         # audit chain, running as root, workspace nesting/writability) still refuses startup.
         self.daemon = build_daemon(dispatcher=self.disp)
-        self.daemon._preflight = lambda: sim_preflight(self.daemon.rt, self.preflight_waived)
+        def _waiver() -> Dict[str, Any]:
+            return sim_preflight(self.daemon.rt, self.preflight_waived)
+        # AUD-1211-022: the daemon's lifecycle audit row names this replacement instead of
+        # claiming "strict preflight passed".
+        _waiver.waiver_name = SIM_PREFLIGHT_WAIVER
+        self.daemon._preflight = _waiver
         self.rt, self.engine, self.bus = self.daemon.rt, self.daemon.engine, self.daemon.bus
         self.memory, self.reflection = self.daemon.memory, self.daemon.reflection
         self.rt.autonomy.set_level(AutonomyLevel[self.autonomy], by="sim-operator", operator=True)

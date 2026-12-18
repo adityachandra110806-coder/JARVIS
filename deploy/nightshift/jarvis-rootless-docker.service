@@ -1,0 +1,41 @@
+# Rootless Docker engine for the JARVIS sandbox (owner Decision 40; REVIEW-wp04 F4: rootless is
+# the default target). Installed by deploy/nightshift/install-docker-in-wsl.sh, which replaces
+# __DOCKERD_ROOTLESS__ with the path of dockerd-rootless.sh found on the host.
+# STATUS: UNVERIFIED-ON-HOST (never started anywhere).
+#
+# The engine runs AS the jarvis account, never as root: a container can reach only what the
+# jarvis account can reach. Root-owned /etc/jarvis/HALT and the governance files stay out of
+# its reach. The rootful docker.service is disabled and masked by the install script, and the
+# jarvis account is never added to the 'docker' group.
+#
+# The socket is /run/jarvis-docker/docker.sock, not /run/user/<uid>: jarvis-platform.service has
+# ProtectHome=true, which hides /run/user from the daemon.
+#
+# NoNewPrivileges is deliberately NOT set here: rootless Docker needs the setuid helpers
+# newuidmap/newgidmap to build its user namespace. This unit is the engine, not the JARVIS daemon;
+# the daemon's own unit (jarvis-platform.service) keeps NoNewPrivileges=true.
+[Unit]
+Description=Rootless Docker engine for the JARVIS sandbox (runs as the jarvis user)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jarvis
+Group=jarvis
+RuntimeDirectory=jarvis-docker
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/jarvis-docker
+Environment=HOME=/home/jarvis
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=__DOCKERD_ROOTLESS__
+Restart=on-failure
+RestartSec=5
+# cgroup delegation so --memory / --cpus / --pids-limit can be applied by a rootless engine
+# (UNVERIFIED-ON-HOST: the requires_docker "limits enforced" test is the proof).
+Delegate=yes
+KillMode=mixed
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

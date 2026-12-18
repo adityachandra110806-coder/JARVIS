@@ -24,7 +24,9 @@ class ObjectionHook:
         if self.log is None:
             return RecordingResult(None, False, "NoLog")
         try:
-            text = evidence.encode("utf-8")[:_MAX].decode("utf-8", "ignore")
+            # WP-07: objection text can quote a tool's own error; store it redacted (best-effort).
+            from jarvis_platform.evidence.redact import redact
+            text = redact(evidence).encode("utf-8")[:_MAX].decode("utf-8", "ignore")
             res = self.log.raise_objection(Objection(mission_id, correlation_id, category, text))
         except Exception as exc:  # recording must never disturb the caller
             return RecordingResult(None, False, type(exc).__name__)

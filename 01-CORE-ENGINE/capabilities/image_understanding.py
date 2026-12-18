@@ -48,9 +48,6 @@ from collections import Counter, deque
 from dataclasses import dataclass
 from typing import List, Tuple
 
-from PIL import Image, ImageDraw, UnidentifiedImageError
-
-
 class ImageUnderstandingError(RuntimeError):
     """Landed from C11A-IMAGE-1.0 contract review (F-C11-1): this module
     had no dedicated exception type at all and no negative test for a
@@ -58,9 +55,25 @@ class ImageUnderstandingError(RuntimeError):
     inconsistent with every other capability module in this campaign)."""
 
 
+def _pil():
+    """AUD-1211-023: Pillow is an OPTIONAL dependency, imported lazily so
+    that importing this module (and capabilities.local_dispatcher, which
+    imports it) works on a host without Pillow. A missing Pillow is
+    reported as this module's own typed error at call time (the action
+    fails; nothing is simulated)."""
+    try:
+        from PIL import Image, ImageDraw, UnidentifiedImageError
+    except ImportError as exc:
+        raise ImageUnderstandingError(
+            f"Pillow is not installed; image understanding is unavailable: {exc}"
+        ) from exc
+    return Image, ImageDraw, UnidentifiedImageError
+
+
 def synthesize_test_image(path: str) -> None:
     """A real PNG: white background, one red circle, one blue square, one
     green triangle, at distinct, non-overlapping positions."""
+    Image, ImageDraw, _ = _pil()
     img = Image.new("RGB", (300, 200), "white")
     draw = ImageDraw.Draw(img)
     draw.ellipse([20, 20, 90, 90], fill=(220, 30, 30))
@@ -169,6 +182,7 @@ def describe_image(path: str) -> str:
         # has no attribute 'read'") leak from PIL's own file-vs-file-like
         # object detection, instead of ImageUnderstandingError.
         raise ImageUnderstandingError(f"path must be a str, got {type(path).__name__}")
+    Image, _, UnidentifiedImageError = _pil()
     try:
         img = Image.open(path)
         img.load()

@@ -17,6 +17,7 @@ runner from the task's own thread; a handler that starts further threads must pa
 """
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 from dataclasses import dataclass, field
@@ -175,7 +176,10 @@ class Worker:
             except Exception as exc:  # failure isolation
                 box["err"] = f"{type(exc).__name__}: {exc}"
 
-        t = threading.Thread(target=run, daemon=True)
+        # WP-03 hook (repo isolation): a new thread starts with an EMPTY context, which would drop
+        # the active task workspace and let this agent's tools resolve the global workspace.
+        # Run the handler in a copy of the caller's context so the task scope travels with it.
+        t = threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True)
         t.start()
         t.join(p.get("timeout") or self.default_timeout)
         out: Dict[str, Any] = {"task_id": p["task_id"], "target": self.agent.name}

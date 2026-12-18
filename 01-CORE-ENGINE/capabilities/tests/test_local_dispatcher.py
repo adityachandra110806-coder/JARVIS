@@ -1088,6 +1088,7 @@ def test_check_task_exists_requires_task_name(dispatcher):
 
 
 def test_describe_image_analyzes_real_synthesized_image(dispatcher, tmp_path):
+    pytest.importorskip("PIL", reason="requires Pillow (optional; capabilities/requirements.txt)")
     from capabilities.image_understanding import synthesize_test_image
 
     workdir = dispatcher.workdir
@@ -1098,6 +1099,7 @@ def test_describe_image_analyzes_real_synthesized_image(dispatcher, tmp_path):
 
 
 def test_describe_image_refuses_path_outside_workdir(dispatcher, tmp_path):
+    pytest.importorskip("PIL", reason="requires Pillow (optional; capabilities/requirements.txt)")
     outside = tmp_path / "outside.png"
     from capabilities.image_understanding import synthesize_test_image
     synthesize_test_image(str(outside))
@@ -1116,6 +1118,8 @@ def test_describe_image_wraps_underlying_error(dispatcher):
 
 
 def test_analyze_video_analyzes_real_synthesized_video(dispatcher):
+    pytest.importorskip("cv2", reason="requires opencv-python-headless (optional; capabilities/requirements.txt)")
+    pytest.importorskip("numpy", reason="requires numpy (optional; capabilities/requirements.txt)")
     from capabilities.video_understanding import synthesize_test_video
 
     workdir = dispatcher.workdir
@@ -1126,6 +1130,8 @@ def test_analyze_video_analyzes_real_synthesized_video(dispatcher):
 
 
 def test_analyze_video_refuses_path_outside_workdir(dispatcher, tmp_path):
+    pytest.importorskip("cv2", reason="requires opencv-python-headless (optional; capabilities/requirements.txt)")
+    pytest.importorskip("numpy", reason="requires numpy (optional; capabilities/requirements.txt)")
     outside = tmp_path / "outside.avi"
     from capabilities.video_understanding import synthesize_test_video
     synthesize_test_video(str(outside), n_frames=5)
@@ -1148,11 +1154,13 @@ def test_describe_image_hardlink_to_external_file_is_blocked(dispatcher, tmp_pat
     read_file/write_file, but as a DISCLOSURE bug rather than a corruption
     one: without this check, a hardlink inside workdir aliasing a real
     image outside workdir would have its actual pixel content described
-    back to the caller."""
-    from capabilities.image_understanding import synthesize_test_image
+    back to the caller.
 
+    Needs no optional package (REVIEW-wp00b finding 5): the refusal is
+    raised on the link count before Pillow is used, so plain bytes stand in
+    for the image and this security test runs on every host."""
     external = tmp_path / "app" / "external_secret.png"
-    synthesize_test_image(str(external))
+    external.write_bytes(b"not a real image: the link count is checked first")
 
     link_path = os.path.join(str(dispatcher.workdir), "innocuous_looking_image.png")
     os.link(str(external), link_path)
@@ -1162,6 +1170,7 @@ def test_describe_image_hardlink_to_external_file_is_blocked(dispatcher, tmp_pat
 
 
 def test_describe_image_ordinary_single_link_file_still_succeeds(dispatcher):
+    pytest.importorskip("PIL", reason="requires Pillow (optional; capabilities/requirements.txt)")
     from capabilities.image_understanding import synthesize_test_image
 
     img_path = os.path.join(str(dispatcher.workdir), "ordinary_probe.png")
@@ -1171,11 +1180,11 @@ def test_describe_image_ordinary_single_link_file_still_succeeds(dispatcher):
 
 
 def test_analyze_video_hardlink_to_external_file_is_blocked(dispatcher, tmp_path):
-    """Same disclosure-bug class as describe_image immediately above."""
-    from capabilities.video_understanding import synthesize_test_video
-
+    """Same disclosure-bug class as describe_image immediately above, and
+    like it needs no optional package (the link count is checked before
+    cv2/numpy are used)."""
     external = tmp_path / "app" / "external_secret.avi"
-    synthesize_test_video(str(external), n_frames=5)
+    external.write_bytes(b"not a real video: the link count is checked first")
 
     link_path = os.path.join(str(dispatcher.workdir), "innocuous_looking_video.avi")
     os.link(str(external), link_path)
@@ -1185,6 +1194,8 @@ def test_analyze_video_hardlink_to_external_file_is_blocked(dispatcher, tmp_path
 
 
 def test_analyze_video_ordinary_single_link_file_still_succeeds(dispatcher):
+    pytest.importorskip("cv2", reason="requires opencv-python-headless (optional; capabilities/requirements.txt)")
+    pytest.importorskip("numpy", reason="requires numpy (optional; capabilities/requirements.txt)")
     from capabilities.video_understanding import synthesize_test_video
 
     video_path = os.path.join(str(dispatcher.workdir), "ordinary_probe.avi")
