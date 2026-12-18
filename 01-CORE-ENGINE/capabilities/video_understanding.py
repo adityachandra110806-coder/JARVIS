@@ -1,4 +1,10 @@
-"""Video understanding — Capability #12 MMI.
+"""DEPRECATED (owner decision 8, Aditya 2026-12-10): use jarvis_platform.tools.batch2.vision instead.
+
+This old capabilities/ module is kept only for reference and its existing tests;
+production code (jarvis_platform) must not import it. Importing it emits a
+DeprecationWarning. Deletion is a separate, later owner decision.
+
+Video understanding — Capability #12 MMI.
 
 Honest scope, same as image understanding: no vision-model backend or API
 key is available in this environment. This is real, deterministic,
@@ -31,6 +37,13 @@ broader claim than this implementation supports.
 """
 
 from __future__ import annotations
+
+import warnings as _warnings
+
+_warnings.warn(
+    "capabilities.video_understanding is DEPRECATED (owner decision 8, 2026-12-10); "
+    "use jarvis_platform.tools.batch2.vision instead",
+    DeprecationWarning, stacklevel=2)
 
 from dataclasses import dataclass
 from typing import List, Tuple

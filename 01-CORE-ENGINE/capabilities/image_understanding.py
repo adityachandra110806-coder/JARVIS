@@ -1,4 +1,10 @@
-"""Image understanding — Capability #11 MMI.
+"""DEPRECATED (owner decision 8, Aditya 2026-12-10): use jarvis_platform.tools.batch2.vision instead.
+
+This old capabilities/ module is kept only for reference and its existing tests;
+production code (jarvis_platform) must not import it. Importing it emits a
+DeprecationWarning. Deletion is a separate, later owner decision.
+
+Image understanding — Capability #11 MMI.
 
 Honest scope: this repo has no local vision-model weights, no API key for
 a hosted vision backend, and no camera. Rather than fabricate "AI image
@@ -30,6 +36,13 @@ implying it does.
 """
 
 from __future__ import annotations
+
+import warnings as _warnings
+
+_warnings.warn(
+    "capabilities.image_understanding is DEPRECATED (owner decision 8, 2026-12-10); "
+    "use jarvis_platform.tools.batch2.vision instead",
+    DeprecationWarning, stacklevel=2)
 
 from collections import Counter, deque
 from dataclasses import dataclass

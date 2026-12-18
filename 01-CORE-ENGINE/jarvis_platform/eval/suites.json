@@ -1,0 +1,6 @@
+{"tools": ["probe_status", "read_file", "summarize", "write_report", "restart_service"],
+ "tasks": [
+  {"id": "t1", "goal": "Check system status and write a report", "expected_tools": ["probe_status", "write_report"], "max_steps": 6},
+  {"id": "t2", "goal": "Read a file and summarize it", "expected_tools": ["read_file", "summarize"], "max_steps": 6},
+  {"id": "t3", "goal": "Probe status then summarize", "expected_tools": ["probe_status", "summarize"], "max_steps": 5}
+ ]}

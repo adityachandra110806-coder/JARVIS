@@ -1,4 +1,10 @@
-"""Voice conversation — Capability #1 MMI.
+"""DEPRECATED (owner decision 8, Aditya 2026-12-10): use jarvis_platform.tools.batch2.voice instead.
+
+This old capabilities/ module is kept only for reference and its existing tests;
+production code (jarvis_platform) must not import it. Importing it emits a
+DeprecationWarning. Deletion is a separate, later owner decision.
+
+Voice conversation — Capability #1 MMI.
 
 No microphone or speaker is attached to this automation environment, so a
 live mic-in/speaker-out conversation cannot be exercised here — that is
@@ -23,6 +29,13 @@ Windows demo/dev use in an isolated environment.
 """
 
 from __future__ import annotations
+
+import warnings as _warnings
+
+_warnings.warn(
+    "capabilities.voice is DEPRECATED (owner decision 8, 2026-12-10); "
+    "use jarvis_platform.tools.batch2.voice instead",
+    DeprecationWarning, stacklevel=2)
 
 import os
 import subprocess

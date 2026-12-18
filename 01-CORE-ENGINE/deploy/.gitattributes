@@ -1,0 +1,2 @@
+# LF for files installed on Linux hosts from this tree (deploy/wsl/bootstrap-in-wsl.sh refuses CR).
+env/*.template text eol=lf

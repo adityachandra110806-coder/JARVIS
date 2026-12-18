@@ -1,0 +1,139 @@
+"""terminal: allowlisted commands only. No shell. Higher-risk commands need higher-tier actions.
+
+Every command runs with a scrubbed, allowlisted environment (`terminal_env`): the daemon's own
+variables (API keys, tokens, JARVIS_* paths) are never inherited by a spawned command.
+
+`python -m pytest` is TIER 3 (terminal_admin) only. pytest imports conftest.py and test modules from
+the workspace, i.e. it runs arbitrary workspace code; without a real sandbox (not built) that cannot
+be made safe at tier 2, so it is raised to the human-approved tier (fail closed). It is run as
+`<this python> -I <containment bootstrap> <policy> -m pytest -p no:cacheprovider --rootdir <cwd>
+-c <config in cwd, or an empty one in the private dir> ...` (so no pytest.ini/tox.ini/setup.cfg/
+pyproject.toml above the working directory is ever read) with the scrubbed env (HOME/TMP pointed at
+a private per-run dir inside the workspace) under tools/containment.py -- best-effort,
+NOT a security sandbox: OS resource limits on the whole child tree (fail closed), network refused at the
+Python level, no reads outside the workspace (or of other runs' private dirs), writes only in the
+private run dir and the step's working directory, no process start, no ctypes (audit-hook policy:
+defence-in-depth, bypassable by determined code; os.stat-style probing is not blocked).
+`python -m pip` is not allowed through `python -m` at any tier: installing is `pip install`
+(tier 3).
+"""
+from __future__ import annotations
+
+import os
+import shutil
+from typing import Dict, List, Tuple
+
+from security import path_containment as pc
+
+from ._common import (ToolError, contained_python, need, pytest_config_args, run_cmd, run_dir,
+                      workspace, workspace_root)
+
+_runner = None
+_containment = True  # trusted wiring only (configure); never read from a step
+
+# (program, first-arg or None) -> allowed; separate tables per tier
+READ: Dict[Tuple[str, str], int] = {
+    ("ls", ""): 1, ("pwd", ""): 1, ("cat", ""): 1, ("echo", ""): 1,
+    ("git", "status"): 1, ("git", "log"): 1, ("git", "diff"): 1,
+}
+EXEC: Dict[Tuple[str, str], int] = {
+    ("pip", "list"): 2, ("pip", "show"): 2, ("git", "add"): 2,
+    ("git", "commit"): 2, ("mkdir", ""): 2, ("touch", ""): 2,
+}
+ADMIN: Dict[Tuple[str, str], int] = {
+    ("git", "push"): 3, ("pip", "install"): 3, ("python", "-m"): 3, ("systemctl", "status"): 3,
+    ("systemctl", "restart"): 3,
+}
+_BAD = set(";&|`$<>\n\r")
+_ENV_KEEP = ("PATH", "PATHEXT", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "WINDIR",
+             "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "TZ")
+MAX_TIMEOUT = 120.0
+
+
+def terminal_env() -> Dict[str, str]:
+    """Allowlisted environment for spawned commands: nothing secret-bearing is inherited."""
+    env = {k: os.environ[k] for k in _ENV_KEEP if os.environ.get(k)}
+    env.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1", "GIT_TERMINAL_PROMPT": "0"})
+    return env
+
+
+def _timeout(params: dict) -> float:
+    t = params.get("timeout", 30)
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= MAX_TIMEOUT:
+        raise ToolError(f"timeout must be a number in (0, {int(MAX_TIMEOUT)}]")
+    return float(t)
+
+
+def configure(runner=None, containment: bool = True) -> None:
+    """containment=False disables the pytest child's limits and policy: trusted wiring code only."""
+    global _runner, _containment
+    _runner, _containment = runner, containment is not False
+
+
+def _check_path_args(args: List[str], cwd: str) -> None:
+    """Best-effort: an argument (or `--opt=value` value) that resolves outside the workspace root is
+    refused, so `cat /etc/passwd` or `ls ../..` cannot read outside the confined folder. Arguments
+    are not parsed per program; a path hidden in a short-option cluster (`-o/x`) is not detected."""
+    root = workspace_root()
+    for a in args:
+        val = a.split("=", 1)[1] if a.startswith("--") and "=" in a else a
+        if not val or (val.startswith("-") and val is a):
+            continue
+        if not pc.is_within(pc.resolve(os.path.expanduser(val), cwd), root):
+            raise ToolError(f"argument resolves outside the workspace root: {a!r} refused")
+
+
+def _make(table):
+    def run(params: dict) -> dict:
+        argv = need(params, "argv", list)
+        if not argv or not all(isinstance(a, str) for a in argv):
+            raise ToolError("argv must be a list of strings")
+        if any(set(a) & _BAD for a in argv):
+            raise ToolError("shell metacharacters refused")
+        prog = argv[0]
+        first = argv[1] if len(argv) > 1 else ""
+        if (prog, first) not in table and (prog, "") not in table:
+            if prog == "python" and first == "-m":
+                raise ToolError("python -m (pytest) runs workspace code: refused below tier 3; "
+                                "use terminal_admin (human approval)")
+            raise ToolError(f"command not in allowlist for this tier: {prog} {first}".strip())
+        if prog == "python" and first == "-m":
+            mod = argv[2] if len(argv) > 2 else ""
+            if mod == "pip":
+                raise ToolError("python -m pip refused: installing packages is `pip install` "
+                                "(terminal_admin, tier 3) only")
+            if mod != "pytest":
+                raise ToolError("python -m is allowed for pytest only (terminal_admin, tier 3)")
+        timeout = _timeout(params)
+        cwd = workspace(params)
+        _check_path_args(argv[1:], cwd)
+        if prog == "python" and first == "-m":
+            # runs workspace code (conftest.py / tests): tier 3 only, isolated mode, no cache writes,
+            # contained (best-effort, NOT a security sandbox) in a private run dir
+            private = run_dir("jarvis_pytest_")
+            try:
+                env = terminal_env()
+                env.update({"HOME": private, "USERPROFILE": private, "TEMP": private, "TMP": private,
+                            "TMPDIR": private})
+                # --rootdir/-c: pytest never reads a config file above the working directory
+                # (REVIEW-FIX-P4-38f7479 #7)
+                argv = contained_python(["-m", "pytest", "-p", "no:cacheprovider"] +
+                                        pytest_config_args(cwd, private) + argv[3:], private,
+                                        extra_write=[cwd], containment=_containment)
+                return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=env, isolate=True,
+                               containment=_containment)
+            finally:
+                shutil.rmtree(private, ignore_errors=True)
+        return run_cmd(argv, cwd=cwd, timeout=timeout, runner=_runner, env=terminal_env())
+    return run
+
+
+TOOLS = [
+    {"action": "terminal_read", "tier": 1, "scopes": ["proc.spawn.read"], "run": _make(READ),
+     "description": "Read-only allowlisted commands."},
+    {"action": "terminal_exec", "tier": 2, "scopes": ["proc.spawn"], "run": _make(EXEC),
+     "description": "Allowlisted state-changing commands in the workspace."},
+    {"action": "terminal_admin", "tier": 3, "scopes": ["proc.spawn.admin"], "run": _make(ADMIN),
+     "description": "Allowlisted high-risk commands (push, install, service control, python -m pytest; "
+                    "pytest is contained: best-effort, NOT a security sandbox)."},
+]

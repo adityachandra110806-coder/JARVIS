@@ -355,6 +355,7 @@ neither symlink targets nor their ancestors may be jarvis-writable.
 Create `/etc/jarvis/jarvis.env` (root-owned, so JARVIS cannot repoint its own
 halt file):
 
+<!-- DEPLOY-SYNC-BEGIN deploy/env/jarvis.env.template -->
 ```ini
 JARVIS_HOME=/srv/jarvis
 JARVIS_APP=/srv/jarvis/app
@@ -371,12 +372,13 @@ JARVIS_AUTORECOVER_SERVICES=
 JARVIS_BLAST_WIDTH=2
 JARVIS_BLAST_TOTAL=4
 
-# Planner: deterministic until the evaluation harness exists.
-JARVIS_PLANNER_PROVIDER=deterministic
+# Planner: fake (offline; plans nothing real) until an Anthropic API key exists, then claude.
+JARVIS_PLANNER_PROVIDER=fake
 
 PYTHONDONTWRITEBYTECODE=1
 PYTHONUNBUFFERED=1
 ```
+<!-- DEPLOY-SYNC-END deploy/env/jarvis.env.template -->
 
 ```bash
 sudo chown root:root /etc/jarvis/jarvis.env
@@ -515,6 +517,7 @@ start the daemon, including registration for automatic startup on future boots.
 
 Create `/etc/systemd/system/jarvis.service`:
 
+<!-- DEPLOY-SYNC-BEGIN deploy/systemd/jarvis.service -->
 ```ini
 [Unit]
 Description=JARVIS
@@ -554,6 +557,7 @@ TasksMax=256
 [Install]
 WantedBy=multi-user.target
 ```
+<!-- DEPLOY-SYNC-END deploy/systemd/jarvis.service -->
 
 ```bash
 sudo systemctl daemon-reload
@@ -599,6 +603,7 @@ configuration, exactly as Stage 9 is only OS-level service configuration.
 
 Create `/etc/systemd/system/jarvis-reconciliation-sweep.service`:
 
+<!-- DEPLOY-SYNC-BEGIN deploy/systemd/jarvis-reconciliation-sweep.service -->
 ```ini
 [Unit]
 Description=JARVIS reconciliation sweep (RecoveryGuard leg heartbeat)
@@ -636,9 +641,11 @@ MemoryMax=512M
 CPUQuota=50%
 TasksMax=32
 ```
+<!-- DEPLOY-SYNC-END deploy/systemd/jarvis-reconciliation-sweep.service -->
 
 Create `/etc/systemd/system/jarvis-reconciliation-sweep.timer`:
 
+<!-- DEPLOY-SYNC-BEGIN deploy/systemd/jarvis-reconciliation-sweep.timer -->
 ```ini
 [Unit]
 Description=Run the JARVIS reconciliation sweep every 5 minutes
@@ -661,6 +668,7 @@ OnUnitActiveSec=5min
 [Install]
 WantedBy=timers.target
 ```
+<!-- DEPLOY-SYNC-END deploy/systemd/jarvis-reconciliation-sweep.timer -->
 
 ```bash
 ( set -euo pipefail

@@ -1,0 +1,26 @@
+:root { color-scheme: dark; font-family: system-ui, sans-serif; }
+body { margin: 0; background: #11141a; color: #dde3ee; }
+.app { display: flex; flex-direction: column; height: 100vh; }
+header { display: flex; gap: 8px; align-items: center; padding: 8px 12px; background: #1a1f29; position: sticky; top: 0; }
+.spacer { flex: 1; }
+nav { display: flex; gap: 6px; padding: 6px 12px; background: #161a22; align-items: center; }
+main { flex: 1; overflow: auto; padding: 12px; }
+button { background: #2a3140; color: inherit; border: 1px solid #3a4356; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+button.on { background: #3c5a9a; }
+button.kill { background: #c62828; border-color: #ff5252; font-weight: 700; font-size: 1rem; padding: 10px 18px; color: #fff; }
+input, select { background: #0e1117; color: inherit; border: 1px solid #3a4356; border-radius: 6px; padding: 6px; width: 100%; box-sizing: border-box; }
+label { display: block; margin: 8px 0; }
+.row { display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; }
+.pill { padding: 2px 8px; border-radius: 10px; background: #2a3140; font-size: .8rem; }
+.pass { background: #1b5e20; } .deny { background: #b71c1c; } .warn { background: #8d6e00; }
+.badge { display: inline-block; margin: 2px 4px 2px 0; padding: 2px 8px; border-radius: 4px; font-size: .8rem; background: #2a3140; }
+.badge.pass { background: #1b5e20; } .badge.deny { background: #b71c1c; } .badge.wait { opacity: .6; }
+.banner, .err { color: #ff8a80; } .banner { padding: 6px 12px; background: #3b1d1d; }
+.dim { color: #8b95a8; }
+.log { min-height: 200px; } .log.small { font-family: monospace; font-size: .75rem; max-height: 200px; overflow: auto; }
+.you { color: #9ecbff; }
+.step { border: 1px solid #2a3140; border-radius: 6px; padding: 8px; margin: 8px 0; }
+table { width: 100%; border-collapse: collapse; font-size: .85rem; } td, th { border-bottom: 1px solid #2a3140; padding: 4px 6px; text-align: left; }
+.overlay { position: fixed; inset: 0; background: #000a; display: flex; align-items: center; justify-content: center; }
+.modal { background: #1a1f29; padding: 20px; border-radius: 10px; max-width: 460px; border: 1px solid #3a4356; }

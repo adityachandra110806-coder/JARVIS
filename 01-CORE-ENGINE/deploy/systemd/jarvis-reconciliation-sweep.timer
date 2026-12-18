@@ -1,0 +1,30 @@
+# EXTRACTED COPY - NOT THE AUTHORITY. Do not install, enable or start.
+# Source: 02-DOCUMENTATION/03-governance/HARDWARE_RUNBOOK.md, Stage 9b,
+# the block between the DEPLOY-SYNC markers for deploy/systemd/jarvis-reconciliation-sweep.timer.
+# The runbook stays authoritative. tests/test_deploy_runbook_sync.py fails
+# if the text after this header differs from that block by one byte.
+# Deployment is blocked by F-093/F-094 (FINDINGS.md): do not install,
+# enable or start any JARVIS unit, including registration for future boots.
+# jarvis.service's ExecStart (python -m main) is a placeholder (G5 hold):
+# no daemon entry point exists. No installer exists, by design.
+# --- END OF EXTRACTION HEADER; runbook text follows verbatim ---
+[Unit]
+Description=Run the JARVIS reconciliation sweep every 5 minutes
+
+[Timer]
+# OnUnitActiveSec=5min alone, with no RandomizedDelaySec, gives an exact,
+# precisely-known 300s cadence -- matches SWEEP_INTERVAL_SECONDS
+# (infrastructure/persistent_guards.py) exactly, leaving a full, literal
+# 3x margin under SWEEP_STALENESS_BOUND_SECONDS (900s), not an
+# approximate one. OnBootSec=2min ensures a pass is attempted shortly
+# after every boot, independent of the recurring cadence below --
+# adequate on its own; no Persistent= directive is used here, since
+# Persistent= catches up missed CALENDAR-based (OnCalendar=) fires
+# across downtime, not monotonic OnBootSec=/OnUnitActiveSec= ones, and
+# claiming otherwise would be inaccurate (independent review,
+# Council CR-012-DEC-1).
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

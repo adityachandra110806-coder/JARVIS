@@ -1,0 +1,18 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+  - job_name: minio
+    metrics_path: /minio/v2/metrics/cluster
+    static_configs:
+      - targets: ["minio:9000"]
+  # JARVIS daemon metrics (jarvis_platform.infra.metrics). The daemon does NOT expose
+  # /metrics yet, so this target stays down. host.docker.internal is mapped to the
+  # host by extra_hosts in docker-compose.yml (needed on Linux); the metrics server
+  # binds 127.0.0.1 by default and would also have to listen where the container can reach it.
+  - job_name: jarvis
+    static_configs:
+      - targets: ["host.docker.internal:9108"]
