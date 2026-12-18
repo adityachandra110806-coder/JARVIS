@@ -572,9 +572,23 @@ def test_temp_descriptor_hardlink_check_rejects_and_cleans_up(tmp_path, monkeypa
     class UnexpectedMultipleLinks:
         st_nlink = 2
 
-    monkeypatch.setattr(executor.os, "fstat", lambda _fd: UnexpectedMultipleLinks())
-    with pytest.raises(executor._UnsafeSandboxTargetError):
-        executor._write_chunks(str(target), (b"must-not-be-written",))
+        def __init__(self, stat_result):
+            self._stat_result = stat_result
+
+        def __getattr__(self, name):
+            return getattr(self._stat_result, name)
+
+    class ExecutorOS:
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+        def fstat(self, fd):
+            return UnexpectedMultipleLinks(os.fstat(fd))
+
+    with monkeypatch.context() as fixture:
+        fixture.setattr(executor, "os", ExecutorOS())
+        with pytest.raises(executor._UnsafeSandboxTargetError):
+            executor._write_chunks(str(target), (b"must-not-be-written",))
 
     assert not target.exists()
     assert not list(tmp_path.glob(".checked-temp.bin.tmp-*"))
