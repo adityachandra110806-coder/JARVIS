@@ -68,6 +68,7 @@ import core.eligibility_streak as eligibility_streak
 import core.route_entrypoint as route_entrypoint_module
 from core.eligibility_streak import ELIGIBLE, INELIGIBLE, UNKNOWN
 from core.idempotency import IntentState, ResumeAction, payload_hash
+from tests._cp0708_service_worker import setup_enrollment
 from infrastructure.guards import ProbeOutcome
 from infrastructure.persistent_guards import RECOVERY_CLAIM_STATE_FILENAME, write_heartbeat
 
@@ -96,7 +97,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_DATA", str(data))
     monkeypatch.setenv("JARVIS_HALT_FILE", str(halt_file))
     monkeypatch.setenv("JARVIS_SAFETY_DB", str(data / "jarvis_safety.db"))
-    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_safety.db"))
+    setup_enrollment(data / "jarvis_safety.db", halt_file, monkeypatch)
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_autonomy.db"))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(data / "jarvis_audit.db"))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
     suffix = ".cmd" if os.name == "nt" else ".sh"
@@ -447,7 +449,7 @@ def test_system_halted_mid_mission_propagates_uncaught(rt, env, tmp_path):
     _claim(ledger, "O1")
     objectives_path = _objectives_file(tmp_path, [{"objective_id": "O1", "eligible": True}])
 
-    rt.kill_switch.trip(reason="mid-mission test halt", by="test")
+    assert rt.kill_switch.trip(reason="mid-mission test halt", by="test").code == "TRIPPED"
 
     with pytest.raises(SystemHalted):
         run_continuous_cycle(

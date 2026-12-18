@@ -435,6 +435,8 @@ def test_real_subprocess_receives_the_dispatchers_actual_argv(
 
 @pytest.fixture
 def route_env(tmp_path, monkeypatch):
+    from tests._cp0708_service_worker import enroll_runtime
+
     app = tmp_path / "app"
     (app / "core").mkdir(parents=True)
     (app / "core" / "safety.py").write_text("# governance stand-in\n")
@@ -446,13 +448,15 @@ def route_env(tmp_path, monkeypatch):
     halt_dir.mkdir()
     halt_file = halt_dir / "HALT"
 
+    enroll_runtime(data / "jarvis_safety.db", halt_file, monkeypatch)
+
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     monkeypatch.setenv("JARVIS_APP", str(app))
     monkeypatch.setenv("JARVIS_WORKSPACE", str(workspace))
     monkeypatch.setenv("JARVIS_DATA", str(data))
     monkeypatch.setenv("JARVIS_HALT_FILE", str(halt_file))
     monkeypatch.setenv("JARVIS_SAFETY_DB", str(data / "jarvis_safety.db"))
-    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_safety.db"))
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_autonomy.db"))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(data / "jarvis_audit.db"))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
     from types import SimpleNamespace

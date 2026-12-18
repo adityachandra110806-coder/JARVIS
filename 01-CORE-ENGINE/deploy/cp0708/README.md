@@ -1,0 +1,148 @@
+# CP-07/08 draft operator record
+
+**DRAFT - not installed, not approved for installation.** The PR remains
+draft. Exact helper bytes, installation paths, ownership and modes need
+separate approval before privileged execution on a disposable Linux systemd VM.
+The runbook names `jarvis.service` and r5 names `jarvis-daemon.service`.
+G5 leaves the unit name and real daemon shutdown hook unresolved.
+
+## Binding and draft layout
+
+- The fixed manifest is `/etc/jarvis/safety-manifest.json`. Its canonical
+  ASCII JSON fields, in order, are `protocol_version`, `installation_id`,
+  `db`, `witness`, `halt`, `daemon_uid`, `store_gid`, and `mount_policy`.
+  Version is 1. Paths are absolute and canonical. The witness is the DB path
+  plus `.witness`. HALT is fixed to `/etc/jarvis/HALT`. The mount policy is
+  one of two exact values, with no default and no fallback between them.
+  `same-as-root` keeps its strict meaning: every component of a directory
+  walk is on the mount of `/`. `same-as-root-or-identity-self-bind` (the
+  value the maintenance helper prepublishes) also admits a component on a
+  different mount, but only if `/proc/self/mountinfo`, looked up by the
+  mnt_id read from that component's descriptor (never by path), shows an
+  identity self-bind: same major:minor and `st_dev` as `/`, the `/` mount's
+  root field is `/` and agrees with `st_dev`, the component mount's root
+  field equals its mountpoint and the mountpoint is that component, and
+  no idmap marker. That is what systemd `ReadWritePaths=` creates under
+  `ProtectSystem=strict` (Council COUNCIL-b6-sandbox-fix-scope-1208-r1,
+  option B). Any other mount (a bind of a different, parent or sub
+  directory, tmpfs, overlay, a self-bind stacked on a foreign bind, an
+  idmapped mount, a foreign bind under a valid self-bind) and any mount
+  table read or parse error refuses. Btrfs subvolume roots are refused (an
+  accepted limitation). Each pinned directory keeps its own observed
+  mnt_id for later `verify()`, file opens and SQLite descriptor checks.
+  The fixed anchor `/etc/jarvis` is always pinned with `same-as-root`,
+  because it is read before the manifest names a policy. The store and the
+  helpers' marker and record directories use the manifest policy.
+- Every directory walked and every file opened through `checked_open` is
+  refused if it carries a POSIX ACL (`system.posix_acl_access` or
+  `system.posix_acl_default`). The check uses `listxattr` and `getxattr`
+  on the descriptor and fails closed: any error other than ENODATA for an
+  ACL attribute (including EOPNOTSUPP on a filesystem without ACL support)
+  refuses, and a platform without xattr calls refuses. Host requirement:
+  the anchor, the safety store, the marker and record directories and all
+  their ancestors must be on filesystems mounted with POSIX ACL support
+  (ext4 default on Ubuntu 24.04); a filesystem returning EOPNOTSUPP refuses.
+- Mount table entries whose root field is an nsfs reference such as
+  `mnt:[4026532497]` (snapd, docker, `ip netns`) or ends in `//deleted` are
+  tolerated as well-formed so they do not make the whole table refuse, but
+  they can never satisfy the identity-self-bind acceptance. Every other
+  mountinfo parse rule stays strict.
+- On refusal, `jarvis-death-check` and `jarvis-restart-block-check` log the
+  exception type and its message (`str(exc)`), so the raising check is
+  recorded in the journal.
+- The root-owned anchor and ancestors must resist writes and substitution.
+  Manifest, HALT, restart block and installation tombstone use root:root
+  mode 0644. The draft chooses a root-owned sticky store directory mode 1770
+  with the daemon's primary group. The DB is root-owned, group writable
+  at 0660. The witness is daemon-owned at 0640. The daemon creates SQLite
+  sidecars under its UID and primary group at 0660. The store directory
+  itself must have protected ancestors. These choices require VM proof
+  with the actual DAC, ACLs, capabilities, VFS and SQLite build. Linux
+  `/proc/self/fd` checks that a matching device, inode and mount appear
+  on a descriptor newly observed after the SQLite open. A descriptor
+  already pointing to that inode before the open provides no evidence.
+  The Python SQLite API exposes no connection-owned file descriptor.
+  Another thread can open a matching descriptor during the check, and a
+  VFS that reuses a matching descriptor already present can cause a
+  conservative refusal. The exact-candidate VM proof must trace the
+  connected SQLite VFS opens and the DB, WAL and SHM descriptors under
+  normal service operation, then force a substitution after inventory
+  and restore the original path before verification. Confirm that the
+  replacement supplies neither an admitted snapshot nor a confirmed
+  trip. Trace descriptor reuse and verify the sidecar locations and
+  policy with the deployed SQLite build and mount layout.
+  Runtime refuses a WAL without its SHM file. Offline maintenance
+  can fold that combination on the working copy.
+- The service marker is `/srv/jarvis/data/jarvis-clean-exit` and the root
+  record is `/var/lib/jarvis-interlock/last-invocation`, mode 0600 in a
+  root:root 0700 directory. The design uses a separate marker directory
+  from the safety DB layout. The draft expects root ownership and group
+  access for the marker parent as for the store.
+- Root helpers expect protected Linux paths under `/usr/local/libexec` and
+  root-controlled safety implementation source under `/srv/jarvis/app`.
+  Review the Linux checkout bytes, including LF shebang lines, before
+  approving exact artifact hashes. Root alert transport is provisionally
+  a root:root 0700 executable at `/etc/jarvis/alert-transport`. The
+  operator must separately review its destination, authentication and
+  acknowledgement contract. It receives the event on standard input.
+
+## Ceremony gates and current implementation
+
+B0–B3 require HP authorization, a continuous custody record from OS
+installation through B0, enumeration and quiescence of every writer and
+activation route, protected HALT and restart block, and publication of the
+archived manifest with matching SHA-256. A custody gap or prior installation
+evidence rules out class N. Inventory and compare device, inode, owner, mode,
+size and hashes before a write. Preserve SQLite sidecars, including any
+non-empty WAL. Verify offline backup hashes and fold a separate working
+copy before classifying. Restore is a separate logged HP decision.
+Logical SQLite rollback does not establish byte-identical live DB or
+sidecars. Archive and re-inventory the failed live set before considering
+restoration, and hold any old code in halt-only service configuration.
+
+The draft maintenance CLI provides offline manifest prepublication only.
+Its internal primitives cover inventory, backup, WAL folding and
+classification, recording an acknowledged INTENT and tombstone, and
+P1/M1/C1, witness staging and activation. An authorized live ceremony
+still needs the B0 writer inventory and stop adapter, continuous-custody
+corroboration, off-host authorization and acknowledgment, re-inventory and
+post-failure orchestration, and the HP-only P4/C4 release. The draft
+provides no release command. Under r5, release requires a verified pair
+and distinct HP decisions, with HALT removal followed by fresh
+preflight, marker removal, root `RELEASED` record publication and block
+removal. Record each act. Preflight reports the block separately so it
+can be inspected before release. The rest of the existing preflight
+continues to apply, including F-093 writability.
+
+## Failure and evidence
+
+A main-process exit 78 is configured to prevent automatic restart.
+The intended real caller stops work, keeps the latch and returns 78
+when trip durability fails. The isolated worker exercises that contract.
+On unknown trip state or service failure the helper tries protected HALT,
+then F1–F4 if needed, followed by RESTART_BLOCK and three alert attempts
+spaced 30 seconds apart. F4 requires parent-directory fsync and a
+no-follow absence check. If all refusal attempts fail, the helper
+reports `NO_REFUSAL_CONFIRMED`. A manual start can still pass with a
+verifiable, writable-store pair in that case. Coordinated rollback of
+both daemon-writable stores remains outside the static manifest's
+detection capability.
+
+Collect exact candidate hashes and Windows/WSL functional and clean-clone
+trace evidence. On the disposable Linux systemd VM prove actual helper
+privileges, daemon permissions, mount and alias substitution resistance,
+SQLite open and sidecar behavior, B0–B3 custody and quiescence, migration
+and ceremony interruptions, backup/restore and post-failure inventory,
+exit 78 and invocation marker boundaries, F1–F4 including unsynced F4,
+persistent blocks, off-host delivery/outage and HP-only release. The
+G5 daemon path and B4 target-host evidence are separate gates.
+
+The disposable tests emulate directory and identity policy, including
+on Linux. For Claude M1, exercise the real `pin_directory`,
+`Directory.verify/open/checked_open`, `mount_id`, `require_daemon`, and
+`verify_sqlite_descriptor` on the VM. Test both permitted opens and
+rejection for wrong UID, GID, mode, ACL, link, mount and replaced parent
+under the real service credentials. The replacement test with the
+restored pathname exercises descriptor corroboration on Linux with
+emulated filesystem policy. Claude L3 still requires the VFS trace and
+substitution proof above before claiming enforcement.

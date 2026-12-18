@@ -46,6 +46,8 @@ RUNNER_SOURCE = os.path.join(REPO_ROOT, "core", "mission_runner.py")
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     """A throwaway JARVIS environment. Never touches the real runtime."""
+    from tests._cp0708_service_worker import enroll_runtime
+
     app = tmp_path / "app"
     (app / "core").mkdir(parents=True)
     # A stand-in for a governance file, so ScopeGuard has something real to
@@ -56,7 +58,7 @@ def env(tmp_path, monkeypatch):
     data.mkdir()
     halt_dir = tmp_path / "halt"
     halt_dir.mkdir()
-    halt_file = halt_dir / "HALT"          # deliberately absent = armed
+    halt_file = halt_dir / "HALT"
 
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     monkeypatch.setenv("JARVIS_APP", str(app))
@@ -64,10 +66,13 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_DATA", str(data))
     monkeypatch.setenv("JARVIS_HALT_FILE", str(halt_file))
     monkeypatch.setenv("JARVIS_SAFETY_DB", str(data / "jarvis_safety.db"))
-    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_safety.db"))
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_autonomy.db"))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(data / "jarvis_audit.db"))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
-    return SimpleNamespace(app=app, data=data, halt_file=halt_file)
+    # An audit retry calls monkeypatch.undo() while this runtime is still in use.
+    with pytest.MonkeyPatch.context() as safety_patch:
+        enroll_runtime(data / "jarvis_safety.db", halt_file, safety_patch)
+        yield SimpleNamespace(app=app, data=data, halt_file=halt_file)
 
 
 @pytest.fixture

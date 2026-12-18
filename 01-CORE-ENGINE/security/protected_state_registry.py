@@ -44,6 +44,7 @@ from typing import Callable, List, Optional, Sequence, Set, Tuple
 
 from core.mission_runner import LEDGER_FILENAME, RECOVERY_GUARD_FILENAME
 from core.persistent_recovery_authorizer import RECOVERY_AUTHORIZER_STATE_FILENAME
+from core import safety_binding
 from infrastructure.persistent_guards import RECOVERY_CLAIM_STATE_FILENAME
 
 
@@ -91,6 +92,8 @@ SOURCE_ARTIFACTS: Sequence[SourceArtifact] = (
                     "AutonomyDial implementation"),
     SourceArtifact("core/safety.py", Classification.PROTECTED,
                     "KillSwitch implementation"),
+    SourceArtifact("core/safety_binding.py", Classification.PROTECTED,
+                   "CP-07/08 fixed-anchor and identity validation"),
     SourceArtifact("core/identity.py", Classification.PROTECTED,
                     "ID scheme is a Fixed contract"),
     SourceArtifact("core/audit_log.py", Classification.PROTECTED,
@@ -190,9 +193,10 @@ RUNTIME_ARTIFACTS: Sequence[RuntimeArtifact] = (
         "objection_log_checkpoint", Classification.UNRESOLVED,
         "F-002 / Council 2026-09-10: core/objection.py's ObjectionLog is "
         "constructed nowhere outside its own test file (confirmed by "
-        "repo-wide search). Its four persistent files are objections.sqlite3, "
-        "objection_state.sqlite3, objections.checkpoint, and "
-        "objections.checkpoint.lock. It has no production storage_dir binding to "
+        "repo-wide search). Its persistent files are objections.sqlite3, "
+        "objection_state.sqlite3, objections.checkpoint, "
+        "objections.checkpoint.lock, and the F-015 durable pending record "
+        "objections.pending (staged via objections.pending.tmp). It has no production storage_dir binding to "
         "resolve a path from. Council explicitly forbade inventing a "
         "production location for an unwired component -- do not activate "
         "C-4 to make this resolvable. Revisit if/when Council authorizes "
@@ -234,6 +238,17 @@ def audit_checkpoint_paths(audit_db_path: str) -> List[str]:
     """
     checkpoint_path = f"{audit_db_path}.checkpoint"
     return [checkpoint_path, f"{checkpoint_path}.lock"]
+
+
+def safety_protected_paths(bound: Optional[safety_binding.SafetyBinding]) -> List[str]:
+    anchor = bound.manifest.parent if bound else safety_binding.ANCHOR
+    paths = [anchor / name for name in (
+        safety_binding.MANIFEST, "HALT", "RESTART_BLOCK", "INSTALLED",
+    )]
+    if bound:
+        paths.extend((bound.db, bound.witness))
+        paths.extend(f"{bound.db}{suffix}" for suffix in safety_binding.SIDECARS)
+    return [str(path) for path in paths]
 
 
 def resolve_runtime_protected_paths(data_dir: str) -> List[str]:
@@ -286,6 +301,8 @@ KNOWN_FILENAMES: Set[str] = {
     "objection_state.sqlite3",
     "objections.checkpoint",      # core/objection.py -- UNRESOLVED (F-002)
     "objections.checkpoint.lock",
+    "objections.pending",         # core/objection.py -- UNRESOLVED (F-002), F-015 durable pending record
+    "objections.pending.tmp",
     "f108_attempts.sqlite3",  # F-108 protected attempt store; registry entry above
 }
 
