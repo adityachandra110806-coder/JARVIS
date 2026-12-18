@@ -7,7 +7,7 @@ from _approval_helpers import ENROLL, approve, make_body, make_store
 from jarvis_platform.approval.client import BrokerApprover, UnixTransport, propose
 from jarvis_platform.approval.errors import MalformedApproval, UnavailableError
 from jarvis_platform.approval.protocol import ChallengeBody
-from jarvis_platform.approval.server import BrokerServer
+from jarvis_platform.approval.server import NOT_AN_AUTHORITY, BrokerServer
 
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason="needs AF_UNIX + SO_PEERCRED")
 UID = 1234
@@ -172,10 +172,12 @@ def test_real_socket_end_to_end(tmp_path):
         t = UnixTransport(str(tmp_path / "s.sock"))
         cid, _ = propose(t, make_body(), me)
         approve(st, cid, uid=me + 1, enrollment=other_enrollment(me + 1))
+        assert st.status(cid) == "approved"
         ap = BrokerApprover(cid, t, expected_uid=me)
-        ok, did, principal = ap(context=make_body())
-        assert ok and principal == "aditya"
-        assert ap(context=make_body())[0] is False
+        assert ap(context=make_body()) == (False, NOT_AN_AUTHORITY, None)
+        assert st.status(cid) == "approved"
+        assert ap(context=make_body()) == (False, NOT_AN_AUTHORITY, None)
+        assert st.status(cid) == "approved"
     finally:
         srv.stop()
 
