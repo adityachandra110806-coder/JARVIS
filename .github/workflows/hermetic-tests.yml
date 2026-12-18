@@ -40,9 +40,33 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python 3.12
+        if: matrix.os == 'windows-latest'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+
+      - name: Set up Ubuntu OS Python
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          # Provisioning creates the service venv with Ubuntu's OS python3.
+          sudo apt-get update
+          sudo apt-get install -y python3 python3-venv
+          venv_dir="$(mktemp -d "$RUNNER_TEMP/jarvis-venv.XXXXXX")"
+          /usr/bin/python3 -I -m venv "$venv_dir"
+          echo "$venv_dir/bin" >> "$GITHUB_PATH"
+
+          dpkg-query -W python3 python3-venv python3.12
+          "$venv_dir/bin/python" -I - <<'PY'
+          import importlib.util
+          import sys
+
+          print(f"Executable: {sys.executable}")
+          print(f"Base interpreter: {sys._base_executable}")
+          print(f"Python version: {sys.version}")
+          spec = importlib.util.find_spec("_posixsubprocess")
+          print(f"_posixsubprocess origin: {spec.origin if spec else 'missing'}")
+          PY
 
       - name: Install test dependencies
         # pytest pinned to the release the Stage 8 baseline was proven on (same pin as
