@@ -468,8 +468,16 @@ cd /srv/jarvis/app
 echo "exit: $?"
 ```
 
-**STOP if exit is 1.** A CRITICAL finding means model-chosen data can reach a
-shell. Fix that before anything else runs — this is the one gate that
+**STOP if exit is non-zero** (F-110; Council COUNCIL-f110-exit-contract-1204-r1). 0 = scan
+completed with no CRITICAL finding (also returned by a successful `--help`); 1 = at least one CRITICAL finding (this wins even
+when the scan is also incomplete, and `INCOMPLETE SCAN` is still printed); 2 = usage
+error or invalid root; 3 = incomplete scan (a selected file could not be read, decoded
+or parsed) with no CRITICAL finding. Read the report as well as the exit code. A CRITICAL
+finding means model-chosen data can reach a dangerous interpreter sink: shell
+execution (`os.system`, `os.popen`, `subprocess` with `shell=True`), process
+replacement or spawn, Python `eval`/`exec`/`compile`, unsafe deserialization
+(`pickle`, `marshal`, `yaml.load`), multi-statement SQL (`executescript`) or
+JavaScript execution in a browser page. Fix that before anything else runs — this is the one gate that
 invalidates the rest of the work if you skip it.
 
 Read the HIGH findings by hand too. The tool narrows where to look; it does not
@@ -1481,7 +1489,7 @@ sudo -u jarvis bash -c 'set -euo pipefail; set -a; source /etc/jarvis/jarvis.env
   /srv/jarvis/venv/bin/python -m core.bootstrap status  # halt + autonomy + chain state
 sudo -u jarvis bash -c 'set -euo pipefail; set -a; source /etc/jarvis/jarvis.env; set +a; exec "$@"' bash \
   /srv/jarvis/venv/bin/python -m core.bootstrap preflight  # known-path checks; see Stage 6
-/srv/jarvis/venv/bin/python -m tools.interpreter_trace /srv/jarvis/app # has a shell path appeared
+/srv/jarvis/venv/bin/python -m tools.interpreter_trace /srv/jarvis/app # has a shell path appeared? any non-zero exit = stop (Stage 7)
 ```
 
 Run `preflight` as `jarvis` after every code change and separately recheck the
