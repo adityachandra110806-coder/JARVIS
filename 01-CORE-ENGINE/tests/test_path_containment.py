@@ -48,8 +48,13 @@ def test_is_within_ignores_extended_length_prefix_on_either_side(tmp_path):
 
 
 def test_is_within_filesystem_root(tmp_path):
-    fs_root = os.path.abspath(os.sep)
-    assert pc.is_within(_real(tmp_path), fs_root) is True
+    # Use the root of tmp_path's own drive (or "/" on POSIX). os.path.abspath(os.sep)
+    # is the root of the *current working directory's* drive on Windows, so this test
+    # used to fail whenever --basetemp was on a different drive than the cwd; the
+    # cross-drive case itself is pinned by test_is_within_different_drives_is_never_within.
+    real = _real(tmp_path)
+    fs_root = os.path.splitdrive(real)[0] + os.sep
+    assert pc.is_within(real, fs_root) is True
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows drive semantics")
