@@ -168,14 +168,22 @@ def test_parent_deadline_with_independent_blocked_process(tmp_path, monkeypatch)
     # poll() check; terminate() below ends it (Council w41-3).
     blocker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
                                cwd=Path(__file__).resolve().parents[1])
-    request = payload()
-    request["dispatcher"]["timeout_seconds"] = 0.2
-    clock, result = supervise_on_deterministic_clock(monkeypatch, request, rt)
-    assert_parent_deadline_respected(clock, result)
-    assert result["status"] == "uncertain"
-    assert blocker.poll() is None
-    blocker.terminate()
-    blocker.wait(timeout=2)
+    # The cleanup runs on every path, so a failure cannot orphan the 60 s blocker (Council w45-1).
+    try:
+        request = payload()
+        request["dispatcher"]["timeout_seconds"] = 0.2
+        clock, result = supervise_on_deterministic_clock(monkeypatch, request, rt)
+        assert_parent_deadline_respected(clock, result)
+        assert result["status"] == "uncertain"
+        assert blocker.poll() is None
+    finally:
+        if blocker.poll() is None:
+            blocker.terminate()
+            try:
+                blocker.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                blocker.kill()
+                blocker.wait()
 
 
 def test_cli_exit_nine_for_uncertain(monkeypatch, capsys):
@@ -263,7 +271,13 @@ def test_pipe_holding_descendant_has_bounded_reader_wait(tmp_path):
     # Child exits while a grandchild inherits stdout; no EOF should be needed.
     # sys.executable in the descriptor-launched child is /proc/self/fd/N.
     # That descriptor closes in the nested Popen, so pass the real path in argv.
+    # Council w44-2: a 10 s tool timeout leaves the direct child's interpreter startup no
+    # race with the deadline, and the grandchild holds stdout for 30 s, past that timeout,
+    # so only the bounded reader wait (JOIN_GRACE) can end the call in under 10 s. The
+    # grandchild records its PID in tmp_path, and `finally` kills it on every path.
+    import signal
     from security.exec_verify import ExecutableBinding
+    tool_timeout_s = 10.0
     interpreter = str(Path(sys.executable).resolve())
     binding = ExecutableBinding(interpreter)
     if binding.reason is not None:
@@ -273,12 +287,31 @@ def test_pipe_holding_descendant_has_bounded_reader_wait(tmp_path):
         # Python (e.g. GitHub's /opt/hostedtoolcache), which is correctly refused fail-closed.
         pytest.skip(f"interpreter cannot be bound by exec_verify here ({binding.reason}): "
                     f"needs a root-owned interpreter path such as the system python3")
-    script = ("import subprocess,sys; subprocess.Popen([sys.argv[1],'-c',"
-              "'import time; time.sleep(2)'], stdout=sys.stdout, stderr=sys.stderr)")
+    pid_file = tmp_path / "grandchild.pid"
+    script = ("import os,subprocess,sys; g=subprocess.Popen([sys.argv[1],'-c',"
+              "'import time; time.sleep(30)'], stdout=sys.stdout, stderr=sys.stderr); "
+              "f=os.open(sys.argv[2],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); "
+              "os.write(f,str(g.pid).encode()); os.close(f)")
     start = time.monotonic()
-    with pytest.raises(UncertainDispatch, match="reader survived"):
-        output.managed_run(binding, ["-c", script, interpreter], str(tmp_path), 0.5)
-    assert time.monotonic() - start < 1.5
+    try:
+        with pytest.raises(UncertainDispatch, match="reader survived"):
+            output.managed_run(binding, ["-c", script, interpreter, str(pid_file)],
+                               str(tmp_path), tool_timeout_s)
+        assert time.monotonic() - start < 10.0
+    finally:
+        # Kill the recorded grandchild only while it is still the 30 s holder, so a
+        # reused PID is never signalled.
+        try:
+            pid = int(pid_file.read_text())
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except (OSError, ValueError):
+            pass  # never recorded, or already gone
+        else:
+            if b"time.sleep(30)" in cmdline:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
 def test_elapsed_tool_deadline_refuses_even_after_readers_finish(monkeypatch):
