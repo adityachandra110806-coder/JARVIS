@@ -79,3 +79,10 @@ jobs:
 
       - name: Run hermetic suite
         run: python -m pytest -q -p no:cacheprovider
+
+      - name: Report ACL test file per node (Windows)
+        # Scratch evidence only (Council w40-6, w39-2): per-node PASSED lines (-rA) for the
+        # Get-Acl / _acl() cases. Runs after a failed suite step too; skipped on Ubuntu.
+        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
+        working-directory: 01-CORE-ENGINE
+        run: python -m pytest -q -rA -p no:cacheprovider tests/platform/deploy/test_wsl_deploy_w8_w9.py
