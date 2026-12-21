@@ -8,6 +8,7 @@ image; the token helper writes raw token bytes (no BOM/CR/LF); the apps show the
 in a real WSL2 distro (that needs the W7 probe run by the owner)."""
 import configparser
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -40,9 +41,20 @@ def _powershell():
     return shutil.which("powershell") or shutil.which("pwsh")
 
 
+def _ps_env():
+    # Windows PowerShell 5.1 launched under PowerShell 7 (hosted runners) inherits PowerShell 7's
+    # PSModulePath and then cannot load Microsoft.PowerShell.Security (Get-Acl/Set-Acl). For
+    # powershell.exe only, drop that one variable (any case) so it rebuilds its own default.
+    exe = _powershell()
+    if not exe or pathlib.PureWindowsPath(exe).name.lower() != "powershell.exe":
+        return None
+    return {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
+
+
 def _ps(script, *args, timeout=120):
     return subprocess.run([_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                           "-File", str(script), *args], capture_output=True, text=True, timeout=timeout)
+                           "-File", str(script), *args], capture_output=True, text=True, timeout=timeout,
+                          env=_ps_env())
 
 
 # ------------------------------------------------------------------ wsl.conf (W4)
@@ -394,7 +406,8 @@ _ACL_PS = (
 
 def _acl(path):
     p = subprocess.run([_powershell(), "-NoProfile", "-NonInteractive", "-Command",
-                        "& {" + _ACL_PS + "}", str(path)], capture_output=True, text=True, timeout=60)
+                        "& {" + _ACL_PS + "}", str(path)], capture_output=True, text=True, timeout=60,
+                       env=_ps_env())
     lines = p.stdout.split()
     me = [x for x in lines if x.startswith("me=")][0][3:]
     rules = [x[5:] for x in lines if x.startswith("rule=")]
