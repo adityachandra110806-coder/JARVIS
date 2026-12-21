@@ -99,20 +99,37 @@ def _within(path: Any, root: str) -> bool:
         return False
 
 
+# Production defaults (core/bootstrap.py JARVIS_HOME and the /etc/jarvis governance tree). A
+# throwaway root may never contain either (Council w19 item 18).
+_PRODUCTION_PATHS = ("/srv/jarvis", "/etc/jarvis")
+
+
 def issue_throwaway_marker(rt: Runtime, root: str) -> Runtime:
     """Mark ``rt`` as a disposable runtime. Called only by the throwaway-runtime factory, right
     after it builds ``rt`` under its own fresh ``root``. Refuses in R1 mode, for anything that is
-    not a real ``Runtime``, and when any of the runtime's home/app/workspace/data directories
-    lies outside ``root``."""
+    not a real ``Runtime``, for a filesystem/drive/UNC root, when the runtime's home is not the
+    root itself (the factory sets JARVIS_HOME = root), when the root contains a production path,
+    and when any of the runtime's home/app/workspace/data directories lies outside ``root``.
+    These path checks supplement factory issuance; they do not replace it."""
     refuse_in_r1("throwaway marker", rt)
     if type(rt) is not Runtime:
         raise HarnessRefusedOrdinaryRuntime(
             f"{THROWAWAY_RUNTIME_REQUIRED}: only a core.bootstrap.Runtime can be marked")
     real_root = os.path.realpath(os.fspath(root))
+    if os.path.dirname(real_root) == real_root:      # "/", "C:\\", a UNC share root
+        raise HarnessRefusedOrdinaryRuntime(
+            f"{THROWAWAY_RUNTIME_REQUIRED}: the throwaway root may not be a filesystem root")
     for attr in ("home", "app", "workspace", "data"):
         if not _within(getattr(rt, attr, None), real_root):
             raise HarnessRefusedOrdinaryRuntime(
                 f"{THROWAWAY_RUNTIME_REQUIRED}: runtime {attr} is outside the throwaway root")
+    if os.path.realpath(os.fspath(rt.home)) != real_root:   # the factory sets JARVIS_HOME = root
+        raise HarnessRefusedOrdinaryRuntime(
+            f"{THROWAWAY_RUNTIME_REQUIRED}: runtime home is not the throwaway root")
+    for prod in _PRODUCTION_PATHS:
+        if _within(prod, real_root):
+            raise HarnessRefusedOrdinaryRuntime(
+                f"{THROWAWAY_RUNTIME_REQUIRED}: the throwaway root contains a production path")
     _THROWAWAY_RUNTIMES.add(rt)
     return rt
 

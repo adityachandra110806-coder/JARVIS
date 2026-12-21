@@ -126,3 +126,72 @@ def test_gov509_factory_runtime_carries_the_marker_and_runs(tmp_path):
         assert report is not None
     finally:
         rt.audit.close()
+
+
+# --- Council w19 item 18: root hardening of the factory-issued marker (supplemental checks) ---
+
+def _bare_runtime(home):
+    rt = Runtime.__new__(Runtime)
+    rt.home = rt.app = rt.workspace = rt.data = str(home)
+    rt.state_client = None
+    rt.state = None
+    return rt
+
+
+def test_gov509_w19_marker_refuses_a_filesystem_root(tmp_path):
+    anchor = tmp_path.anchor                       # e.g. "D:\\" or "/"
+    rt = _bare_runtime(tmp_path)                   # disposable data, inside the drive root
+    with pytest.raises(L.HarnessRefusedOrdinaryRuntime, match="filesystem root"):
+        L.issue_throwaway_marker(rt, anchor)
+    with pytest.raises(L.HarnessRefusedOrdinaryRuntime):
+        L.require_throwaway_runtime(rt, "probe")
+
+
+def test_gov509_w19_marker_refuses_an_ancestor_of_home(tmp_path):
+    root = tmp_path / "root"
+    home = root / "x"
+    home.mkdir(parents=True)
+    rt = _bare_runtime(home)
+    with pytest.raises(L.HarnessRefusedOrdinaryRuntime, match="home is not the throwaway root"):
+        L.issue_throwaway_marker(rt, str(root))
+    with pytest.raises(L.HarnessRefusedOrdinaryRuntime):
+        L.require_throwaway_runtime(rt, "probe")
+
+
+def test_gov509_w19_marker_refuses_a_root_containing_a_production_path(tmp_path, monkeypatch):
+    # The real production default, path-shaped only (nothing is created on disk).
+    import os
+    real_prod = os.path.realpath("/srv/jarvis")
+    rt = _bare_runtime(real_prod)
+    with pytest.raises(L.HarnessRefusedOrdinaryRuntime, match="production path"):
+        L.issue_throwaway_marker(rt, real_prod)
+    # A production-shaped home on disposable data: the production list points into tmp_path.
+    prod = tmp_path / "srv" / "jarvis"
+    prod.mkdir(parents=True)
+    monkeypatch.setattr(demo_harness, "_PRODUCTION_PATHS", (str(prod), str(tmp_path / "etc")))
+    rt2 = _bare_runtime(prod)
+    with pytest.raises(L.HarnessRefusedOrdinaryRuntime, match="production path"):
+        L.issue_throwaway_marker(rt2, str(prod))
+    for rt_ in (rt, rt2):
+        with pytest.raises(L.HarnessRefusedOrdinaryRuntime):
+            L.require_throwaway_runtime(rt_, "probe")
+
+
+def test_gov509_w19_valid_runtime_comes_from_the_factory_and_runs(tmp_path):
+    import os
+    # The path predicates alone never mark: a hand-built Runtime is still unmarked.
+    hand = _bare_runtime(tmp_path / "hand")
+    with pytest.raises(L.HarnessRefusedOrdinaryRuntime):
+        L.require_throwaway_runtime(hand, "probe")
+    root = tmp_path / "rt"
+    rt = build_throwaway_runtime(str(root))
+    try:
+        assert os.path.realpath(rt.home) == os.path.realpath(str(root))
+        L.require_throwaway_runtime(rt, "probe")
+        report = run_project(rt, [{
+            "action": "list_dir", "risk_tier": 1, "description": "list workspace",
+            "side_effect_free": True, "args": {"path": "."},
+        }])
+        assert report is not None
+    finally:
+        rt.audit.close()
