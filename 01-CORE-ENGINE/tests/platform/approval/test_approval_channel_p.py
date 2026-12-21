@@ -5,6 +5,7 @@ import pytest
 
 from _approval_helpers import ENROLL, approve, make_body, make_store
 from jarvis_platform.approval.client import BrokerApprover, UnixTransport, propose
+from jarvis_platform.approval.decide import Enrollment
 from jarvis_platform.approval.errors import MalformedApproval, UnavailableError
 from jarvis_platform.approval.protocol import ChallengeBody
 from jarvis_platform.approval.server import NOT_AN_AUTHORITY, BrokerServer
@@ -26,7 +27,7 @@ def server(tmp_path, halt=lambda: False, verbs=None):
 
 def other_enrollment(uid):
     from jarvis_platform.approval.decide import Enrollment
-    return Enrollment({uid: ("aditya", 1)}, {"aditya": 1})
+    return Enrollment({uid: ("alice", 1)}, {"alice": 1})
 
 
 def loop_transport(srv, uid=UID):
@@ -53,12 +54,17 @@ PLATFORM_STORE_XFAIL = pytest.mark.xfail(strict=True, reason=(
     "reaching its own refusal reason); COUNCIL-fix1215-w1 item 12 makes the kernel "
     "security/approval_broker.py store the sole authority (platform CONSUME never approves)"))
 
+# Council w19 item 5 (R1-w6c F-1): file-local enrollment whose principal matches
+# the positive expectation in test_end_to_end_old_platform_store_approves, so
+# that strict xfail XPASSes (and fails the run) if the platform store approves.
+NEUTRAL_ENROLL = Enrollment({1001: ("alice", 1)}, {"alice": 1})
+
 
 def approved_challenge(tmp_path, halt=lambda: False):
     srv, st = server(tmp_path, halt=halt)
     t = loop_transport(srv)
     cid, _ = propose(t, make_body(), UID)
-    approve(st, cid)
+    approve(st, cid, enrollment=NEUTRAL_ENROLL)
     return st, cid, BrokerApprover(cid, t, expected_uid=UID, supported=True)
 
 
@@ -72,7 +78,7 @@ def test_end_to_end_via_loopback_transport(tmp_path):
 def test_end_to_end_old_platform_store_approves(tmp_path):
     st, cid, ap = approved_challenge(tmp_path)
     ok, did, principal = ap(context=make_body())
-    assert ok and principal == "aditya" and did.startswith("dec_")
+    assert ok and principal == "alice" and did.startswith("dec_")
 
 
 def test_mutated_context_denied_and_invalidated(tmp_path):
@@ -93,7 +99,8 @@ def test_wrong_peer_uid_denied(tmp_path):
     approve(st, cid)
     ap = BrokerApprover(cid, loop_transport(srv, uid=999), expected_uid=UID, supported=True)
     assert ap(context=make_body())[0] is False
-    assert st.status(cid) == "approved" or st.status(cid) == "spent"  # peer check is client-side
+    # JV-MNT-1206: exact result. The wrong peer is refused, so the approval is NOT consumed.
+    assert st.status(cid) == "approved"
 
 
 @pytest.mark.parametrize("exc", [OSError("x"), TimeoutError(), ConnectionRefusedError()])
