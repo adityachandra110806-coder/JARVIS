@@ -177,7 +177,8 @@ def test_declared_tier_above_floor_is_kept_and_bad_tier_refused():
 def test_no_approver_reports_awaiting_approval_not_generic_failure(env, monkeypatch):
     t = Tools()
     d = daemon(monkeypatch, FakeProvider(plan=plan_of({"action": "t_admin", "args": {}})), t.disp)
-    ex = ExecutiveAgent(engine=d.engine, memory=SQLiteMemory())
+    # JV-ARCH-503: the mission path needs the trusted test override (production chat is answer-only)
+    ex = ExecutiveAgent(engine=d.engine, memory=SQLiteMemory(), chat_missions=True)
     r = ex.handle("deploy the thing")
     rec = d.engine.store.get(r.mission_id)
     assert rec.state is MissionState.FAILED                       # still fail closed

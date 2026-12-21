@@ -240,9 +240,30 @@ def test_vision_call_outside_a_mission_is_recorded_unattributed(tmp_path):
     # a response without usage records nothing
     vision.Vision(client=VisionClient(with_usage=False)).ask([], "q")
     assert g.usage(UNATTRIBUTED)["calls"] == 1
-    # a broken store outside any task does not break the caller; the gap is kept visible
+    # a usage row that cannot be written outside any task does not break the caller (the call was
+    # already made and paid for); the gap is kept visible and the day's reservation stays held
+    def broken(*a, **kw):
+        raise RuntimeError("store write failed")
+    g.record_usage = broken
+    assert v.ask([], "q") == "a cat" and meter.last_record_error == "RuntimeError"
+    assert g.daily_usage()["reserved_usd"] == 0.5
+    # JV-GOV-402 (Council fix1215 W10 item 3(iv)): the UTC-day ceiling applies outside a task too,
+    # so a budget store that cannot be read refuses the call BEFORE it is made (fail closed)
+    made = client.calls
     g._c.close()
-    assert v.ask([], "q") == "a cat" and meter.last_record_error == "ProgrammingError"
+    with pytest.raises(sqlite3.ProgrammingError):
+        v.ask([], "q")
+    assert client.calls == made
+
+
+@pytest.mark.xfail(strict=True, reason="JV-GOV-402: pins the OLD behaviour (a paid call outside "
+                   "any task was made although the budget store could not be read); it is now "
+                   "admitted against the daily ceiling first, so an unreadable store refuses it")
+def test_unattributed_call_with_an_unreadable_store_is_still_made_pin_gov402(tmp_path):
+    g = BudgetGuard(str(tmp_path / "b.db"))
+    set_active_meter(CallMeter(g, lambda: None, PriceTable()))
+    g._c.close()
+    assert vision.Vision(client=VisionClient(tin=7, tout=3)).ask([], "q") == "a cat"
 
 
 def test_vision_tool_is_refused_when_the_task_is_over_budget(tmp_path):

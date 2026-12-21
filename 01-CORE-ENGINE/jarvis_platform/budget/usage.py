@@ -124,7 +124,8 @@ class CallMeter:
     provider, the vision tool's direct Claude call, the tier-3 build roles).
 
     before(): BudgetGuard.check(task, "model_call") for the task current on this thread; returns
-    that task id (None = a call outside any budgeted task: not checked). Raises BudgetExceeded, and
+    that task id. None = a call outside any budgeted task: no per-task limit, but it is admitted
+    against the UTC-day ceiling of the whole store (JV-GOV-402). Raises BudgetExceeded, and
     then the call must not be made.
     record(): one usage row with the estimated cost. Inside a task a provider with no configured
     price is charged at the table's highest prices (never $0), and a failure to record is raised
@@ -169,12 +170,26 @@ class CallMeter:
         task = self.current_task() or None
         if task:
             self.guard.check(task, "model_call")   # raises BudgetExceeded: the call is never made
+        else:
+            # JV-GOV-402 (Council fix1215 W10 item 3(iv)): a paid call with no current task gets
+            # the same durable UTC-day admission and reservation. BudgetExceeded("daily_cost"):
+            # the call is never made.
+            self.guard.admit_daily(UNATTRIBUTED)
         return task
 
     def record(self, task: Optional[str], provider: str, model: str, usage: Any) -> None:
         """`usage` = {"input_tokens", "output_tokens"} as the API reported them; anything else
-        (a provider that reports no usage) records nothing."""
+        (a provider that reports no usage) records nothing.
+
+        JV-GOV-402 (W10 item 3(iv)): a usage row reconciles the day's reservation of this call
+        (BudgetGuard.record_usage). An attempt that completed with no usable usage (it failed, or
+        the provider reported none) gives back its OWN reservation only: the one this thread
+        holds for this task (or for "unattributed"), never a concurrent call's."""
         if not isinstance(usage, Mapping):
+            try:
+                self.guard.release_own_daily(task or UNATTRIBUTED)
+            except Exception as exc:   # the reservation then stays until its TTL (over-counted)
+                self.last_record_error = type(exc).__name__
             return
         tin, tout = int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
         prov, model = str(provider or "unknown"), str(model or "unknown")
@@ -231,8 +246,9 @@ class MeteredProvider:
     """Wraps a planner provider (ClaudeProvider / OllamaProvider / any with plan()/complete()).
 
     Before each call: BudgetGuard.check(task, "model_call") for the task current on this thread
-    (`current_task()`; None = a call outside any budgeted task: recorded as "unattributed", not
-    checked). After each call: the provider's `last_usage` (token counts read from the API response)
+    (`current_task()`; None = a call outside any budgeted task: recorded as "unattributed", and
+    admitted against the UTC-day ceiling only, JV-GOV-402). After each call: the provider's
+    `last_usage` (token counts read from the API response)
     is recorded with the estimated cost. A provider that reports no usage (the offline FakeProvider)
     records nothing. The task's budget is removed from the context handed to the provider: the model
     is never shown its limits.

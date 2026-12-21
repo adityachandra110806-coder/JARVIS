@@ -41,6 +41,12 @@ class Bus(abc.ABC):
     def subscribe(self, group: str, pattern: str) -> None:
         """Register a consumer group for event types matching pattern (fnmatch)."""
 
+    def unsubscribe(self, group: str) -> None:
+        """Remove a consumer group and everything held for it (JV-REL-504). Idempotent: an
+        unknown or already removed group is a no-op. After it returns, publish and poll never
+        recreate the group; a late ack/nack for it is ignored. Backends override this."""
+        return None
+
     @abc.abstractmethod
     def poll(self, group: str, count: int = 10) -> List[Delivery]: ...
 

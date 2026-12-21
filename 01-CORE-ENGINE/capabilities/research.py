@@ -364,8 +364,9 @@ class _SSRFSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     address and `urllib`'s default redirect handling would follow it with
     no re-validation at all."""
 
-    def __init__(self, allow_private_networks: bool) -> None:
+    def __init__(self, allow_private_networks: bool, destination_check=None) -> None:
         self._allow_private_networks = allow_private_networks
+        self._destination_check = destination_check
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         budget = getattr(req, "_fetch_budget", None)
@@ -373,6 +374,10 @@ class _SSRFSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
             budget.check()
         if not newurl.startswith(("http://", "https://")):
             raise ResearchError(f"refusing redirect to non-http(s) url: {newurl!r}")
+        if self._destination_check is not None:
+            # JV-SEC-501: caller policy (host allowlist, URL cap) runs on every redirect hop
+            # BEFORE the DNS lookup and before any connection to the new destination.
+            self._destination_check(newurl)
         pin = _check_url_is_not_ssrf_target(newurl, self._allow_private_networks, budget)
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
         if redirected is not None:
@@ -431,6 +436,7 @@ def fetch_and_extract(
     max_excerpt: int = 2000,
     max_response_bytes: int = _DEFAULT_MAX_RESPONSE_BYTES,
     allow_private_networks: bool = False,
+    destination_check=None,
 ) -> FetchResult:
     """Task E (C6-RESEARCH-1.0.md dimensions 6/7 — Recovery and Replay/
     duplicate semantics): explicit design decision, documentation only, no
@@ -484,6 +490,11 @@ def fetch_and_extract(
         raise ResearchError(f"url must be a str, got {type(url).__name__}")
     if not url.startswith(("http://", "https://")):
         raise ResearchError(f"refusing non-http(s) url: {url!r}")
+    if destination_check is not None:
+        # JV-SEC-501: optional caller policy, called with the initial URL here and with every
+        # redirect target (see _SSRFSafeRedirectHandler) before DNS and before connecting. It
+        # refuses by raising; it can only ADD a refusal: the SSRF checks below always run.
+        destination_check(url)
     import math
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
         # Landed from a real, directly-reproduced gap found while extending
@@ -502,7 +513,7 @@ def fetch_and_extract(
         urllib.request.ProxyHandler({}),
         _PinnedHTTPHandler(),
         _PinnedHTTPSHandler(),
-        _SSRFSafeRedirectHandler(allow_private_networks),
+        _SSRFSafeRedirectHandler(allow_private_networks, destination_check),
     )
     budget.check()
     req = urllib.request.Request(url, headers={"User-Agent": "jarvis-research-mmi/0.1"})
