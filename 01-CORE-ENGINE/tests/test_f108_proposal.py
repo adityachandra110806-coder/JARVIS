@@ -47,14 +47,63 @@ def short_deadline(monkeypatch):
     monkeypatch.setattr(f108, "CLEANUP_GRACE_SECONDS", 0.01)
 
 
+# Real-clock hang guard only (the production ROUTE_OVERHEAD_SECONDS); the deadline
+# logic itself is checked on the deterministic clock below (Council w39-1).
+HANG_GUARD_SECONDS = 30.0
+
+
+class DeterministicClock:
+    """TEST-ONLY stand-in for ``f108.time``: monotonic() advances only through sleep().
+
+    time() stays the real wall clock. Store I/O (secret fsync, COMMIT) costs no simulated
+    time, so runner disk stalls cannot fail the parent-deadline checks, and a deadline
+    overrun in the poll loop cannot hide behind fast I/O.
+    """
+    START = 0.0
+    MAX_SLEEPS = 10_000
+
+    def __init__(self):
+        self.now = self.START
+        self.sleeps = []  # (requested seconds, simulated monotonic time of the request)
+        self.time = time.time
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append((seconds, self.now))
+        if len(self.sleeps) > self.MAX_SLEEPS:
+            raise AssertionError("supervise() kept polling past its parent deadline")
+        self.now += seconds
+
+
+def supervise_on_deterministic_clock(monkeypatch, request, rt):
+    clock = DeterministicClock()
+    monkeypatch.setattr(f108, "time", clock)
+    real_start = time.monotonic()
+    result = f108.supervise(request, rt)
+    assert time.monotonic() - real_start < HANG_GUARD_SECONDS
+    return clock, result
+
+
+def assert_parent_deadline_respected(clock, result):
+    assert result["reason"] == "route deadline elapsed"
+    deadline_s = result["deadline_s"]
+    deadline = clock.START + deadline_s
+    for requested, requested_at in clock.sleeps:
+        assert requested <= deadline - requested_at
+    elapsed = clock.now - clock.START
+    assert deadline_s <= elapsed <= deadline_s + f108.POLL_SECONDS
+    assert result["elapsed_s"] <= deadline_s + f108.POLL_SECONDS
+
+
 def test_parent_deadline_and_preclaim_admission_blocks_retry(tmp_path, monkeypatch):
     short_deadline(monkeypatch)
     rt = FakeRuntime(tmp_path)
     f108.initialize_store(rt.data)
-    start = time.monotonic()
-    first = f108.supervise(payload(), rt)
+    clock, first = supervise_on_deterministic_clock(monkeypatch, payload(), rt)
     assert first["status"] == "uncertain"
-    assert time.monotonic() - start < 0.5
+    assert_parent_deadline_respected(clock, first)
     assert first["attempt_id"] != "unallocated"
     with f108._connect(rt.data) as connection:
         assert connection.execute("SELECT count(*) FROM attempts").fetchone() == (1,)
@@ -113,9 +162,8 @@ def test_parent_deadline_with_independent_blocked_process(tmp_path, monkeypatch)
                                cwd=Path(__file__).resolve().parents[1])
     request = payload()
     request["dispatcher"]["timeout_seconds"] = 0.2
-    start = time.monotonic()
-    result = f108.supervise(request, rt)
-    assert time.monotonic() - start < 0.5
+    clock, result = supervise_on_deterministic_clock(monkeypatch, request, rt)
+    assert_parent_deadline_respected(clock, result)
     assert result["status"] == "uncertain"
     assert blocker.poll() is None
     blocker.terminate()
