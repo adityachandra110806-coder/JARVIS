@@ -3,31 +3,27 @@ the effective tiers of the step-wise repo tools. `core/tool_registry.py` is NOT 
 floor entries are deferred to a kernel wave), so the tiers checked here are the ones the platform
 registry, the ToolDispatcher and `tool_catalog` actually apply.
 
-The specs are not in the production catalog yet (the loop is not built: mode off). These tests
-build the production spec list plus `repo.SPECS`, and stay valid after the specs join it.
+W4 item 8 close (COUNCIL-fix1215-w11 item 2): `repo.TOOLS = SPECS` puts the tools in the live
+production dispatcher, in the same commit as the one-shot planner exclusion
+(planner/factory.py). The tier tests use `production_dispatcher()` itself. The exclusion tests are
+behavioural: the one-shot model's `tools` and `tool_catalog` omit the three tools and a one-shot
+plan naming any of them is refused (they fail when the factory exclusion is reverted).
 """
 import pytest
 
 from jarvis_platform.tools import repo
-from jarvis_platform.tools.dispatcher import (
-    DAEMON_SCOPES, ToolDispatcher, ToolRefused, daemon_principal, discover_tools)
+from jarvis_platform.tools.dispatcher import DAEMON_SCOPES, ToolDispatcher, ToolRefused
 from jarvis_platform.tools.outcome import CheckedDispatcher, tool_catalog
 
 EXPECTED = {"repo_list": (0, ["fs.read"]), "repo_read": (0, ["fs.read"]),
             "repo_apply_patch": (2, ["fs.workspace.write"])}
 
 
-def production_specs_with_repo_tools():
-    from jarvis_platform.tier3.build.tools import TOOLS as build_tools
-    from jarvis_platform.tier3.ops import ops_specs
-    specs = discover_tools() + ops_specs() + list(build_tools)
-    have = {s["action"] for s in specs}
-    return specs + [s for s in repo.SPECS if s["action"] not in have]
-
-
 @pytest.fixture(scope="module")
 def dispatcher():
-    return ToolDispatcher(production_specs_with_repo_tools(), principal=daemon_principal())
+    """The LIVE production dispatcher (COUNCIL-fix1215-w11 item 2: no copied composition)."""
+    from jarvis_platform.__main__ import production_dispatcher
+    return production_dispatcher()
 
 
 def test_specs_declare_the_ruled_tiers_and_scopes():
@@ -77,14 +73,58 @@ def test_scopes_are_enforced_at_dispatch():
             ToolDispatcher(list(repo.SPECS))({"action": action, "risk_tier": 3, "args": {}})
 
 
-def test_mode_off_repo_tools_join_the_catalog_only_with_the_one_shot_exclusion():
-    """Mode off: the specs are not auto-discovered (`repo.TOOLS` does not exist). If a later
-    change adds them to the production catalog, the one-shot planner must exclude them in the
-    same tree (ruling item 5; design 4.1 STEPWISE_ONLY_ACTIONS)."""
-    from jarvis_platform.__main__ import production_dispatcher
-    live = set(production_dispatcher().actions) & set(repo.STEPWISE_ONLY_ACTIONS)
-    if not live:
-        assert not hasattr(repo, "TOOLS")
-        return
+def test_repo_tools_are_registered_in_the_live_dispatcher(dispatcher):
+    assert set(EXPECTED) <= set(dispatcher.actions)
+    cat = tool_catalog(CheckedDispatcher(dispatcher))
+    assert {a: cat[a]["tier"] for a in EXPECTED} == {a: t for a, (t, _s) in EXPECTED.items()}
+
+
+class RecProvider:
+    """TEST-ONLY planner provider: records the context it is shown, returns a fixed plan."""
+
+    def __init__(self, plan):
+        self.plan_obj, self.contexts = plan, []
+
+    def plan(self, goal, context):
+        self.contexts.append(context)
+        return self.plan_obj
+
+
+def benign_step(dispatcher):
+    cat = tool_catalog(CheckedDispatcher(dispatcher))
+    name = sorted(a for a, e in cat.items() if e.get("tier") == 0 and a not in EXPECTED)[0]
+    return {"action": name, "risk_tier": 0, "description": "d"}
+
+
+@pytest.mark.parametrize("caller_tools", [None, "names the repo tools"])
+def test_one_shot_model_is_not_shown_the_repo_tools(dispatcher, caller_tools):
+    from jarvis_platform.__main__ import _PlannerAdapter
+    st = benign_step(dispatcher)
+    prov = RecProvider({"steps": [st]})
+    ctx = {} if caller_tools is None else {"tools": sorted(EXPECTED) + [st["action"]]}
+    out = _PlannerAdapter(prov, dispatcher).plan("g", ctx)
+    assert out["steps"][0]["action"] == st["action"]
+    (shown,) = prov.contexts
+    assert st["action"] in shown["tools"] and st["action"] in shown["tool_catalog"]
+    assert not set(EXPECTED) & set(shown["tools"])
+    assert not set(EXPECTED) & set(shown["tool_catalog"])
+
+
+@pytest.mark.parametrize("action", sorted(EXPECTED))
+def test_one_shot_plan_naming_a_repo_tool_is_refused(dispatcher, action):
+    from jarvis_platform.__main__ import _PlannerAdapter
+    from jarvis_platform.planner.factory import PlanRefused, plan_and_validate
+    tier = EXPECTED[action][0]
+    plan = {"steps": [benign_step(dispatcher), {"action": action, "risk_tier": tier, "args": {}}]}
+    with pytest.raises(PlanRefused, match=f"step 1: tool '{action}' is step-wise only"):
+        _PlannerAdapter(RecProvider(plan), dispatcher).plan("g", {})
+    # the catalog-less path (test / sim callers) refuses too, even if the caller lists the tool
+    prov = RecProvider(plan)
+    with pytest.raises(PlanRefused, match="is step-wise only"):
+        plan_and_validate(prov, "g", {"tools": [action, plan["steps"][0]["action"]]})
+    assert action not in prov.contexts[0]["tools"]
+
+
+def test_planner_and_tool_module_name_the_same_step_wise_set():
     from jarvis_platform.planner import factory
-    assert live <= set(getattr(factory, "STEPWISE_ONLY_ACTIONS", ()))
+    assert factory.STEPWISE_ONLY_ACTIONS == repo.STEPWISE_ONLY_ACTIONS == frozenset(EXPECTED)
