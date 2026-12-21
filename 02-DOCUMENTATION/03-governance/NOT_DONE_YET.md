@@ -1,5 +1,14 @@
 # JARVIS — "NOT DONE YET" AUDIT REPORT
 
+> **Reconciliation 2026-12-08 (record only; the verdicts below are NOT edited).** This report is dated 2026-08-13 and was written without repository access. Nine items were reconciled against code on 2026-09-08; the other 21 were reconciled against `aec1c87` on 2026-12-08. Across the 30 items, against current code:
+> - 5 resolved and 4 revised per the 2026-09-08 pass (re-confirmed 2026-12-08; C-5 is now "largely resolved"; caveats on C-1, C-3, B-3, B-1, B-2)
+> - 3 resolved (D-1, D-2, E-3)
+> - 2 superseded (D-3, D-4)
+> - 8 partially resolved (A-1, A-5, B-4, C-4, D-5, E-1, E-2, G-1)
+> - 8 still open: A-2, A-3, A-4, B-5 and G-2 are formally deferred by Council ruling G4 of 2026-11-28 (Aditya may overrule); B-6, F-1 and F-2 are open with no deferral
+>
+> See CLAUDE.md "Status and Known Gaps". No decision is made by this note.
+
 **Audit date:** 13 August 2026
 **Auditor stance:** strict. Nothing is marked PASS on assertion alone.
 **Sources of truth used:**
