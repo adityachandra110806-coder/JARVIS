@@ -1010,8 +1010,8 @@ def test_checkpoint_first_crash_recovers_on_next_legitimate_write(tmp, monkeypat
     class SimulatedCrash(BaseException):
         pass
 
-    def crash_after_checkpoint(seq, row_hash, recorded_at):
-        append_checkpoint(seq, row_hash, recorded_at)
+    def crash_after_checkpoint(*args):
+        append_checkpoint(*args)
         raise SimulatedCrash
 
     monkeypatch.setattr(log, "_append_checkpoint", crash_after_checkpoint)
@@ -1113,6 +1113,102 @@ def test_checkpoint_truncation_past_resolved_orphan_still_fails_closed(tmp):
         (1,), (3,), (4,), (5,), (6,)
     ]
     assert len(log._read_checkpoints()) == 2
+
+
+# JV-SEC-301 (COUNCIL-fix1215-w3 item 1): a deleted committed tail row must not
+# be re-chained over as a crash orphan by the next append. The watermark
+# (chain_head) is compared with the committed rows under the append lock.
+
+def _audit_seqs(log):
+    return log.conn.execute("SELECT seq FROM audit_log ORDER BY seq").fetchall()
+
+
+def test_audit_tail_delete_then_append_is_refused(tmp):
+    log = AuditLog(os.path.join(tmp, "tail-delete.db"))
+    for i in range(3):
+        log.record_intent(f"cor_{i}", "agent", "tool", {"i": i})
+    log.conn.execute("DELETE FROM audit_log WHERE seq = 3")
+
+    with pytest.raises(RuntimeError, match="audit tail removed"):
+        log.record_intent("after-delete", "agent", "tool", {})
+
+    assert _audit_seqs(log) == [(1,), (2,)]
+    assert len(log._read_checkpoints()) == 3
+    assert log.verify_chain()["intact"] is False
+
+
+def test_audit_only_committed_row_delete_then_append_is_refused(tmp):
+    log = AuditLog(os.path.join(tmp, "only-row-delete.db"))
+    log.record_intent("cor_only", "agent", "tool", {})
+    log.conn.execute("DELETE FROM audit_log WHERE seq = 1")
+
+    with pytest.raises(RuntimeError, match="audit tail removed"):
+        log.record_intent("after-delete", "agent", "tool", {})
+
+    assert _audit_seqs(log) == []
+    assert len(log._read_checkpoints()) == 1
+    assert log.verify_chain()["intact"] is False
+
+
+def test_audit_missing_watermark_on_nonempty_chain_refuses_append(tmp):
+    log = AuditLog(os.path.join(tmp, "no-watermark.db"))
+    for i in range(2):
+        log.record_intent(f"cor_{i}", "agent", "tool", {"i": i})
+    log.conn.execute("DELETE FROM chain_head")
+
+    with pytest.raises(RuntimeError, match="watermark missing"):
+        log.record_intent("after-wipe", "agent", "tool", {})
+
+    assert _audit_seqs(log) == [(1,), (2,)]
+    assert len(log._read_checkpoints()) == 2
+
+
+def test_audit_genuine_pre_commit_crash_after_committed_rows_recovers(tmp, monkeypatch):
+    log = AuditLog(os.path.join(tmp, "crash-after-rows.db"))
+    for i in range(2):
+        log.record_intent(f"cor_{i}", "agent", "tool", {"i": i})
+    append_checkpoint = log._append_checkpoint
+
+    class SimulatedCrash(BaseException):
+        pass
+
+    def crash_after_checkpoint(*args, **kwargs):
+        append_checkpoint(*args, **kwargs)
+        raise SimulatedCrash
+
+    monkeypatch.setattr(log, "_append_checkpoint", crash_after_checkpoint)
+    with pytest.raises(SimulatedCrash):
+        log.record_intent("interrupted", "agent", "tool", {})
+    monkeypatch.setattr(log, "_append_checkpoint", append_checkpoint)
+
+    log.record_intent("recovered", "agent", "tool", {})
+
+    assert _audit_seqs(log) == [(1,), (2,), (4,)]
+    verification = log.verify_chain()
+    assert verification["intact"] is True
+    assert verification["rows"] == 3
+
+
+def test_audit_normal_append_reads_checkpoint_once(tmp, monkeypatch):
+    """JV-PERF-302 (COUNCIL-fix1215-w3 item 2): the entries read and validated
+    under the append lock are reused for the checkpoint write."""
+    log = AuditLog(os.path.join(tmp, "one-read.db"))
+    for i in range(3):
+        log.record_intent(f"warm_{i}", "agent", "tool", {"i": i})
+    read_checkpoints = log._read_checkpoints
+    calls = []
+
+    def counting_read():
+        calls.append(1)
+        return read_checkpoints()
+
+    monkeypatch.setattr(log, "_read_checkpoints", counting_read)
+    log.record_intent("measured", "agent", "tool", {})
+
+    assert len(calls) == 1
+    monkeypatch.setattr(log, "_read_checkpoints", read_checkpoints)
+    assert log.verify_chain()["intact"] is True
+    assert [entry["seq"] for entry in log._read_checkpoints()] == [1, 2, 3, 4]
 
 
 def test_checkpoint_internal_hash_corruption_is_detected(tmp):

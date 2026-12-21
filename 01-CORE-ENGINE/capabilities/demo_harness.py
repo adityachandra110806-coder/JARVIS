@@ -22,8 +22,8 @@ audit log, idempotency ledger) genuinely executes and can genuinely refuse
 — it is just not OS-enforced on this host. That is real ADVISORY-level
 execution, not a simulation of it.
 
-Run directly:
-    python -m capabilities.demo_harness
+Run directly (non-deployed wiring injects the throwaway runtime, JV-ARCH-2261):
+    python -m tests._demo_runtime
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ import os
 import shutil
 import sys
 import tempfile
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from core.autonomy import AutonomyLevel
 from core.bootstrap import Runtime
@@ -74,79 +74,11 @@ def refuse_in_r1(label: str, rt: Any = None) -> None:
                                  "mode")
 
 
-def build_throwaway_runtime(root: str) -> Runtime:
-    """Build an advisory-only runtime under a fresh, caller-owned root (legacy mode only)."""
-    refuse_in_r1("build_throwaway_runtime")
-    from pathlib import Path
-    from runpy import run_path
-    from types import FunctionType, SimpleNamespace
-    from uuid import uuid4
-
-    from core import safety, safety_binding
-    from tests._cp0708_service_worker import disposable_pin, enroll_disposable
-
-    root = Path(root).resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    app = root / "app"
-    app.mkdir()
-    (app / "core").mkdir()
-    (app / "core" / "safety.py").write_text("# governance stand-in\n")
-    workspace = app / "workspace"
-    workspace.mkdir()
-    data = root / "data"
-    data.mkdir()
-    anchor = root / "halt"
-    anchor.mkdir()
-    halt = anchor / "HALT"
-    db = data / "jarvis_safety.db"
-
-    # Each demo owns private globals for the real safety code. Platform
-    # emulation never changes the fixed anchor or checks of another runtime.
-    namespace = f"_jarvis_demo_{uuid4().hex}"
-    binding_copy = run_path(safety_binding.__file__, run_name=f"{namespace}_binding")
-    binding_globals = binding_copy["load_binding"].__globals__
-    binding_globals.update(
-        ANCHOR=anchor,
-        pin_directory=disposable_pin(db, halt, binding_copy["BindingError"]),
-    )
-    demo_binding = SimpleNamespace(**binding_globals)
-
-    def verify_demo_sqlite(directory, expected, descriptors_before):
-        if directory.path != data:
-            raise safety_binding.BindingError("SQLite store is outside the demo data directory")
-
-    safety_copy = run_path(safety.__file__, run_name=f"{namespace}_safety")
-    safety_globals = safety_copy["KillSwitch"].__init__.__globals__
-    safety_globals.update(
-        binding=demo_binding,
-        _sqlite_descriptor_identities=dict,
-        verify_sqlite_descriptor=verify_demo_sqlite,
-        SystemHalted=safety.SystemHalted,
-        TripPersistenceError=safety.TripPersistenceError,
-    )
-    demo_binding.SafetyBinding.require_daemon = lambda self: None
-    enroll_disposable(db, halt, binding_module=demo_binding,
-                      safety_module=SimpleNamespace(**safety_globals))
-
-    settings = {
-        "JARVIS_HOME": str(root),
-        "JARVIS_APP": str(app),
-        "JARVIS_WORKSPACE": str(workspace),
-        "JARVIS_DATA": str(data),
-        "JARVIS_HALT_FILE": str(halt),
-        "JARVIS_SAFETY_DB": str(db),
-        "JARVIS_AUTONOMY_DB": str(data / "jarvis_autonomy.db"),
-        "JARVIS_AUDIT_DB": str(data / "jarvis_audit.db"),
-    }
-    # Use the real Runtime constructor with a private environment view.
-    init = Runtime.__init__
-    initialize = FunctionType(init.__code__, dict(
-        init.__globals__, env=settings.get, os=SimpleNamespace(environ=settings, path=os.path),
-        KillSwitch=safety_copy["KillSwitch"],
-    ))
-    runtime = Runtime.__new__(Runtime)
-    initialize(runtime)
-    return runtime
+# JV-ARCH-2261 (COUNCIL-fix1215-w3 item 9): the emulated enrollment and private safety-code
+# construction that built the demo runtime moved to non-deployed test support,
+# tests/_demo_runtime.py (build_throwaway_runtime). Product code here takes an injected runtime
+# (run_project(rt, ...), the demo_* functions, main(runtime_factory=...)) and imports nothing
+# from tests/.
 
 
 _LOCAL_EXECUTION_OPT_IN = "JARVIS_ENABLE_LOCAL_EXECUTION"
@@ -625,10 +557,20 @@ def demo_delete_is_correctly_gated_as_tier_3(rt: Runtime) -> None:
     assert "terminal_demo.txt" in confirm.outcomes[0].result["entries"]
 
 
-def main() -> int:
+DEMO_RUNTIME_NOT_INJECTED = (
+    "demo runtime not injected: run the demos through the non-deployed wiring, "
+    "`python -m tests._demo_runtime` (JV-ARCH-2261)")
+
+
+def main(runtime_factory: Optional[Callable[[str], Runtime]] = None) -> int:
+    """Run every demo on a runtime built by the injected `runtime_factory(root)` (test support
+    only; see tests/_demo_runtime.py). Without one, refuse before creating anything."""
+    if runtime_factory is None:
+        print(DEMO_RUNTIME_NOT_INJECTED, file=sys.stderr)
+        return 2
     root = tempfile.mkdtemp(prefix="jarvis_tier1_demo_")
     try:
-        rt = build_throwaway_runtime(root)
+        rt = runtime_factory(root)
         preflight = rt.preflight()
         print("preflight (expected go=False on this dev machine, advisory-only):")
         print(f"  go={preflight['go']} blockers={preflight['blockers']}")

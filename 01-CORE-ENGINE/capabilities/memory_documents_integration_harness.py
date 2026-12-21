@@ -8,7 +8,8 @@ The fixed steps use ``risk_tier: 1`` with no approver, matching the existing
 ``capabilities.demo_harness`` construction pattern. That is integration-demo
 precedent, not a new risk-tier policy decision.
 
-This module reuses ``build_throwaway_runtime()``. Per CR-021-DEC-1 (see
+This module takes the throwaway runtime by injection (JV-ARCH-2261: the builder,
+``build_throwaway_runtime()``, is test support in ``tests/_demo_runtime.py``). Per CR-021-DEC-1 (see
 ``.campaign/decisions/CR-021-DEC-1.md``), ``run_development_integration_harness()``
 now closes the throwaway ``Runtime``'s ``AuditLog`` connection deterministically
 in its own ``finally`` block before ``main()``'s ``shutil.rmtree`` runs --
@@ -17,8 +18,8 @@ the previously-disclosed Windows cleanup limitation from ``demo_harness``
 silently leave throwaway databases in the system temp directory) no longer
 applies to this module's own throwaway root.
 
-Run directly:
-    python -m capabilities.memory_documents_integration_harness
+Run directly (non-deployed wiring injects the throwaway runtime):
+    python -m tests._demo_runtime integration
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ import shutil
 import tempfile
 from typing import Any, Dict, List
 
-from capabilities.demo_harness import build_throwaway_runtime, refuse_in_r1
+from capabilities.demo_harness import DEMO_RUNTIME_NOT_INJECTED, refuse_in_r1
 from capabilities.local_dispatcher import LocalDispatcher
 from core.autonomy import AutonomyLevel
 from core.idempotency import IdempotencyLedger, IntentState
@@ -75,10 +76,13 @@ def _fixed_plan() -> List[Dict[str, Any]]:
     ]
 
 
-def run_development_integration_harness(root: str) -> Dict[str, Any]:
-    """Run the DEVELOPMENT / INTEGRATION HARNESS in a caller-owned temp root."""
+def run_development_integration_harness(root: str, runtime_factory=None) -> Dict[str, Any]:
+    """Run the DEVELOPMENT / INTEGRATION HARNESS in a caller-owned temp root, on the runtime
+    built by the injected `runtime_factory(root)` (JV-ARCH-2261; test support only)."""
     refuse_in_r1("integration harness")      # F-093 R1: legacy mode only (W9/W10)
-    rt = build_throwaway_runtime(root)
+    if runtime_factory is None:
+        raise RuntimeError(DEMO_RUNTIME_NOT_INJECTED)
+    rt = runtime_factory(root)
     refuse_in_r1("integration harness", rt)
     preflight = rt.preflight()
     if rt.autonomy is None or rt.audit is None:
@@ -180,11 +184,15 @@ def run_development_integration_harness(root: str) -> Dict[str, Any]:
             pass
 
 
-def main() -> int:
-    """Run and print DEVELOPMENT / INTEGRATION HARNESS evidence."""
+def main(runtime_factory=None) -> int:
+    """Run and print DEVELOPMENT / INTEGRATION HARNESS evidence (runtime injected; JV-ARCH-2261)."""
+    if runtime_factory is None:
+        import sys
+        print(DEMO_RUNTIME_NOT_INJECTED, file=sys.stderr)
+        return 2
     root = tempfile.mkdtemp(prefix="jarvis_memory_documents_integration_")
     try:
-        evidence = run_development_integration_harness(root)
+        evidence = run_development_integration_harness(root, runtime_factory)
         print(json.dumps(evidence, indent=2, sort_keys=True, default=str))
         return 0
     finally:

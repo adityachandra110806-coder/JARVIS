@@ -37,7 +37,7 @@ from core.evidence import ARM_APPLIED, ARM_HOLDOUT, RuleEvidence
 from core.mission_runner import StepStatus
 from core.plan_safety import sanitize_lessons, render_lessons_block
 
-from capabilities.demo_harness import build_throwaway_runtime, run_project
+from capabilities.demo_harness import DEMO_RUNTIME_NOT_INJECTED, run_project
 
 
 CORRECT_CONTENT = "the correct mission output\n"
@@ -79,11 +79,16 @@ def _run_one_mission(rt, apply_verification: bool, rng: random.Random) -> bool:
 
 
 def run_reflection_cycle(
-    n_applied: int = 8, n_holdout: int = 6, seed: int = 20260821
+    n_applied: int = 8, n_holdout: int = 6, seed: int = 20260821, *, runtime_factory=None
 ) -> Tuple[RuleEvidence, List, str]:
     """Runs real missions in both arms, feeds real outcomes into a real
     RuleEvidence ledger, and returns (evidence, sanitized_lessons,
-    rendered_prompt_fragment)."""
+    rendered_prompt_fragment).
+
+    JV-ARCH-2261: the throwaway runtime is built by the injected `runtime_factory(root)`
+    (test support, tests/_demo_runtime.py); without one this refuses before creating anything."""
+    if runtime_factory is None:
+        raise RuntimeError(DEMO_RUNTIME_NOT_INJECTED)
     rng = random.Random(seed)
     rule = RuleEvidence(rule_id="r-require-verification-01", strategy="require_execution_verification")
 
@@ -91,7 +96,7 @@ def run_reflection_cycle(
 
     root = tempfile.mkdtemp(prefix="jarvis_reflection_demo_")
     try:
-        rt = build_throwaway_runtime(root)
+        rt = runtime_factory(root)
         now = time.time()
         for _ in range(n_applied):
             matched = _run_one_mission(rt, apply_verification=True, rng=rng)
@@ -105,7 +110,7 @@ def run_reflection_cycle(
         # CR-021-DEC-1: close the throwaway Runtime's WAL-mode AuditLog
         # connection before rmtree, deterministically rather than relying
         # on GC timing (see .campaign/decisions/CR-021-DEC-1.md).
-        # locals().get, not a bare `rt`, since build_throwaway_runtime()
+        # locals().get, not a bare `rt`, since runtime_factory()
         # itself could raise before binding rt -- same guard pattern as
         # demo_harness.py's own prior fix for this identical case.
         rt_ref = locals().get("rt")

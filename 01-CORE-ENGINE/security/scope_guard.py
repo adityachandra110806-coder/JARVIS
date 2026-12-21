@@ -130,6 +130,42 @@ FORBIDDEN_RELATIVE: Sequence[str] = (
                                    # opened in production (JARVIS_DATA/objections)
     "core/objection_entrypoint.py",  # added (F-002 Track 2B): the objection
                                      # recording entrypoint and read-only --verify
+    # added (fix1215 W3 item 5 (a), JV-GOV-303): the remaining modules the two
+    # gate chokepoints (core/mission_runner.py, core/route_entrypoint.py)
+    # import at runtime; a writable dependency makes the chokepoint writable.
+    "core/plan_safety.py",
+    "core/route_entrypoint.py",
+    "core/recovery_executor.py",
+    "core/codex_cli_dispatcher.py",
+    "core/f108_clock.py",
+    "core/f108_errors.py",
+    "core/f108_launcher.py",
+    "core/f108_output.py",
+    "core/f108_supervision.py",
+    "core/f108_worker.py",
+    "infrastructure/guards.py",
+    "infrastructure/persistent_guards.py",
+    # added (fix1215 W3 item 5 (b), JV-GOV-303): the rest of the chokepoints'
+    # repository-local runtime import closure, including package __init__
+    # modules executed on import (tests/test_scope_guard_import_closure.py).
+    "core/__init__.py",
+    "core/campaign_state.py",
+    "core/idempotency.py",
+    "core/persistent_recovery_authorizer.py",
+    "infrastructure/__init__.py",
+    "security/__init__.py",
+)
+
+# Directory trees JARVIS may never write, relative to the repository root
+# (fix1215 W3 item 5 (a), JV-GOV-303). Compared per path component: the
+# prefix directory itself and everything beneath it are refused; a
+# lookalike sibling such as "deploy2/" is not. deploy/ is the app-level
+# deployment tree (01-CORE-ENGINE/deploy); the repository-root deploy/ lies
+# outside an app-rooted guard (refused as an escape) and is deploy/ under a
+# guard rooted at the repository root. Kept in lockstep with
+# security/protected_state_registry.py SOURCE_PREFIXES by a test.
+FORBIDDEN_PREFIXES: Sequence[str] = (
+    "deploy/",
 )
 
 FORBIDDEN_PATTERNS = (
@@ -185,6 +221,15 @@ class ScopeGuard:
         self._forbidden_absolute_real_cmp = {
             path_containment.comparable(p) for p in self._forbidden_absolute_real
         }
+        # JV-GOV-303: protected directory trees, compared component-wise.
+        self._forbidden_prefix_cmp = {
+            path_containment.comparable(path_containment.resolve(p, self.repo_root))
+            for p in FORBIDDEN_PREFIXES
+        }
+        self._forbidden_prefix_lexical_cmp = {
+            path_containment.comparable(os.path.abspath(os.path.join(self.repo_root, p)))
+            for p in FORBIDDEN_PREFIXES
+        }
 
     # ------------------------------------------------------- LAYER 2: paths
 
@@ -216,6 +261,26 @@ class ScopeGuard:
                 f"scope_violation: {operation} to governance file {candidate} is "
                 f"unconditionally denied"
             )
+
+        # JV-GOV-303: a write naming a directory that contains a protected file
+        # (for example "core") can replace that file wholesale, and a protected
+        # tree covers everything beneath it. Both comparisons are per path
+        # component (is_within), on the resolved and the lexical candidate.
+        # The exact-file case stays with the check above (strict=True here).
+        for cand in (candidate_cmp, lexical_cmp):
+            if any(path_containment.is_within(protected, cand, strict=True)
+                   for protected in self._forbidden_real_cmp
+                   | self._forbidden_prefix_cmp | self._forbidden_prefix_lexical_cmp):
+                raise ScopeViolation(
+                    f"scope_violation: {operation} to {candidate} would contain a "
+                    f"protected governance path and is unconditionally denied"
+                )
+            if any(path_containment.is_within(cand, tree)
+                   for tree in self._forbidden_prefix_cmp | self._forbidden_prefix_lexical_cmp):
+                raise ScopeViolation(
+                    f"scope_violation: {operation} to {candidate} lies in a protected "
+                    f"governance tree and is unconditionally denied"
+                )
 
         self._check_object_identity(candidate, operation)
 

@@ -27,6 +27,10 @@ What counts as confirmation: an `approval`-phase row whose `decision` is an expl
 6. Schema changes are additive only (new nullable columns, new tables); existing columns and canonical field set never change meaning. Any change to the hashed field set breaks old chains and needs an owner Decision plus a migration plan.
 7. The audit DB path must be absolute and non-blank (F-109; PRs #60, #65).
 
+## Known violations
+
+- **JV-GOV-1802 (approval-row payload; COUNCIL-fix1215-w3 item 3).** The confirmation rule above (approver `actor` and the `apr_` ID in `payload_json`) is not met by every approval row. Rows written before fix1215 C2 commit `4313ce5` carry `payload_json = "{}"`: the approving principal and the approval-binding SHA-256 digest are recorded only in `reason` (`approval-principal=...; approval-binding sha256=...`), and the structured payload lacks the broker ID. Since `4313ce5` (JV-GOV-1800) the payload is `{"approval_binding": ..., "approval_id": ...}`; `approval_id` is the consumed broker `apr_` ID only for an approving broker (context) answer and is `null` for every refusal and for a non-broker approver, whose rows therefore still lack the broker ID. The Council deferred the rest of JV-GOV-1800 to the F-102 broker merge, which must carry the structured binding and the consumed `apr_` ID through the R1 audit path, with a test comparing the stored ID to the ID actually consumed (`tests/test_f102_c2_gov1800.py`). Old rows are never rewritten (append-only; invariant 6).
+
 ## Open points
 
 F-103 (external anchor for the tip), F-107 (audit wedge), F-098/F-099 (persistence failures) remain open; they refine, not replace, this schema.
