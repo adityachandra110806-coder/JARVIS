@@ -26,7 +26,7 @@ def server(tmp_path, halt=lambda: False, verbs=None):
 
 def other_enrollment(uid):
     from jarvis_platform.approval.decide import Enrollment
-    return Enrollment({uid: ("aditya", 1)}, {"aditya": 1})
+    return Enrollment({uid: ("alice", 1)}, {"alice": 1})
 
 
 def loop_transport(srv, uid=UID):
@@ -72,7 +72,7 @@ def test_end_to_end_via_loopback_transport(tmp_path):
 def test_end_to_end_old_platform_store_approves(tmp_path):
     st, cid, ap = approved_challenge(tmp_path)
     ok, did, principal = ap(context=make_body())
-    assert ok and principal == "aditya" and did.startswith("dec_")
+    assert ok and principal == "alice" and did.startswith("dec_")
 
 
 def test_mutated_context_denied_and_invalidated(tmp_path):
@@ -93,7 +93,8 @@ def test_wrong_peer_uid_denied(tmp_path):
     approve(st, cid)
     ap = BrokerApprover(cid, loop_transport(srv, uid=999), expected_uid=UID, supported=True)
     assert ap(context=make_body())[0] is False
-    assert st.status(cid) == "approved" or st.status(cid) == "spent"  # peer check is client-side
+    # JV-MNT-1206: exact result. The wrong peer is refused, so the approval is NOT consumed.
+    assert st.status(cid) == "approved"
 
 
 @pytest.mark.parametrize("exc", [OSError("x"), TimeoutError(), ConnectionRefusedError()])
