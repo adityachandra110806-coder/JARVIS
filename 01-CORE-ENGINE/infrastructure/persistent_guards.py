@@ -64,7 +64,7 @@ contract. Independently re-verified end-to-end via real
 (`G1-review-route-entrypoint-implementation.md`).
 
 Reconciliation scheduler (`ReconciliationSweepStale`, the heartbeat
-mechanism, `_scan_all_pending_claim_services()`) implements
+mechanism, `_scan_pending_claims()`) implements
 `campaigns/A4-recovery-admission-persistence/G0-design-reconciliation-scheduler-v2.md`
 exactly, as independently reviewed (`G1-review-reconciliation-scheduler-v2.md`,
 PASS_WITH_DISCLOSED_GAPS) and authorized for implementation by Council
@@ -533,8 +533,23 @@ def _scan_all_pending_claim_services(campaign_state_db_path: str) -> Set[str]:
     was admitted (`G1-review-reconciliation-scheduler.md`'s finding
     against sourcing this list from `RecoveryAuthorizer.pre_authorized`
     instead; independently confirmed fixed by
-    `G1-review-reconciliation-scheduler-v2.md`)."""
-    return _scan_pending_claims(campaign_state_db_path)[0]
+    `G1-review-reconciliation-scheduler-v2.md`).
+
+    Compatibility helper, fail-closed (Council w19 item 14): it returns
+    the pending service set only when EVERY pending claim row parses. If
+    `_scan_pending_claims()` reports any malformed row -- including an
+    empty or NULL payload -- it raises `MalformedClaimError` instead of
+    returning an incomplete set that silently drops that claim. The
+    production sweep (`core/reconciliation_sweep.py`) does not call this
+    helper: it calls `_scan_pending_claims()` directly, keeps malformed
+    rows blocking, withholds their release and still writes its heartbeat
+    (JV-REL-855)."""
+    services, _withheld, malformed = _scan_pending_claims(campaign_state_db_path)
+    if malformed:
+        raise MalformedClaimError(
+            f"malformed pending claim row(s) {malformed!r}: "
+            f"pending service set is incomplete")
+    return services
 
 
 class MalformedClaimError(Exception):

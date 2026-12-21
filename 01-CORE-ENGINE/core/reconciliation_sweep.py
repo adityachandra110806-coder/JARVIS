@@ -45,9 +45,12 @@ What this script does, each pass
    reported by preflight but, as for every entry point, is not itself a
    preflight blocker.
 2. Scans `CampaignStateStore` directly for every service with at least
-   one real, non-terminal claim (`_scan_all_pending_claim_services()`) --
-   complete by construction, regardless of whether that claim came from
-   a pre-authorized (Tier-2) or a one-time-approved (Tier-3) admission.
+   one real, non-terminal claim (`_scan_pending_claims()`) -- complete by
+   construction, regardless of whether that claim came from a
+   pre-authorized (Tier-2) or a one-time-approved (Tier-3) admission. A
+   malformed claim row (JV-REL-855) is reported in `malformed_claims`,
+   stays blocking, and withholds release for the service(s) it may
+   belong to; it does not abort the pass before the heartbeat.
 3. Calls the already-independently-reviewed `reconcile_service()` for
    each -- unchanged, untouched, the exact function `G1-review-v8.md`
    and `G1-review-implementation.md` already validated.
