@@ -61,13 +61,19 @@ class DeterministicClock:
     """
     START = 0.0
     MAX_SLEEPS = 10_000
+    # A loop that never sleeps never advances the clock; this cap fails it promptly.
+    MAX_MONOTONIC_CALLS = 1_000
 
     def __init__(self):
         self.now = self.START
         self.sleeps = []  # (requested seconds, simulated monotonic time of the request)
+        self.monotonic_calls = 0
         self.time = time.time
 
     def monotonic(self):
+        self.monotonic_calls += 1
+        if self.monotonic_calls > self.MAX_MONOTONIC_CALLS:
+            raise AssertionError("supervise() read the clock without advancing it (no sleep)")
         return self.now
 
     def sleep(self, seconds):
@@ -158,7 +164,9 @@ def test_parent_deadline_with_independent_blocked_process(tmp_path, monkeypatch)
     short_deadline(monkeypatch)
     rt = FakeRuntime(tmp_path)
     f108.initialize_store(rt.data)
-    blocker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1)"],
+    # Outlives the 30 s real-clock guard, so a store stall cannot end it before the
+    # poll() check; terminate() below ends it (Council w41-3).
+    blocker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
                                cwd=Path(__file__).resolve().parents[1])
     request = payload()
     request["dispatcher"]["timeout_seconds"] = 0.2
