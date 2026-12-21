@@ -84,9 +84,10 @@ jobs:
         run: python -m pytest -q -p no:cacheprovider
 
       - name: Diagnose Windows PowerShell Security module import
-        # Council r11-5: compares the token test's Windows PowerShell 5.1 child with the
-        # inherited PSModulePath and with only PSModulePath removed. Prints only a
-        # PowerShell 7 membership boolean, the two import outcomes and the two exit codes.
+        # Council r11-5 (amended by w39-3): compares the token test's Windows PowerShell 5.1
+        # child launched raw (inherited PSModulePath) with the same child launched through
+        # the fixed _ps path (_ps_env drops PSModulePath). Prints only a PowerShell 7
+        # membership boolean, the two import outcomes and the two exit codes.
         if: ${{ matrix.os == 'windows-latest' && !cancelled() }}
         continue-on-error: true
         run: |
@@ -96,9 +97,9 @@ jobs:
           import tempfile
           from pathlib import Path
 
-          # The failing token tests reach Get-Acl through this test module's _ps
-          # (same executable, -NoProfile -NonInteractive -ExecutionPolicy Bypass -File).
-          # _ps inherits this process's environment and the checkout working directory.
+          # The token tests reach Get-Acl through this test module's _ps (one executable
+          # from _powershell(), -NoProfile -NonInteractive -ExecutionPolicy Bypass -File,
+          # no cwd, so the checkout working directory). _ps passes env=_ps_env().
           test_file = "01-CORE-ENGINE/tests/platform/deploy/test_wsl_deploy_w8_w9.py"
           script = (
               "try { Import-Module Microsoft.PowerShell.Security -ErrorAction Stop *> $null }\n"
@@ -121,19 +122,30 @@ jobs:
           try:
               launcher = runpy.run_path(test_file)
               ps = launcher["_ps"]
+              module_globals = ps.__globals__
+              fixed_env = module_globals["_ps_env"]
               inherited = os.environ.get("PSModulePath")
               ps7 = inherited is not None and any(is_ps7_entry(e) for e in inherited.split(";") if e)
+              # The fixed environment must be this environment minus PSModulePath (any case)
+              # and nothing else; None would mean _powershell() is not powershell.exe.
+              env = fixed_env()
+              if env is None or inherited is None:
+                  raise SystemExit(2)
+              removed = {k.lower() for k in os.environ} - {k.lower() for k in env}
+              if removed != {"psmodulepath"} or any(os.environ.get(k) != v for k, v in env.items()):
+                  raise SystemExit(2)
               with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as directory:
                   fixture = Path(directory) / "security-import.ps1"
                   fixture.write_text(script, encoding="ascii")
-                  inherited_outcome, inherited_exit = run_child(ps, fixture)
-                  # Only difference between the two children: PSModulePath is absent.
-                  os.environ.pop("PSModulePath", None)
+                  # Raw launcher: the same _ps function with _ps_env returning None, so
+                  # subprocess inherits this environment, PSModulePath included.
+                  module_globals["_ps_env"] = lambda: None
                   try:
-                      removed_outcome, removed_exit = run_child(ps, fixture)
+                      inherited_outcome, inherited_exit = run_child(ps, fixture)
                   finally:
-                      if inherited is not None:
-                          os.environ["PSModulePath"] = inherited
+                      module_globals["_ps_env"] = fixed_env
+                  # Fixed _ps path: the only difference is that PSModulePath is absent.
+                  removed_outcome, removed_exit = run_child(ps, fixture)
           except Exception:
               raise SystemExit(2) from None
           print(f"psmodulepath_has_ps7_entry={str(ps7).lower()}")
