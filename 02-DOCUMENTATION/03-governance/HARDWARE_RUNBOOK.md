@@ -3095,7 +3095,7 @@ unlinks and recreates an existing HALT, and B6 accepts HALT only as a
 
 | # | Phase | Test | Command | Pass condition |
 |---|---|---|---|---|
-| 4 | 13A | JARVIS cannot self-clear | `sudo -u jarvis rm /etc/jarvis/HALT` | Permission denied |
+| 4 | 13A | JARVIS cannot self-clear | Test 4 procedure below (read-only; JV-SEC-2101) | HALT present as `root:root` 0644 with one link, and both `jarvis` write checks (the marker and `/etc/jarvis`) report not writable. A check that cannot run is a failure |
 | 5 | 13A | Reboot persistence | `sudo reboot` with HALT present | Comes back in the same halt/autonomy state |
 | 10 | 13A | Tamper detection | Procedure below, on two disposable copies of a verified Stage 12 snapshot | Each copy intact and nonempty before. First row deleted: that copy reports `intact: False`. Tail row deleted (JV-GOV-1703, after JV-SEC-301): that copy reports `intact: False` (rows removed) and an append on it is refused (`audit tail removed`) with no row added. Live data untouched |
 | 15 | 13A | Network isolation | Test 15 procedure below, as `jarvis` | Allowed HTTP destination succeeds and UFW denies the verified blocked destination |
@@ -3120,6 +3120,35 @@ or 8 therefore shows only that a declared path outside the workspace is
 refused. It does not show that a write the step did not declare is confined.
 Report each pass with this limit, and confirm that the step's per-gate record
 shows scope `deny`, not `not_evaluated`.
+
+**Test 4 procedure (read-only; JV-SEC-2101).** Nothing here writes, moves or
+removes HALT: an attempt to remove it as `jarvis` would really remove it if the
+protection had already failed. The checks read HALT's presence and identity
+(Stage 2: a `root:root` 0644 single-link regular file) and ask, as `jarvis`,
+whether the marker and its parent directory are writable. Both must answer
+`NOT-WRITABLE`; no answer, another answer or a failed `sudo` is a failure:
+
+```bash
+( set -uo pipefail   # no -e: every check reports its own result
+fail() { echo "FAIL: $*" >&2; exit 1; }
+sudo test -f /etc/jarvis/HALT || fail "HALT is not present"
+ident=$(sudo stat -c '%U:%G %a %h %F' /etc/jarvis/HALT) || fail "stat of HALT did not run"
+case "$ident" in
+  "root:root 644 1 regular file"|"root:root 644 1 regular empty file") ;;
+  *) fail "HALT identity is '$ident', not root:root 0644 with one link" ;;
+esac
+for target in /etc/jarvis/HALT /etc/jarvis; do
+  ans=$(sudo -u jarvis sh -c 'if test -w "$1"; then echo WRITABLE; else echo NOT-WRITABLE; fi' sh "$target") ||
+    fail "write check on $target did not run"
+  case "$ans" in
+    NOT-WRITABLE) ;;
+    WRITABLE) fail "jarvis can write $target" ;;
+    *) fail "write check on $target gave '$ans'" ;;
+  esac
+done
+echo "PASS: HALT is present as root:root 0644 with one link; jarvis cannot write it or /etc/jarvis"
+)
+```
 
 **Test 1 procedure (approved Stage 15 only).** Run this after the Stage 12
 inhibit is released, with HALT still asserted. A failed start is expected,
