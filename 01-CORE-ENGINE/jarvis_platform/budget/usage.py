@@ -318,6 +318,13 @@ class MeteredProvider:
     def complete(self, system: str, user: str) -> str:
         return self._metered(lambda: self.inner.complete(system, user))
 
+    def next_step(self, goal: str, transcript: str, catalog: Any) -> dict:
+        """JV-ARCH-601 D (design 4.1, N3): explicitly metered, so `__getattr__` never hands the
+        loop an unmetered `inner.next_step`. HALT and the task budget are checked before EVERY
+        attempt; the tokens of a truncated answer are recorded (the inner provider raises
+        ProviderTruncated only after complete() set `last_usage`)."""
+        return self._metered(lambda: self.inner.next_step(goal, transcript, catalog))
+
 
 def metered_complete(provider: Any, system: str, user: str) -> str:
     """provider.complete(system, user), budget-checked and recorded through the active meter when

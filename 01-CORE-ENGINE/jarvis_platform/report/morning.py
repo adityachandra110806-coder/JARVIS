@@ -714,6 +714,13 @@ def _s_investigated(rec, L):
         L.append(f"> - step {prose(sid, 80)}: {prose(desc)}")
     if not described:
         L.append("> - (the plan carries no step descriptions)")
+    if plan.get("mode") == "stepwise":
+        # JV-ARCH-601 D: the step-wise model's `finish` summary is its own claim, never verified
+        summary = plan.get("finish_summary")
+        L.append(">")
+        L.append(f"> - finish summary (step-wise model, {MODEL_EXPLAINED}): "
+                 + (prose(summary, 2000) if isinstance(summary, str) and summary.strip()
+                    else "(none)"))
 
 
 def _s_changes(rec, L):
@@ -863,6 +870,24 @@ def _s_evidence(rec, L):
                      "were cut from the state writer's reply (reply budget); they are not shown")
     if not rec["ev"]["steps"]:
         L.append(v("no step rows, so no audit rows are linked"))
+    _repo_tool_lines(rec, L)
+
+
+def _repo_tool_lines(rec, L):
+    """JV-ARCH-601 (design 2.5 N7, 2.3 N8, 3.6 point 3): the repo tools' file-system label,
+    their truncated / partial flags, and the scope disclosure, from the stored step rows."""
+    for s in rec["ev"]["steps"]:
+        e = _evd(s)
+        if isinstance(e.get("fs"), str):
+            flags = [f"{k} {'yes' if e.get(k) is True else 'no'}"
+                     for k in ("truncated", "partial") if isinstance(e.get(k), bool)]
+            L.append(v(f"{_label(s)}: {code(e.get('action'), 40)} fs: {code(e['fs'], 80)}"
+                       + (f"; {', '.join(flags)}" if flags else "")))
+    if any(isinstance(s.get("gates"), dict) and isinstance(s["gates"].get("scope"), dict)
+           and s["gates"]["scope"].get("result") == "not_evaluated" for s in rec["ev"]["steps"]):
+        L.append(v("scope disclosure: at least one step declared no write paths, so its scope gate "
+                   "is recorded not_evaluated; the kernel AUTHORIZATION text 'scope clear' does not "
+                   "mean a scope check ran (no declared paths)"))
 
 
 def _s_cost(rec, L):
