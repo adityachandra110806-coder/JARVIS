@@ -60,10 +60,11 @@ def _declares_write_paths(step: Any) -> bool:
     return bool(wp)
 
 
-def gates_for(status: str, reason: str, step: Any = None) -> Dict[str, Dict[str, str]]:
+def gates_for(status: str, reason: str, step: Any = None,
+              error: Any = None) -> Dict[str, Dict[str, str]]:
     """Per-gate results for one outcome of `step` (the step actually run). Scope denial and
     `not_reached` are unchanged; a scope `pass` becomes `not_evaluated` when the step declared
-    no write_paths."""
+    no write_paths. `error` is the outcome's error text (a FAILED dispatch carries it there)."""
     hit = classify(status, reason)
     out: Dict[str, Dict[str, str]] = {}
     if hit is None:
@@ -81,7 +82,23 @@ def gates_for(status: str, reason: str, step: Any = None) -> Dict[str, Dict[str,
                 out[g] = {"result": "not_reached", "reason": ""}
     if out["scope"]["result"] == "pass" and not _declares_write_paths(step):
         out["scope"] = dict(NOT_EVALUATED_SCOPE)
-    return out
+    return _repo_scope(out, step, status, error)
+
+
+def _repo_scope(out: Dict[str, Dict[str, str]], step: Any, status: str,
+                error: Any) -> Dict[str, Dict[str, str]]:
+    """JV-ARCH-601 W4-I (COUNCIL-fix1215-w11 item 3; design 3.6), on top of GOV-104: a
+    repo_apply_patch step gets `not_evaluated (tool-level ScopeGuard on the task worktree)`, or
+    `deny (tool-level)` when its error carries the tool-level ScopeGuard refusal. Refusals by an
+    earlier gate and every other step keep their record. If the hook cannot be loaded, the GOV-104
+    record stands (it never says `pass` for these steps)."""
+    if not isinstance(step, dict) or step.get("action") != "repo_apply_patch":
+        return out
+    try:
+        from jarvis_platform.tools import repo as _repo
+    except Exception:   # noqa: BLE001
+        return out
+    return _repo.apply_scope_record(out, step, status, error)
 
 
 def halted_gates(reason: str = "halted by kill switch") -> Dict[str, Dict[str, str]]:

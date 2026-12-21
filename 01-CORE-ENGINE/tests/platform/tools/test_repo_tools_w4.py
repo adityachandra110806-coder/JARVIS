@@ -1179,12 +1179,14 @@ def test_patch_step_records_scope_not_evaluated_tool_level(kernel):
     out = kernel.run("repo_apply_patch", patch_args())
     step = kernel.steps[-1]
     assert out.status is StepStatus.DISPATCHED and "write_paths" not in step
-    plain = gates.gates_for(out.status.value, out.reason)
-    assert plain["scope"] == {"result": "pass", "reason": ""}          # today's (unedited) gates.py
-    rec = repo.apply_scope_record(plain, step, out.status, out.error)
+    # W4-I: the production record (mission.gates, after GOV-104) applies the tool-level label
+    rec = gates.gates_for(out.status.value, out.reason, step, out.error)
     assert rec["scope"] == {"result": "not_evaluated",
                             "reason": "tool-level ScopeGuard on the task worktree"}
-    assert {g: rec[g] for g in rec if g != "scope"} == {g: plain[g] for g in plain if g != "scope"}
+    assert all(rec[g]["result"] == "pass" for g in rec if g != "scope")
+    plain = {g: {"result": "pass", "reason": ""} for g in gates.GATES}
+    again = repo.apply_scope_record(plain, step, out.status, out.error)
+    assert again["scope"] == rec["scope"]
     assert plain["scope"]["result"] == "pass"                           # the input is not mutated
     # the kernel AUTHORIZATION text says "scope clear" although no path was declared (disclosed,
     # not changed: design 3.6 point 3). If this text changes, the report disclosure must follow.
@@ -1207,13 +1209,43 @@ def test_tool_level_scope_deny_recorded_as_deny(kernel):
     out = kernel.run("repo_apply_patch", write_args("core/safety.py", "x = 2\n", f["sha256"]))
     assert out.status is StepStatus.FAILED and repo.TOOL_SCOPE_DENY in out.error
     assert out.error.startswith("ToolSafetyRefused: ") and p.read_bytes() == b"x = 1\n"
-    plain = gates.gates_for(out.status.value, out.reason)
-    assert all(g["result"] == "pass" for g in plain.values())           # what is recorded today
-    rec = repo.apply_scope_record(plain, kernel.steps[-1], out.status, out.error)
+    # W4-I: the production record (mission.gates) attributes the denial to scope, tool-level
+    rec = gates.gates_for(out.status.value, out.reason, kernel.steps[-1], out.error)
     assert rec["scope"]["result"] == "deny" and rec["scope"]["reason"].startswith("tool-level: ")
     assert rec["killswitch"]["result"] == "pass" and rec["autonomy"]["result"] == "pass"
     from jarvis_platform.tools.outcome import is_non_retriable
     assert is_non_retriable(out.error)                                  # final: never re-planned
+
+
+def _engine_gates_record(status, reason, step, error):
+    """The record mission.engine writes for one outcome. Before W4-I (the 6911316 parent) the
+    engine called the three-argument `gates_for(status, reason, step)` and the outcome's error was
+    not passed; from W4-I it also passes `outcome.error`."""
+    import inspect
+    if "error" in inspect.signature(gates.gates_for).parameters:
+        return gates.gates_for(status, reason, step, error)
+    return gates.gates_for(status, reason, step)
+
+
+# L1 re-pin (COUNCIL-fix1215-w19 item 10; REVIEW-early-w4 REQUIRED FIX 1): each pin records what
+# the 6911316 parent really produced, so it passes there and XFAILs (strict) from W4-I on.
+@pytest.mark.xfail(strict=True, reason="JV-ARCH-601 W4-I: pinned the pre-integration record "
+                   "(the GOV-104 generic not_evaluated reason for a repo_apply_patch step with no "
+                   "declared paths); the production record is now not_evaluated (tool-level)")
+def test_old_pin_patch_step_scope_recorded_pass():
+    step = {"action": "repo_apply_patch", "risk_tier": 2}
+    assert gates.gates_for("dispatched", "ok", step)["scope"] == {
+        "result": "not_evaluated", "reason": "step declared no write_paths"}
+
+
+@pytest.mark.xfail(strict=True, reason="JV-ARCH-601 W4-I: pinned the pre-integration record "
+                   "(all five gates `pass` from the three-argument call for a tool-level "
+                   "ScopeGuard refusal); the production record is now scope: deny (tool-level)")
+def test_old_pin_tool_level_scope_deny_recorded_all_pass():
+    step = {"action": "repo_apply_patch", "risk_tier": 2, "write_paths": ["x"]}
+    err = "ToolSafetyRefused: repo_apply_patch: " + repo.TOOL_SCOPE_DENY + ": x"
+    plain = _engine_gates_record("failed", "dispatch raised", step, err)
+    assert all(g["result"] == "pass" for g in plain.values())
 
 
 # --------------------------------------------------------------------------- task guard parity (3.5)
