@@ -207,14 +207,21 @@ def test_pipe_holding_descendant_has_bounded_reader_wait(tmp_path):
     # Child exits while a grandchild inherits stdout; no EOF should be needed.
     # sys.executable in the descriptor-launched child is /proc/self/fd/N.
     # That descriptor closes in the nested Popen, so pass the real path in argv.
+    from security.exec_verify import ExecutableBinding
     interpreter = str(Path(sys.executable).resolve())
+    binding = ExecutableBinding(interpreter)
+    if binding.reason is not None:
+        # Precondition, not the behaviour under test: exec_verify only binds executables whose
+        # every path component is root-owned and not group/world-writable. That holds for the
+        # system Python on the Gate B VM and target host, but not for a user-owned toolcache
+        # Python (e.g. GitHub's /opt/hostedtoolcache), which is correctly refused fail-closed.
+        pytest.skip(f"interpreter cannot be bound by exec_verify here ({binding.reason}): "
+                    f"needs a root-owned interpreter path such as the system python3")
     script = ("import subprocess,sys; subprocess.Popen([sys.argv[1],'-c',"
               "'import time; time.sleep(2)'], stdout=sys.stdout, stderr=sys.stderr)")
     start = time.monotonic()
     with pytest.raises(UncertainDispatch, match="reader survived"):
-        from security.exec_verify import ExecutableBinding
-        output.managed_run(ExecutableBinding(interpreter),
-                           ["-c", script, interpreter], str(tmp_path), 0.5)
+        output.managed_run(binding, ["-c", script, interpreter], str(tmp_path), 0.5)
     assert time.monotonic() - start < 1.5
 
 
