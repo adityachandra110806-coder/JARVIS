@@ -501,16 +501,21 @@ def f21(c: Ctx) -> None:
         c.expect("Scanner: no output available" in md, "unknown scanner state reported honestly as unknown")
 
 
-@scenario("F22", "infrastructure: health and heal (tier 3, approved)", "feature")
+@scenario("F22", "infrastructure: health, and heal refused even when approved (tier 3)", "feature")
 def f22(c: Ctx) -> None:
     # audit fix P5-6: the planner may no longer self-assert "reviewed_by"; approval comes from the
     # (SIMULATED) operator at tier 3. Audit fix CROSSCUT-1: a refused heal is a FAILED mission, not "done".
+    # JV-GOV-206 (COUNCIL-fix1215-w3 item 11): infra.heal is structurally refused pending a recovery
+    # dispatch design, so even an approved heal of a configured service fails and restarts nothing.
     with c.world() as s:
         r, m = s.goal("check and heal the web service", [
             {"action": "infra.health", "args": {}},
             {"action": "infra.heal", "args": {"service": "sim-web"}}])
-        c.expect(state(m) == "done", f"mission done ({state(m)})")
-        c.expect(["systemctl", "restart", "sim-web"] in s.infra_calls, "configured service restarted (fake runner)")
+        c.expect(any(a[:2] == ["systemctl", "is-active"] for a in s.infra_calls),
+                 "health check ran (fake runner)")
+        c.expect(state(m) == "failed", f"an approved heal is refused: FAILED mission ({state(m)})")
+        c.expect(not any(a[:2] == ["systemctl", "restart"] or a[:2] == ["docker", "restart"]
+                         for a in s.infra_calls), "no service restarted (fake runner)")
         r2, m2 = s.goal("heal a service that is not configured", [
             {"action": "infra.heal", "args": {"service": "sshd"}}])
         c.expect(state(m2) == "failed", f"heal of a service not named in config is a FAILED mission ({state(m2)})")

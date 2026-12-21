@@ -445,8 +445,12 @@ def test_direct_cycle_uncertain_stops_before_next_step(monkeypatch):
         calls.append(payload["index"])
         return {"status": "uncertain", "attempt_id": "a", "dispatched": "unknown"}
     monkeypatch.setattr(cycle, "supervise", fake_supervise)
+    # JV-REL-2243: the cycle now re-reads the kill switch after an uncertain result (an
+    # unreadable switch, e.g. rt=None, is HALTED); this runtime's switch reads clear.
+    clear_rt = SimpleNamespace(kill_switch=SimpleNamespace(
+        status=lambda: SimpleNamespace(halted=False, detail="armed")))
     result = cycle._consume_active_handoff(
-        None, None, None, "o", "unused", None, None, None, (), None)
+        clear_rt, None, None, "o", "unused", None, None, None, (), None)
     assert result.outcome is cycle.CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK
     assert calls == [0]
     assert result.step_results[0]["attempt_id"] == "a"

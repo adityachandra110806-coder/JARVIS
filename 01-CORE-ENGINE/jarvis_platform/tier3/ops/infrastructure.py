@@ -6,21 +6,48 @@ one. A step can NOT assert its own review: step args are written by the planner,
 `reviewed_by` (or similar) argument is refused outright rather than trusted or ignored. The
 tool body cannot read the kernel's approval record, so it does not pretend to check one.
 Only services named in config are ever touched; anything else is refused.
+
+JV-GOV-206 (COUNCIL-fix1215-w3 item 11, option b): service restarts here bypassed the kernel's
+RecoveryAuthorizer and BlastRadius. `infra.heal` and `infra.scale` are therefore STRUCTURALLY
+REFUSED (nothing is run, whatever the approval) until a recovery dispatch design is ruled; this
+matches the F-132 "service mutation disabled" hold and the GOV-2262 `/route` refusal. Every
+infrastructure mutation also refuses a name on the kernel's permanent recovery deny list and any
+`jarvis` / `jarvis-*` unit (core.recovery_authorization, Decision 46). `infra.health` (read-only
+`systemctl is-active` / `docker inspect`) is unchanged.
 """
 from __future__ import annotations
 
 import re
-import subprocess
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from core.recovery_authorization import RecoveryAuthorizer, RecoveryVerdict
 from jarvis_platform.tools.batch2._common import fail, ok, safe, tool
 
 _NAME = re.compile(r"^[A-Za-z0-9_.@-]{1,64}$")
 Runner = Callable[[List[str]], Any]  # returns object with .returncode/.stdout
+MUTATION_DISABLED = ("service mutation is disabled pending an approved recovery dispatch design "
+                     "(JV-GOV-206, F-132): refused, nothing was run")
+
+
+def _refuse_protected(action: str, name: str) -> None:
+    """PermissionError for a name the kernel's permanent recovery deny list (or the `jarvis*`
+    self-unit rule) forbids, or a name it cannot parse. Read-only use of the kernel authorizer:
+    the FORBIDDEN verdict is decided before any blast-radius accounting."""
+    if RecoveryAuthorizer().authorize(name).verdict is RecoveryVerdict.FORBIDDEN:
+        raise PermissionError(f"{action} {name!r}: on the permanent recovery deny list (or a "
+                              "JARVIS unit): refused")
+
+
+def _mutation_disabled(action: str) -> None:
+    raise PermissionError(f"{action}: {MUTATION_DISABLED}")
 
 
 def _default_runner(argv: List[str]) -> Any:
-    return subprocess.run(argv, capture_output=True, text=True, timeout=30, shell=False)
+    """JV-REL-205 (COUNCIL-fix1215-w3 item 17): through daemon.procs.run, so the child is
+    registered to the current task (the halt watcher's kill_all and kill_task reach it) and a
+    timeout kills its whole tree. Same text output, 30 s timeout and exit code as before."""
+    from jarvis_platform.daemon import procs
+    return procs.run(argv, timeout=30)
 
 
 class HealthMonitor:
@@ -79,33 +106,27 @@ class InfrastructureAgent:
     def _gate(self, action: str, service: str) -> None:
         if service not in self.managed:
             raise PermissionError(f"service {service!r} is not named in config: refused")
+        _refuse_protected(action, service)
 
     def heal(self, service: str) -> Dict[str, Any]:
+        """JV-GOV-206: structurally refused (no restart code path exists); config, deny-list
+        and `jarvis*` refusals are reported first."""
         self._gate("heal", service)
-        if service in self.monitor.systemd:
-            argv = ["systemctl", "restart", service]
-        else:
-            argv = ["docker", "restart", service]
-        p = self.run(argv)
-        res = {"action": "heal", "service": service, "ok": getattr(p, "returncode", 1) == 0}
-        self.audit.append(res)
-        return res
+        _mutation_disabled("infra.heal")
+        raise AssertionError("unreachable")              # pragma: no cover
 
     def scale(self, service: str, replicas: int) -> Dict[str, Any]:
+        """JV-GOV-206: structurally refused (no scale code path exists)."""
         self._gate("scale", service)
         if not isinstance(replicas, int) or isinstance(replicas, bool) or not 0 <= replicas <= 20:
             raise ValueError("replicas must be an int 0-20")
-        if service not in self.monitor.docker:
-            raise PermissionError("scale supports docker services only")
-        p = self.run(["docker", "service", "scale", f"{service}={replicas}"])
-        res = {"action": "scale", "service": service, "replicas": replicas,
-               "ok": getattr(p, "returncode", 1) == 0}
-        self.audit.append(res)
-        return res
+        _mutation_disabled("infra.scale")
+        raise AssertionError("unreachable")              # pragma: no cover
 
     def provision(self, name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(name, str) or not _NAME.match(name):
             raise ValueError("bad resource name")
+        _refuse_protected("provision", name)
         if self.provisioner is None:
             raise RuntimeError("no cloud provisioner configured: nothing provisioned")
         out = self.provisioner(name, dict(spec))
@@ -166,7 +187,7 @@ def _provision(p: dict) -> dict:
 
 TOOLS = [
     tool("infra.health", 1, ["infra.read"], _health, "Health of configured services and platform deps."),
-    tool("infra.heal", 3, ["infra.write"], _heal, "Restart a configured service (tier 3: needs the kernel's human approval)."),
-    tool("infra.scale", 3, ["infra.write"], _scale, "Scale a configured docker service (tier 3: needs the kernel's human approval)."),
+    tool("infra.heal", 3, ["infra.write"], _heal, "Restart a configured service: DISABLED, always refused (JV-GOV-206, pending a recovery dispatch design)."),
+    tool("infra.scale", 3, ["infra.write"], _scale, "Scale a configured docker service: DISABLED, always refused (JV-GOV-206, pending a recovery dispatch design)."),
     tool("infra.provision", 3, ["infra.write"], _provision, "Provision a cloud resource (tier 3: needs the kernel's human approval)."),
 ]

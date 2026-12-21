@@ -51,12 +51,13 @@ Process hygiene (mirrors `core/codex_cli_dispatcher.py`'s house style)
 * `systemctl_bin` and `timeout_seconds` are fixed at *construction* time
   only — nothing in `Step` is read as executable path or timeout.
 * Synchronous, single `subprocess.run()` call. No retries.
-* `timeout_seconds` is required and must be positive — there is no default
+* `timeout_seconds` is required and must be finite and positive (JV-REL-851) — there is no default
   that means "no timeout".
 """
 
 from __future__ import annotations
 
+import math
 import re
 import subprocess
 from dataclasses import dataclass
@@ -81,6 +82,14 @@ _SERVICE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{0,254}$")
 #: `_EXCERPT_CHARS` — both flow into `StepOutcome`/`AuditLog.record_outcome`,
 #: a permanent, hash-chained, append-only row, so both must be bounded.
 _EXCERPT_CHARS = 4096
+
+
+def is_finite_positive_timeout(value: object) -> bool:
+    """JV-REL-851 (COUNCIL-fix1215-w3 item 13): a usable timeout is a real
+    int/float (never a bool or string), finite and strictly positive. NaN and
+    infinity used to pass the old `<= 0` check and meant "no bound at all"."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0)
 
 
 class RecoveryActionError(RuntimeError):
@@ -142,9 +151,9 @@ class RecoveryExecutor:
     timeout_seconds: float = 30.0
 
     def __post_init__(self) -> None:
-        if self.timeout_seconds is None or self.timeout_seconds <= 0:
+        if not is_finite_positive_timeout(self.timeout_seconds):
             raise ValueError(
-                "RecoveryExecutor: timeout_seconds must be a positive "
+                "RecoveryExecutor: timeout_seconds must be a finite, positive "
                 "number — there is no 'no timeout' option."
             )
 
@@ -205,8 +214,8 @@ class SystemctlHealthCheck:
     timeout_seconds: float = 10.0
 
     def __post_init__(self) -> None:
-        if self.timeout_seconds is None or self.timeout_seconds <= 0:
-            raise ValueError("SystemctlHealthCheck: timeout_seconds must be positive.")
+        if not is_finite_positive_timeout(self.timeout_seconds):
+            raise ValueError("SystemctlHealthCheck: timeout_seconds must be finite and positive.")
 
     def __call__(self, service: str, /) -> bool:
         if not _is_valid_service_name(service):

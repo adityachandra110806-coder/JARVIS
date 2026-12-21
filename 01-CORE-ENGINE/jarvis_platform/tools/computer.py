@@ -11,6 +11,10 @@ Safety (decision 9):
     approver yet (F-102), so these actions stay blocked there. That is intended.
   * Each action checks the kill switch IMMEDIATELY before it touches the desktop (and `type` checks
     it again before every chunk). Any error reading the kill switch counts as HALTED (fail closed).
+  * JV-REL-1051 (COUNCIL-fix1215-w3 item 18): a halt AFTER part of the input was sent (some typed
+    chunks, the first click of a double-click) is `side_effect_unknown` with the completed count
+    (`typed` / `clicked`), so the dispatch boundary treats it as final (never retried or revised).
+    A halt before any input stays an ordinary `halted` failure.
   * Required scope: "desktop.control".
   * Coordinates must lie on the primary screen; text is length-capped and control characters other
     than tab and newline are refused.
@@ -387,9 +391,19 @@ def _click(p: dict, be: Any) -> dict:
         raise ValueError("double must be a boolean")
     check_halt("computer.click")
     be.move(x, y)
-    for _ in range(2 if double else 1):
-        check_halt("computer.click")
+    want = 2 if double else 1
+    clicked = 0
+    for _ in range(want):
+        try:
+            check_halt("computer.click")
+        except Halted as exc:
+            if clicked == 0:
+                raise                                   # no click sent: ordinary halted failure
+            return fail(f"{exc}; clicked {clicked} of {want} times before the halt; the click "
+                        "may have acted -- check before retrying",
+                        halted=True, clicked=clicked, side_effect_unknown=True)
         be.click(button)
+        clicked += 1
     return ok(x=x, y=y, button=button, double=double)
 
 
@@ -401,8 +415,12 @@ def _type(p: dict, be: Any) -> dict:
         try:
             check_halt("computer.type")
         except Halted as exc:
-            return fail(f"{exc}; typed {sent} of {len(text)} characters before the halt",
-                        halted=True, typed=sent)
+            if sent == 0:                               # nothing typed: ordinary halted failure
+                return fail(f"{exc}; typed 0 of {len(text)} characters before the halt",
+                            halted=True, typed=0)
+            return fail(f"{exc}; typed {sent} of {len(text)} characters before the halt; the "
+                        "partial input may have acted -- check before retrying",
+                        halted=True, typed=sent, side_effect_unknown=True)
         part = text[i:i + CHUNK]
         be.type_chunk(part)
         sent += len(part)

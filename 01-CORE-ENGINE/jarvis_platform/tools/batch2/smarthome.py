@@ -96,6 +96,34 @@ def required_tier(domain: str, service: str, entity_id: Any = None, data: Any = 
     return 2
 
 
+class OutcomeUnknown(RuntimeError):
+    """JV-REL-1051 (COUNCIL-fix1215-w3 item 18): the service-call POST may have reached Home
+    Assistant (read timeout, dropped connection, 5xx, unreadable 2xx reply), so the device may
+    already have acted. Reported as `side_effect_unknown`: final at the dispatch boundary, never
+    retried or re-planned."""
+
+
+# Exception class names (anywhere in the cause chain) that prove the POST never left this host:
+# connect-phase timeout, refused/unresolvable connection, or a request that could not be built.
+_PRE_SEND = frozenset({"ConnectTimeout", "ConnectTimeoutError", "NewConnectionError",
+                       "NameResolutionError", "InvalidURL", "MissingSchema", "InvalidSchema",
+                       "InvalidHeader", "URLRequired"})
+
+
+def _never_sent(exc: BaseException) -> bool:
+    """True only when the failure provably happened before the request was sent."""
+    seen, todo = set(), [exc]
+    while todo:
+        e = todo.pop()
+        if not isinstance(e, BaseException) or id(e) in seen or len(seen) > 16:
+            continue
+        seen.add(id(e))
+        if any(c.__name__ in _PRE_SEND for c in type(e).__mro__):
+            return True
+        todo.extend([e.__cause__, e.__context__, getattr(e, "reason", None), *e.args])
+    return False
+
+
 class HomeAssistant:
     def __init__(self, base_url: Optional[str] = None, token: Optional[str] = None,
                  http: Any = None) -> None:
@@ -127,10 +155,25 @@ class HomeAssistant:
         top = list(dict.fromkeys(_ids(entity_id) + _ids(body.get("entity_id"))))
         if top:
             body["entity_id"] = top[0] if len(top) == 1 else top
-        r = self._req().post(f"{self.base}/api/services/{domain}/{service}", headers=self._h(),
-                             json=body, timeout=10)
-        r.raise_for_status()
-        return r.json()
+        url = f"{self.base}/api/services/{domain}/{service}"
+        headers, http = self._h(), self._req()       # failures here: nothing was sent (ordinary)
+        try:
+            r = http.post(url, headers=headers, json=body, timeout=10)
+        except Exception as exc:
+            if _never_sent(exc):
+                raise                                  # confirmed pre-send failure: ordinary
+            raise OutcomeUnknown(f"{type(exc).__name__} after the request may have reached "
+                                 "Home Assistant") from exc
+        status = getattr(r, "status_code", None)
+        if isinstance(status, int) and not isinstance(status, bool) and status >= 500:
+            raise OutcomeUnknown(f"Home Assistant answered HTTP {status}; the service call may "
+                                 "have acted")
+        r.raise_for_status()                           # 4xx: Home Assistant refused (ordinary)
+        try:
+            return r.json()
+        except Exception as exc:
+            raise OutcomeUnknown(f"Home Assistant accepted the call but the reply was unreadable "
+                                 f"({type(exc).__name__})") from exc
 
 
 _HA: Optional[HomeAssistant] = None
@@ -157,7 +200,11 @@ def _control(tier_check: int):
         need = required_tier(d, s, p.get("entity_id"), p.get("data"))
         if need != tier_check:
             return fail(f"{d}.{s} on this target requires tier {need}; use the matching action")
-        return ok(result=_ha().call(d, s, p.get("entity_id"), p.get("data")))
+        try:
+            return ok(result=_ha().call(d, s, p.get("entity_id"), p.get("data")))
+        except OutcomeUnknown as exc:
+            return fail(f"UNCONFIRMED: {str(exc)[:160]}; check the device before retrying (a retry "
+                        "may act twice)", side_effect_unknown=True)
     return run
 
 

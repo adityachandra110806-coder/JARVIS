@@ -87,6 +87,13 @@ per-step `core.a5_gate.peek_eligibility()` call inside the step-dispatch
 loop returning `INELIGIBLE`, which produces `CycleOutcome.STOPPED` even
 though neither of the two `evaluate_cycle()`-based checks above returned
 `A5GateVerdict.STOPPED` for that cycle.
+Also terminal since JV-REL-2243 / JV-REL-2263 (COUNCIL-fix1215-w3 item 15,
+w6a item 34; record `campaigns/A5-continuous-cycle/CHANGE-RECORD-fix1215-REL-2243.md`):
+`CycleOutcome.HALTED` (a fresh kill-switch read after an uncertain, legacy
+or non-dispatched worker result found it tripped or unreadable) and
+`CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK` (unresolved at the execute
+recheck or under F-108 supervision; no successor cycle starts).
+At AUTHORITY time (`run_coordinator_cycle()`, i.e. `CycleOutcome.NOT_PROCEED`),
 `A5GateVerdict.UNAUTHORIZED` and `WITHHELD` are NOT treated as terminal --
 per `core.a5_gate`'s own docstrings, both mean only "nothing this cycle,"
 not Section 26 revocation -- so the loop simply produces nothing that
@@ -132,19 +139,24 @@ class CycleOutcome(str, Enum):
     #: A DIFFERENT, narrower case -- the kill switch tripping in the
     #: instant between a passed preflight check and
     #: `MissionRunner.run_step()`'s own GATE 1 (`kill_switch
-    #: .assert_running()`) -- raises `core.safety.SystemHalted` as a real
-    #: Python exception from inside `run_one_step()`. This module does
-    #: NOT catch it anywhere and does not convert it into a `CycleResult`:
-    #: it propagates uncaught out of `run_one_continuous_cycle()` and
-    #: `run_continuous_cycle()`, exactly matching
-    #: `core.route_entrypoint.run_one_step()`'s own documented behavior
-    #: (only its `main()` CLI wrapper catches `SystemHalted`, to produce
-    #: an exit code; the underlying function does not). A caller of this
-    #: module must be able to tell "the loop reported a soft stop" from
-    #: "the kill switch fired for real" without inspecting a status
-    #: string -- an uncaught exception cannot be silently mistaken for a
-    #: resumable `CycleResult`.
+    #: .assert_running()`). Dispatch now runs through `supervise()` in the
+    #: F-108 worker, so that `SystemHalted` is raised in the WORKER, not
+    #: here: the worker converts it into a legacy result carrying
+    #: `"halted": True`, and the supervisor may report it to this module
+    #: only as `uncertain` (no containment verifier) or as that legacy
+    #: result. No caller read `halted` (JV-REL-2243). This module therefore
+    #: re-reads the kill switch itself after every uncertain, legacy or
+    #: otherwise non-dispatched worker result and returns HALTED (below)
+    #: when it is tripped or unreadable. A `SystemHalted` raised in THIS
+    #: process (e.g. via the legacy `run_one_step` test seam) is still not
+    #: caught and propagates out of both public functions. Full
+    #: worker-to-CLI HALTED propagation is tracked under F-093 O2 v3.
     PREFLIGHT_REFUSED = "preflight_refused"
+    #: JV-REL-2243 (COUNCIL-fix1215-w3 item 15, option a): after an
+    #: uncertain, legacy or otherwise non-dispatched worker result, a fresh
+    #: kill-switch read reported HALTED, or the switch could not be read
+    #: (fail closed). TERMINAL for the whole loop.
+    HALTED = "halted"
     #: `run_coordinator_cycle()` returned NOT_PROCEED with a non-STOPPED
     #: A5 verdict (UNAUTHORIZED or WITHHELD) -- nothing this cycle, not
     #: terminal.
@@ -179,7 +191,13 @@ class CycleOutcome(str, Enum):
     #: dispatch; `step_results` retains the steps already dispatched.
     #: Occupancy is left untouched -- release
     #: remains the operator's decision, exactly as SKILL.md §2A specifies.
-    #: Not terminal.
+    #: Also used when F-108 supervision of a dispatched step stays
+    #: unresolved (`uncertain`, or `escalated` with an attempt id) while the
+    #: kill switch reads clear.
+    #: TERMINAL for the outer loop (JV-REL-2243 / JV-REL-2263,
+    #: COUNCIL-fix1215-w3 item 15 and w6a item 34): an unresolved state is
+    #: never retried by starting a successor cycle; resuming is an
+    #: operator decision.
     WITHHELD_AT_EXECUTE_RECHECK = "withheld_at_execute_recheck"
     #: The active handoff's steps failed
     #: `core.plan_safety.validate_plan_graph()`. Nothing is dispatched.
@@ -221,9 +239,25 @@ class CycleResult:
 #: why each one is (or is not) in this set.
 _TERMINAL_OUTCOMES = frozenset({
     CycleOutcome.PREFLIGHT_REFUSED,
+    CycleOutcome.HALTED,
     CycleOutcome.STOPPED,
     CycleOutcome.MALFORMED_HANDOFF,
+    CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK,
 })
+
+
+def _kill_switch_halted(rt: Any) -> Tuple[bool, str]:
+    """Fresh kill-switch read, fail closed: any error reading it counts as
+    halted (JV-REL-2243)."""
+    try:
+        status = rt.kill_switch.status()
+        halted = status.halted
+        detail = getattr(status, "detail", "")
+    except Exception as exc:  # unreadable switch == halted
+        return True, f"kill switch unreadable: {type(exc).__name__}: {exc}"
+    if halted is not False:
+        return True, f"kill switch halted: {detail}"
+    return False, "kill switch clear"
 
 
 @dataclass(frozen=True)
@@ -438,8 +472,22 @@ def _consume_active_handoff(
         }
         result = supervise(payload, rt)
         step_results.append(result)
-        if (result.get("status") == "uncertain" or
-                (result.get("status") == "escalated" and result.get("attempt_id"))):
+        unresolved = (result.get("status") == "uncertain" or
+                      (result.get("status") == "escalated" and result.get("attempt_id")))
+        if unresolved or not result.get("dispatched"):
+            # JV-REL-2243: the worker may have been halted (its `halted`
+            # flag does not reliably reach this process); re-read the kill
+            # switch before classifying the result.
+            halted, detail = _kill_switch_halted(rt)
+            if halted:
+                return CycleResult(
+                    CycleOutcome.HALTED, objective_id, snapshot.mission_id,
+                    reason=(f"{detail} (re-read after a {result.get('status', 'non-dispatched')} "
+                            f"worker result at step {index})"),
+                    coordinator_result=coordinator_result,
+                    step_results=tuple(step_results),
+                )
+        if unresolved:
             return CycleResult(
                 CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK, objective_id,
                 snapshot.mission_id,

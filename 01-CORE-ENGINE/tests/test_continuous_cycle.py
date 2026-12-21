@@ -685,7 +685,16 @@ def test_f041_mid_dispatch_change_observed_at_next_boundary(
         assert record.state is IntentState.COMPLETED
         assert rt.audit.reconstruct(step_result["correlation_id"]).status.value == "succeeded"
     assert m.cs.read(resource_key_for("O1")) == occupancy
-    assert (result.outcome in continuous_cycle._TERMINAL_OUTCOMES) == (resolution == INELIGIBLE)
+    # JV-REL-2263 (COUNCIL-fix1215-w6a item 34): both outcomes now end the outer loop; the
+    # old "only INELIGIBLE is terminal" assertion is isolated in the strict xfail below.
+    assert result.outcome in continuous_cycle._TERMINAL_OUTCOMES
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "JV-REL-2263: pins the old defect -- WITHHELD_AT_EXECUTE_RECHECK (UNKNOWN eligibility "
+    "peek) was not terminal, so the outer loop started successor cycles"))
+def test_f041_unknown_withheld_not_terminal_legacy_pin():
+    assert CycleOutcome.WITHHELD_AT_EXECUTE_RECHECK not in continuous_cycle._TERMINAL_OUTCOMES
 
 
 @pytest.mark.parametrize("resolution,expected", [
