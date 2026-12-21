@@ -84,129 +84,62 @@ jobs:
         run: python -m pytest -q -p no:cacheprovider
 
       - name: Diagnose Windows PowerShell Security module import
+        # Council r11-5: compares the token test's Windows PowerShell 5.1 child with the
+        # inherited PSModulePath and with only PSModulePath removed. Prints only a
+        # PowerShell 7 membership boolean, the two import outcomes and the two exit codes.
         if: ${{ matrix.os == 'windows-latest' && !cancelled() }}
         continue-on-error: true
         run: |
           @'
-          import json
           import os
-          from pathlib import Path
-          import re
           import runpy
-          import subprocess
           import tempfile
+          from pathlib import Path
 
-          # _copy_token uses this test module's _ps. Both steps use the default
-          # Windows shell and checkout cwd, and _ps inherits env and cwd.
+          # The failing token tests reach Get-Acl through this test module's _ps
+          # (same executable, -NoProfile -NonInteractive -ExecutionPolicy Bypass -File).
+          # _ps inherits this process's environment and the checkout working directory.
           test_file = "01-CORE-ENGINE/tests/platform/deploy/test_wsl_deploy_w8_w9.py"
-          script = r"""
-          $record = @{
-              version = $PSVersionTable.PSVersion.ToString()
-              imported = $false
-              error_id = $null
-              error_category = $null
-              exception_type = $null
-              inner_exception_type = $null
-          }
-          try {
-              Import-Module Microsoft.PowerShell.Security -ErrorAction Stop *> $null
-              $record.imported = $true
-          } catch {
-              $record.error_id = $_.FullyQualifiedErrorId
-              $record.error_category = $_.CategoryInfo.Category.ToString()
-              $record.exception_type = $_.Exception.GetType().FullName
-              if ($_.Exception.InnerException) {
-                  $record.inner_exception_type = $_.Exception.InnerException.GetType().FullName
-              }
-          }
-          ConvertTo-Json -Compress -InputObject $record
-          if (-not $record.imported) { exit 1 }
-          """
+          script = (
+              "try { Import-Module Microsoft.PowerShell.Security -ErrorAction Stop *> $null }\n"
+              "catch { 'IMPORT_FAIL'; exit 1 }\n"
+              "'IMPORT_OK'; exit 0\n"
+          )
 
-          allowed_types = {
-              "System.BadImageFormatException",
-              "System.IO.FileLoadException",
-              "System.IO.FileNotFoundException",
-              "System.InvalidOperationException",
-              "System.Management.Automation.CommandNotFoundException",
-              "System.Management.Automation.PSInvalidOperationException",
-              "System.Management.Automation.PSSecurityException",
-              "System.Management.Automation.RuntimeException",
-              "System.Management.Automation.SessionStateException",
-              "System.Reflection.ReflectionTypeLoadException",
-              "System.Security.SecurityException",
-              "System.UnauthorizedAccessException",
-          }
-          allowed_categories = {
-              "InvalidData", "InvalidOperation", "NotSpecified", "ObjectNotFound",
-              "PermissionDenied", "ResourceUnavailable", "SecurityError",
-          }
-          allowed_ids = {
-              name + ",Microsoft.PowerShell.Commands.ImportModuleCommand"
-              for name in (
-                  "Modules_ModuleNotFound", "Modules_InvalidManifest",
-                  "Modules_ImportModuleError", "FormatXmlUpdateException", "UnauthorizedAccess",
-              )
-          }
+          def is_ps7_entry(entry):
+              parts = [p.lower() for p in entry.replace("/", "\\").split("\\") if p]
+              return "powershell" in parts
 
-          def validated(value, pattern):
-              return value if isinstance(value, str) and re.fullmatch(pattern, value) else "unavailable"
+          def run_child(ps, fixture):
+              try:
+                  result = ps(fixture)
+              except Exception:
+                  return "FAIL", "none"
+              outcome = "OK" if result.returncode == 0 and result.stdout.strip() == "IMPORT_OK" else "FAIL"
+              return outcome, str(result.returncode)
 
-          stage = "checkout_identity"
           try:
-              for name, pattern in (
-                  ("GITHUB_JOB", r"pytest"),
-                  ("GITHUB_RUN_ID", r"[0-9]+"),
-                  ("GITHUB_RUN_ATTEMPT", r"[0-9]+"),
-                  ("GITHUB_SHA", r"[0-9a-f]{40}"),
-              ):
-                  print(f"{name.lower()}={validated(os.environ.get(name), pattern)}")
-              checkout = subprocess.run(
-                  ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True, timeout=10,
-              ).stdout.strip()
-              checkout = validated(checkout, r"[0-9a-f]{40}")
-              print(f"checkout_sha={checkout}")
-              if checkout == "unavailable":
-                  raise ValueError
-
-              stage = "launcher"
               launcher = runpy.run_path(test_file)
-              executable = launcher["_powershell"]()
-              print(f"powershell_executable={json.dumps(executable)}")
-              if executable is None:
-                  raise FileNotFoundError
-
-              stage = "fixture"
+              ps = launcher["_ps"]
+              inherited = os.environ.get("PSModulePath")
+              ps7 = inherited is not None and any(is_ps7_entry(e) for e in inherited.split(";") if e)
               with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as directory:
                   fixture = Path(directory) / "security-import.ps1"
                   fixture.write_text(script, encoding="ascii")
-                  stage = "child_process"
-                  result = launcher["_ps"](fixture)
-                  print(f"process_exit={result.returncode}")
-
-              stage = "child_output"
-              record = json.loads(result.stdout)
-              if not isinstance(record, dict) or type(record.get("imported")) is not bool:
-                  raise ValueError
-              version = validated(record.get("version"), r"[0-9]+(?:\.[0-9]+){1,3}")
-              print(f"powershell_version={version}")
-              print(f"imported={str(record['imported']).lower()}")
-              for field, allowed in (
-                  ("error_id", allowed_ids), ("error_category", allowed_categories),
-                  ("exception_type", allowed_types), ("inner_exception_type", allowed_types),
-              ):
-                  value = record.get(field)
-                  print(f"{field}={value if isinstance(value, str) and value in allowed else 'other_or_unavailable'}")
-              if version == "unavailable" or result.returncode != (0 if record["imported"] else 1):
-                  raise ValueError
-          except subprocess.TimeoutExpired:
-              print(f"diagnostic_failure={stage}_timeout")
-              raise SystemExit(1) from None
+                  inherited_outcome, inherited_exit = run_child(ps, fixture)
+                  # Only difference between the two children: PSModulePath is absent.
+                  os.environ.pop("PSModulePath", None)
+                  try:
+                      removed_outcome, removed_exit = run_child(ps, fixture)
+                  finally:
+                      if inherited is not None:
+                          os.environ["PSModulePath"] = inherited
           except Exception:
-              print(f"diagnostic_failure={stage}")
-              raise SystemExit(1) from None
-          if not record["imported"]:
-              print("diagnostic_failure=module_import")
-          raise SystemExit(result.returncode)
+              raise SystemExit(2) from None
+          print(f"psmodulepath_has_ps7_entry={str(ps7).lower()}")
+          print(f"import_inherited={inherited_outcome}")
+          print(f"import_psmodulepath_removed={removed_outcome}")
+          print(f"exit_inherited={inherited_exit}")
+          print(f"exit_psmodulepath_removed={removed_exit}")
           '@ | python -
           exit $LASTEXITCODE
