@@ -58,6 +58,12 @@ class MissionBudgetHook:
         self.last_audit_error = ""
         self.last_ledger_error = ""
         self.kills: Dict[str, Any] = {}         # task id -> kill_task result (None = no registry)
+        # Council w19 item 31: close() is honoured only once no top-level run is in flight, so the
+        # last run's finish() (its final budget write) always lands before the guard closes.
+        self._active = 0                        # top-level run() calls in flight (under _lock)
+        self._close_requested = False
+        self.closed = False
+        self.last_close_error = ""
         guard.add_listener(self._on_exceeded)
 
     # ---- which task is running on this thread (read by MeteredProvider)
@@ -209,6 +215,23 @@ class MissionBudgetHook:
             finally:
                 with self._lock:
                     self._task_of.pop(mid, None)
+        with self._lock:
+            self._active += 1
+        try:
+            return self._run_top(engine, mid, context, inner)
+        finally:
+            # after _run_top's own finally (the task's finish()): a deferred close() happens now
+            with self._lock:
+                self._active -= 1
+                close_now = self._close_requested and self._active == 0 and not self.closed
+                if close_now:
+                    self.closed = True
+            if close_now:
+                self._close_guard()
+
+    def _run_top(self, engine: Any, mid: str, context: Any, inner: Callable[[str, Any], Any]) -> Any:
+        """A top-level (non-nested) run: begin the task's budget row, run, settle the record."""
+        from jarvis_platform.mission.engine import MissionState
         try:
             tid = self.begin(mid, context)
         except Exception as exc:   # no budget record = no run (fail closed)
@@ -246,6 +269,28 @@ class MissionBudgetHook:
             self.guard.finish(tid)
         except Exception:
             pass
+
+    # ---- lifetime (Council w19 item 31)
+    def close(self) -> bool:
+        """Close the guard: stop its watchdog thread and close its SQLite connection. Idempotent.
+        A run still in flight keeps the guard open; the close then happens when the last one
+        returns, after its finish(), so the final budget write is never dropped. True = the guard
+        is closed (now or earlier); False = the close is deferred to the end of the run in flight."""
+        with self._lock:
+            self._close_requested = True
+            if self.closed:
+                return True
+            if self._active:
+                return False
+            self.closed = True
+        self._close_guard()
+        return True
+
+    def _close_guard(self) -> None:
+        try:
+            self.guard.close()
+        except Exception as exc:   # kept visible; a closed or broken guard fails closed anyway
+            self.last_close_error = type(exc).__name__
 
 
 def attach_budget(engine: Any, rt: Any, data: str, *, env: Optional[Mapping[str, str]] = None,

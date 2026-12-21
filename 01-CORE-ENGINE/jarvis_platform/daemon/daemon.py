@@ -42,8 +42,13 @@ class JarvisDaemon:
                  snapshot_path: Optional[str] = None, source: str = "daemon",
                  world: Any = None, presence: Any = None, halt_watcher: Any = None,
                  engine_report: Optional[Callable[[], Dict[str, Any]]] = None,
-                 proc_ledger: Optional[str] = None, reap_containers: bool = False) -> None:
+                 proc_ledger: Optional[str] = None, reap_containers: bool = False,
+                 budget_hook: Any = None) -> None:
         self.rt, self.engine, self.queue, self.bus = rt, engine, queue, bus
+        # WP-06 / Council w19 item 31: the MissionBudgetHook build_daemon() attached to the engine
+        # (or None). The daemon owns its guard's lifetime: stop() closes it (watchdog thread +
+        # SQLite connection) once the last mission run has finished.
+        self.budget_hook = budget_hook
         # Council COUNCIL-m1-safety-r1 S1: the process ledger and the container reaper belong to
         # the queue-owning daemon. Both are applied in start() only; constructing or authorizing a
         # daemon object (the standalone `api`) touches neither.
@@ -489,6 +494,21 @@ class JarvisDaemon:
             except Exception:
                 pass
         self._snapshot_out()
+        self._close_budget()
+
+    def _close_budget(self) -> None:
+        """Council w19 item 31: close the budget guard (watchdog thread + SQLite connection).
+        Idempotent (a repeated stop() is a no-op here). Called last in stop(): run() / run_once()
+        call stop() only after the loop has quiesced, and a mission still running on another
+        thread defers the close inside the hook until that run's finish() has written the final
+        budget record. Never raises."""
+        hook = self.budget_hook
+        if hook is None:
+            return
+        try:
+            hook.close()
+        except Exception as exc:
+            self._audit("budget_close_failed", "deny", f"budget guard not closed: {type(exc).__name__}")
 
     # ---- the unit of work
     def tick(self) -> Dict[str, Any]:

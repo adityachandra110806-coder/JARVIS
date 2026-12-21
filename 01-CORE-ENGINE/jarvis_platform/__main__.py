@@ -184,7 +184,8 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     # metered planner provider (usage + estimated cost per model call), wall-clock watchdog thread.
     # App-level control: "best-effort, not a boundary".
     from jarvis_platform.budget.hook import attach_budget
-    attach_budget(engine, rt, data)
+    # Council w19 item 31: the hook is kept and handed to the daemon, whose stop() closes the guard.
+    budget_hook = attach_budget(engine, rt, data)
     # --- end WP-06
     from jarvis_platform.tools.batch2 import scheduling
     scheduler = scheduling.Scheduler(os.path.join(data, "platform_schedule.db"), bus=bus)
@@ -214,6 +215,7 @@ def build_daemon(dispatcher: Optional[Callable] = None):
     return JarvisDaemon(
         halt_watcher=halt_watcher,
         proc_ledger=os.path.join(data, "tracked_procs.jsonl"), reap_containers=True,
+        budget_hook=budget_hook,
         rt=rt, engine=engine, queue=queue, bus=bus, memory=memory, reflection=reflection,
         initiative=InitiativeEngine(bus=bus, memory=memory, queue=queue, world=world_feed.world),
         state=state, identity=Identity(memory), scheduler=scheduler,
