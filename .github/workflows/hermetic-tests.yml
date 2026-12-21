@@ -37,6 +37,7 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
 
       - name: Set up Python 3.12
@@ -79,3 +80,115 @@ jobs:
 
       - name: Run hermetic suite
         run: python -m pytest -q -p no:cacheprovider
+
+      # SCRATCH ONLY (Council w21-2, r11-2 evidence). Never publish to #82 or any
+      # real PR branch. Both steps run after the main suite, cannot change its
+      # result (continue-on-error) and leave PATH and the environment untouched.
+      - name: "SCRATCH r11-2: set up toolcache Python 3.12"
+        id: toolcache_py
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
+        continue-on-error: true
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          update-environment: false
+
+      - name: "SCRATCH r11-2: F108 node, toolcache Python vs OS-Python venv"
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          TC_PY: ${{ steps.toolcache_py.outputs.python-path }}
+        run: |
+          set +e
+          cd "$GITHUB_WORKSPACE/01-CORE-ENGINE"
+          node='tests/test_f108_proposal.py::test_pipe_holding_descendant_has_bounded_reader_wait'
+          shopt -s nullglob
+          venvs=("$RUNNER_TEMP"/jarvis-venv.*/bin/python)
+          echo "checkout HEAD: $(git rev-parse HEAD) tree: $(git rev-parse HEAD^{tree})"
+          echo "toolcache interpreter: ${TC_PY:-<missing>}"
+          echo "OS-Python venv interpreters found: ${#venvs[@]} -> ${venvs[*]}"
+          "$TC_PY" -I -m pip install --disable-pip-version-check -q pytest==9.2.0
+          echo "toolcache pip install exit: $?"
+          declare -A rc
+          for label in toolcache os-venv; do
+            if [ "$label" = toolcache ]; then py="${TC_PY:-}"; else py="${venvs[0]:-}"; fi
+            echo "::group::[$label] interpreter chain and exec_verify predicates"
+            if [ -z "$py" ]; then echo "[$label] interpreter missing"; rc[$label]=127; echo "::endgroup::"; continue; fi
+            "$py" -I - "$PWD" <<'PY'
+          import os, stat, sys
+          sys.path.insert(0, sys.argv[1])
+          from security import exec_verify as ev  # read-only use of the verifier's own checks
+
+          def up(p):
+              out = [p]
+              while p != "/":
+                  p = os.path.dirname(p)
+                  out.append(p)
+              return out
+
+          exe = sys.executable
+          real = os.path.realpath(exe)
+          print(f"version {sys.version.split()[0]} prefix {sys.prefix} base_prefix {sys.base_prefix}")
+          print(f"sys.executable {exe}")
+          print(f"realpath {real}")
+          print(f"euid {os.geteuid()} egid {os.getegid()}")
+          seen = []
+          for p in up(exe) + up(real):
+              if p not in seen:
+                  seen.append(p)
+          print("CHAIN element | uid | gid | mode (lstat, octal)")
+          for p in seen:
+              try:
+                  st = os.lstat(p)
+                  print(f"CHAIN {p} | {st.st_uid} | {st.st_gid} | {oct(st.st_mode)}")
+              except OSError as exc:
+                  print(f"CHAIN {p} | lstat errno {exc.errno}")
+
+          # Mirror ExecutableBinding._open on the resolved path the test binds:
+          # every component opened O_NOFOLLOW, then the _permitted predicates.
+          groups = {os.getegid(), *os.getgroups()}
+          flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
+          parts = real[1:].split("/")
+          walk = ["/"] + ["/" + "/".join(parts[:i + 1]) for i in range(len(parts))]
+          first = None
+          print("PRED element | open_nofollow | uid_is_0 | no_group_other_write | type_ok | exec_bit | ev._permitted")
+          for p in walk:
+              is_dir = p != real
+              try:
+                  fd = os.open(p, flags | (os.O_DIRECTORY if is_dir else 0))
+              except OSError as exc:
+                  print(f"PRED {p} | errno {exc.errno} | - | - | - | - | -")
+                  first = first or (p, "open_nofollow -> FD_EXEC_UNAVAILABLE")
+                  break
+              try:
+                  st = os.fstat(fd)
+              finally:
+                  os.close(fd)
+              bit = (0o100 if os.geteuid() == st.st_uid else
+                     0o010 if st.st_gid in groups else 0o001)
+              checks = [("uid_is_0", st.st_uid == 0),
+                        ("no_group_other_write", not st.st_mode & 0o022),
+                        ("type_ok", stat.S_ISDIR(st.st_mode) if is_dir else stat.S_ISREG(st.st_mode)),
+                        ("exec_bit", bool(st.st_mode & bit))]
+              permitted = ev._permitted(st, directory=is_dir)
+              print("PRED " + p + " | ok | " + " | ".join(str(v) for _, v in checks) + f" | {permitted}")
+              if not permitted and first is None:
+                  failed = [n for n, v in checks if not v]
+                  first = (p, (failed[0] if failed else "mismatch") + " -> EXECUTABLE_UNVERIFIABLE")
+          print(f"FIRST_FAILED {first[0] + ': ' + first[1] if first else 'none (all predicates pass)'}")
+          print(f"VERIFIER reason(resolved) {ev.ExecutableBinding(real).reason}")
+          print(f"VERIFIER reason(sys.executable) {ev.ExecutableBinding(exe).reason}")
+          PY
+            echo "[$label] chain/predicate script exit: $?"
+            echo "::endgroup::"
+            "$py" -m pytest -q -p no:cacheprovider --tb=short "$node"
+            rc[$label]=$?
+            echo "[$label] F108 node pytest exit: ${rc[$label]}"
+          done
+          echo "SUMMARY toolcache_exit=${rc[toolcache]} os_venv_exit=${rc[os-venv]}"
+          if [ "${rc[toolcache]}" != 0 ] && [ "${rc[os-venv]}" = 0 ]; then
+            echo "EXPECTATION MET: toolcache refused, OS-Python venv passed"
+          else
+            echo "EXPECTATION NOT MET"; exit 1
+          fi
