@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import types
 from types import SimpleNamespace
@@ -214,7 +215,9 @@ def test_written_paths_gate_git_add(W):
                              {"action": "finish", "summary": "ok"}])
     rec = W.run(eng, mid)
     assert rec.state is MissionState.DONE, rec.reason
-    assert [c[1]["argv"] for c in W.calls] == [["git", "add", "--", "src/f.py"], ["git", "commit", "-m", "msg"]]
+    # W4 L3 (COUNCIL-fix1215-w19 item 11): the validated path is dispatched as a literal pathspec
+    assert [c[1]["argv"] for c in W.calls] == [["git", "add", "--", ":(literal)src/f.py"],
+                                               ["git", "commit", "-m", "msg"]]
 
 
 @pytest.mark.parametrize("argv", [
@@ -226,6 +229,65 @@ def test_disallowed_terminal_refused_before_dispatch(W, argv):
     rec = W.run(eng, mid)
     assert rec.state is MissionState.FAILED and rec.reason.startswith(S.POLICY)
     assert W.calls == [] and eng.store.steps(mid) == []
+
+
+def _staged(repo_dir):
+    out = subprocess.run(["git"] + iso.hardened_git_args(str(repo_dir)) + ["ls-files", "-z"],
+                         cwd=str(repo_dir), env={**os.environ, **iso.hardened_git_env(str(repo_dir))},
+                         capture_output=True, check=True, timeout=60).stdout
+    return sorted(p for p in out.decode("utf-8").split("\0") if p)
+
+
+def _git_add(repo_dir, argv):
+    assert argv[:3] == ["git", "add", "--"]
+    subprocess.run(["git"] + iso.hardened_git_args(str(repo_dir)) + argv[1:], cwd=str(repo_dir),
+                   env={**os.environ, **iso.hardened_git_env(str(repo_dir))},
+                   capture_output=True, check=True, timeout=60)
+
+
+_POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="`*` and `?` are not valid in Windows "
+                                 "file names: POSIX case (Ubuntu run owed, FIXED-UNVERIFIED-ON-LINUX)")
+
+
+@pytest.mark.parametrize("name", ["[ab].py", pytest.param("*", marks=_POSIX_ONLY),
+                                  pytest.param("?.py", marks=_POSIX_ONLY)])
+def test_git_add_stages_only_the_written_path_with_pathspec_magic(tmp_path, name):
+    """W4 L3 (COUNCIL-fix1215-w19 item 11): a written file whose name contains a pathspec glob
+    character stages exactly that file; the unrelated files stay unstaged. Real git, disposable
+    repository, the argv exactly as normalise_step dispatches it."""
+    repo_dir = tmp_path / "r"
+    (repo_dir / "src").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo_dir)], check=True, capture_output=True, timeout=60)
+    written = "src/" + name
+    (repo_dir / "src" / name).write_bytes(b"written = 1\n")
+    for other in ("a.py", "b.py", "unrelated.txt"):
+        (repo_dir / "src" / other).write_bytes(b"not written by the mission\n")
+    step = S.normalise_step({"action": "terminal_exec", "args": {"argv": ["git", "add", "--", written]}},
+                            1, {"terminal_exec": {"tier": 2}}, [written])
+    assert step["args"] == {"argv": ["git", "add", "--", ":(literal)" + written]}
+    _git_add(repo_dir, step["args"]["argv"])
+    assert _staged(repo_dir) == [written]
+
+
+def test_git_add_glob_control_shows_the_hazard(tmp_path):
+    """Control for the test above: the same path WITHOUT the literal magic is a glob and stages
+    an unrelated file, so the regression above is able to fail."""
+    repo_dir = tmp_path / "r"
+    (repo_dir / "src").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo_dir)], check=True, capture_output=True, timeout=60)
+    for n in ("[ab].py", "a.py"):
+        (repo_dir / "src" / n).write_bytes(b"x\n")
+    _git_add(repo_dir, ["git", "add", "--", "src/[ab].py"])
+    assert _staged(repo_dir) == ["src/[ab].py", "src/a.py"]
+
+
+@pytest.mark.parametrize("argv", [["git", "add", "--", ":(literal)src/f.py"],
+                                  ["git", "add", "--", ":(glob)src/*"], ["git", "add", "--", ":/"]])
+def test_model_supplied_pathspec_magic_refused(argv):
+    """The model cannot supply pathspec magic itself (a `:` breaks the path rules); only trusted
+    code adds `:(literal)` after the check."""
+    with pytest.raises(S.PolicyRefused, match="path rules"):
+        S.check_terminal_args({"argv": argv}, ["src/f.py"])
 
 
 @pytest.mark.parametrize("extra", [{"workspace": "/"}, {"cwd": "."}, {"timeout": 5}])

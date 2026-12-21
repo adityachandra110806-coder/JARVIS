@@ -151,6 +151,22 @@ def check_terminal_args(args: Dict[str, Any], written: List[str]) -> None:
                         "`git commit -m <msg>` are accepted on this path")
 
 
+# W4 L3 (COUNCIL-fix1215-w19 item 11): git reads `*`, `?` and `[` in a pathspec as a glob even
+# after `--`, so a written file named `*` (POSIX) or `[ab].py` would stage other changes of the
+# task worktree too. Each validated path is therefore passed with the `:(literal)` magic.
+LITERAL_PATHSPEC = ":(literal)"
+
+
+def literal_git_add_args(args: Dict[str, Any]) -> Dict[str, Any]:
+    """The `terminal_exec` args to dispatch for args that `check_terminal_args` ACCEPTED: on the
+    `git add -- <written paths>` path every path becomes `:(literal)<path>`, so git stages
+    exactly the paths this mission wrote; any other argv (`git commit -m`) is unchanged."""
+    argv = list(args["argv"])
+    if argv[:3] != ["git", "add", "--"]:
+        return {"argv": argv}
+    return {"argv": argv[:3] + [LITERAL_PATHSPEC + p for p in argv[3:]]}
+
+
 def normalise_step(proposal: Any, n: int, catalog: Dict[str, Dict[str, Any]],
                    written: List[str]) -> Dict[str, Any]:
     """The trusted step for model proposal number `n` (1-based), or PolicyRefused."""
@@ -174,6 +190,7 @@ def normalise_step(proposal: Any, n: int, catalog: Dict[str, Dict[str, Any]],
         raise PolicyRefused("args must be an object")
     if action == "terminal_exec":
         check_terminal_args(args, written)
+        args = literal_git_add_args(args)
     step: Dict[str, Any] = {"step_id": f"t{n:02d}", "action": action,
                             "args": json.loads(json.dumps(args)), "risk_tier": floor}
     desc = proposal.get("description")
