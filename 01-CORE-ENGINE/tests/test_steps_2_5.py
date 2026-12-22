@@ -262,8 +262,70 @@ def test_repo_scan_skips_tests_and_sorts_by_severity(tmp):
     _write(tmp, "app/net.py", "import requests\ndef g(url):\n    requests.get(url)\n")
     _write(tmp, "tests/test_x.py", "import os\ndef t(command):\n    os.system(command)\n")
     findings = scan_repo(tmp)
-    assert all("tests" not in f.file for f in findings)
+    # Council w63-2: inspect the components relative to the fixture root, not a
+    # substring of the absolute path (a temp path containing "tests" broke it).
+    assert all("tests" not in os.path.relpath(f.file, tmp).split(os.sep) for f in findings)
     assert findings[0].severity == Severity.CRITICAL.value
+
+
+def test_repo_scan_root_below_an_ancestor_named_tests_still_reports(tmp):
+    """Council w63-2: an ancestor of the scan root named `tests` must not prune the
+    whole tree (the old check read every absolute component and reported zero
+    findings, a false "clean"). Test directories below the root stay excluded."""
+    root = os.path.join(tmp, "tests", "proj")
+    _write(root, "app/exec.py", "import os\ndef r(command):\n    os.system(command)\n")
+    _write(root, "tests/helper.py", "import os\ndef h(command):\n    os.system(command)\n")
+    findings = scan_repo(root)
+    rel = [os.path.relpath(f.file, root).split(os.sep) for f in findings]
+    assert ["app", "exec.py"] in rel, "the production file under the root must be scanned"
+    assert findings[0].severity == Severity.CRITICAL.value
+    assert all(parts[0] != "tests" for parts in rel), "a tests/ descendant stays excluded"
+    # skip_tests=False still scans the test descendant.
+    every = [os.path.relpath(f.file, root).split(os.sep) for f in scan_repo(root, skip_tests=False)]
+    assert ["tests", "helper.py"] in every and ["app", "exec.py"] in every
+
+
+def test_repo_scan_explicit_root_named_tests_is_scanned_in_every_form(tmp, monkeypatch):
+    """Council w67-1 (ratifies w63-2, X23-1): with skip_tests=True an explicitly selected
+    scan root named `tests` is scanned under the existing file filters, whether it is given
+    as an absolute path, a relative path or `.` from inside it. Test-directory pruning
+    applies only to descendants: an eligible file in a nested `tests` directory is excluded."""
+    sink = "import os\ndef r(command):\n    os.system(command)\n"
+    parent = os.path.join(tmp, "proj")
+    root = os.path.join(parent, "tests")
+    _write(root, "exec_root.py", sink)          # eligible, AT the root: must be reported
+    _write(root, "tests/nested_helper.py", sink)  # eligible name, NESTED tests dir: excluded
+    _write(root, "test_by_name.py", sink)        # the existing file-name filter still applies
+    root_abs = os.path.abspath(root)
+
+    def scanned(form):
+        findings = scan_repo(form, skip_tests=True)
+        rel = [os.path.relpath(os.path.abspath(f.file), root_abs).split(os.sep) for f in findings]
+        return findings, rel
+
+    results = {}
+    monkeypatch.chdir(parent)
+    results["absolute"] = scanned(root_abs)
+    results["relative"] = scanned("tests")
+    monkeypatch.chdir(root)
+    results["dot"] = scanned(".")
+    wrong = {}
+    for form, (findings, rel) in results.items():
+        at_root = [f for f, parts in zip(findings, rel) if parts == ["exec_root.py"]]
+        problems = []
+        if not any(f.severity == Severity.CRITICAL.value for f in at_root):
+            problems.append("no CRITICAL finding from exec_root.py")
+        if any(parts[0] == "tests" for parts in rel):
+            problems.append("nested tests/ file reported")
+        if ["test_by_name.py"] in rel:
+            problems.append("test_*.py file reported")
+        if problems:
+            wrong[form] = problems
+    assert wrong == {}, f"scan forms that did not scan the explicit tests root: {wrong}"
+    # Control: the nested file is real scanner input when tests are not skipped.
+    every = [os.path.relpath(os.path.abspath(f.file), root_abs).split(os.sep)
+             for f in scan_repo(root_abs, skip_tests=False)]
+    assert ["tests", "nested_helper.py"] in every and ["exec_root.py"] in every
 
 
 def test_repo_scan_prunes_stale_copies_but_honors_explicit_root(tmp_path):

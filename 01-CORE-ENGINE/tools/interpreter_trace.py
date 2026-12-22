@@ -861,7 +861,13 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
             and not (_nc(d) == _nc("worktrees")
                      and _nc(os.path.basename(dir_abs)) == _nc(".claude"))
         ]
-        if skip_tests and "tests" in os.path.normpath(dirpath).split(os.sep):
+        # Council w63-2: only the directory components BELOW the scan root decide
+        # test exclusion, case-normalised like the pruning above. An ancestor of an
+        # absolute root named `tests` must not prune the whole tree, which made the
+        # scan report a false "clean".
+        rel_dir = os.path.relpath(dir_abs, root_norm)
+        rel_parts = [] if rel_dir == os.curdir else rel_dir.split(os.sep)
+        if skip_tests and _nc("tests") in {_nc(part) for part in rel_parts}:
             dirnames.clear()
             continue
         for fn in filenames:
