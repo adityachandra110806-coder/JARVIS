@@ -51,6 +51,8 @@ def short_deadline(monkeypatch):
 # Real-clock hang guard only (the production ROUTE_OVERHEAD_SECONDS); the deadline
 # logic itself is checked on the deterministic clock below (Council w39-1).
 HANG_GUARD_SECONDS = 30.0
+# Frozen F-115 boot tick for the deterministic-clock runs (Council w80-7).
+FROZEN_TICK = 10**12
 
 
 class DeterministicClock:
@@ -59,6 +61,10 @@ class DeterministicClock:
     time() stays the real wall clock. Store I/O (secret fsync, COMMIT) costs no simulated
     time, so runner disk stalls cannot fail the parent-deadline checks, and a deadline
     overrun in the poll loop cannot hide behind fast I/O.
+
+    supervise() also ends its poll loop on the F-115 boot clock, which this class does not
+    replace. supervise_on_deterministic_clock() freezes that tick, so a store stall cannot
+    end the loop through the boot clock and an overrun cannot hide behind it.
     """
     START = 0.0
     MAX_SLEEPS = 10_000
@@ -88,7 +94,8 @@ def supervise_on_deterministic_clock(monkeypatch, request, rt):
     clock = DeterministicClock()
     monkeypatch.setattr(f108, "time", clock)
     real_start = time.monotonic()
-    result = f108.supervise(request, rt)
+    with f108_clock.seam(f108_clock.FakeClock(tick=FROZEN_TICK)):
+        result = f108.supervise(request, rt)
     assert time.monotonic() - real_start < HANG_GUARD_SECONDS
     return clock, result
 
