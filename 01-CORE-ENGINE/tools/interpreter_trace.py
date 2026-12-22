@@ -78,6 +78,18 @@ WHAT IT MISSES (stated so a clean report is not over-read):
   * YAML exemptions require unambiguous module-scope PyYAML imports; visible
     rebinding anywhere in the file fails closed, even in unrelated scopes.
     Custom safe subclasses, factories, and runtime mutations are not resolved.
+  * Files the repository walk does not select (a folder given as the scan
+    root is itself always scanned):
+      - without --include-tests: every folder named `tests` below the root, and
+        files named test_*.py anywhere. A *_test.py file is skipped only inside
+        such a `tests` folder; elsewhere it is scanned as production code.
+      - at any depth: .git, __pycache__, node_modules, .venv, venv, build, dist,
+        .worktrees, 03-WORKSPACE-AND-SCRATCH, 05-BACKUP-ARCHIVES and
+        .claude/worktrees.
+      - directly under the root: hidden folders other than .claude and .github,
+        and flattened temporary folders (Users...AppDataLocalTemp...).
+      - `workspace` next to or directly under 01-CORE-ENGINE.
+    Folder names are compared the way the host file system compares them.
 Those need a human read of the executor. This tool narrows where to look.
 """
 
@@ -864,7 +876,9 @@ def scan_repo(root: str, skip_tests: bool = True) -> List[Finding]:
             continue
         for fn in filenames:
             if fn.endswith(".py"):
-                if skip_tests and (fn.startswith("test_") or fn.endswith("_test.py")):
+                # Council w88-1: *_test.py is a test file only inside a `tests`
+                # folder (pruned above); elsewhere it is production code.
+                if skip_tests and fn.startswith("test_"):
                     continue
                 py_files.append(os.path.join(dirpath, fn))
 

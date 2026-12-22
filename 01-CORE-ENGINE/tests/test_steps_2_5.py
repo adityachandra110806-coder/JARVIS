@@ -337,8 +337,10 @@ def test_repo_scan_prunes_stale_copies_but_honors_explicit_root(tmp_path):
                   "users_appdata_local_templates/module.py",
                   "UsersAppDataLocalTemplates/module.py",
                   # a nested 'workspace' package is ordinary source
-                  "app/workspace/module.py"}
-    tests = {"app/test_read.py", "app/read_test.py", "app/tests/helpers.py"}
+                  "app/workspace/module.py",
+                  # *_test.py outside a tests folder is ordinary source (Council w88-1)
+                  "app/read_test.py"}
+    tests = {"app/test_read.py", "app/tests/read_test.py", "app/tests/helpers.py"}
     copies = {".worktrees/branch", ".claude/worktrees/branch", ".review_20260911_baseline",
               "03-WORKSPACE-AND-SCRATCH/copy", "05-BACKUP-ARCHIVES/copy",
               # undated root-level hidden scratch copies (review R-f127-fix-r2)

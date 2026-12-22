@@ -705,10 +705,19 @@ def test_production_file_with_test_substring_is_scanned(tmp_path, name):
             for f in scan_repo(str(tmp_path))] == [(name, "os.system", Severity.CRITICAL.value)]
 
 
-@pytest.mark.parametrize("name", ["test_helpers.py", "helpers_test.py"])
-def test_pytest_named_files_outside_tests_dir_are_still_skipped(tmp_path, name):
-    _write(tmp_path, f"app/{name}", "import os\ndef r(command):\n    os.system(command)\n")
+@pytest.mark.parametrize("rel", ["app/test_helpers.py", "app/tests/helpers_test.py",
+                                 "tests/helpers_test.py"])
+def test_test_files_are_still_skipped(tmp_path, rel):
+    _write(tmp_path, rel, "import os\ndef r(command):\n    os.system(command)\n")
     assert scan_repo(str(tmp_path)) == []
+
+
+@pytest.mark.parametrize("rel", ["helpers_test.py", "app/helpers_test.py", "app/tools/box_test.py"])
+def test_suffix_named_file_outside_a_tests_folder_is_scanned(tmp_path, rel):
+    # Council w88-1: production packages are always scanned.
+    _write(tmp_path, rel, "import os\ndef r(command):\n    os.system(command)\n")
+    assert [(os.path.relpath(f.file, str(tmp_path)).replace(os.sep, "/"), f.sink, f.severity)
+            for f in scan_repo(str(tmp_path))] == [(rel, "os.system", Severity.CRITICAL.value)]
 
 
 # F-110 regression (fixed by this PR, fix/f110-bom-and-incomplete-scan-exit): this
