@@ -325,7 +325,8 @@ the installed copy.
 # Root creates and maintains the venv: it is executable code, not runtime data.
 sudo -H python3 -I -m venv /srv/jarvis/venv
 sudo -H /srv/jarvis/venv/bin/python -I -m pip install --upgrade pip
-sudo -H /srv/jarvis/venv/bin/python -I -m pip install pytest pytest-cov
+# pytest is pinned so the Stage 8 go/no-go baseline does not change with a new release (see below).
+sudo -H /srv/jarvis/venv/bin/python -I -m pip install pytest==9.2.0 pytest-cov
 # MANDATORY for the full hermetic baseline, alongside pytest and pytest-cov:
 sudo -H /srv/jarvis/venv/bin/python -I -m pip install -r /srv/jarvis/app/capabilities/requirements.txt
 
@@ -344,6 +345,11 @@ hermetic baseline: collection imports Pillow, OpenCV and Playwright. Marker
 deselection and selecting only `tests/` do not avoid those imports. Preserve
 `pytest.ini`'s `not live` exclusion; no reduced baseline is offered here.
 Review dependencies before these privileged installs.
+pytest is pinned to the release the Stage 8 baseline was last proven on (9.2.0,
+Gate B VM run, 2026-12-04). An unpinned install picked up 9.2.0 on install day,
+whose output capture calls `os.fstat()` and broke a test that faked `os.fstat`
+process-wide (fixed separately in that test). Change the pin deliberately, in its
+own reviewed change, after the full baseline passes on the new release.
 Venv interpreter symlinks must resolve to root-maintained system Python;
 neither symlink targets nor their ancestors may be jarvis-writable.
 `jarvis` can read/execute the venv but cannot install packages into it.
@@ -371,8 +377,8 @@ JARVIS_AUTORECOVER_SERVICES=
 JARVIS_BLAST_WIDTH=2
 JARVIS_BLAST_TOTAL=4
 
-# Planner: deterministic until the evaluation harness exists.
-JARVIS_PLANNER_PROVIDER=deterministic
+# Planner: fake (offline; plans nothing real) until an Anthropic API key exists, then claude.
+JARVIS_PLANNER_PROVIDER=fake
 
 PYTHONDONTWRITEBYTECODE=1
 PYTHONUNBUFFERED=1
@@ -402,9 +408,22 @@ form. The manual commands below source this trusted file **as jarvis**, with
 automatic export, and pass command arguments using `"$@"`. Never parse it with
 `env $(cat ... | xargs)` or source an untrusted environment file.
 
+**Configuration lifetime (F-021, accepted risk, Council COUNCIL-batchH-medium-r2):**
+each ordinary `/route` step builds a fresh `Runtime()` (`core/route_entrypoint.py:475-483`),
+and a fresh runtime reads the **current process environment** when it is constructed
+(for example `JARVIS_AUTORECOVER_SERVICES`, `core/bootstrap.py:76-82`). A runtime that is
+injected or reused (as tests do) keeps the configuration it was constructed with. So the
+recovery policy is trusted only because this file is root-owned and sourced by the
+documented root-managed launch path; do not launch JARVIS from an environment that an
+untrusted user can change. An edit to this file takes effect only for processes launched
+after the edit that source or load the updated file (as the launch examples below do); a
+process that is already running keeps its inherited environment, even when it builds a fresh
+runtime, and an existing runtime keeps its constructed configuration. Reopen F-021 if a launch path accepts recovery policy from an
+untrusted environment or needs one policy snapshot held stable across steps.
+
 **Variables I know from your Phase 4 report but am deliberately leaving unset:**
 `JARVIS_OLLAMA_MODEL`, `JARVIS_PLANNER_ENDPOINT`, `JARVIS_PLANNER_MODEL`. Those
-belong to Stage 14.
+belong to Stage 14. See the F-032 note in Stage 14: this repository does not read these variables.
 
 **Check your own repo** for any other `os.environ` reads I have not seen:
 
@@ -1415,6 +1434,8 @@ future instructions do not authorize installation or activation now.
 curl -fsSL https://ollama.com/install.sh | sh
 ollama pull llama3.1:8b
 ```
+
+**F-032:** This repository does not read `JARVIS_PLANNER_PROVIDER`, `JARVIS_PLANNER_ENDPOINT`, `JARVIS_PLANNER_MODEL`, or `JARVIS_OLLAMA_MODEL`. These settings belong to the separate Phase 4 build.
 
 Then set `JARVIS_PLANNER_PROVIDER=ollama` and `JARVIS_OLLAMA_MODEL=llama3.1:8b`.
 
