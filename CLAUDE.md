@@ -134,11 +134,34 @@ Databases are SQLite3 at `/srv/jarvis/data/jarvis_*.db`. Target OS is Ubuntu 24.
 
 ## Status and Known Gaps
 
-These modules are delivered but **not yet integrated** into the Phase 4 build. `NOT_DONE_YET.md` is a 30-item audit dated 2026-08-13, predating the H0 gates, the A0–A5 pipeline, and the capabilities layer described above. A 2026-09-08 reconciliation pass against actual current source (added to this file by commit `d1088ba`; `HANDOVER.md` SS101 records a partial follow-up audit) found:
+These modules are delivered but **not yet integrated** into the Phase 4 build. `NOT_DONE_YET.md` is a 30-item audit dated 2026-08-13, written without repository access and citing a canonical document that is not in this repo. It has been reconciled twice against code: 2026-09-08 (9 items, commit `d1088ba`) and 2026-12-08 (the remaining 21 items, against `aec1c87`; off-repo governance record W-notdoneyet-reconciliation-1208-r1, Council-reviewed). Council ruling G4 (2026-11-28, `PRODUCT-SCOPE-AND-LIFECYCLE-2026-11-28.md`; ruled under the G-3 delegation, Aditya may overrule, second-person check pending) formally deferred several items with reopen triggers.
 
-- **Confirmed resolved by direct code inspection**: no kill switch (now `core/safety.py`'s `KillSwitch`), no autonomy dial (now `core/autonomy.py`'s `AutonomyDial`), the undecided daemon-recovery-vs-Tier-3-approval question (now resolved via a root-controlled pre-authorized-service environment variable plus blast-radius limiting), undefined audit-log immutability (now SHA-256 hash-chained with watermark tamper detection — tamper-*evident*, not tamper-*proof* at the OS level), and untested self-scope-expansion (now covered by `ScopeGuard`'s tested governance-file write/symlink/hardlink blocking plus construction-time `frozenset` snapshots of `allowed_means` and `high_risk_means` in `core/planner.py`'s `AuthorityEnvelope`).
-- **Revised, not fully resolved**: five/six memory types missing (capabilities/product_memory.py adds one additional, product-layer memory type distinct from H0's own state — still short of all six); no evaluation harness (capabilities/reflection.py implements an adjacent self-improvement loop, not a multi-provider scoring harness); no Event Bus (superseded by a different Dispatcher/Coordinator/DecisionLedger design, not literally built); Tool/Agent Registry exists (`core/tool_registry.py`: shared, frozen action-to-risk-tier lookup, with undeclared tiers left explicit; `core/mission_runner.py`'s `validate_step()` rejects conflicts with recorded tiers).
-- **Still unverified** (not reconciled against current state as of this note): the remaining ~20 items, including the SQLite-vs-PostgreSQL deviation, Volume I specifications, local inference (Ollama/GGUF) operability. The "disagree loudly" dissent-recording mechanism exists (`core/objection.py`: independent, hash-chained, checkpoint-witnessed objection log, implemented and reviewed but not yet wired into the production `Runtime` or activated).
+- **Resolved by code inspection (5):**
+  - C-1 kill switch (`core/safety.py`; real OS enforcement needs a root-owned HALT on the host; see F-006)
+  - C-2 autonomy dial (`core/autonomy.py`)
+  - C-3 recovery vs Tier 3 (root-controlled pre-authorized environment list, permanent deny list, blast radius; designed, not activated)
+  - B-3 audit immutability (SHA-256 hash chain plus watermark; tamper-*evident*, not tamper-*proof*; see F-107)
+  - C-5 self-scope expansion, largely: `ScopeGuard` governance-file write/symlink/hardlink blocking, frozen `core/tool_registry.py`, construction-time `frozenset` snapshots in `core/planner.py`'s `AuthorityEnvelope`. `core/plan_safety.py`'s `ALLOWED_STRATEGIES` is still a mutable set, and there is no rule-priority-ceiling test.
+- **Revised, not fully resolved (4):**
+  - H-1: one additional, product-layer memory type (`capabilities/product_memory.py`); still short of all six
+  - I-1: no multi-provider scoring harness; `capabilities/reflection.py` is an adjacent self-improvement loop
+  - B-1: no Event Bus; superseded in practice by the Dispatcher/Coordinator/DecisionLedger design; the spec is deferred by G4
+  - B-2: `core/tool_registry.py` is a shared, frozen action-to-risk-tier lookup (undeclared tiers left explicit; `validate_step()` rejects conflicts), with no per-tool permission scopes and no agent registry
+- **Resolved or superseded since (5):** D-1 (counts now come from real runs), D-2 (full-suite results are reported per pin; the latest recorded `aec1c87` Linux full run had 4 timing-sensitive failures, so a green master baseline must be re-established), E-3 (`live` marker and `addopts` in both `pytest.ini` files), D-3 and D-4 (moot).
+- **Partially resolved (8):**
+  - A-1: H0 naming in use and the collision disclosed, but no recorded phase mapping
+  - A-5: retrospective evidence record merged; the original decisions, approvers and rationales remain unknown
+  - B-4: identity modes exist, but no "IDs never change" test
+  - C-4: `core/objection.py` is built and reviewed, but nothing outside tests constructs it; not wired into the production `Runtime` (F-002; activation decision B10 pending)
+  - D-5: coverage measured, but no enforced floor
+  - E-1: patch defects 1-6 addressed; defect 7, `PlannerBreaker`, has no production caller
+  - E-2: `tools/interpreter_trace.py` exists; its 10 HIGH sinks were triaged off-repo (2026-10-20, and independently 2026-12-07): two are real by design but gated (Tier 3, human approval, opt-in), the rest constrained or false positives, none on the production `/route` path; the tracer itself has known false negatives (F-011)
+  - G-1: SQLite recorded as the current single-host variance by G4 (original rationale unknown); no migration path, only a reopen trigger
+- **Still open (8):**
+  - Deferred by G4 (5): A-2, A-3, A-4 (Volume I specifications and Part 9 decisions), B-5 (permission-model spec), G-2 (monitoring build vs reuse)
+  - Not deferred (3): B-6 (World Model; absent, no deferral recorded), F-1 (Phase 0 infrastructure and backups; no production host selected), F-2 (local inference; `JARVIS_PLANNER_PROVIDER` is read nowhere, F-057)
+
+**No daemon entry point exists.** The `jarvis.service` unit text in `HARDWARE_RUNBOOK.md` (Stage 9) runs `python -m main`, but there is no `main` module in this repository: it is a placeholder for an unwritten Phase 4 entry point, and the runbook forbids substituting another module (such as `core.route_entrypoint`, a per-step subprocess, not a daemon) without a separately reviewed decision. `core.bootstrap.Runtime` builds the five gates and its CLI (`python -m core.bootstrap`) runs `preflight`/`status` only; it does not construct `MissionRunner` or run a loop. `core/continuous_cycle.py` is likewise imported by nothing outside tests. Systemd unit, environment and install files exist only as text inside the runbook, not as files in the repo. Deployment is blocked by findings F-093/F-094 (see the runbook banner and `FINDINGS.md`).
 
 See `HARDWARE_RUNBOOK.md` for the deployment sequence (Stage 0 through Stage 15, plus an inserted
 Stage 9b — Reconciliation Sweep Timer, 17 sections total) and `NOT_DONE_YET.md` for the original
