@@ -3,6 +3,7 @@
 import os
 import tempfile
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -10,7 +11,8 @@ from core.autonomy import AutonomyDial, AutonomyLevel, AutonomyViolation
 from core.recovery_authorization import (
     BlastRadius, RecoveryAuthorizer, RecoveryVerdict,
 )
-from core.safety import KillSwitch, SystemHalted
+from core.safety import HaltSource, KillSwitch, SystemHalted
+from tests._cp0708_service_worker import setup_enrollment
 from tools.interpreter_trace import Severity, scan_file, scan_repo
 
 T0 = 1_700_000_000.0
@@ -34,17 +36,15 @@ def _write(root, rel, code):
 # the switch must work without LLM, network, UI, database, or JARVIS's
 # cooperation, and a woken daemon must perform ZERO autonomous actions.
 
-def test_works_with_no_database_at_all(tmp):
+def test_works_with_no_database_at_all(tmp, monkeypatch):
     """'without database' is only satisfiable by fail-closed semantics."""
-    db = os.path.join(tmp, "s.db")
-    ks = KillSwitch(db, os.path.join(tmp, "HALT"))
-    ks.trip("halted")
-    os.remove(db)                      # database destroyed
-    fresh = KillSwitch(db, os.path.join(tmp, "HALT"))
-    fresh._latched = False             # simulate a clean process start
-    fresh._latch_reason = ""
-    open(os.path.join(tmp, "HALT"), "w").close()
-    assert fresh.status().halted, "halt file must work with no usable database"
+    db, halt = setup_enrollment(Path(tmp) / "data/s.db", Path(tmp) / "halt/HALT", monkeypatch)
+    ks = KillSwitch(db, halt)
+    assert ks.trip("halted").code == "TRIPPED"
+    db.unlink()
+    halt.touch()
+    status = KillSwitch(db, halt).status()
+    assert status.halted and HaltSource.HALT_FILE in status.sources
 
 
 def test_works_with_no_network_or_llm(tmp):
@@ -55,11 +55,12 @@ def test_works_with_no_network_or_llm(tmp):
         assert forbidden not in src, f"kill switch must not depend on {forbidden}"
 
 
-def test_daemon_loop_performs_zero_actions_when_halted(tmp):
+def test_daemon_loop_performs_zero_actions_when_halted(tmp, monkeypatch):
     """The document's acceptance test, executed."""
-    halt = os.path.join(tmp, "HALT")
-    ks = KillSwitch(os.path.join(tmp, "s.db"), halt)
-    open(halt, "w").close()
+    db, halt = setup_enrollment(Path(tmp) / "data/s.db", Path(tmp) / "halt/HALT", monkeypatch)
+    ks = KillSwitch(db, halt)
+    assert ks.permits_new_work()
+    halt.touch()
 
     actions = []
 
@@ -74,11 +75,12 @@ def test_daemon_loop_performs_zero_actions_when_halted(tmp):
     assert actions == [], "a halted daemon performed autonomous actions"
 
 
-def test_dispatch_gate_raises_not_returns(tmp):
+def test_dispatch_gate_raises_not_returns(tmp, monkeypatch):
     """A gate that returns False can be ignored by a caller that forgets to check."""
-    halt = os.path.join(tmp, "HALT")
-    ks = KillSwitch(os.path.join(tmp, "s.db"), halt)
-    open(halt, "w").close()
+    db, halt = setup_enrollment(Path(tmp) / "data/s.db", Path(tmp) / "halt/HALT", monkeypatch)
+    ks = KillSwitch(db, halt)
+    ks.assert_running()
+    halt.touch()
     with pytest.raises(SystemHalted):
         ks.assert_running("task dispatch")
 

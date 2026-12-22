@@ -1160,8 +1160,9 @@ class MissionRunner:
         # the action it guards.
         #
         # Re-checking is cheap and safe on the fast path too (no approval was
-        # needed): `assert_running()` calls `status()`, which does mutate
-        # `_latched` — but only ever to True, only on the already-halted path
+        # needed): `assert_running()` calls `status()`, which can set the
+        # process-wide latch in `core/safety.py` (`_LATCH_REASON`, first
+        # reason wins, never cleared) — but only on the already-halted path
         # that is about to raise anyway, so repeated calls are safe even
         # though not *purely* read-only. `permits_execution()` is a plain
         # read. Calling both twice is harmless, exactly like calling
