@@ -60,11 +60,11 @@ WHAT IT MISSES (stated so a clean report is not over-read):
     name in the target, including the base object (over-reports, never under).
   * shell= is CRITICAL only for a truthy CONSTANT; shell=<variable> is not
     resolved. Receiver taint counts only for path methods (open, unlink,
-    write_text, write_bytes). Written content does not taint a pure delete
-    sink (os.remove, unlink, shutil.rmtree) whose argument IS the written path
-    (bare name or literal): deletion depends on the path only, and path taint
-    is still checked. Compound arguments (e.g. os.remove(open(f).read())) keep
-    the content check.
+    write_text, write_bytes). A delete (os.remove, unlink, shutil.rmtree) of a
+    file that holds tainted written content is reported like any other use of
+    that file, so cleaning up a trusted temporary path is reported too
+    (over-reports). Known case in this repository: run_python's cleanup in
+    capabilities/local_dispatcher.py; the reason is recorded there.
   * A value read back from a file whose written content is tainted is itself
     tainted (<handle>.read/readline/readlines on a builtin-open handle,
     open(p).read...(), Path(p).read_text/read_bytes) and propagates like any
@@ -241,11 +241,6 @@ def _label(node: ast.AST, limit: int = 60) -> str:
     """Source text of an expression for a finding label (reporting only)."""
     text = ast.unparse(node)
     return text if len(text) <= limit else text[: limit - 3] + "..."
-
-
-# Sinks whose effect depends only on WHICH path is acted on, never on the
-# file's content, so written-content taint (F-011) is irrelevant to them.
-_PATH_ONLY_DELETE_SINKS: Set[str] = {"os.remove", "unlink", "shutil.rmtree"}
 
 
 def _match_sink(dotted: str) -> Optional[Tuple[str, Severity, str]]:
@@ -682,16 +677,7 @@ class FunctionTracer(ast.NodeVisitor):
             pattern, sev, note = sink
             why = None
             for arg in list(node.args) + [kw.value for kw in node.keywords]:
-                # Skip written-content taint ONLY when a delete sink's argument
-                # IS the written path itself (bare Name/Constant). A compound
-                # argument (os.remove(open(f).read())) can derive the target
-                # from the content, so it keeps the content check.
-                bare_written_path = (
-                    pattern in _PATH_ONLY_DELETE_SINKS
-                    and isinstance(arg, (ast.Name, ast.Constant))
-                    and self._path_key(arg) in self.file_content)
-                why = self._taint_reason(arg) or (
-                    None if bare_written_path else self._file_reason(arg))
+                why = self._taint_reason(arg) or self._file_reason(arg)
                 if why:
                     break
             # Path-object methods act on their receiver: Path(p).open("w").

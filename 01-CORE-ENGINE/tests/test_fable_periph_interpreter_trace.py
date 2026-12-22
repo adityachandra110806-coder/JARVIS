@@ -687,11 +687,11 @@ def test_bom_prefixed_file_is_still_analysed(tmp_path):
     assert any(f.sink == "os.system" for f in findings)
 
 
-# ---------------------------------------- false-positive fixes (2026-12-08)
-# Source: R-trace-high-retriage-1207-r1 "scanner false-positive patterns".
-# Only changes that cannot hide a true positive: (a) written content no longer
-# taints PURE DELETE sinks (path taint still checked); (b) label fixes.
-# Before = behaviour at 999b809.
+# --------------------- label fixes (2026-12-08) and written-content deletes
+# Source of the label fixes: R-trace-high-retriage-1207-r1. They change labels
+# only. Before = behaviour at 999b809.
+# Deletes of a file that holds written content are reported, as at 999b809
+# (Council w82-1, 2026-12-22).
 
 
 def test_label_renders_real_subscript_expression(tmp_path):
@@ -735,9 +735,8 @@ def test_written_content_label_does_not_repeat_the_path(tmp_path):
                               " -> path script_path -> this call")
 
 
-def test_written_content_does_not_taint_a_pure_delete_of_that_path(tmp_path):
-    # Before: os.remove/unlink/rmtree of a fixed path were HIGH merely because
-    # tainted CONTENT had been written there. Deletion depends only on the path.
+def test_written_content_is_reported_at_a_delete_of_that_path(tmp_path):
+    # A fixed path is reported too: a known over-report (see the module docstring).
     p = _write(tmp_path, "d.py", """
         import os, shutil
         def handler(payload):
@@ -749,11 +748,74 @@ def test_written_content_does_not_taint_a_pure_delete_of_that_path(tmp_path):
             shutil.rmtree(script_path)
     """)
     findings, _ = scan_file(p)
-    assert findings == []
+    assert sorted(_sinks(findings), key=lambda s: s[2]) == [
+        (Severity.HIGH.value, "os.remove", 7),
+        (Severity.HIGH.value, "unlink", 8),
+        (Severity.HIGH.value, "shutil.rmtree", 9),
+    ]
+    assert {f.tainted_by for f in findings} == {
+        "written content from payload['code'] via f.write at line 6"
+        " -> path script_path -> this call"}
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("""
+        import os
+        def save(name, payload):
+            with open(name, "w") as f:
+                f.write(payload["content"])
+            os.remove(name)
+        def handler(payload):
+            save(payload["name"], payload)
+    """, [("os.remove", 6), ("-> save()", 8)]),
+    ("""
+        import os
+        def handler(payload):
+            match payload:
+                case {"path": p}:
+                    with open(p, "w") as f:
+                        f.write(payload["content"])
+                    os.remove(p)
+    """, [("os.remove", 8)]),
+    ("""
+        import os
+        def handler(payload):
+            p = "first.tmp"
+            for item in payload["items"]:
+                with open(p, "w") as f:
+                    f.write(payload["content"])
+                os.remove(p)
+                p = item
+    """, [("os.remove", 8)]),
+    ("""
+        import os
+        class Job:
+            def set(self, payload):
+                self.name = payload["path"]
+            def go(self, payload):
+                name = self.name
+                with open(name, "w") as f:
+                    f.write(payload["content"])
+                os.remove(name)
+    """, [("os.remove", 10)]),
+    ("""
+        import os
+        def handler(payload):
+            with resolve(payload["path"]) as d:
+                with open(d, "w") as f:
+                    f.write(payload["content"])
+                os.remove(d)
+    """, [("os.remove", 7)]),
+], ids=["helper", "match", "loop", "attribute", "with"])
+def test_delete_of_a_written_file_is_reported(tmp_path, source, expected):
+    _write(tmp_path, "w.py", source)
+    findings = scan_repo(str(tmp_path))
+    assert sorted(((f.severity, f.sink, f.line) for f in findings), key=lambda s: s[2]) == [
+        (Severity.HIGH.value, sink, line) for sink, line in expected]
 
 
 def test_delete_sinks_still_flag_tainted_paths_and_content_still_flags_execution(tmp_path):
-    # True-positive variants of the case above must stay reported.
+    # Tainted paths and other uses of the written file are reported too.
     p = _write(tmp_path, "d.py", """
         import os, shutil, pathlib, subprocess, sys
         def handler(payload):
@@ -785,8 +847,8 @@ def test_delete_sinks_still_flag_tainted_paths_and_content_still_flags_execution
     ('shutil.rmtree(os.path.join("/srv", open(f).read().strip()))', "shutil.rmtree"),
 ], ids=["remove-of-read-content", "rmtree-of-joined-content"])
 def test_delete_target_derived_from_written_content_is_still_flagged(tmp_path, delete_call, sink):
-    # Review R-scanfp probes: only a BARE written path skips the content check;
-    # a target computed from the written content stays HIGH (as at 999b809).
+    # Review R-scanfp probes: a target computed from the written content is
+    # HIGH (as at 999b809).
     p = _write(tmp_path, "c.py", f"""
         import os, shutil
         def handler(payload):
