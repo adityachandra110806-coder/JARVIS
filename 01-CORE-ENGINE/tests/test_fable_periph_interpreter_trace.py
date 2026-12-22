@@ -657,6 +657,41 @@ def test_method_open_with_mode_second_stays_high(tmp_path, code):
     assert [f.severity for f in findings if f.sink == "open"] == [Severity.HIGH.value]
 
 
+@pytest.mark.parametrize("call, severity", [
+    ('fs.open(payload["path"], mode)', Severity.HIGH),
+    ('self.fs.open(payload["path"], mode)', Severity.HIGH),
+    ('fs.open(payload["path"], MODE)', Severity.HIGH),
+    ('fs.open(payload["path"], "w" + suffix)', Severity.HIGH),
+    ('fs.open(payload["path"], f"w{suffix}")', Severity.HIGH),
+    ('fs.open(payload["path"], "a" if suffix else "w")', Severity.HIGH),
+    ('fs.open(payload["path"], fs.O_WRONLY | fs.O_TRUNC, 0o600)', Severity.HIGH),
+    ('fs.open(payload["path"], "r")', Severity.MEDIUM),
+    ('fs.open(payload["path"])', Severity.MEDIUM),
+], ids=["variable", "attribute-receiver", "constant-name", "computed", "f-string",
+        "conditional", "flags", "literal-read", "no-mode"])
+def test_method_open_severity_by_second_argument(tmp_path, call, severity):
+    # Council w88-1: a second argument that is not a literal is HIGH, as in the
+    # function form; a literal read mode or no mode stays MEDIUM.
+    p = _write(tmp_path, "m.py", f"""
+        MODE = "wb"
+        def go(self, fs, payload, mode, suffix):
+            {call}
+    """)
+    findings, _ = scan_file(p)
+    assert _sinks(findings) == [(severity.value, "open", 4)]
+
+
+def test_method_open_in_a_helper_is_reported_at_the_caller(tmp_path):
+    _write(tmp_path, "m.py", """
+        def save(path, mode):
+            fs.open(path, mode)
+        def handler(payload):
+            save(payload["path"], "w")
+    """)
+    assert sorted(_sinks(scan_repo(str(tmp_path))), key=lambda s: s[2]) == [
+        (Severity.HIGH.value, "open", 3), (Severity.HIGH.value, "-> save()", 5)]
+
+
 @pytest.mark.parametrize("name", ["latest_release.py", "attest_signing.py", "contest_rules.py"])
 # F-127 regression (fixed by this PR, fix/f127-scanner-coverage-closure): this was
 # xfail(strict=True) while scan_repo(skip_tests=True) skipped any file whose name

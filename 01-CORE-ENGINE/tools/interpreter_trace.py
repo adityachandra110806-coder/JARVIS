@@ -65,6 +65,9 @@ WHAT IT MISSES (stated so a clean report is not over-read):
     that file, so cleaning up a trusted temporary path is reported too
     (over-reports). Known case in this repository: run_python's cleanup in
     capabilities/local_dispatcher.py; the reason is recorded there.
+  * open is MEDIUM when the call is read as a file read, else HIGH. A mode that
+    is not a literal is not resolved: as the second argument (or mode=) it is
+    HIGH; as the only argument of a method call (Path(p).open(m)) it is MEDIUM.
   * A value read back from a file whose written content is tainted is itself
     tainted (<handle>.read/readline/readlines on a builtin-open handle,
     open(p).read...(), Path(p).read_text/read_bytes) and propagates like any
@@ -708,8 +711,11 @@ class FunctionTracer(ast.NodeVisitor):
                     # Method-form .open: Path.open(mode, ...) puts the mode first,
                     # while ZipFile/fsspec-style .open(name, mode) put it second.
                     # HIGH when either of the first two positional arguments is a
-                    # literal write-capable mode; otherwise MEDIUM.
-                    is_read = not opaque and not any(
+                    # literal write-capable mode, or when the second one is not a
+                    # literal (as in the function form); otherwise MEDIUM.
+                    second_not_literal = (len(node.args) >= 2
+                                          and not isinstance(node.args[1], ast.Constant))
+                    is_read = not opaque and not second_not_literal and not any(
                         isinstance(a, ast.Constant) and isinstance(a.value, str)
                         and _write_capable_mode(a.value)
                         for a in node.args[:2])
