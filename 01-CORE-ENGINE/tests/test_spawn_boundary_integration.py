@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core import f108_clock
 from core import f108_launcher as launcher
 from core import f108_supervision as supervision
 from core import route_entrypoint as route
@@ -72,6 +73,9 @@ def test_cli_real_supervision_handoff_codes(tmp_path, monkeypatch, capsys,
                         real_reconcile(conn, data, attempt, proc, lambda _: True))
     monkeypatch.setattr(launcher, "_group_empty", lambda pid: True)
     monkeypatch.setattr(launcher, "os", SimpleNamespace(name="posix", killpg=lambda *a: None))
+    # TEST-ONLY F-115 fake clock shared by parent, launcher and worker threads.
+    clock = f108_clock.FakeClock()
+    monkeypatch.setattr(launcher, "CLOCK", clock)
 
     class FakeProcess:
         pid = 123456
@@ -86,7 +90,7 @@ def test_cli_real_supervision_handoff_codes(tmp_path, monkeypatch, capsys,
                                            args=(argv[-2], argv[-1]), daemon=True)
             self.thread.start()
         def _run(self, data, attempt):
-            self.returncode = work(data, attempt)
+            self.returncode = work(data, attempt, clock=clock)
         def poll(self):
             return self.returncode
         def wait(self, timeout=None):
@@ -114,7 +118,8 @@ def test_cli_real_supervision_handoff_codes(tmp_path, monkeypatch, capsys,
             errors.append(repr(error))
     thread = threading.Thread(target=launch_requested, daemon=True)
     thread.start()
-    assert route.main() == code
+    with f108_clock.seam(clock):
+        assert route.main() == code
     thread.join(2)
     assert not errors
     output = json.loads(capsys.readouterr().out)
@@ -130,7 +135,8 @@ def test_cli_real_supervision_handoff_codes(tmp_path, monkeypatch, capsys,
             assert state == "uncertain"
         else:
             assert (state, containment) == ("terminal", "verified")
-    retry = supervision.supervise(request(), rt)
+    with f108_clock.seam(clock):
+        retry = supervision.supervise(request(), rt)
     assert retry["status"] == "escalated"
 
 
