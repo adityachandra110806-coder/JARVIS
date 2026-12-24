@@ -1,0 +1,47 @@
+"""Shared tests/platform fixtures.
+
+``b6_binding`` is TEST-ONLY (see tests/platform/_b6_test_binding.py): it gives a test a verified,
+emulated B6 safety binding for one disposable (db, halt) layout, exactly as #83's own tests do via
+tests/_cp0708_service_worker.enroll_runtime. Without B6 code in the tree it is a no-op.
+
+Isolated-pytest fixtures (AUD-1211-036, Decision 39/42):
+Contained children run as `<python> -I <bootstrap> ...`. Isolated mode (-I) ignores PYTHONPATH and
+the user site, so a contained `python -m pytest` (app_test, the approved terminal pytest, the build
+pipeline's test stage) works only when pytest is installed in the interpreter's OWN site-packages:
+a venv (the deployment layout, HARDWARE_RUNBOOK Stage 4) or the system packages. On a host where
+pytest is reachable only through PYTHONPATH or the user site, those tests cannot run; they skip
+with the reason below instead of failing (or, worse, passing for the wrong reason).
+"""
+import subprocess
+import sys
+
+import pytest
+
+from tests.platform._b6_test_binding import enroll_test_binding
+
+ISOLATED_PYTEST_REASON = ("pytest is not importable by `python -I` on this host (it is installed "
+                          "only on PYTHONPATH or the user site): a contained `python -m pytest` "
+                          "needs pytest in the interpreter's own site-packages (venv or system)")
+
+
+@pytest.fixture
+def b6_binding(monkeypatch):
+    """TEST-ONLY: call ``b6_binding(db, halt)`` before building a Runtime/KillSwitch on those paths."""
+    return lambda db, halt: enroll_test_binding(db, halt, monkeypatch)
+
+
+@pytest.fixture(scope="session")
+def isolated_pytest_ok():
+    """True when `<this python> -I -c "import pytest"` works (what a contained child can see)."""
+    try:
+        p = subprocess.run([sys.executable, "-I", "-c", "import pytest"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0
+
+
+@pytest.fixture
+def needs_isolated_pytest(isolated_pytest_ok):
+    if not isolated_pytest_ok:
+        pytest.skip(ISOLATED_PYTEST_REASON)

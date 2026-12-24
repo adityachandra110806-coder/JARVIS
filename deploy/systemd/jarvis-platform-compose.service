@@ -1,0 +1,16 @@
+# JARVIS Docker backing stack (Postgres/Redis/MinIO/Prometheus/Grafana). NOT AUTHORIZED for deployment.
+[Unit]
+Description=JARVIS platform compose stack
+Requires=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/srv/jarvis/app/deploy/compose
+ExecStart=/usr/bin/docker compose --env-file .env up -d
+ExecStop=/usr/bin/docker compose --env-file .env down
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

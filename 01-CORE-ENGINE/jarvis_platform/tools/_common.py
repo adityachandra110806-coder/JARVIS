@@ -1,0 +1,266 @@
+"""Shared helpers for tool modules (no side effects at import)."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+from typing import Any, Dict, List, Optional
+
+
+class ToolError(RuntimeError):
+    pass
+
+
+def need(params: Any, key: str, typ: type = str):
+    if not isinstance(params, dict):
+        raise ToolError("params must be a dict")
+    v = params.get(key)
+    if not isinstance(v, typ) or (typ is str and not v.strip()):
+        raise ToolError(f"param {key!r} required ({typ.__name__})")
+    return v
+
+
+# ---- workspace containment (owner decision 2026-12-09) ----
+# Every file/app tool is confined to ONE configured workspace root: configure_workspace_root(),
+# else JARVIS_WORKSPACE. With neither set the tools REFUSE (fail closed): there is no shared-temp
+# default any more (a world-writable /tmp/jarvis_ws could be pre-created or symlinked by another
+# local user). A step-supplied `workspace` (or any path param) may
+# only name a location INSIDE that root; it can never widen it. Containment uses the shared kernel
+# primitive `security.path_containment` (realpath + component-aware is_within), so `..` traversal,
+# absolute paths outside the root and symlinks resolving outside the root are all refused.
+_WS_ROOT: Optional[str] = None
+
+
+def configure_workspace_root(root: Optional[str] = None) -> None:
+    """Pin the single workspace root (None = JARVIS_WORKSPACE env; neither set = tools refuse)."""
+    global _WS_ROOT
+    _WS_ROOT = root
+
+
+def workspace_root() -> str:
+    from security import path_containment as pc
+    base = _WS_ROOT or os.environ.get("JARVIS_WORKSPACE")
+    if not isinstance(base, str) or not base.strip():
+        raise ToolError("no workspace configured (JARVIS_WORKSPACE is unset): refused")
+    os.makedirs(base, exist_ok=True)
+    return pc.resolve(base)
+
+
+def contained(root: str, path: str, what: str = "path") -> str:
+    """Resolve `path` (relative paths join onto `root`) and refuse anything outside `root`."""
+    from security import path_containment as pc
+    if not isinstance(path, str) or not path.strip() or "\x00" in path:
+        raise ToolError(f"{what} must be a non-empty string")
+    root = pc.resolve(root)
+    full = pc.resolve(path, root)
+    if not pc.is_within(full, root):
+        raise ToolError(f"{what} escapes the workspace root: {path!r} refused")
+    return full
+
+
+def workspace(params: Optional[dict] = None) -> str:
+    """The configured workspace root, or a step-named directory INSIDE it (never outside)."""
+    root = workspace_root()
+    req = (params or {}).get("workspace")
+    if req in (None, ""):
+        return root
+    full = contained(root, req, "workspace")
+    os.makedirs(full, exist_ok=True)
+    return contained(root, full, "workspace")   # re-check after creation
+
+
+def check_tree(d: str, what: str = "dir") -> None:
+    """Refuse a directory tree containing any entry (file, dir or symlink) that resolves outside the
+    configured workspace root -- used before copying/serving a tree, since copytree follows links."""
+    from security import path_containment as pc
+    root = workspace_root()
+    for cur, dirs, files in os.walk(d):
+        for n in dirs + files:
+            p = os.path.join(cur, n)
+            if not pc.is_within(pc.resolve(p), root):
+                raise ToolError(f"{what} contains an entry resolving outside the workspace root: "
+                                f"{os.path.relpath(p, d)!r} refused")
+
+
+def confine(root: str, path: str) -> str:
+    """Resolve path under root; refuse escape (component-aware, symlink-aware). Kept for callers;
+    additionally re-checks that the result lies inside the configured workspace root."""
+    full = contained(root, path, "path")
+    from security import path_containment as pc
+    if not pc.is_within(full, workspace_root()):
+        raise ToolError(f"path escapes the workspace root: {path!r} refused")
+    return full
+
+
+# ---- best-effort containment for model-authored code ----
+# code_run / code_fix_loop / app_test(_bound) / app_run / the approved pytest: see tools/containment.py.
+# "best-effort, NOT a security sandbox": a private per-run dir inside the workspace, a scrubbed env,
+# OS resource limits on the whole child tree (Windows Job Object / POSIX rlimits, FAIL CLOSED), and
+# a Python audit-hook policy in the child (network refused at the Python level only, no reads
+# outside the workspace or of other runs' dirs, no writes outside the private dir, no process
+# start, no ctypes; os.stat-style probing is NOT blocked) that determined code can bypass.
+# Real isolation (WSL2/Docker/namespaces/seccomp) is NOT built (named resource gap). The tier-3
+# approval gate remains the real control.
+CPU_SECONDS = 20
+ADDRESS_SPACE = 512 * 1024 * 1024
+FILE_SIZE = 8 * 1024 * 1024
+MAX_PROCS = 32
+MAX_OPEN_FILES = 64
+OUTPUT_CAP = 8000
+RUNS_DIR = ".jarvis_runs"
+
+
+def isolated_env(home: str) -> Dict[str, str]:
+    """Minimal environment: no inherited secrets/tokens, HOME/TMP pinned to the scratch dir,
+    proxy vars pointed at a dead local port. This env does NOT block sockets by itself; the
+    Python-level network refusal is the child-side audit hook (tools/_containment_boot.py), which
+    is defence-in-depth and bypassable, not a boundary."""
+    env = {"PATH": os.path.dirname(os.path.abspath(sys.executable)), "HOME": home, "USERPROFILE": home,
+           "TMPDIR": home, "TEMP": home, "TMP": home, "PYTHONDONTWRITEBYTECODE": "1",
+           "PYTHONNOUSERSITE": "1", "LANG": "C.UTF-8",
+           "HTTP_PROXY": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9",
+           "ALL_PROXY": "http://127.0.0.1:9", "NO_PROXY": ""}
+    for k in ("SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC"):   # Windows needs these to start python
+        if os.environ.get(k):
+            env[k] = os.environ[k]
+    return env
+
+
+def default_limits(cpu: bool = True):
+    """The standard containment limits (cpu=False for long-running servers: app_run)."""
+    from .containment import Limits
+    return Limits(memory_bytes=ADDRESS_SPACE, cpu_seconds=CPU_SECONDS if cpu else None,
+                  max_processes=MAX_PROCS, file_size=FILE_SIZE, open_files=MAX_OPEN_FILES)
+
+
+def run_dir(prefix: str = "jarvis_run_") -> str:
+    """A fresh private per-run directory INSIDE the configured workspace root
+    (<root>/.jarvis_runs/<prefix>XXXX). Refuses (ToolError) when no workspace is configured."""
+    root = workspace_root()
+    base = contained(root, os.path.join(root, RUNS_DIR), "run dir")
+    os.makedirs(base, exist_ok=True)
+    d = tempfile.mkdtemp(prefix=prefix, dir=contained(root, base, "run dir"))
+    return contained(root, d, "run dir")
+
+
+def contained_python(target: List[str], private: str, extra_write: Optional[List[str]] = None,
+                     net: str = "none", syspath0: Optional[str] = None,
+                     containment: bool = True) -> List[str]:
+    """argv for `python -I <target>` under the child-side policy (tools/_containment_boot.py):
+    reads only inside the workspace root (+ the Python runtime), writes only inside `private`
+    (+ `extra_write`, each of which must lie inside the workspace root), network per `net`.
+    containment=False (trusted wiring only) gives the plain `python -I <target>`."""
+    if containment is not True:
+        return [sys.executable, "-I"] + list(target)
+    from .containment import python_argv
+    root = workspace_root()
+    writes = [contained(root, private, "run dir")]
+    writes += [contained(root, w, "write root") for w in (extra_write or [])]
+    # other runs' private dirs (<root>/.jarvis_runs/*) are refused even though they lie inside
+    # the read root (REVIEW-FIX-P4-38f7479 #5); this run's own private dir stays usable
+    return python_argv(list(target), [root], writes, net=net, syspath0=syspath0,
+                       read_exclude=[os.path.join(root, RUNS_DIR)])
+
+
+_PYTEST_CONFIGS = (("pytest.ini", None), (".pytest.ini", None),
+                   ("pyproject.toml", "[tool.pytest.ini_options]"), ("tox.ini", "[pytest]"),
+                   ("setup.cfg", "[tool:pytest]"))
+_PYTEST_CONFIG_MAX = 1024 * 1024   # bytes; a larger config candidate is refused
+
+
+def pytest_config_args(cwd: str, private: str) -> List[str]:
+    """`--rootdir <cwd> -c <config> --confcutdir <cwd>` for an approved pytest run
+    (REVIEW-FIX-P4-38f7479 #7), so
+    pytest never searches ABOVE the step's working directory for a pytest.ini / tox.ini /
+    setup.cfg / pyproject.toml (outside the workspace those reads are refused and pytest would
+    crash; inside it, a parent's config is not this step's). The config is the first file in
+    `cwd` that pytest itself would use; if there is none, an empty one written into the private
+    run dir (removed with it).
+
+    This runs in the DAEMON, outside containment (REVIEW-FIX-P4-24f7048 F2): a UNC or \\\\?\\ working
+    directory is refused, a candidate that is a symlink/junction/other reparse point is refused
+    (lstat, never followed: a link could point at an SMB share or anywhere on the host), and a
+    candidate larger than _PYTEST_CONFIG_MAX bytes is refused; the read itself is capped too."""
+    import stat as _stat
+    if cwd.replace("/", "\\").startswith("\\\\"):
+        raise ToolError(f"pytest working directory must be a local drive path: {cwd!r} refused")
+    cfg = None
+    for name, section in _PYTEST_CONFIGS:
+        p = os.path.join(cwd, name)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        if _stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
+            raise ToolError(f"pytest config {name!r} is a symlink/junction: refused")
+        if not _stat.S_ISREG(st.st_mode):
+            continue
+        if st.st_size > _PYTEST_CONFIG_MAX:
+            raise ToolError(f"pytest config {name!r} is larger than {_PYTEST_CONFIG_MAX} bytes: "
+                            "refused")
+        if section is None:
+            cfg = p
+            break
+        try:
+            with open(p, "rb") as f:
+                data = f.read(_PYTEST_CONFIG_MAX + 1)
+        except OSError:
+            continue
+        if len(data) > _PYTEST_CONFIG_MAX:
+            raise ToolError(f"pytest config {name!r} is larger than {_PYTEST_CONFIG_MAX} bytes: "
+                            "refused")
+        if section in data.decode("utf-8", "replace"):
+            cfg = p
+            break
+    if cfg is None:
+        cfg = os.path.join(private, "pytest.ini")
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write("[pytest]\n")
+    # --confcutdir: conftest.py files are looked up down from cwd (pytest's default would be the
+    # config file's folder, which hides a workspace conftest.py when the config is the private one)
+    return ["--rootdir", cwd, "-c", cfg, "--confcutdir", cwd]
+
+
+def scratch_dir(prefix: str = "jarvis_iso_") -> str:
+    """Kept for callers: now the same as run_dir (private dir inside the workspace root)."""
+    return run_dir(prefix)
+
+
+def run_cmd(argv: List[str], cwd: Optional[str] = None, timeout: float = 30.0,
+            runner=None, env: Optional[Dict[str, str]] = None, isolate: bool = False,
+            limits=None, containment: bool = True) -> Dict[str, Any]:
+    """subprocess without a shell, with timeout. `runner` is injectable for tests.
+
+    isolate=True (model-written code): the child tree runs under OS resource limits
+    (tools/containment.py: Windows Job Object / POSIX rlimits) and is killed as a whole on timeout.
+    FAIL CLOSED: if the limits cannot be applied this raises ToolError and nothing runs, unless
+    trusted wiring code passed containment=False (never taken from a step). The result carries
+    "containment": "best-effort, NOT a security sandbox".
+    Output is truncated to OUTPUT_CAP chars per stream."""
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
+        raise ToolError("argv must be a non-empty list of strings")
+    from . import containment as cm
+    if isolate and runner is None and containment is True:
+        try:
+            return cm.run(argv, cwd=cwd, timeout=timeout, env=env,
+                          limits=limits or default_limits(), output_cap=OUTPUT_CAP)
+        except cm.ContainmentUnavailable as exc:
+            raise ToolError(f"containment could not be applied ({exc}): refused, nothing was run") from None
+    run = runner or subprocess.run
+    kw: Dict[str, Any] = dict(cwd=cwd, capture_output=True, text=True, timeout=timeout, shell=False)
+    if env is not None:
+        kw["env"] = env
+    if isolate and runner is None:
+        kw["errors"] = "replace"
+    try:
+        p = run(argv, **kw)
+    except subprocess.TimeoutExpired:
+        res = {"ok": False, "returncode": None, "stdout": "", "stderr": "timeout", "timed_out": True}
+    else:
+        res = {"ok": p.returncode == 0, "returncode": p.returncode,
+               "stdout": (p.stdout or "")[-OUTPUT_CAP:], "stderr": (p.stderr or "")[-OUTPUT_CAP:],
+               "timed_out": False}
+    if isolate:
+        res["containment"] = cm.LABEL if containment is True else cm.DISABLED_LABEL
+    return res

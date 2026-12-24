@@ -1,4 +1,10 @@
-"""Cross-device synchronization — Capability #14 MMI.
+"""DEPRECATED (owner decision 8, Aditya 2026-12-10): use jarvis_platform.tools.batch2.sync instead.
+
+This old capabilities/ module is kept only for reference and its existing tests;
+production code (jarvis_platform) must not import it. Importing it emits a
+DeprecationWarning. Deletion is a separate, later owner decision.
+
+Cross-device synchronization — Capability #14 MMI.
 
 The HTTP listener and direct state reads and updates run outside the H0
 gate sequence. The H0 kill switch does not govern these operations, and H0
@@ -21,6 +27,13 @@ client — consistent with `capabilities/research.py`.
 """
 
 from __future__ import annotations
+
+import warnings as _warnings
+
+_warnings.warn(
+    "capabilities.cross_device_sync is DEPRECATED (owner decision 8, 2026-12-10); "
+    "use jarvis_platform.tools.batch2.sync instead",
+    DeprecationWarning, stacklevel=2)
 
 import json
 import hmac

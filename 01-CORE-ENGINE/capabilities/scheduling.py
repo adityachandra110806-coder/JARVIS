@@ -1,4 +1,10 @@
-"""Scheduling — Capability #9 MMI, via a real OS scheduling primitive
+"""DEPRECATED (owner decision 8, Aditya 2026-12-10): use jarvis_platform.tools.batch2.scheduling instead.
+
+This old capabilities/ module is kept only for reference and its existing tests;
+production code (jarvis_platform) must not import it. Importing it emits a
+DeprecationWarning. Deletion is a separate, later owner decision.
+
+Scheduling — Capability #9 MMI, via a real OS scheduling primitive
 (Windows Task Scheduler, `schtasks.exe`) rather than an in-process sleep
 loop, so the trigger is genuinely external to this Python process.
 
@@ -50,6 +56,13 @@ wrong; it is not, from the moment `/create` succeeds.
 """
 
 from __future__ import annotations
+
+import warnings as _warnings
+
+_warnings.warn(
+    "capabilities.scheduling is DEPRECATED (owner decision 8, 2026-12-10); "
+    "use jarvis_platform.tools.batch2.scheduling instead",
+    DeprecationWarning, stacklevel=2)
 
 import datetime
 import subprocess

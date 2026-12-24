@@ -1,0 +1,1066 @@
+"""Child-side bootstrap: Python audit-hook policy for model-written code. NOT A SECURITY BOUNDARY.
+
+READ THIS FIRST (owner Decision 14, 2026-12-10): Python audit-hook containment is
+defence-in-depth, NOT a security boundary; code in the same process can bypass it. The Windows
+Job Object (tools/containment.py) limits process count/memory only. A real boundary needs OS-level
+isolation (see OS-SANDBOX-DESIGN-1210.md in the 2026-12-10 audit folder; nothing there is built).
+
+This file is never imported for its effect by the daemon (importing it does nothing); the host
+(`tools.containment.python_argv`) starts it as a SCRIPT:
+
+    <python> -I <this file> <config-json> [-m module | script] [args...]
+
+`-I` (isolated mode, implies -E -s -P) keeps PYTHONPATH, the user site and the script directory off
+sys.path, so this bootstrap uses the standard library only. Before any model-written code runs it:
+
+  * NETWORK, at the Python level only (REVIEW-FIX-P4-38f7479 #2; bypassable like everything
+    here): net = "none" refuses the creation of ANY socket object (the socket.__new__ event, which
+    _socket.socket, socket.socket, socketpair, fromfd and fromshare all raise), and replaces
+    socket.socket / create_connection / getaddrinfo / gethostbyname* with versions that raise
+    PermissionError("network disabled by JARVIS containment"). For app_run (net =
+    "loopback-listen") sockets may be created, but bind and name lookups are allowed for loopback
+    only, and connect/sendto/sendmsg are refused. On Windows the real `_overlapped` extension
+    (BindLocal/ConnectEx/WSAConnect/ConnectPipe raise NO audit event: it connected out in the
+    review) is never loaded: a stub stands in sys.modules (so `import asyncio` still works; the
+    Proactor event loop does not) and any import of the real module is refused. What is NOT
+    blocked: network access through native code or memory corruption (see below), os.stat /
+    os.path.exists of a \\\\host\\share UNC path and _winapi.WaitNamedPipe (they raise no audit
+    event, and Windows contacts the host over SMB), and DNS done by native code. An asyncio
+    event loop cannot start in containment (its self-pipe needs a socket pair: refused);
+  * installs a `sys.addaudithook` hook (hooks cannot be removed from Python code). The hook is
+    DENY-BY-DEFAULT (REVIEW-FIX-P4-a4763ac #5): an audit event is allowed only if it is in the
+    explicit allowlist `_ALLOWED_EVENTS` (pure-Python work: import, exec/compile, threads,
+    time.sleep, chdir/putenv, glob/tempfile/shutil wrappers whose real file operations raise their
+    own checked events, ...) or is one of the CHECKED events below; every other event, including
+    any future CPython event, is refused. Checked events:
+      - marshal.loads (REVIEW-FIX-P4-38f7479 #1): allowed ONLY when importlib's own
+        _compile_bytecode is the caller AND its bytecode_path is a .pyc inside the Python
+        installation (never a write root, the workspace or temp) AND the bytes being unmarshalled
+        are identical to that file's contents (re-read by the hook). Every other marshal.loads,
+        and every marshal.load, is refused: model code cannot unmarshal hand-crafted bytecode.
+        An open() for READING of a .pyc outside the installation is refused too, so a module in
+        the run dir or workspace is always compiled from its source (sourceless .pyc modules
+        cannot be imported from there); sys.dont_write_bytecode is set;
+      - code.__new__ / code.replace: refused, except the one call types.coroutine makes (its
+        caller frame is types.coroutine itself, same bytecode, only CO_ITERABLE_COROUTINE added
+        to a generator), which `import asyncio` needs (REVIEW-FIX-P4-38f7479 #3);
+      - open() / os.open for READING outside the read roots (the workspace root + the Python
+        runtime's own directories: sys.prefix/base_prefix/exec_prefix and sys.path at bootstrap);
+      - open() / os.open for WRITING outside the write roots (the private per-run dir; for the
+        approved pytest also the step's working directory inside the workspace). An open is a
+        write if its mode has w/a/x/+ or if its flags carry ANY bit outside a known read-only set,
+        so os.O_TEMPORARY (delete on close) and O_SHORT_LIVED count as writes (#3);
+      - os.remove/rename/mkdir/rmdir/chmod/chown/utime/truncate/link/xattr writes and
+        shutil.rmtree outside the write roots; os.listdir/scandir/getxattr/listxattr/fwalk/walk
+        and pathlib.Path.walk outside the read roots (os.walk/Path.walk/shutil.rmtree are
+        Python-level events that may carry a path OBJECT: then the early check is skipped, never
+        calling its __fspath__ inside the hook, and the os.scandir/os.rmdir/os.remove events
+        they raise next are checked) (REVIEW-FIX-P4-38f7479 #4);
+      - the folder holding every run's private dir (<workspace>/.jarvis_runs, cfg "read_exclude")
+        is refused for reads AND writes except inside this run's own private dir, so a run cannot
+        list or read other runs' files (REVIEW-FIX-P4-38f7479 #5);
+      - a Windows UNC path (\\\\host\\share, \\\\?\\UNC\\..., \\\\.\\pipe\\...) is refused WITHOUT being
+        resolved (resolving it would contact the host);
+      - A dir_fd argument is resolved against that directory (POSIX:
+        /proc/self/fd/N; unresolvable -> refused); on POSIX a RELATIVE os.open for writing is
+        refused (its audit event does not carry dir_fd) and a relative read with ".." is refused
+        (#6);
+      - os.symlink: refused outright (a dangling link inside the run dir could point anywhere);
+      - import: ctypes/_ctypes (and the CPython test/subinterpreter extension modules) are refused
+        by name and by file name, and a NATIVE extension module (.pyd/.so/.dll: the "import" event
+        that carries a file name) loads only if its file stem is on the EXPLICIT allowlist
+        `_STDLIB_EXT_ALLOWED` (on POSIX also `_STDLIB_EXT_ALLOWED_POSIX`: stdlib modules that
+        are built into the interpreter on Windows but are lib-dynload files on Linux) AND it
+        lies in the BASE interpreter's stdlib extension dir
+        (Windows: <base_prefix>/DLLs; POSIX: lib/pythonX.Y/lib-dynload); deny-by-default for
+        every other extension, never from a venv or any site-packages, a write root, the
+        workspace or the temp directory (#1, #4; REVIEW-FIX-P4-24f7048 F1 and re-check R1:
+        _tkinter's embedded Tcl wrote outside every root). Refused by name too: _tkinter/tkinter,
+        winsound, _msi/msilib, _ssl, _sqlite3, _wmi, _testconsole and the other _test* modules,
+        Pillow's native modules (PIL._imaging*, _webp, _avif), numpy and cv2.
+        os.add_dll_directory stays refused (unlisted): it is how numpy/cv2 locate their DLLs, and
+        adding a DLL search directory would let a native library load from anywhere;
+      - every ctypes.* event (dlopen, dlsym, call_function, cdata, addressof, string_at, ...)
+        refused (#1); mmap.__new__ refused (named shared memory, tagname is not in the event) (#5);
+      - process start (subprocess.Popen, os.system/exec*/spawn*/posix_spawn/fork, os.startfile,
+        _winapi.CreateProcess, pty.spawn) and os.kill/killpg of any other process;
+      - Windows: _winapi.CreateFile (same rules as open), CopyFile2, CreateJunction outside the
+        write roots; CreateNamedPipe; OpenProcess of another process; TerminateProcess of anything
+        but the current-process pseudo-handle; any other _winapi event (fail closed);
+      - Windows registry: every winreg event that creates, sets, deletes, loads, saves, connects
+        or changes reflection, and winreg.OpenKey with access beyond KEY_READ;
+      - sqlite3.connect of ANY database (":memory:" included) and sqlite3 extension loading;
+      - socket creation (net = "none"), connect/sendto/sendmsg/bind and DNS lookups (except
+        loopback bind/lookup for app_run);
+      - introspection that hands out live interpreter state: gc.get_objects/get_referrers/
+        get_referents, sys.settrace/setprofile (a trace function receives the hook's frames),
+        sys._current_frames/_current_exceptions, sys.monitoring callbacks, sys.addaudithook,
+        object.__setattr__/__delattr__ that replaces any function's __code__ (except the
+        types.coroutine flag change above) or the __defaults__/__kwdefaults__/__globals__ of the
+        hook's own functions, subinterpreter creation (the interpreter-teardown notification
+        cpython.PyInterpreterState_Clear that CPython raises at normal exit is allowed);
+  * then runs the target with runpy (`-m module` like `python -m`, or a script path).
+
+Each refusal raises PermissionError (ImportError for a refused import or native extension load)
+mentioning "JARVIS containment" and writes one line starting
+with "[JARVIS-CONTAINMENT] denied" to the stderr captured at bootstrap.
+
+How the hook protects its own policy (REVIEW-FIX-P4-a4763ac #2): the policy was in closure cells,
+and `cell.cell_contents = ...` is a write that raises no audit event, so a 15-line program could
+walk a caught refusal's traceback into the hook's frames and empty the roots. Now:
+  * the hook and its helpers are NOT closures and read NO globals or builtins: each is rebuilt by
+    `_seal()` as a function whose globals are `{"__builtins__": {}}`, whose only inputs are its
+    arguments and ONE positional default, an immutable tuple (strings, ints, tuples, frozensets,
+    builtin functions and other sealed functions). There is no cell, no kw-default dict and no
+    module dict for model code to rewrite; replacing any function's __code__, or a sealed
+    function's __defaults__/__kwdefaults__, raises object.__setattr__/__delattr__, which is
+    refused (namedtuple's own __new__.__defaults__ assignment stays allowed). Patching the
+    `builtins` module or os/ntpath/posixpath changes nothing the hook uses;
+  * path resolution uses only C functions captured at bootstrap (nt._getfullpathname /
+    _getfinalpathname, os.lstat/readlink), not the Python ntpath/posixpath code whose module
+    globals were reachable through `realpath.__globals__`;
+  * a refusal is raised from the hook frame itself with `from None`, outside any except block, so
+    its traceback carries only that frame; before raising, the hook DELETES its policy tuple and
+    every name unpacked from it, so that frame's f_locals hold only the event, its arguments, the
+    thread id, the refusal reason and the exception (REVIEW-FIX-P4-38f7479 #1(c): the review read
+    the policy tuple out of tb_frame.f_locals["S"]);
+  * no model code runs inside the hook: path objects are never converted with __fspath__ there,
+    and refusal messages show only exact builtin scalars (no __repr__ of model objects). Any
+    exception inside a check is caught and turned into a refusal (fail closed) without exposing
+    the check frames;
+  * the only mutable objects reachable from a hook frame are the per-thread in-hook set (adding
+    ids only causes refusals; removing one only re-enables normal checks for nested events) and
+    the stderr object refusals are reported to (model code could close it: refusals still raise).
+
+WHAT THIS DOES NOT DO (honest limits; this is defence-in-depth, not a boundary):
+  * NATIVE EXTENSIONS PERFORM I/O WITHOUT AUDIT EVENTS. Code inside a C extension opens files,
+    grabs the screen or talks to the network with direct OS calls the hook never sees (the
+    round-3 review captured the desktop with Pillow's ImageGrab and read a font file outside the
+    read roots through FreeType; the re-check wrote outside every root with _tkinter's Tcl).
+    That is why extension loads are limited to an explicit allowlist of stdlib extensions
+    (_STDLIB_EXT_ALLOWED; on POSIX also _STDLIB_EXT_ALLOWED_POSIX) from the base interpreter's
+    own extension dir. Those allowlisted
+    extensions, and the built-in C modules (nt, _io, _winapi, winreg, mmap, ...), are still C
+    code: only their calls that raise audit events are checked (unaudited ones are listed below
+    and refused where known). The allowlist was reviewed by hand, not proven complete.
+  * Native code that does not go through an audited CPython API, a CPython bug or a
+    memory-corruption trick bypasses every check here. marshal.loads and code.__new__ are now
+    refused for model code (above), which closes the review's crafted-bytecode route, but that
+    is HARDENING, NOT CLOSURE: any other way to obtain a malformed code object or an
+    out-of-bounds read/write (a CPython crasher, a bug in a C extension in the installation) can
+    still corrupt interpreter memory and switch the hook off.
+  * Policy objects stay reachable read-only by other routes (e.g. frames of a finished check
+    reached through an exception object model code kept); they are immutable (tuples,
+    frozensets, builtin and sealed functions), so reading them gives nothing to rewrite without
+    a memory-corruption primitive. On Python 3.13+ (PEP 667, write-through f_locals) this must be
+    re-reviewed.
+  * A symlink/junction swapped between the check and the open is a check-then-use race; it is
+    not prevented.
+  * Not hooked because CPython raises no audit event: os.stat/lstat/os.path.exists/getsize/
+    isfile/isdir and os.access on ANY path (so the existence, size and timestamps of files outside
+    the read roots, e.g. other users' profile files, are visible), _winapi.CreateFileMapping/
+    OpenFileMapping/WaitNamedPipe, registry READS (OpenKey with KEY_READ, QueryValue, EnumKey).
+    _wmi.exec_query DOES raise an audit event on 3.12.10 and is refused (platform.platform() falls
+    back). On Linux, whether a direct _posixsubprocess.fork_exec raises an audit event on 3.12 is
+    UNVERIFIED (the 2026-12-10 Linux runs exercised only the refusals in the test suite); the
+    name is refused if it fires, and RLIMIT_NPROC is the only other limit on it.
+  * A read-only os.open of a relative path through dir_fd on POSIX is checked against the cwd,
+    not the directory (its event does not carry dir_fd); ".." in such a path is refused.
+  * Reads of the workspace root (except other runs' private dirs) and of the Python installation
+    are allowed.
+  * zipimport and any other user of marshal.loads (pytest's cached rewritten .pyc: it falls back
+    to rewriting) cannot unmarshal inside containment.
+"""
+import json
+import os
+import runpy
+import sys
+
+MARK = "[JARVIS-CONTAINMENT] denied"
+NET_MSG = "network disabled by JARVIS containment"
+SQLITE_MSG = ("sqlite disabled inside JARVIS containment: ATTACH/VACUUM INTO could write outside "
+              "the run dir")
+_LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "::1", "ip6-localhost", "ip6-loopback"})
+
+# Windows access masks (winnt.h). A CreateFile is a READ only when every requested access bit is
+# in this set and the disposition is OPEN_EXISTING; anything else is checked as a write.
+_FILE_READ_ONLY_ACCESS = (0x80000000 | 0x20000000 | 0x00000001 | 0x00000008 | 0x00000020 |
+                          0x00000080 | 0x00020000 | 0x00100000)
+_OPEN_EXISTING = 3
+_FILE_FLAG_DELETE_ON_CLOSE = 0x04000000
+# KEY_READ (0x20019) plus the WOW64 view selectors; any other bit makes OpenKey a write open.
+_KEY_READ_ONLY_ACCESS = 0x20019 | 0x0100 | 0x0200
+_WINREG_READ_EVENTS = frozenset({
+    "winreg.OpenKey/result", "winreg.EnumKey", "winreg.EnumValue", "winreg.QueryInfoKey",
+    "winreg.QueryValue", "winreg.QueryReflectionKey", "winreg.ExpandEnvironmentStrings",
+    "winreg.PyHKEY.Detach"})
+_WINAPI_HARMLESS = frozenset({"_winapi.CreatePipe"})
+
+# os.open flag bits that do not modify, create or delete anything. ANY other bit (O_WRONLY,
+# O_RDWR, O_APPEND, O_CREAT, O_TRUNC, O_EXCL, O_TEMPORARY, O_SHORT_LIVED, ...) makes the open a
+# write (REVIEW-FIX-P4-a4763ac #3).
+_READ_ONLY_OPEN_FLAG_NAMES = ("O_RDONLY", "O_BINARY", "O_TEXT", "O_NOINHERIT", "O_SEQUENTIAL",
+                              "O_RANDOM", "O_CLOEXEC", "O_NONBLOCK", "O_NDELAY", "O_NOCTTY",
+                              "O_NOFOLLOW", "O_DIRECTORY", "O_LARGEFILE", "O_PATH", "O_NOATIME",
+                              "O_RSYNC")
+
+# Deny-by-default (REVIEW-FIX-P4-a4763ac #5): events allowed WITHOUT a check. Verified against
+# the containment tests, the approved pytest runs and the simulator; everything not here and not
+# checked in _t_check is refused.
+_ALLOWED_EVENTS = frozenset({
+    "exec", "compile", "marshal.dumps",
+    "builtins.id", "builtins.input", "builtins.input/result",
+    "sys._getframe", "sys._getframemodulename", "sys.excepthook", "sys.unraisablehook",
+    "sys.set_asyncgen_hooks_firstiter", "sys.set_asyncgen_hooks_finalizer",
+    "cpython._PySys_ClearAuditHooks", "cpython.run_command", "cpython.run_file",
+    # AUD-1211-036 (Decision 39/42): CPython itself raises this when it tears an interpreter
+    # down at normal exit (the refusal line was seen on Linux 3.12.3). OBSERVED, not read from
+    # the CPython source: an error a hook raises at this event changes nothing -- the process
+    # still exits 0 and no traceback is printed (test_containment_linux_p4.py::
+    # test_a_hook_error_at_interpreter_teardown_is_discarded_by_cpython, run on Windows 3.12.10;
+    # other versions are covered only when that test runs on them). So refusing it stopped
+    # nothing and only printed a false "denied" line for every run. Subinterpreter CREATION
+    # (cpython.PyInterpreterState_New) stays refused.
+    "cpython.PyInterpreterState_Clear",
+    "cpython.run_module", "cpython.run_startup", "cpython.run_stdin",
+    "cpython.run_interactivehook",
+    "object.__getattr__",                  # tb_frame/f_code/gi_frame/__defaults__ reads: tracebacks
+    "_thread.start_new_thread", "time.sleep",
+    "os.chdir", "os.putenv", "os.unsetenv", "os.lockf",
+    "glob.glob", "glob.glob/2", "pathlib.Path.glob", "pathlib.Path.rglob", "tempfile.mkstemp", "tempfile.mkdtemp",
+    "shutil.copyfile", "shutil.copymode", "shutil.copystat", "shutil.copytree", "shutil.move",
+    "shutil.chown", "shutil.make_archive", "shutil.unpack_archive",
+    "array.__new__", "function.__new__", "pickle.find_class",
+    "socket.gethostname", "socket.getservbyname", "socket.getservbyport",
+    "msvcrt.get_osfhandle", "msvcrt.open_osfhandle", "msvcrt.locking",
+    "fcntl.fcntl", "fcntl.flock", "fcntl.lockf",
+})
+# object.__setattr__/__delattr__ of these names is refused (a function's code and state).
+_FUNCTION_STATE_ATTRS = frozenset({"__code__", "__defaults__", "__kwdefaults__", "__globals__",
+                                   "__closure__", "__builtins__"})
+# Module names refused at the "import" event: ctypes would call any native function (#1); the
+# CPython test modules expose raw-memory helpers; subinterpreters start without this hook.
+_BANNED_MODULES = frozenset({
+    "ctypes", "_ctypes", "_ctypes_test", "_testcapi", "_testinternalcapi", "_testbuffer",
+    "_testmultiphase", "_testsinglephase", "_testimportmultiple", "_testclinic",
+    "_testclinic_limited", "_testlimitedcapi", "_xxsubinterpreters", "_xxinterpchannels",
+    "_xxinterpqueues", "_interpreters", "_interpchannels", "_interpqueues", "_xxtestfuzz",
+    # raw overlapped I/O: BindLocal/ConnectEx/WSAConnect/ConnectPipe raise no audit event
+    # (REVIEW-FIX-P4-38f7479 #2); install() puts a stub in sys.modules for asyncio's import
+    "_overlapped",
+    # defence in depth on top of the stdlib-only extension rule (REVIEW-FIX-P4-24f7048 F1):
+    # their native code reads/writes files, the screen and cameras with no audit event
+    "cv2", "numpy",
+    # stdlib extensions whose C code does path/process/network I/O with no audit event
+    # (REVIEW-FIX-P4-24f7048 re-check R1): Tcl open/exec/socket, PlaySound(SND_FILENAME),
+    # MSI databases, SSL cafile/certfile loading, WMI, console input injection
+    "_tkinter", "tkinter", "winsound", "_msi", "msilib", "_ssl", "_sqlite3", "_wmi",
+    "_testconsole"})
+# The ONLY native extension modules (file stem) a contained run may load, and only from the base
+# interpreter's stdlib extension dir (REVIEW-FIX-P4-24f7048 re-check R1). Each was reviewed for
+# path-taking or network native I/O without an audit event; the minimal set needed by the
+# containment tests, the simulator and ordinary stdlib work (asyncio, json/xml, decimal,
+# compression, hashing, queue/threads, socket for app_run). _socket's connect/bind/DNS raise
+# audit events (checked); everything else here takes no paths.
+_STDLIB_EXT_ALLOWED = frozenset({
+    "_asyncio", "_bz2", "_decimal", "_elementtree", "_hashlib", "_lzma", "_multiprocessing",
+    "_queue", "_socket", "_uuid", "_zoneinfo", "pyexpat", "select", "unicodedata"})
+# POSIX only (AUD-1211-036, Decision 39/42): stdlib modules that are BUILT INTO the interpreter
+# on Windows but are separate files in lib-dynload on Linux builds (which ones differs per
+# distribution: Ubuntu 24.04 ships _contextvars, _json, mmap, resource, ... as files). Added to
+# the allowlist above only when os.name != "nt"; the location rule is unchanged (the BASE
+# interpreter's lib-dynload, resolved; never a venv, site-packages, a write root, the workspace
+# or temp). Reviewed by hand like the list above, not proven complete:
+#   * pure computation, no path/network/process calls: _bisect, _blake2, _codecs_*, _contextvars,
+#     _csv, _datetime, _heapq, _json, _md5, _multibytecodec, _opcode, _pickle (its find_class
+#     raises pickle.find_class and import events), _random, _sha1/_sha2/_sha3, _statistics,
+#     _struct, _typing, array, binascii, cmath, math, zlib;
+#   * fcntl: file-descriptor calls only; fcntl.ioctl raises an unlisted event (refused);
+#   * resource: getrlimit/getrusage read only; setrlimit/prlimit raise unlisted events (refused);
+#   * mmap: every mapping raises mmap.__new__, which is refused (the module loads, like the
+#     built-in one on Windows, but cannot map anything).
+# NOT added (stay refused where they are separate files): _posixsubprocess, _posixshmem, termios,
+# grp, readline, _curses*, _lsprof, _crypt, _dbm, _gdbm, syslog, ossaudiodev, audioop, nis, spwd,
+# xx*, and everything refused above.
+_STDLIB_EXT_ALLOWED_POSIX = frozenset({
+    "_bisect", "_blake2", "_codecs_cn", "_codecs_hk", "_codecs_iso2022", "_codecs_jp",
+    "_codecs_kr", "_codecs_tw", "_contextvars", "_csv", "_datetime", "_heapq", "_json", "_md5",
+    "_multibytecodec", "_opcode", "_pickle", "_random", "_sha1", "_sha2", "_sha3",
+    "_statistics", "_struct", "_typing", "array", "binascii", "cmath", "fcntl", "math", "mmap",
+    "resource", "zlib"})
+# Module-name prefixes refused at the "import" event.
+_BANNED_MODULE_PREFIXES = ("ctypes.", "PIL._imaging", "PIL._webp", "PIL._avif", "cv2.", "numpy.")
+# File-name prefixes refused for a native extension load under any module name.
+_BANNED_EXT_PREFIXES = ("_ctypes", "_testcapi", "_testinternalcapi", "_overlapped", "_imaging",
+                        "_webp", "_avif", "cv2", "_multiarray", "_tkinter", "tcl", "tk",
+                        "winsound", "_msi", "_ssl", "_sqlite3", "_wmi", "_test")
+# Events a hook re-entered by ITS OWN frame/.pyc lookups may raise (only while the per-thread
+# token (tid, 1) is set by _t_frames, during which no model code runs).
+_TOKEN_EVENTS = frozenset({"sys._getframe", "object.__getattr__", "open"})
+# Python-level wrapper events whose first argument may be a path OBJECT (not converted by C).
+_WALK_EVENTS = frozenset({"os.walk", "pathlib.Path.walk", "os.fwalk"})
+
+
+# ---------------------------------------------------------------------------------------------
+# Templates. Each is re-created by _seal() with globals {"__builtins__": {}} and ONE positional
+# default (an immutable tuple). They must not read any global or builtin name: everything they
+# need is in that tuple (tests/platform/tools1 checks the bytecode for LOAD_GLOBAL/LOAD_DEREF).
+# They RETURN a refusal (kind, detail) or None; only _t_hook / _t_deny raise.
+# ---------------------------------------------------------------------------------------------
+def _t_exact(p, K):
+    # Reduce a path argument to an EXACT str, with C functions only (a str/bytes subclass could
+    # override the methods the check uses). Any other object is REFUSED, never converted: its
+    # __fspath__ would run model code inside the hook (REVIEW-FIX-P4-38f7479 #1c). C-level events
+    # always carry the converted str/bytes; the Python-level wrapper events that may carry a path
+    # object are handled in _t_check before this is reached.
+    # type()/issubclass, never isinstance() (a fake __class__ answers it).
+    bdecode, scopy, enc, errs, type_, issub, str_t, bytes_t, TypeErr = K
+    t = type_(p)
+    if issub(t, bytes_t):
+        return bdecode(p, enc, errs)
+    if issub(t, str_t):
+        return scopy(p)
+    raise TypeErr("path must be str or bytes")
+
+
+def _t_srepr(x, K):
+    # repr WITHOUT running model code: only exact builtin scalars (and a short tuple of them) are
+    # shown; anything else is "<object>" (a model __repr__ must not run inside the hook).
+    type_, repr_, str_t, bytes_t, int_t, float_t, bool_t, tuple_t, len_ = K
+    t = type_(x)
+    if x is None or t is str_t or t is bytes_t or t is int_t or t is float_t or t is bool_t:
+        return repr_(x)[:300]
+    if t is tuple_t and len_(x) <= 8:
+        out = "("
+        for y in x:
+            u = type_(y)
+            if y is None or u is str_t or u is bytes_t or u is int_t or u is float_t or \
+                    u is bool_t:
+                out = out + repr_(y)[:120] + ", "
+            else:
+                out = out + "<object>, "
+        return out + ")"
+    return "<object>"
+
+
+def _t_resolve_nt(path, base, K):
+    # realpath + normcase from C functions only. Returns None when the path exists but cannot be
+    # resolved (dangling link, device, no access) or is malformed: the caller refuses it.
+    fullpath, finalpath, lstat, OSErr, ValErr = K
+    if base is not None:
+        return None
+    s = path.replace("/", "\\")
+    if s.startswith("\\\\"):
+        # \\host\share, \\?\UNC\..., \\?\GLOBALROOT\..., \\.\pipe\...: refused WITHOUT resolving
+        # (resolving would make Windows contact the host over SMB); only \\?\X:\ and \\.\X:\ pass
+        if not ((s[2:4] == "?\\" or s[2:4] == ".\\") and s[5:6] == ":" and s[4:5].isalpha()):
+            return None
+    try:
+        cur = fullpath(path)
+    except (OSErr, ValErr):
+        return None
+    tail = ""
+    n = 0
+    while True:
+        n += 1
+        if n > 4096:
+            return None
+        try:
+            r = finalpath(cur)
+            break
+        except (OSErr, ValErr):
+            pass
+        try:
+            lstat(cur)
+            return None
+        except (OSErr, ValErr):
+            pass
+        i = cur.rfind("\\")
+        if i < 0:
+            return None
+        head = cur[:i]
+        name = cur[i + 1:]
+        if head[1:] == ":" and head[:1] != "":
+            head = head + "\\"
+        if head == cur or name == "":
+            return None
+        tail = name if tail == "" else name + "\\" + tail
+        cur = head
+    if r.startswith("\\\\?\\UNC\\"):
+        r = "\\\\" + r[8:]
+    elif r.startswith("\\\\?\\"):
+        r = r[4:]
+    if tail != "":
+        r = (r if r.endswith("\\") else r + "\\") + tail
+    return r.replace("/", "\\").lower()
+
+
+def _t_resolve_posix(path, base, K):
+    # realpath from C functions only (os.lstat/readlink). base = directory a dir_fd points at.
+    getcwd, lstat, readlink, islnk, OSErr, ValErr = K
+    if not path.startswith("/"):
+        if base is None:
+            try:
+                base = getcwd()
+            except (OSErr, ValErr):
+                return None
+        path = base + "/" + path
+    todo = path.split("/")[::-1]
+    res = ""
+    hops = 0
+    missing = False
+    while todo:
+        name = todo.pop()
+        if name == "" or name == ".":
+            continue
+        if name == "..":
+            res = res[:res.rfind("/")] if res else ""
+            continue
+        cand = res + "/" + name
+        if missing:
+            res = cand
+            continue
+        try:
+            st = lstat(cand)
+        except (OSErr, ValErr):
+            missing = True
+            res = cand
+            continue
+        if islnk(st.st_mode):
+            hops += 1
+            if hops > 40:
+                return None
+            try:
+                tgt = readlink(cand)
+            except (OSErr, ValErr):
+                return None
+            if tgt.startswith("/"):
+                res = ""
+            todo.extend(tgt.split("/")[::-1])
+        else:
+            res = cand
+    return res if res else "/"
+
+
+def _t_fdpath_posix(fd, K):
+    readlink, OSErr, ValErr = K
+    try:
+        p = readlink("/proc/self/fd/%d" % fd)
+    except (OSErr, ValErr):
+        return None
+    return p if p.startswith("/") else None
+
+
+def _t_fdpath_none(fd, K):
+    return None
+
+
+def _t_is_devnull(e, K):
+    names, fullpath, OSErr, ValErr = K
+    if e.lower() in names:
+        return True
+    if fullpath is None:
+        return False
+    try:
+        return fullpath(e).lower() in names
+    except (OSErr, ValErr):
+        return False
+
+
+def _t_within(full, rts, K):
+    sep = K[0]
+    for r in rts:
+        if full == r or full.startswith(r + sep):
+            return True
+    return False
+
+
+def _t_check_path(p, write, what, dfd, P):
+    exact, norm, is_devnull, within, fdpath, wr, rr, rx, rx_ok, type_, int_t, bool_t = P
+    if p is None or type_(p) is int_t or type_(p) is bool_t:
+        return None                      # a file descriptor (exact int only; a fake class can't)
+    kind = "write outside the private run dir" if write else "read outside the workspace"
+    e = exact(p)
+    if is_devnull(e):
+        return None
+    base = None
+    if dfd is not None:
+        if type_(dfd) is not int_t:
+            return (kind, what + " " + e + " (dir_fd is not an int)")
+        if dfd != -1:
+            base = fdpath(dfd)
+            if base is None:
+                return (kind, what + " " + e + " (dir_fd cannot be resolved)")
+    full = norm(e, base)
+    if full is None:
+        return (kind, what + " " + e + " (path cannot be resolved)")
+    if within(full, rx) and not within(full, rx_ok):
+        # <workspace>/.jarvis_runs: only this run's own private dir (REVIEW-FIX-P4-38f7479 #5)
+        return ("access to another run's private dir", what + " " + full)
+    if write:
+        if not within(full, wr):
+            return (kind, what + " " + full)
+    elif not within(full, rr):
+        return (kind, what + " " + full)
+    return None
+
+
+def _t_is_loopback(h, K):
+    names, type_, str_t, bytes_t = K
+    if type_(h) is bytes_t:
+        h = h.decode("ascii", "replace")
+    if type_(h) is not str_t:
+        return False
+    h = h.strip().lower().strip("[]")
+    return h in names or h.startswith("127.")
+
+
+def _t_winapi(event, args, W):
+    (check_path, my_pid, read_only_access, open_existing, delete_on_close, harmless, srepr,
+     type_, int_t, len_) = W
+    n = len_(args)
+    if event == "_winapi.CreateFile":
+        name = args[0] if n > 0 else None
+        access = args[1] if n > 1 else None
+        disp = args[3] if n > 3 else None
+        flags = args[4] if n > 4 else None
+        read_only = (type_(access) is int_t and not (access & ~read_only_access)
+                     and type_(disp) is int_t and disp == open_existing
+                     and type_(flags) is int_t and not (flags & delete_on_close))
+        if name is None:
+            return ("write outside the private run dir", event + " (no path)")
+        return check_path(name, not read_only, event, None)
+    if event == "_winapi.CopyFile2":
+        if n < 2:
+            return ("write outside the private run dir", event + " (no paths)")
+        return check_path(args[0], False, event, None) or check_path(args[1], True, event, None)
+    if event == "_winapi.CreateJunction":
+        if n < 2:
+            return ("write outside the private run dir", event + " (no paths)")
+        return check_path(args[0], True, event, None) or check_path(args[1], True, event, None)
+    if event == "_winapi.CreateProcess":
+        return ("process start", event)
+    if event == "_winapi.OpenProcess":
+        if n == 0 or type_(args[0]) is not int_t or args[0] != my_pid:
+            return ("access to another process", event + " " + (srepr(args[0]) if n else ""))
+        return None
+    if event == "_winapi.TerminateProcess":
+        h = args[0] if n else None
+        if type_(h) is int_t and (h == -1 or h == 0xFFFFFFFFFFFFFFFF or h == 0xFFFFFFFF):
+            return None
+        return ("signal to another process", event + " " + srepr(h))
+    if event == "_winapi.CreateNamedPipe":
+        return ("named pipe", event + " " + (srepr(args[0]) if n else ""))
+    if event in harmless:
+        return None
+    return ("unlisted Windows API", event)
+
+
+def _t_winreg(event, args, R):
+    read_events, key_read_only, srepr, type_, int_t, len_ = R
+    if event == "winreg.OpenKey":
+        access = args[2] if len_(args) > 2 else None
+        if type_(access) is not int_t or access & ~key_read_only:
+            return ("registry write", event + " access=" + srepr(access))
+        return None
+    if event in read_events:
+        return None
+    # CreateKey, SetValue, DeleteKey, DeleteValue, LoadKey, SaveKey, ConnectRegistry,
+    # Disable/EnableReflectionKey, and anything unknown: fail closed
+    return ("registry write", event)
+
+
+def _t_check(event, args, C):
+    (check_path, exact, norm, within, winapi, winreg_, loopback, frames, srepr,
+     nat_ok, nat_bad, ext_ok, ext_names, ext_bad, mod_prefixes, my_pid, net, posix, read_ok_flags, allowed,
+     banned_mods,
+     w1, w2, dfd1, dfd2, dfd3, spawn, introspect, rd_events, walk_events, sep, func_attrs,
+     function_t, sealed_g,
+     type_, issub, int_t, bool_t, str_t, bytes_t, tuple_t, len_) = C
+    n = len_(args)
+    if event == "open":
+        path = args[0] if n > 0 else None
+        mode = args[1] if n > 1 else None
+        flags = args[2] if n > 2 else None
+        write = False
+        if type_(mode) is str_t:
+            for ch in mode:
+                if ch == "w" or ch == "a" or ch == "x" or ch == "+":
+                    write = True
+        if flags is not None:
+            if type_(flags) is not int_t:
+                write = True
+            elif flags & ~read_ok_flags:
+                write = True
+        if posix and mode is None and path is not None and type_(path) is not int_t:
+            # os.open: its audit event does not carry dir_fd, so a relative path cannot be
+            # checked against the directory it is really resolved in (#6)
+            e = exact(path)
+            if not e.startswith("/"):
+                if write:
+                    return ("write outside the private run dir",
+                            "relative os.open for writing (dir_fd cannot be checked) " + e)
+                for part in e.split("/"):
+                    if part == "..":
+                        return ("read outside the workspace",
+                                "relative os.open with '..' (dir_fd cannot be checked) " + e)
+        if not write and path is not None and type_(path) is not int_t and \
+                type_(path) is not bool_t:
+            e = exact(path)
+            if e.lower().endswith(".pyc"):
+                # a bytecode cache outside the installation is never read: the import system then
+                # compiles the module from source (REVIEW-FIX-P4-38f7479 #1b)
+                full = norm(e, None)
+                if full is None or not within(full, nat_ok) or within(full, nat_bad):
+                    return ("bytecode cache outside the Python installation", e)
+        return check_path(path, write, "open", None)
+    if event in allowed:
+        return None
+    if event == "marshal.loads" or event == "code.__new__":
+        return frames(event, args)        # REVIEW-FIX-P4-38f7479 #1a / #3
+    if event == "marshal.load":
+        return ("crafted bytecode", "marshal.load refused (only the import system may unmarshal)")
+    if event == "import":
+        name = args[0] if n > 0 else None
+        fn = args[1] if n > 1 else None
+        if type_(name) is str_t:
+            if name in banned_mods:
+                return ("module import", name)
+            for pre in mod_prefixes:
+                if name.startswith(pre):
+                    return ("module import", name)
+        if fn is None:
+            return None
+        e = exact(fn)
+        full = norm(e, None)
+        if full is None:
+            return ("native extension load", e + " (path cannot be resolved)")
+        base = full[full.rfind(sep) + 1:]
+        for pre in ext_bad:
+            if base.startswith(pre):
+                return ("module import", full)
+        # native extensions do file/screen/network I/O WITHOUT audit events, so only the base
+        # interpreter's own stdlib extension dir is allowed: never venv or base site-packages
+        # (Pillow ImageGrab / FreeType read the desktop and C:\Windows\Fonts; REVIEW-FIX-P4-24f7048 F1)
+        if within(full, nat_bad) or not within(full, ext_ok):
+            return ("native extension load outside the Python installation", full)
+        # ... and only the explicitly allowlisted stdlib extensions, by file stem: _tkinter's Tcl
+        # wrote outside every root (REVIEW-FIX-P4-24f7048 re-check R1); deny by default
+        i = base.find(".")
+        stem = base if i < 0 else base[:i]
+        if stem not in ext_names:
+            return ("native extension load outside the Python installation",
+                    full + " (stdlib extension not on the containment allowlist)")
+        return None
+    if event in rd_events:              # os.listdir, os.scandir, os.getxattr, os.listxattr
+        p = args[0] if n > 0 else None
+        return check_path("." if p is None else p, False, event, None)
+    if event in walk_events or event == "shutil.rmtree":
+        # Python-level events: the argument is whatever the caller passed. A str/bytes path is
+        # checked here; a path OBJECT is not converted inside the hook (its __fspath__ is model
+        # code): the os.scandir / os.remove / os.rmdir events raised next are checked instead
+        # (REVIEW-FIX-P4-38f7479 #4)
+        p = args[0] if n > 0 else None
+        if p is None:
+            p = "."
+        elif not (issub(type_(p), str_t) or issub(type_(p), bytes_t)):
+            return None
+        if event == "shutil.rmtree":
+            return check_path(p, True, event, args[1] if n > 1 else None)
+        return check_path(p, False, event, args[4] if (event == "os.fwalk" and n > 4) else None)
+    if event in w1:
+        if n == 0:
+            return ("write outside the private run dir", event + " (no path)")
+        dfd = None
+        if event in dfd1:
+            dfd = args[1] if n > 1 else None
+        elif event in dfd2:
+            dfd = args[2] if n > 2 else None
+        elif event in dfd3:
+            dfd = args[3] if n > 3 else None
+        return check_path(args[0], True, event, dfd)
+    if event in w2:                     # os.rename, os.link: (src, dst, src_dir_fd, dst_dir_fd)
+        if n < 2:
+            return ("write outside the private run dir", event + " (no paths)")
+        return (check_path(args[0], True, event, args[2] if n > 2 else None) or
+                check_path(args[1], True, event, args[3] if n > 3 else None))
+    if event == "os.symlink":
+        return ("symlink creation", event + " " + (srepr(args[1]) if n > 1 else ""))
+    if event in spawn or event.startswith("os.exec") or event.startswith("os.spawn") or \
+            event.startswith("os.posix_spawn"):
+        return ("process start", event)
+    if event == "os.kill" or event == "os.killpg":
+        if n == 0 or type_(args[0]) is not int_t or args[0] != my_pid:
+            return ("signal to another process", event + " " + (srepr(args[0]) if n else ""))
+        return None
+    if event == "object.__setattr__" or event == "object.__delattr__":
+        # raised for function __code__/__defaults__/__kwdefaults__ and some type attributes
+        # (namedtuple sets __new__.__defaults__ and __module__): a function's __code__ is never
+        # rewritten (except types.coroutine's flag change, checked in _t_frames); the other state
+        # attributes are refused on the hook's own sealed functions
+        obj = args[0] if n > 0 else None
+        attr = args[1] if n > 1 else None
+        if type_(attr) is not str_t:
+            return ("object introspection", event + " " + srepr(attr))
+        if attr == "__code__":
+            if event == "object.__setattr__":
+                return frames(event, args)
+            return ("object introspection", event + " " + attr)
+        if attr in func_attrs and type_(obj) is function_t and obj.__globals__ is sealed_g:
+            return ("object introspection", event + " " + attr)
+        return None
+    if event.startswith("ctypes."):
+        return ("ctypes", event)
+    if event in introspect:
+        return ("object introspection", event)
+    if event.startswith("sqlite3."):
+        # connect (any database, ":memory:" included), enable_load_extension, load_extension
+        return ("sqlite", event)
+    if event.startswith("_winapi."):
+        return winapi(event, args)
+    if event.startswith("winreg."):
+        return winreg_(event, args)
+    if event == "socket.__new__":
+        if net == "none":
+            return ("network", "socket creation refused (net=none)")
+        return None
+    if event == "socket.connect":
+        return ("network", "connect " + (srepr(args[1]) if n > 1 else ""))
+    if event == "socket.sendto" or event == "socket.sendmsg":
+        return ("network", event)
+    if event == "socket.bind":
+        addr = args[1] if n > 1 else None
+        if net == "loopback-listen" and type_(addr) is tuple_t and len_(addr) >= 1 and \
+                loopback(addr[0]):
+            return None
+        return ("network", "bind " + srepr(addr))
+    if event == "socket.getaddrinfo" or event == "socket.gethostbyname" or \
+            event == "socket.gethostbyname_ex" or event == "socket.gethostbyaddr" or \
+            event == "socket.getnameinfo":
+        host = args[0] if n > 0 else None
+        if event == "socket.getnameinfo" and type_(host) is tuple_t:
+            host = host[0] if len_(host) else None
+        if net == "loopback-listen" and loopback(host):
+            return None
+        return ("network", event + " " + srepr(host))
+    if event == "mmap.__new__":
+        return ("shared memory / mmap", event)
+    return ("unlisted audit event", event)
+
+
+def _t_frames(event, args, F):
+    # Checks that need the CALLER's frame (REVIEW-FIX-P4-38f7479 #1a, #3). While they run, the
+    # per-thread token (tid, 1) lets the hook's own sys._getframe / f_code / open events through
+    # (_t_hook); no model code runs in between (exact-type checks before every comparison).
+    (getframe, get_ident, add, discard, fileio, norm, within, nat_ok, nat_bad, cb_code,
+     coro_code, code_t, bytes_t, str_t, int_t, function_t, sealed_g, dget, type_, len_) = F
+    n = len_(args)
+    tok = (get_ident(), 1)
+    add(tok)
+    try:
+        f = getframe(3)     # 0 this frame, 1 _t_check, 2 _t_hook, 3 the code raising the event
+        code = f.f_code
+        if event == "marshal.loads":
+            data = args[0] if n > 0 else None
+            if type_(data) is not bytes_t:
+                return ("crafted bytecode", "marshal.loads of a non-bytes buffer")
+            if code is not cb_code:
+                return ("crafted bytecode", "marshal.loads outside the import system")
+            bp = dget(f.f_locals, "bytecode_path")
+            if type_(bp) is not str_t or not bp.lower().endswith(".pyc"):
+                return ("crafted bytecode", "marshal.loads without a .pyc path")
+            full = norm(bp, None)
+            if full is None or not within(full, nat_ok) or within(full, nat_bad):
+                return ("crafted bytecode", "bytecode cache outside the Python installation " + bp)
+            fh = fileio(full, "r")   # the resolved path: a later link swap cannot redirect it
+            try:
+                raw = fh.readall()
+            finally:
+                fh.close()
+            if type_(raw) is not bytes_t or raw[16:] != data:
+                return ("crafted bytecode", "marshal data differs from the installed file " + full)
+            return None
+        if event == "code.__new__":
+            co = dget(f.f_locals, "co") if code is coro_code else None
+            if type_(co) is code_t and n == 9 and type_(args[0]) is bytes_t and \
+                    type_(args[8]) is int_t:
+                flags = co.co_flags
+                if args[0] == co.co_code and flags & 0x20 and not flags & 0x180 and \
+                        args[8] == (flags | 0x100):
+                    return None         # types.coroutine: same bytecode, CO_ITERABLE_COROUTINE
+            return ("object introspection", "code.__new__ (hand-built or replaced code object)")
+        # object.__setattr__(function, "__code__", new)
+        obj = args[0] if n > 0 else None
+        new = args[2] if n > 2 else None
+        if code is coro_code and type_(obj) is function_t and obj.__globals__ is not sealed_g:
+            fl = f.f_locals
+            co = dget(fl, "co")
+            if dget(fl, "func") is obj and type_(co) is code_t and type_(new) is code_t:
+                flags = co.co_flags
+                if new.co_code == co.co_code and flags & 0x20 and not flags & 0x180 and \
+                        new.co_flags == (flags | 0x100):
+                    return None
+        return ("object introspection", "object.__setattr__ __code__")
+    finally:
+        discard(tok)
+
+
+def _t_report(kind, detail, R):
+    write, flush, mark, net_msg, sqlite_msg, Exc = R
+    try:
+        write(mark + " " + kind + ": " + detail + "\n")
+        flush()
+    except Exc:
+        pass
+    if kind == "network":
+        return net_msg + " (" + detail + ")"
+    if kind == "sqlite":
+        return sqlite_msg
+    return kind + " refused by JARVIS containment: " + detail
+
+
+def _t_hook(event, args, S):
+    check, report, srepr, PE, IE, BE, get_ident, in_hook, add, discard, tok_ok, str_t, type_ = S
+    del S       # REVIEW-FIX-P4-38f7479 #1c: the policy tuple is not left in this frame's locals
+    tid = get_ident()
+    if tid in in_hook:
+        if (tid, 1) in in_hook and event in tok_ok:
+            why = None          # the hook's own frame / .pyc lookups (_t_frames)
+        else:
+            # same thread, re-entered from code run inside the hook: refuse, never skip
+            why = ("re-entrant audit event inside the containment hook", event)
+    else:
+        add(tid)
+        try:
+            why = check(event, args)
+        except BE:
+            # fail closed; the exception (and the check frames its traceback holds) is dropped
+            why = ("containment check failed (fail closed)", event)
+        finally:
+            discard(tid)
+    del check, get_ident, in_hook, add, discard, tok_ok, BE
+    if why is None:
+        return None
+    detail = why[1]
+    if type_(detail) is not str_t:
+        detail = srepr(detail)
+    msg = report(why[0], detail)
+    if why[0] == "module import" or why[0] == "native extension load" or \
+            why[0] == "native extension load outside the Python installation":
+        # ImportError, so code that probes optional modules (try: import ctypes / except
+        # ImportError, e.g. colorama under pytest) degrades as if the module were absent
+        exc = IE(msg)
+    else:
+        exc = PE(msg)
+    del report, srepr, PE, IE, str_t, type_
+    # raised here, outside any except block and with no cause: the traceback holds only this
+    # frame, whose remaining locals are event, args, tid, why, detail, msg and exc
+    raise exc from None
+
+
+def _t_deny(kind, detail, D):
+    report, PE = D
+    msg = report(kind, detail)
+    raise PE(msg) from None
+
+
+def _seal(template, G, default):
+    """`template` rebuilt as a function with NO usable globals/builtins (G is the one shared
+    {"__builtins__": {}} dict of a hook, nothing reads it) and one immutable default."""
+    import types
+    return types.FunctionType(template.__code__, G, template.__name__, (default,), None)
+
+
+SEALED_TEMPLATES = (_t_exact, _t_srepr, _t_resolve_nt, _t_resolve_posix, _t_fdpath_posix,
+                    _t_fdpath_none, _t_is_devnull, _t_within, _t_check_path, _t_is_loopback,
+                    _t_winapi, _t_winreg, _t_check, _t_frames, _t_report, _t_hook, _t_deny)
+
+
+def make_hook(cfg, err=None):
+    """Build the audit hook for `cfg` WITHOUT installing it (install() adds it; tests call it).
+
+    Returns (hook, deny). `err` is the stream refusals are reported on; its write/flush bound
+    methods are captured here, so model code that later replaces sys.stderr (or the stream's
+    attributes) cannot hide or hijack the refusal lines."""
+    import _io
+    import _thread
+    import stat as _stat
+    import types
+    err = sys.stderr if err is None else err
+    nt = os.name == "nt"
+    G = {"__builtins__": {}}
+    _FunctionType = types.FunctionType
+    exact = _seal(_t_exact, G, (bytes.decode, str.__str__, sys.getfilesystemencoding(),
+                             sys.getfilesystemencodeerrors(), type, issubclass, str, bytes,
+                             TypeError))
+    srepr = _seal(_t_srepr, G, (type, repr, str, bytes, int, float, bool, tuple, len))
+    if nt:
+        import nt as _nt
+        resolve = _seal(_t_resolve_nt, G, (_nt._getfullpathname, _nt._getfinalpathname, os.lstat,
+                                        OSError, ValueError))
+        fdpath = _seal(_t_fdpath_none, G, ())
+        is_devnull = _seal(_t_is_devnull, G, (frozenset({"nul", "nul:", "\\\\.\\nul",
+                                                      os.devnull.lower()}),
+                                           _nt._getfullpathname, OSError, ValueError))
+    else:
+        resolve = _seal(_t_resolve_posix, G, (os.getcwd, os.lstat, os.readlink, _stat.S_ISLNK,
+                                           OSError, ValueError))
+        fdpath = _seal(_t_fdpath_posix, G, (os.readlink, OSError, ValueError))
+        is_devnull = _seal(_t_is_devnull, G, (frozenset({"/dev/null"}), None, OSError, ValueError))
+    within = _seal(_t_within, G, (os.sep,))
+
+    def roots(paths):
+        out = []
+        for p in paths:
+            try:
+                r = resolve(exact(p), None)
+            except (TypeError, ValueError, OSError):
+                continue
+            if r is None or os.path.dirname(r) == r:      # never a whole filesystem root
+                continue
+            out.append(r.rstrip("\\/"))
+        return tuple(sorted(set(out)))
+
+    read_cfg = list(cfg.get("read", []))
+    write_cfg = list(cfg.get("write", []))
+    net = cfg.get("net", "none")
+    install_dirs = [sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix]
+    runtime = install_dirs + [os.path.dirname(sys.executable)] + \
+        [p for p in sys.path if p and os.path.isabs(p)]
+    write_roots = roots(write_cfg)
+    # this bootstrap file itself (exactly that file) so tracebacks can show its source lines
+    read_roots = roots(read_cfg + runtime + [os.path.abspath(__file__)]) + write_roots
+    # <workspace>/.jarvis_runs: refused except this run's own private dir(s) (#5)
+    read_exclude = roots(list(cfg.get("read_exclude", [])))
+    excl_ok = tuple(w for w in write_roots if within(w, read_exclude))
+    temp_dirs = [os.environ.get(k) for k in ("TEMP", "TMP", "TMPDIR")] + ["/tmp", "/var/tmp",
+                                                                        "/dev/shm"]
+    native_ok = roots(install_dirs)
+    native_bad = roots(write_cfg + read_cfg + [t for t in temp_dirs if t])
+    # native extension modules: ONLY the base interpreter's stdlib extension dir (Windows:
+    # <base_prefix>\DLLs; POSIX: lib/pythonX.Y/lib-dynload), never a venv or site-packages
+    # (REVIEW-FIX-P4-24f7048 F1)
+    if nt:
+        ext_dirs = [os.path.join(p, "DLLs") for p in (sys.base_prefix, sys.base_exec_prefix)]
+    else:
+        ext_dirs = [os.path.join(p, getattr(sys, "platlibdir", "lib"),
+                                 "python%d.%d" % sys.version_info[:2], "lib-dynload")
+                    for p in (sys.base_prefix, sys.base_exec_prefix)]
+    ext_ok = roots(ext_dirs)
+    ext_names = _STDLIB_EXT_ALLOWED if nt else _STDLIB_EXT_ALLOWED | _STDLIB_EXT_ALLOWED_POSIX
+
+    check_path = _seal(_t_check_path, G, (exact, resolve, is_devnull, within, fdpath, write_roots,
+                                       read_roots, read_exclude, excl_ok, type, int, bool))
+    loopback = _seal(_t_is_loopback, G, (_LOOPBACK_NAMES, type, str, bytes))
+    winapi = _seal(_t_winapi, G, (check_path, os.getpid(), _FILE_READ_ONLY_ACCESS, _OPEN_EXISTING,
+                               _FILE_FLAG_DELETE_ON_CLOSE, _WINAPI_HARMLESS, srepr, type, int,
+                               len))
+    winreg_ = _seal(_t_winreg, G, (_WINREG_READ_EVENTS, _KEY_READ_ONLY_ACCESS, srepr, type, int,
+                                len))
+    # Re-entrancy is tracked PER THREAD (REVIEW-P4-1210 #1); a re-entrant event on the same
+    # thread is REFUSED, not skipped (except the hook's own lookups under the (tid, 1) token).
+    in_hook = set()
+    bext = sys.modules.get("_frozen_importlib_external")
+    if bext is None:                                    # pragma: no cover - always frozen in 3.12
+        import importlib._bootstrap_external as bext
+    frames = _seal(_t_frames, G, (sys._getframe, _thread.get_ident, in_hook.add, in_hook.discard,
+                                  _io.FileIO, resolve, within, native_ok, native_bad,
+                                  bext._compile_bytecode.__code__, types.coroutine.__code__,
+                                  types.CodeType, bytes, str, int, _FunctionType, G, dict.get,
+                                  type, len))
+    read_ok = 0
+    for name in _READ_ONLY_OPEN_FLAG_NAMES:
+        read_ok |= getattr(os, name, 0)
+    w1 = frozenset({"os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.chown", "os.utime",
+                    "os.truncate", "os.chflags", "os.lchflags", "os.setxattr", "os.removexattr"})
+    w2 = frozenset({"os.rename", "os.link"})
+    dfd1 = frozenset({"os.remove", "os.rmdir"})
+    dfd2 = frozenset({"os.mkdir", "os.chmod"})
+    dfd3 = frozenset({"os.chown", "os.utime"})
+    spawn = frozenset({"subprocess.Popen", "os.system", "os.fork", "os.forkpty", "os.startfile",
+                       "_winapi.CreateProcess", "pty.spawn", "_posixsubprocess.fork_exec"})
+    introspect = frozenset({"gc.get_objects", "gc.get_referrers", "gc.get_referents",
+                            "sys.settrace", "sys.setprofile", "sys._current_frames",
+                            "sys._current_exceptions", "sys.monitoring.register_callback",
+                            "sys.addaudithook", "cpython.PyInterpreterState_New"})
+    rd_events = frozenset({"os.listdir", "os.scandir", "os.getxattr", "os.listxattr"})
+    check = _seal(_t_check, G, (check_path, exact, resolve, within, winapi, winreg_, loopback,
+                             frames, srepr, native_ok, native_bad, ext_ok, ext_names,
+                             _BANNED_EXT_PREFIXES,
+                             _BANNED_MODULE_PREFIXES,
+                             os.getpid(), net, not nt, read_ok, _ALLOWED_EVENTS, _BANNED_MODULES,
+                             w1, w2, dfd1, dfd2, dfd3, spawn, introspect, rd_events, _WALK_EVENTS,
+                             os.sep, _FUNCTION_STATE_ATTRS, _FunctionType, G,
+                             type, issubclass, int, bool, str, bytes, tuple, len))
+    report = _seal(_t_report, G, (err.write, err.flush, MARK, NET_MSG, SQLITE_MSG, Exception))
+    hook = _seal(_t_hook, G, (check, report, srepr, PermissionError, ImportError, BaseException,
+                           _thread.get_ident, in_hook, in_hook.add, in_hook.discard,
+                           _TOKEN_EVENTS, str, type))
+    deny = _seal(_t_deny, G, (report, PermissionError))
+    return hook, deny
+
+
+def _overlapped_stub():
+    """Stands in for the real `_overlapped` extension (never loaded in containment): asyncio's
+    windows_events does `import _overlapped` at import time but uses it only inside the Proactor
+    event loop, so `import asyncio` works and the Proactor loop fails with this message."""
+    import types
+    m = types.ModuleType("_overlapped", "JARVIS containment stub: the real _overlapped extension "
+                                        "is not loaded (its socket/pipe calls raise no audit "
+                                        "event).")
+
+    def __getattr__(name):
+        raise AttributeError("_overlapped." + str(name) + " refused by JARVIS containment (raw "
+                             "overlapped sockets/pipes raise no audit event; the real module is "
+                             "not loaded)")
+    m.__getattr__ = __getattr__
+    return m
+
+
+def install(cfg):
+    for name in ("ctypes", "_ctypes", "_overlapped"):   # nothing at bootstrap imports them
+        sys.modules.pop(name, None)
+    if os.name == "nt":
+        sys.modules["_overlapped"] = _overlapped_stub()
+    sys.dont_write_bytecode = True      # nothing writes a .pyc that would then be refused
+    hook, deny = make_hook(cfg)
+    net = cfg.get("net", "none")
+    import socket as _socket_mod
+    if net == "none":
+        class _NoSocket(_socket_mod.socket):
+            def __init__(self, *a, **k):
+                deny("network", "socket.socket")
+
+        def _refuse(*a, **k):
+            deny("network", "name/connection lookup")
+
+        _socket_mod.socket = _NoSocket
+        for name in ("create_connection", "getaddrinfo", "gethostbyname", "gethostbyname_ex",
+                     "gethostbyaddr", "socketpair", "create_server"):
+            if hasattr(_socket_mod, name):
+                setattr(_socket_mod, name, _refuse)
+    sys.addaudithook(hook)
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.stderr.write("JARVIS containment bootstrap: missing config/target\n")
+        raise SystemExit(2)
+    cfg = json.loads(sys.argv[1])
+    rest = sys.argv[2:]
+    extra_path = cfg.get("syspath0")
+    install(cfg)
+    if rest[0] == "-m":
+        if len(rest) < 2:
+            raise SystemExit(2)
+        sys.argv = [rest[1]] + rest[2:]
+        runpy.run_module(rest[1], run_name="__main__", alter_sys=True)
+    else:
+        sys.argv = list(rest)
+        if extra_path:
+            sys.path.insert(0, extra_path)
+        runpy.run_path(rest[0], run_name="__main__")
+
+
+if __name__ == "__main__":
+    main()
