@@ -1,3 +1,8 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
 from capabilities.security_assistant import scan_for_hardcoded_secrets, run_interpreter_trace
 
 
@@ -34,3 +39,18 @@ def test_real_interpreter_trace_invocation_against_this_repo(tmp_path):
     output = run_interpreter_trace(str(tmp_path))
     assert "CRITICAL" in output
     assert int(output.split("CRITICAL:")[1].split()[0]) == 0
+
+
+def test_direct_interpreter_trace_invocation_exposes_status_and_diagnostics(tmp_path):
+    (tmp_path / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+    engine_root = Path(__file__).resolve().parents[2]
+    result = subprocess.run(
+        [sys.executable, "-m", "tools.interpreter_trace", str(tmp_path), "--json"],
+        cwd=engine_root, capture_output=True, text=True, check=False, timeout=60,
+    )
+
+    assert result.returncode == 3
+    assert "INCOMPLETE SCAN" in result.stderr
+    finding, = json.loads(result.stdout)
+    assert Path(finding["file"]).name == "broken.py"
+    assert finding["severity"] == "INFO"
