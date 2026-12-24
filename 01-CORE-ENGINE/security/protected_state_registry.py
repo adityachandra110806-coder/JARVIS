@@ -190,9 +190,10 @@ RUNTIME_ARTIFACTS: Sequence[RuntimeArtifact] = (
         "objection_log_checkpoint", Classification.UNRESOLVED,
         "F-002 / Council 2026-09-10: core/objection.py's ObjectionLog is "
         "constructed nowhere outside its own test file (confirmed by "
-        "repo-wide search). Its four persistent files are objections.sqlite3, "
-        "objection_state.sqlite3, objections.checkpoint, and "
-        "objections.checkpoint.lock. It has no production storage_dir binding to "
+        "repo-wide search). Its persistent files are objections.sqlite3, "
+        "objection_state.sqlite3, objections.checkpoint, "
+        "objections.checkpoint.lock, and the F-015 durable pending record "
+        "objections.pending (staged via objections.pending.tmp). It has no production storage_dir binding to "
         "resolve a path from. Council explicitly forbade inventing a "
         "production location for an unwired component -- do not activate "
         "C-4 to make this resolvable. Revisit if/when Council authorizes "
@@ -286,6 +287,8 @@ KNOWN_FILENAMES: Set[str] = {
     "objection_state.sqlite3",
     "objections.checkpoint",      # core/objection.py -- UNRESOLVED (F-002)
     "objections.checkpoint.lock",
+    "objections.pending",         # core/objection.py -- UNRESOLVED (F-002), F-015 durable pending record
+    "objections.pending.tmp",
     "f108_attempts.sqlite3",  # F-108 protected attempt store; registry entry above
 }
 
