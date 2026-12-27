@@ -84,6 +84,7 @@ The intended layout is:
 | `/srv/jarvis/safety/jarvis_safety.db` | `root:jarvis` | `0660` | B6 safety DB (root-owned so the daemon cannot unlink or replace it in the sticky store) |
 | `/srv/jarvis/safety/jarvis_safety.db.witness` | `jarvis:jarvis` | `0640` | B6 safety witness |
 | `/srv/jarvis/safety/jarvis_safety.db-wal`, `-shm` | `jarvis:jarvis` | `0660` | SQLite sidecars created by the daemon; a `-journal` sidecar is refused |
+| `/var/lib/jarvis-interlock` | `root:root` | `0700` | B6 interlock record directory, created in Stage 9; root only, no access for `jarvis` |
 | `/usr/local/bin/jarvis-backup` | `root:root` | `0755` | Operator-installed script; its `/`, `/usr`, `/usr/local`, `/usr/local/bin` ancestors must also be root-owned and not jarvis-writable |
 
 The B6 kill switch walks every directory from `/` down to `/etc/jarvis` and
@@ -471,9 +472,10 @@ and `/etc/jarvis/HALT`); any difference halts JARVIS. Do not point
 `JARVIS_SAFETY_DB` into `/srv/jarvis/data`: that directory is `jarvis`-owned,
 so the B6 store check refuses it.
 
-The deploy template `deploy/env/jarvis.env.template` in PR #84 is updated to
-the same `JARVIS_SAFETY_DB=/srv/jarvis/safety/jarvis_safety.db` path (owner
-Decision 24, 2026-12-10); #83 (this runbook) merges before #84.
+The deploy template `deploy/env/jarvis.env.template` uses the same
+`JARVIS_SAFETY_DB=/srv/jarvis/safety/jarvis_safety.db` path (owner Decision 24,
+2026-12-10). It is not part of #83, which added this note. The integration PR,
+which supersedes #84, carries it and merges after #83.
 
 Use a trusted, root-authored assignment file compatible with both Bash and
 systemd: one `NAME=value` per line, no `export`, substitutions, commands or
@@ -826,6 +828,40 @@ stage exists to surface.
 
 **F-093/F-094 block activation.** Retain the unit for review; do not enable or
 start the daemon, including registration for automatic startup on future boots.
+
+First create the root-only directory `/var/lib/jarvis-interlock`, which the
+unit names in `ReadWritePaths=`. It must exist before the unit ever starts: when
+a path listed there is missing, systemd cannot set up the service's file system
+view, and the start fails with status `226/NAMESPACE`.
+
+```bash
+( set -euo pipefail
+dir=/var/lib/jarvis-interlock
+sudo test ! -L "$dir"   # refuse a symlink
+sudo install -d -o root -g root -m 0700 "$dir"
+test "$(sudo stat -c '%U:%G %a' "$dir")" = 'root:root 700'
+# No POSIX ACL (as in Stage 2: only ENODATA counts as "no ACL").
+sudo python3 -I - /var /var/lib "$dir" <<'PY'
+import errno, os, sys
+for path in sys.argv[1:]:
+    for name in ("system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            os.getxattr(path, name, follow_symlinks=False)
+        except OSError as exc:
+            if exc.errno == errno.ENODATA:
+                continue
+            sys.exit(f"STOP: cannot verify POSIX ACL absence on {path}: {exc}")
+        sys.exit(f"STOP: POSIX ACL present on {path}")
+PY
+echo "OK: $dir"
+)
+```
+
+STOP if this does not print `OK: /var/lib/jarvis-interlock`. The `jarvis`
+account must not own this directory or have access to it: `ReadWritePaths=` only
+lifts the read-only mount, and the ownership and mode keep the daemon out. Do
+not create files in it in this step. This step does not install or approve the
+draft interlock helpers (`01-CORE-ENGINE/deploy/cp0708/README.md`).
 
 Create `/etc/systemd/system/jarvis.service`:
 
