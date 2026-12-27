@@ -1,0 +1,194 @@
+import os
+import sys
+
+import pytest
+
+from _approval_helpers import ENROLL, approve, make_body, make_store
+from jarvis_platform.approval.client import BrokerApprover, UnixTransport, propose
+from jarvis_platform.approval.errors import MalformedApproval, UnavailableError
+from jarvis_platform.approval.protocol import ChallengeBody
+from jarvis_platform.approval.server import BrokerServer
+
+linux_only = pytest.mark.skipif(sys.platform != "linux", reason="needs AF_UNIX + SO_PEERCRED")
+UID = 1234
+
+
+def server(tmp_path, halt=lambda: False, verbs=None):
+    st, clock = make_store(tmp_path)
+    kw = {} if verbs is None else {"verbs": verbs}
+    if sys.platform != "linux":  # loopback tests: admit the fake peer explicitly
+        kw["allowed_peer_uids"] = {UID}
+    else:
+        kw["allowed_peer_uids"] = {UID, os.getuid()}
+    return BrokerServer(st, str(tmp_path / "s.sock"), enrollment=ENROLL, halt_present=halt,
+                        supported=True, **kw), st
+
+
+def other_enrollment(uid):
+    from jarvis_platform.approval.decide import Enrollment
+    return Enrollment({uid: ("aditya", 1)}, {"aditya": 1})
+
+
+def loop_transport(srv, uid=UID):
+    return lambda req: (srv.handle(req, uid), uid)
+
+
+def test_windows_always_denies():
+    ap = BrokerApprover("chal_" + "0" * 32, lambda r: (_ for _ in ()).throw(AssertionError),
+                        expected_uid=1, supported=False)
+    assert ap(context=make_body()) == (False, "approval broker unavailable on this platform", None)
+
+
+def test_server_refuses_when_unsupported(tmp_path):
+    st, _ = make_store(tmp_path)
+    with pytest.raises(UnavailableError):
+        BrokerServer(st, "x", enrollment=ENROLL, halt_present=lambda: False, supported=False)
+
+
+def test_end_to_end_via_loopback_transport(tmp_path):
+    srv, st = server(tmp_path)
+    t = loop_transport(srv)
+    cid, digest = propose(t, make_body(), UID)
+    approve(st, cid)
+    ap = BrokerApprover(cid, t, expected_uid=UID, supported=True)
+    ok, did, principal = ap(context=make_body())
+    assert ok and principal == "aditya" and did.startswith("dec_")
+    assert ap(context=make_body())[0] is False  # replay
+
+
+def test_mutated_context_denied_and_invalidated(tmp_path):
+    srv, st = server(tmp_path)
+    t = loop_transport(srv)
+    cid, _ = propose(t, make_body(), UID)
+    approve(st, cid)
+    ap = BrokerApprover(cid, t, expected_uid=UID, supported=True)
+    assert ap(context=make_body(step={"action": "x"})) == (False, "digest mismatch", None)
+    assert st.status(cid) == "invalidated"
+
+
+def test_wrong_peer_uid_denied(tmp_path):
+    srv, st = server(tmp_path)
+    cid, _ = propose(loop_transport(srv), make_body(), UID)
+    approve(st, cid)
+    ap = BrokerApprover(cid, loop_transport(srv, uid=999), expected_uid=UID, supported=True)
+    assert ap(context=make_body())[0] is False
+    assert st.status(cid) == "approved" or st.status(cid) == "spent"  # peer check is client-side
+
+
+@pytest.mark.parametrize("exc", [OSError("x"), TimeoutError(), ConnectionRefusedError()])
+def test_transport_faults_deny(exc):
+    def bad(_r):
+        raise exc
+    ap = BrokerApprover("chal_" + "0" * 32, bad, expected_uid=1, supported=True)
+    ok, reason, p = ap(context=make_body())
+    assert ok is False and p is None
+
+
+@pytest.mark.parametrize("reply", [None, [], {}, {"ok": "yes"}, {"ok": True},
+                                   {"ok": True, "approved": True},
+                                   {"ok": True, "approved": True, "decision_id": "d",
+                                    "principal": "p", "extra": 1},
+                                   {"ok": True, "approved": False},
+                                   {"ok": False}])
+def test_malformed_reply_blocks(reply):
+    ap = BrokerApprover("chal_" + "0" * 32, lambda r: (reply, 1), expected_uid=1, supported=True)
+    with pytest.raises(MalformedApproval):
+        ap(context=make_body())
+
+
+def test_no_dispatch_on_denial_paths_return_false():
+    ap = BrokerApprover("nope", lambda r: ({}, 1), expected_uid=1, supported=True)
+    assert ap(context=make_body())[0] is False
+    ap = BrokerApprover("chal_" + "0" * 32, lambda r: ({}, 1), expected_uid=1, supported=True)
+    assert ap(context={"bad": 1})[0] is False
+
+
+def test_server_handle_rejects_garbage_and_foreign_verbs(tmp_path):
+    srv, st = server(tmp_path)
+    for raw in (None, [], {"verb": "RAISE"}, {"verb": "LIST"}, {"verb": "PROPOSE", "body": {}}):
+        r = srv.handle(raw, UID)
+        assert r["ok"] is False
+    assert st.list_pending() == []
+
+
+def test_operator_server_show_list(tmp_path):
+    srv, st = server(tmp_path)
+    cid, _ = propose(loop_transport(srv), make_body(), UID)
+    op = BrokerServer(st, "unused", enrollment=ENROLL, halt_present=lambda: False,
+                      verbs={"SHOW", "LIST"}, supported=True, allowed_peer_uids={1})
+    assert op.handle({"verb": "LIST"}, 1)["pending"][0]["challenge_id"] == cid
+    assert "needs approval" in op.handle({"verb": "SHOW", "challenge_id": cid}, 1)["rendered"]
+    assert op.handle({"verb": "CONSUME", "challenge_id": cid, "gate": "G4",
+                      "body_digest": "0" * 64}, 1)["ok"] is False
+
+
+def test_propose_busy(tmp_path):
+    srv, st = server(tmp_path)
+    t = loop_transport(srv)
+    for i in range(8):
+        propose(t, make_body(index=i), UID)
+    assert srv.handle({"verb": "PROPOSE", "body": make_body(index=50)}, UID) == \
+        {"ok": False, "err": "busy"}
+
+
+def test_halt_denies_via_server(tmp_path):
+    srv, st = server(tmp_path, halt=lambda: True)
+    t = loop_transport(srv)
+    cid, _ = propose(t, make_body(), UID)
+    approve(st, cid)
+    ap = BrokerApprover(cid, t, expected_uid=UID, supported=True)
+    assert ap(context=make_body()) == (False, "halt present", None)
+
+
+@linux_only
+def test_real_socket_end_to_end(tmp_path):
+    srv, st = server(tmp_path)
+    srv.start()
+    try:
+        me = os.getuid()
+        t = UnixTransport(str(tmp_path / "s.sock"))
+        cid, _ = propose(t, make_body(), me)
+        approve(st, cid, uid=me + 1, enrollment=other_enrollment(me + 1))
+        ap = BrokerApprover(cid, t, expected_uid=me)
+        ok, did, principal = ap(context=make_body())
+        assert ok and principal == "aditya"
+        assert ap(context=make_body())[0] is False
+    finally:
+        srv.stop()
+
+
+@linux_only
+def test_real_socket_wrong_peer_uid_and_missing_socket(tmp_path):
+    srv, st = server(tmp_path)
+    srv.start()
+    try:
+        t = UnixTransport(str(tmp_path / "s.sock"))
+        cid, _ = propose(t, make_body(), os.getuid())
+        approve(st, cid, uid=os.getuid() + 1, enrollment=other_enrollment(os.getuid() + 1))
+        ap = BrokerApprover(cid, t, expected_uid=os.getuid() + 1)
+        assert ap(context=make_body())[0] is False
+    finally:
+        srv.stop()
+    ap = BrokerApprover("chal_" + "0" * 32, UnixTransport(str(tmp_path / "none.sock")),
+                        expected_uid=os.getuid())
+    assert ap(context=make_body())[0] is False
+
+
+@linux_only
+def test_real_socket_garbage_and_oversize(tmp_path):
+    import socket
+    srv, st = server(tmp_path)
+    srv.start()
+    try:
+        for payload in (b"\x00\x00\x00\x05abc", b"\xff\xff\xff\xff", b"\x00\x00\x00\x03{x}"):
+            s = socket.socket(socket.AF_UNIX)
+            s.connect(str(tmp_path / "s.sock"))
+            s.sendall(payload)
+            s.shutdown(socket.SHUT_WR)
+            s.settimeout(5)
+            data = s.recv(4096)
+            s.close()
+            assert b'"ok":false' in data
+        assert st.list_pending() == []
+    finally:
+        srv.stop()

@@ -1,0 +1,25 @@
+# /etc/wsl.conf for the dedicated "jarvis-kernel" distro (owner Decision 34, W4).
+# Installed root:root 0644 by deploy/wsl/bootstrap-in-wsl.sh, which replaces __DEFAULT_USER__
+# with the normal admin account that ran it (never root, never jarvis).
+# Takes effect after 'wsl.exe --shutdown' on Windows.
+#
+# KNOWN GAP, NOT FIXED BY THIS FILE: any process running as your Windows user can still run
+# 'wsl -u root' (or 'wsl.exe -d jarvis-kernel -u root') and become root in this distro with no
+# password. It can then remove /etc/jarvis/HALT or change the governance files. The default-user
+# line below only changes who 'wsl' logs in as by default. The protection here is against the
+# Linux 'jarvis' account, not against software in your Windows session (deploy/wsl/README.md).
+
+[boot]
+systemd=true
+
+[interop]
+# No Windows *.exe from inside the distro: it would run outside every Linux boundary.
+enabled=false
+appendWindowsPath=false
+
+[automount]
+# No /mnt/c, /mnt/d: they would give the jarvis account your Windows files.
+enabled=false
+
+[user]
+default=__DEFAULT_USER__

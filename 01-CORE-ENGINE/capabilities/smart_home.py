@@ -1,4 +1,10 @@
-"""Smart-home control — Capability #13 MMI.
+"""DEPRECATED (owner decision 8, Aditya 2026-12-10): use jarvis_platform.tools.batch2.smarthome instead.
+
+This old capabilities/ module is kept only for reference and its existing tests;
+production code (jarvis_platform) must not import it. Importing it emits a
+DeprecationWarning. Deletion is a separate, later owner decision.
+
+Smart-home control — Capability #13 MMI.
 
 No hub or device is available in this environment (confirmed by the scan
 below, not assumed). Rather than fabricate a fake device integration, this
@@ -19,6 +25,13 @@ requires a separate scope decision and S review.
 """
 
 from __future__ import annotations
+
+import warnings as _warnings
+
+_warnings.warn(
+    "capabilities.smart_home is DEPRECATED (owner decision 8, 2026-12-10); "
+    "use jarvis_platform.tools.batch2.smarthome instead",
+    DeprecationWarning, stacklevel=2)
 
 import socket
 from dataclasses import dataclass
