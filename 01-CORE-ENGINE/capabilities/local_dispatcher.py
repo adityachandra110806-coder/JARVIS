@@ -807,8 +807,8 @@ class LocalDispatcher:
                     f"timeout_seconds={self.timeout_seconds!r} and was "
                     f"terminated."
                 ) from exc
-            finally:
-                try:
+            finally:  # Known false positive: interpreter_trace reports the delete below (HIGH).
+                try:  # workdir is set at construction, never from a step; the rest is clock + PID.
                     os.remove(script_path)
                 except OSError:
                     pass

@@ -82,9 +82,11 @@ def scan_for_hardcoded_secrets(root: str) -> List[SecretFinding]:
 
 
 def run_interpreter_trace(root: str) -> str:
-    """Invokes the real, existing tools/interpreter_trace.py as a
-    subprocess (the same way an operator would from the CLI) and returns
-    its stdout report."""
+    """Run the interpreter tracer and return its stdout report only.
+
+    This wrapper is for reporting. A caller that needs to gate on the scan
+    should invoke the CLI directly and inspect its exit status and stderr.
+    """
     proc = subprocess.run(
         [sys.executable, "-m", "tools.interpreter_trace", root],
         capture_output=True, text=True, timeout=60, cwd=root, shell=False,
