@@ -79,6 +79,13 @@ def run_development_integration_harness(root: str) -> Dict[str, Any]:
     """Run the DEVELOPMENT / INTEGRATION HARNESS in a caller-owned temp root."""
     rt = build_throwaway_runtime(root)
     preflight = rt.preflight()
+    if rt.autonomy is None or rt.audit is None:
+        # Startup left the runtime stores unopened (Runtime.__init__ found a
+        # store blocker). Refuse before changing autonomy or dispatching.
+        raise RuntimeError(
+            "integration harness refused: runtime stores unopened; "
+            f"preflight blockers: {preflight['blockers']}"
+        )
     rt.autonomy.set_level(
         AutonomyLevel.ACT_AND_REPORT, by="integration-harness-operator", operator=True
     )

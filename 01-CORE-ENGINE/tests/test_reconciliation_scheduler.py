@@ -209,28 +209,32 @@ def test_open_with_retry_survives_concurrent_first_time_creation(tmp_path):
 
 # -------------------------------------------------- run_one_sweep, end-to-end
 
-def _fake_rt(tmp_path):
+def _fake_rt(tmp_path, monkeypatch, pre_authorized_services=""):
+    from tests._cp0708_service_worker import enroll_runtime
+
     app = tmp_path / "app"
     (app / "core").mkdir(parents=True)
     (app / "core" / "safety.py").write_text("# governance stand-in\n")
     (app / "workspace").mkdir()
     data = tmp_path / "data"
     data.mkdir()
-    os.environ["JARVIS_HOME"] = str(tmp_path)
-    os.environ["JARVIS_APP"] = str(app)
-    os.environ["JARVIS_WORKSPACE"] = str(app / "workspace")
-    os.environ["JARVIS_DATA"] = str(data)
-    os.environ["JARVIS_HALT_FILE"] = str(tmp_path / "halt" / "HALT")
-    os.environ["JARVIS_SAFETY_DB"] = str(data / "jarvis_safety.db")
-    os.environ["JARVIS_AUTONOMY_DB"] = str(data / "jarvis_safety.db")
-    os.environ["JARVIS_AUDIT_DB"] = str(data / "jarvis_audit.db")
-    os.environ["JARVIS_AUTORECOVER_SERVICES"] = ""
-    (tmp_path / "halt").mkdir()
+    halt_file = tmp_path / "halt" / "HALT"
+    enroll_runtime(data / "jarvis_safety.db", halt_file, monkeypatch)
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setenv("JARVIS_APP", str(app))
+    monkeypatch.setenv("JARVIS_WORKSPACE", str(app / "workspace"))
+    monkeypatch.setenv("JARVIS_DATA", str(data))
+    monkeypatch.setenv("JARVIS_HALT_FILE", str(halt_file))
+    monkeypatch.setenv("JARVIS_SAFETY_DB", str(data / "jarvis_safety.db"))
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_autonomy.db"))
+    monkeypatch.setenv("JARVIS_AUDIT_DB", str(data / "jarvis_audit.db"))
+    monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", pre_authorized_services)
     return Runtime()
 
 
 def test_run_one_sweep_reconciles_a_real_crashed_claim(tmp_path, monkeypatch):
-    rt = _fake_rt(tmp_path)
+    rt = _fake_rt(tmp_path, monkeypatch)
     monkeypatch.setattr(rt, "preflight", lambda: {"go": True})
 
     cs = _open_campaign_state_with_retry(claim_state_path(rt))
@@ -271,7 +275,7 @@ def test_run_one_sweep_reconciles_a_real_crashed_claim(tmp_path, monkeypatch):
 
 
 def test_run_one_sweep_one_service_failure_does_not_block_others(tmp_path, monkeypatch):
-    rt = _fake_rt(tmp_path)
+    rt = _fake_rt(tmp_path, monkeypatch)
     monkeypatch.setattr(rt, "preflight", lambda: {"go": True})
     cs = _open_campaign_state_with_retry(claim_state_path(rt))
     write_heartbeat(cs, time.time())
@@ -319,7 +323,7 @@ def test_run_one_sweep_one_service_failure_does_not_block_others(tmp_path, monke
 
 
 def test_run_one_sweep_persistent_failure_marker(tmp_path, monkeypatch):
-    rt = _fake_rt(tmp_path)
+    rt = _fake_rt(tmp_path, monkeypatch)
     monkeypatch.setattr(rt, "preflight", lambda: {"go": True})
     cs = _open_campaign_state_with_retry(claim_state_path(rt))
     write_heartbeat(cs, time.time())
@@ -356,7 +360,7 @@ def test_run_one_sweep_closes_its_connection_on_success_and_on_escaping_exceptio
 
     import core.reconciliation_sweep as rs
 
-    rt = _fake_rt(tmp_path)
+    rt = _fake_rt(tmp_path, monkeypatch)
     monkeypatch.setattr(rt, "preflight", lambda: {"go": True})
 
     captured: list = []
@@ -426,24 +430,8 @@ def _recovery_step(service, risk_tier):
     }
 
 
-def _real_rt_and_ledger(tmp_path, pre_authorized_services=""):
-    app = tmp_path / "app"
-    (app / "core").mkdir(parents=True)
-    (app / "core" / "safety.py").write_text("# governance stand-in\n")
-    (app / "workspace").mkdir()
-    data = tmp_path / "data"
-    data.mkdir()
-    (tmp_path / "halt").mkdir()
-    os.environ["JARVIS_HOME"] = str(tmp_path)
-    os.environ["JARVIS_APP"] = str(app)
-    os.environ["JARVIS_WORKSPACE"] = str(app / "workspace")
-    os.environ["JARVIS_DATA"] = str(data)
-    os.environ["JARVIS_HALT_FILE"] = str(tmp_path / "halt" / "HALT")
-    os.environ["JARVIS_SAFETY_DB"] = str(data / "jarvis_safety.db")
-    os.environ["JARVIS_AUTONOMY_DB"] = str(data / "jarvis_safety.db")
-    os.environ["JARVIS_AUDIT_DB"] = str(data / "jarvis_audit.db")
-    os.environ["JARVIS_AUTORECOVER_SERVICES"] = pre_authorized_services
-    rt = Runtime()
+def _real_rt_and_ledger(tmp_path, monkeypatch, pre_authorized_services=""):
+    rt = _fake_rt(tmp_path, monkeypatch, pre_authorized_services)
     rt.autonomy.set_level(AutonomyLevel.ACT_AND_REPORT, by="test-operator", operator=True)
     led = IdempotencyLedger(ledger_path(rt))
     return rt, led
@@ -463,12 +451,14 @@ def _persistent_guard_provider(cs_path: str, res_path: str):
     ("pre-authorized-svc", 2, "pre-authorized-svc"),
     ("tier3-approved-svc", 3, ""),
 ])
-def test_hard_gate_blocks_dispatch_even_with_human_approval(tmp_path, service, risk_tier, pre_authorized):
+def test_hard_gate_blocks_dispatch_even_with_human_approval(
+    tmp_path, monkeypatch, service, risk_tier, pre_authorized,
+):
     """No heartbeat has ever been written. A real MissionRunner, a real
     Runtime, and a human approver that ALWAYS approves -- the dispatcher
     must still never be reached, for both a pre-authorized (Tier-2) and
     a one-time-approved (Tier-3, non-pre-authorized) service."""
-    rt, led = _real_rt_and_ledger(tmp_path, pre_authorized)
+    rt, led = _real_rt_and_ledger(tmp_path, monkeypatch, pre_authorized)
     cs_path = str(tmp_path / "data" / "claims.db")
     res_path = str(tmp_path / "data" / "reservation.db")
     CampaignStateStore(cs_path)  # schema only -- no heartbeat written
@@ -494,10 +484,12 @@ def test_hard_gate_blocks_dispatch_even_with_human_approval(tmp_path, service, r
     ("pre-authorized-svc", 2, "pre-authorized-svc"),
     ("tier3-approved-svc", 3, ""),
 ])
-def test_hard_gate_allows_dispatch_with_fresh_heartbeat(tmp_path, service, risk_tier, pre_authorized):
+def test_hard_gate_allows_dispatch_with_fresh_heartbeat(
+    tmp_path, monkeypatch, service, risk_tier, pre_authorized,
+):
     """Positive control: with a fresh heartbeat, the same real gate
     sequence proceeds to dispatch normally."""
-    rt, led = _real_rt_and_ledger(tmp_path, pre_authorized)
+    rt, led = _real_rt_and_ledger(tmp_path, monkeypatch, pre_authorized)
     cs_path = str(tmp_path / "data" / "claims.db")
     res_path = str(tmp_path / "data" / "reservation.db")
     write_heartbeat(CampaignStateStore(cs_path), time.time())
@@ -519,13 +511,13 @@ def test_hard_gate_allows_dispatch_with_fresh_heartbeat(tmp_path, service, risk_
     led.close()
 
 
-def test_negative_control_v1_shaped_guard_is_bypassed_by_approval(tmp_path):
+def test_negative_control_v1_shaped_guard_is_bypassed_by_approval(tmp_path, monkeypatch):
     """Proves the harness above is meaningful: a guard whose heartbeat
     check lives only in the advisory may_recover() (v1's shape, not
     v2's) IS bypassed by an always-approving human through the
     identical real gate sequence. If this test ever failed to show the
     bypass, the PASS results above would not be trustworthy evidence."""
-    rt, led = _real_rt_and_ledger(tmp_path, "")
+    rt, led = _real_rt_and_ledger(tmp_path, monkeypatch)
 
     class V1ShapedGuard(RecoveryGuard):
         def may_recover(self, dependencies_healthy: bool = True):

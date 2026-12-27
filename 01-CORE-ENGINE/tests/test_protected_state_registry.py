@@ -25,12 +25,26 @@ from security.protected_state_registry import (
     audit_checkpoint_paths,
     discover_undeclared_persistent_state_literals,
     resolve_runtime_protected_paths,
+    safety_protected_paths,
     source_protected_relative_paths,
     unresolved_artifacts,
 )
 from security.scope_guard import FORBIDDEN_RELATIVE
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def test_safety_registry_uses_manifest_paths_and_all_sqlite_sidecars(tmp_path, monkeypatch):
+    from core import safety_binding
+    from tests._cp0708_service_worker import setup_enrollment
+
+    db, halt = setup_enrollment(tmp_path / "custom/state.sqlite3", tmp_path / "anchor/HALT",
+                               monkeypatch)
+    paths = set(safety_protected_paths(safety_binding.load_binding()))
+    assert {str(db), str(halt), str(halt.parent / safety_binding.MANIFEST),
+            f"{db}.witness", f"{db}-wal", f"{db}-shm", f"{db}-journal"} <= paths
+    assert str(halt.parent / "RESTART_BLOCK") in paths
+    assert str(halt.parent / "INSTALLED") in paths
 
 
 # --------------------------------------------- registry / scope_guard lockstep

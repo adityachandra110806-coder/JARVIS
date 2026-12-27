@@ -11,6 +11,7 @@ C:/Users/DELL/jarvis-runtime is never read, written, or halted by these tests.
 """
 
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ import pytest
 from core.autonomy import AutonomyLevel
 from core.bootstrap import Runtime, main
 from tests.cp13_test_support import TestExecutableBinding
+from tests._cp0708_service_worker import setup_enrollment
 from security.scope_guard import ScopeViolation
 
 
@@ -40,7 +42,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_DATA", str(data))
     monkeypatch.setenv("JARVIS_HALT_FILE", str(halt_file))
     monkeypatch.setenv("JARVIS_SAFETY_DB", str(data / "jarvis_safety.db"))
-    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_safety.db"))
+    setup_enrollment(data / "jarvis_safety.db", halt_file, monkeypatch)
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(data / "jarvis_autonomy.db"))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(data / "jarvis_audit.db"))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
     return halt_file
@@ -227,18 +230,18 @@ def test_runtime_protects_all_configured_state_paths_under_wide_root(
 ):
     configured = [
         tmp_path / "state" / name
-        for name in ("a.db", "b.db", "c.db", "stop.flag")
+        for name in ("a.db", "b.db", "c.db")
     ]
     configured[0].parent.mkdir()
     monkeypatch.setenv("JARVIS_APP", str(tmp_path))
     monkeypatch.setenv("JARVIS_SAFETY_DB", str(configured[0]))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(configured[1]))
     monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(configured[2]))
-    monkeypatch.setenv("JARVIS_HALT_FILE", str(configured[3]))
+    setup_enrollment(configured[0], env, monkeypatch)
 
     runtime = Runtime()
 
-    for target in configured:
+    for target in [*configured, env]:
         with pytest.raises(ScopeViolation, match="protected runtime state"):
             runtime.scope_guard.check_path(str(target))
     runtime.scope_guard.check_path(str(tmp_path / "state" / "ordinary.db"))
@@ -282,9 +285,106 @@ def test_present_halt_file_reports_halted(env):
     assert Runtime().kill_switch.status().halted is True
 
 
-def test_absent_halt_file_reports_armed(env):
+def test_absent_halt_file_with_enrollment_reports_armed(env):
     assert env.exists() is False
     assert Runtime().preflight()["halted"] is False
+
+
+def test_unverified_restart_block_is_a_preflight_blocker(env, monkeypatch):
+    runtime = nominal_preflight(env, monkeypatch, halted=False)
+    (env.parent / "RESTART_BLOCK").mkdir()
+    report = runtime.preflight()
+    assert report["safety_binding"]["restart_block"] == "UNKNOWN"
+    assert not report["go"]
+
+
+def test_divergent_safety_override_refuses_without_opening_alternate(env, monkeypatch, tmp_path):
+    alternate = tmp_path / "alternate.db"
+    initial = Runtime()
+    assert initial.kill_switch.status().running
+    monkeypatch.setenv("JARVIS_SAFETY_DB", str(alternate))
+    diverted = Runtime()
+    assert diverted.kill_switch.status().halted
+    assert "differs" in diverted.preflight()["safety_binding"]["detail"]
+    assert not alternate.exists()
+    monkeypatch.setenv("JARVIS_SAFETY_DB", initial.kill_switch.db_path)
+    assert diverted.kill_switch.status().halted
+    from core.safety import HaltSource
+
+    assert Runtime().kill_switch.status().sources == [HaltSource.PROCESS_LATCH]
+
+
+@pytest.mark.parametrize("store", ["AUTONOMY", "AUDIT"])
+def test_missing_binding_leaves_default_safety_store_untouched(env, monkeypatch, tmp_path, store):
+    from core import safety_binding
+
+    monkeypatch.delenv("JARVIS_SAFETY_DB")
+    (env.parent / safety_binding.MANIFEST).unlink()
+    db = tmp_path / "data" / "jarvis_safety.db"
+    protected = [Path(f"{db}{suffix}") for suffix in ("", ".witness", *safety_binding.SIDECARS)]
+    monkeypatch.setenv(f"JARVIS_{store}_DB", str(db))
+
+    def inventory():
+        return {path: (path.stat().st_ino, path.read_bytes()) if path.exists() else None
+                for path in protected}
+
+    before = inventory()
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("SQLite opened despite the missing safety binding")
+
+    monkeypatch.setattr("sqlite3.connect", unexpected_open)
+    runtime = Runtime()
+    report = runtime.preflight()
+    assert not report["go"] and report["halted"]
+    assert not report["safety_binding"]["verified"]
+    assert any("safety binding unavailable at startup" in item for item in report["blockers"])
+    assert runtime.autonomy is runtime.audit is None
+    assert inventory() == before
+    assert sorted(db.parent.iterdir()) == sorted(path for path, entry in before.items()
+                                                 if entry is not None)
+    for path in protected:
+        with pytest.raises(ScopeViolation, match="protected runtime state"):
+            runtime.scope_guard.check_path(str(path))
+
+
+def test_unverifiable_store_identity_opens_no_store(env, monkeypatch):
+    stat = os.stat
+    bound_db = Path(os.environ["JARVIS_SAFETY_DB"])
+
+    def unavailable_identity(path, *args, **kwargs):
+        if path == str(bound_db):
+            raise PermissionError("inaccessible store identity")
+        return stat(path, *args, **kwargs)
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("SQLite opened before store separation was verified")
+
+    monkeypatch.setattr(os, "stat", unavailable_identity)
+    monkeypatch.setattr("sqlite3.connect", unexpected_open)
+    runtime = Runtime()
+    report = runtime.preflight()
+    assert not report["go"] and report["halted"]
+    assert report["safety_binding"]["verified"]
+    assert any("inaccessible store identity" in item for item in report["blockers"])
+    assert runtime.autonomy is runtime.audit is None
+
+
+def test_runtime_refuses_autonomy_alias_of_bound_safety_db(env, monkeypatch):
+    runtime = Runtime()
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", runtime.kill_switch.db_path)
+    with pytest.raises(ValueError, match="overlaps safety state"):
+        Runtime()
+
+
+def test_runtime_refuses_audit_sidecar_overlap_with_bound_db(env, monkeypatch, tmp_path):
+    audit_path = tmp_path / "data" / "audit"
+    db, _ = setup_enrollment(Path(f"{audit_path}-wal"), env, monkeypatch)
+    monkeypatch.delenv("JARVIS_SAFETY_DB")
+    monkeypatch.setenv("JARVIS_AUDIT_DB", str(audit_path))
+    with pytest.raises(ValueError, match="overlaps safety state"):
+        Runtime()
+    assert not audit_path.exists()
 
 
 # ----------------------------------------------- the geteuid fix (62f478f)
@@ -377,7 +477,7 @@ def test_status_cli_reports_halt_and_autonomy(env, capsys):
 
 
 def test_preflight_fails_closed_when_runtime_cannot_be_constructed(
-    tmp_path, monkeypatch, capsys
+    env, tmp_path, monkeypatch, capsys
 ):
     """A missing data directory (or any other Runtime-construction error --
     e.g. an unwritable database path, a permission failure) previously
@@ -391,9 +491,7 @@ def test_preflight_fails_closed_when_runtime_cannot_be_constructed(
     monkeypatch.setenv("JARVIS_APP", str(missing_home / "app"))
     monkeypatch.setenv("JARVIS_WORKSPACE", str(missing_home / "app" / "workspace"))
     monkeypatch.setenv("JARVIS_DATA", str(missing_home / "data"))
-    monkeypatch.setenv("JARVIS_HALT_FILE", str(missing_home / "halt" / "HALT"))
-    monkeypatch.setenv("JARVIS_SAFETY_DB", str(missing_home / "data" / "jarvis_safety.db"))
-    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(missing_home / "data" / "jarvis_safety.db"))
+    monkeypatch.setenv("JARVIS_AUTONOMY_DB", str(missing_home / "data" / "jarvis_autonomy.db"))
     monkeypatch.setenv("JARVIS_AUDIT_DB", str(missing_home / "data" / "jarvis_audit.db"))
     monkeypatch.setenv("JARVIS_AUTORECOVER_SERVICES", "")
 
@@ -474,6 +572,27 @@ BOOTSTRAP_BLANK_LINE = "STARTUP BLOCKED [AUDIT_DB_BLANK]: JARVIS_AUDIT_DB must b
 RESOURCE_NAMES = ("ExecutableBinding", "KillSwitch", "AutonomyDial", "ScopeGuard",
                   "AuditLog", "BlastRadius", "RecoveryAuthorizer")
 PASSING_PREFLIGHT = {"go": True, "checks": {}, "blockers": []}
+# B6 merge port: the env fixture enrolls a disposable safety store before the
+# test body runs, so JARVIS_DATA starts with exactly these two files (and the
+# HALT directory holds the fixture's manifest). The F-109 "nothing created"
+# checks assert exactly this set plus an unchanged full inventory.
+ENROLLMENT_FILES = ["jarvis_safety.db", "jarvis_safety.db.witness"]
+
+
+def _state_inventory():
+    """Every entry under JARVIS_DATA and the HALT directory (safety DB,
+    witness, manifest, audit DB, sidecars) with its type, size and mtime."""
+    inventory = {}
+    for root in (Path(os.environ["JARVIS_DATA"]), Path(os.environ["JARVIS_HALT_FILE"]).parent):
+        for path in sorted(root.rglob("*")):
+            info = path.stat()
+            inventory[str(path)] = (path.is_dir(), info.st_size, info.st_mtime_ns)
+    return inventory
+
+
+def _assert_nothing_created(data, before):
+    assert sorted(p.name for p in data.iterdir()) == ENROLLMENT_FILES
+    assert _state_inventory() == before
 
 
 @pytest.fixture
@@ -567,6 +686,7 @@ def test_f109_blank_audit_db_refused_before_any_resource(blank, env, events, mon
     monkeypatch.chdir(cwd)
     data = Path(os.environ["JARVIS_DATA"])
     monkeypatch.setenv("JARVIS_AUDIT_DB", blank)
+    before = _state_inventory()
 
     with pytest.raises(AuditConfigurationError) as caught:
         Runtime()
@@ -575,7 +695,7 @@ def test_f109_blank_audit_db_refused_before_any_resource(blank, env, events, mon
     assert str(caught.value) == BLANK_MESSAGE
     assert events == ["runtime_attempt"]
     assert list(cwd.iterdir()) == []
-    assert list(data.iterdir()) == []
+    _assert_nothing_created(data, before)
 
 
 class _Recorder:
@@ -590,9 +710,20 @@ class _Recorder:
 
 
 def _construct_with_fakes(monkeypatch):
+    # B6 merge port: Runtime now reads the bound switch (bound_paths,
+    # binding_report, status) before opening stores, so KillSwitch is
+    # recorded and then constructed for real against the fixture's
+    # enrollment; every other resource stays a recorded fake.
     recorder = _Recorder()
+    real_kill_switch = bootstrap_mod.KillSwitch
     for name in RESOURCE_NAMES:
         monkeypatch.setattr(bootstrap_mod, name, recorder.factory(name))
+
+    def kill_switch(*args, **kwargs):
+        recorder.calls.append(("KillSwitch", args, kwargs))
+        return real_kill_switch(*args, **kwargs)
+
+    monkeypatch.setattr(bootstrap_mod, "KillSwitch", kill_switch)
     Runtime()
     return recorder
 
@@ -630,10 +761,12 @@ def test_f109_accepted_audit_db_reaches_auditlog_and_inventory_verbatim(
     assert value in inventory[0]
     for path in audit_checkpoint_paths(value):
         assert path in inventory[0]
-    # constructor order after the guard is unchanged
+    # constructor order after the guard: B6 opens the autonomy and audit
+    # stores only after the safety binding and store separation are verified
+    # (after ScopeGuard), so AutonomyDial moved behind ScopeGuard.
     assert [name for name, _, _ in recorder.calls] == [
-        "ExecutableBinding", "ExecutableBinding", "KillSwitch", "AutonomyDial",
-        "ScopeGuard", "AuditLog", "BlastRadius", "RecoveryAuthorizer"]
+        "ExecutableBinding", "ExecutableBinding", "KillSwitch", "ScopeGuard",
+        "AutonomyDial", "AuditLog", "BlastRadius", "RecoveryAuthorizer"]
 
 
 _CHILD_PROBE = r"""
@@ -672,6 +805,7 @@ def test_f109_blank_refusal_in_fresh_children_with_spies(layout, env, tmp_path):
     probe = tmp_path / "probe.py"
     probe.write_text(_CHILD_PROBE, encoding="utf-8")
     data = Path(os.environ["JARVIS_DATA"])
+    before = _state_inventory()
     cwds = []
     for i, blank in enumerate(BLANK_VALUES):
         cwd = tmp_path / ("cwd-shared" if layout == "shared_cwd" else f"cwd-{i}")
@@ -691,7 +825,7 @@ def test_f109_blank_refusal_in_fresh_children_with_spies(layout, env, tmp_path):
         assert result["calls"] == []
     for cwd in set(cwds):
         assert list(cwd.iterdir()) == []
-    assert list(data.iterdir()) == []
+    _assert_nothing_created(data, before)
 
 
 # ------------------------------------------------------ bootstrap CLI
@@ -963,6 +1097,7 @@ def test_f109_sweep_cli_blank_refusal(env, events, monkeypatch, capsys):
 
         monkeypatch.setattr(reconciliation_sweep, attr, make())
     monkeypatch.setenv("JARVIS_AUDIT_DB", " ")
+    before = _state_inventory()
 
     assert reconciliation_sweep.main() == 2
     out = capsys.readouterr().out
@@ -970,10 +1105,11 @@ def test_f109_sweep_cli_blank_refusal(env, events, monkeypatch, capsys):
     assert json.loads(out) == SWEEP_BLANK
     assert "halted" not in out
     assert events == ["runtime_attempt"]
-    assert list(Path(os.environ["JARVIS_DATA"]).iterdir()) == []
+    _assert_nothing_created(Path(os.environ["JARVIS_DATA"]), before)
 
 
 def test_f109_sweep_and_route_module_subprocess_blank(env, tmp_path):
+    before = _state_inventory()
     sweep = subprocess.run(
         [sys.executable, "-m", "core.reconciliation_sweep"], cwd=tmp_path,
         env=_child_env(JARVIS_AUDIT_DB=""), capture_output=True, text=True, timeout=120)
@@ -984,7 +1120,7 @@ def test_f109_sweep_and_route_module_subprocess_blank(env, tmp_path):
         env=_child_env(JARVIS_AUDIT_DB="\t"), capture_output=True, text=True, timeout=120)
     assert route.returncode == 2
     assert json.loads(route.stdout) == ROUTE_BLANK
-    assert list(Path(os.environ["JARVIS_DATA"]).iterdir()) == []
+    _assert_nothing_created(Path(os.environ["JARVIS_DATA"]), before)
 
 
 # ------------------------------------ supplied Runtime keeps its binding
@@ -1186,6 +1322,7 @@ def test_f109_a1_refused_before_any_resource_on_every_surface(
     monkeypatch.setenv("JARVIS_AUDIT_DB", value)
     message = A1_MESSAGES[code]
     preflight = {"go": False, "code": code, "blockers": [message]}
+    before = _state_inventory()
 
     # Direct Runtime: typed refusal, zero constructor or SQLite calls.
     with pytest.raises(AuditConfigurationError) as caught:
@@ -1223,7 +1360,7 @@ def test_f109_a1_refused_before_any_resource_on_every_surface(
     assert events == ["runtime_attempt"]
 
     assert list(cwd.iterdir()) == []
-    assert list(data.iterdir()) == []
+    _assert_nothing_created(data, before)
 
 
 def test_f109_a1_absent_key_with_relative_data_is_refused(env, events, monkeypatch,
@@ -1271,6 +1408,7 @@ def test_f109_a1_refusal_in_fresh_children_with_spies(env, tmp_path):
     data = Path(os.environ["JARVIS_DATA"])
     cwd = tmp_path / "cwd-a1"
     cwd.mkdir()
+    before = _state_inventory()
     for overrides, code in _a1_child_cases(tmp_path):
         child = _child_env()
         for key, val in overrides.items():
@@ -1289,7 +1427,7 @@ def test_f109_a1_refusal_in_fresh_children_with_spies(env, tmp_path):
         assert result["message"] == A1_MESSAGES[code]
         assert result["calls"] == []
     assert list(cwd.iterdir()) == []
-    assert list(data.iterdir()) == []
+    _assert_nothing_created(data, before)
 
 
 @pytest.mark.parametrize("template", [

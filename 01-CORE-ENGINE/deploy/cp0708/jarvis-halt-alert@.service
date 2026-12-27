@@ -1,0 +1,8 @@
+# DRAFT. Review exact bytes and alert transport before installation.
+[Unit]
+Description=JARVIS protected halt and failure alert for %I
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/jarvis-death-check --alert
+TimeoutStartSec=180s
